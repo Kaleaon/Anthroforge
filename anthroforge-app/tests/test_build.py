@@ -48,6 +48,49 @@ def test_belly_contact_variant_builds(tmp_path, library):
     assert rep.flips_body == 0
 
 
+def test_negative_belly_build_clamps_to_zero_with_warning(tmp_path, library):
+    char = Character(name="Negative belly", sliders={"body.belly.protrusion": -0.5})
+    rep = build_character(char, library, out_path=tmp_path / "neg.glb",
+                          strict=True, run_qa=False)
+    assert rep.effective_sliders["body.belly.protrusion"] == 0.0
+    assert rep.applied == []
+    assert rep.flips_body == 0 and rep.flips_all == 0 and rep.ok is True
+    assert any("below range min 0.0; clamped to 0.0" in w for w in rep.warnings)
+
+
+@pytest.mark.parametrize("belly_variant", [None, "contact"])
+@pytest.mark.parametrize("weight", [1.25, 1.5, 1.75, 2.0])
+def test_belly_hyper_builds_hold_the_fold_gate(tmp_path, library, belly_variant, weight):
+    char = Character(name=f"Hyper {weight}", sliders={"body.belly.protrusion": weight})
+    tag = belly_variant or "plain"
+    rep = build_character(
+        char, library,
+        out_path=tmp_path / f"belly_{tag}_{weight}.glb",
+        belly_variant=belly_variant,
+        strict=True,
+        run_qa=(weight == 2.0),
+    )
+    assert rep.applied == ["body.belly.protrusion"]
+    assert rep.flips_body == 0 and rep.flips_all == 0
+    assert rep.new_degenerate_faces == 0
+    assert rep.ok is True
+
+
+def test_masculine_base_clamps_hyper_belly_at_one_with_warning(tmp_path, library):
+    char = Character(
+        name="Masc hyper",
+        base={"body": "makehuman_hm08_masculine", "head": "af_head_neutral_v2"},
+        sliders={"body.belly.protrusion": 2.0},
+    )
+    rep = build_character(char, library, out_path=tmp_path / "masc_hyper.glb",
+                          strict=True, run_qa=False)
+    assert rep.base_id == "makehuman_hm08_masculine"
+    assert rep.applied == ["body.belly.protrusion"]
+    assert rep.flips_body == 0 and rep.flips_all == 0 and rep.ok is True
+    assert any("makehuman_hm08_masculine" in w and "clamped to 1.0" in w
+               for w in rep.warnings)
+
+
 def test_bara_combined_build_holds_the_fold_gate(tmp_path, library):
     char = Character(name="Bara", sliders={"body.build.bara_strongman": 1.0})
     rep = build_character(char, library, out_path=tmp_path / "bara.glb")
