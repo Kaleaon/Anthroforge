@@ -4,10 +4,12 @@
 // codes (from library/presets/INDEX.json) decoding in JS, corruption
 // detection, and the JS vocabulary translation mirroring core/vocabulary.py.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import vm from 'node:vm';
 import zlib from 'node:zlib';
 
 const require = createRequire(import.meta.url);
@@ -92,5 +94,475 @@ assert.deepEqual(canonical.identity.sos, { length: 1.0, knot: 25 });
 assert.deepEqual(canonical.identity.drivers, { jawOpen: 12 });
 assert.deepEqual(warnings, []);
 assert.equal(canonical.identity.base_body, 'max');
+
+// 7. 370-vertex head sculpt packs to 0.1 mm int16 deltas, stays < 4,096 chars,
+//    round-trips in JS, and decodes & validates in Python (core/sharecode.py).
+assert.equal(typeof AFShareCode.packHeadSculpt, 'function');
+assert.equal(typeof AFShareCode.unpackHeadSculpt, 'function');
+assert.equal(typeof AFShareCode.resampleLoftOffsets, 'function');
+
+const full370 = new Array(370 * 3);
+for (let v = 0; v < 370; v++) {
+  full370[v * 3] = Math.sin(v * 0.19) * 0.028;
+  full370[v * 3 + 1] = Math.cos(v * 0.13) * 0.021;
+  full370[v * 3 + 2] = Math.sin(v * 0.07 + 0.8) * 0.034;
+}
+// Inject non-finite entries on a couple of coordinates to prove they are dropped before canonicalStringify.
+full370[5 * 3 + 1] = Number.NaN;
+full370[19 * 3 + 2] = Number.POSITIVE_INFINITY;
+
+const multiSpeciesState = {
+  'head_fennec:headSnoutLoft': full370,
+  'head_wolf:headSnoutLoft': new Array(370 * 3).fill(0.015),
+};
+const packedFennec = AFShareCode.packHeadSculpt(multiSpeciesState, 'head_fennec');
+assert.deepEqual(Object.keys(packedFennec), ['head_fennec:headSnoutLoft']);
+assert.equal(packedFennec['head_fennec:headSnoutLoft'].q, 1e-4);
+assert.equal(packedFennec['head_fennec:headSnoutLoft'].n, 370 * 3);
+
+const sculptedRecord = AFVocabulary.translateRecord({
+  ...web,
+  identity: { ...web.identity, head_sculpt: packedFennec },
+}).record;
+
+const sculptedCode = await AFShareCode.encodeShareCode(sculptedRecord);
+assert.ok(
+  sculptedCode.length < 4096,
+  `expected 370-vertex sculpted share code < 4096 chars, got ${sculptedCode.length}`,
+);
+
+const decodedSculptRec = await AFShareCode.decodeShareCode(sculptedCode);
+const unpackedFennec = AFShareCode.unpackHeadSculpt(decodedSculptRec.identity.head_sculpt, 'head_fennec');
+assert.equal(unpackedFennec['head_fennec:headSnoutLoft'].length, 370 * 3);
+assert.equal(unpackedFennec['head_wolf:headSnoutLoft'], undefined);
+for (let i = 0; i < full370.length; i++) {
+  const actual = unpackedFennec['head_fennec:headSnoutLoft'][i];
+  assert.ok(Number.isFinite(actual), `non-finite value at index ${i}`);
+  const expected = Number.isFinite(full370[i]) ? full370[i] : 0;
+  assert.ok(Math.abs(actual - expected) <= 5.01e-5, `0.1 mm quantization error exceeded at ${i}: ${actual} vs ${expected}`);
+}
+
+// Cross-language check: Python core/sharecode.py decodes the 370-vertex sculpted AF1- code.
+const pyBin = process.env.PYTHON || 'python3';
+const pyOut = execFileSync(
+  pyBin,
+  [
+    '-c',
+    [
+      'import json, sys',
+      'from core.sharecode import decode',
+      'from core.sliders import SliderRegistry',
+      'ch = decode(sys.argv[1])',
+      'reg = SliderRegistry.from_folder("library/sliders")',
+      'rep = ch.validate(reg)',
+      'print(json.dumps({"id": ch.id, "errors": rep.errors, "keys": list(ch.identity.get("head_sculpt", {}).keys())}))',
+    ].join('; '),
+    sculptedCode,
+  ],
+  { cwd: ROOT, encoding: 'utf8' },
+);
+const pyParsed = JSON.parse(pyOut.trim());
+assert.equal(pyParsed.id, sculptedRecord.id);
+assert.deepEqual(pyParsed.errors, []);
+assert.deepEqual(pyParsed.keys, ['head_fennec:headSnoutLoft']);
+
+// 8. Coarsening near 4,096 chars: multi-mesh high-entropy sculpts coarsen q only when needed.
+let rngState = 9876543;
+const nextRand = () => {
+  rngState = (rngState * 16807) % 2147483647;
+  return (rngState / 2147483647) * 2 - 1;
+};
+const heavyProto = {};
+for (const [meshName, verts] of [['protoVisorLoft', 259], ['protoCowlLoft', 148], ['protoCheek_-1', 68], ['protoCheek_1', 68]]) {
+  const arr = new Array(verts * 3);
+  for (let i = 0; i < arr.length; i++) arr[i] = nextRand() * 0.16;
+  heavyProto[`head_protogen:${meshName}`] = arr;
+}
+const packedHeavy = AFShareCode.packHeadSculpt(heavyProto, 'head_protogen');
+assert.ok(packedHeavy['head_protogen:protoVisorLoft'].q > 1e-4, 'expected precision coarsening near 4096 chars');
+const heavyCode = await AFShareCode.encodeShareCode({
+  ...sculptedRecord,
+  parts: [{ slot: 'head', part: 'head_protogen' }],
+  identity: { ...sculptedRecord.identity, species: 'protogen', head_sculpt: packedHeavy },
+});
+assert.ok(heavyCode.length < 4096, `expected coarsened multi-mesh share code < 4096 chars, got ${heavyCode.length}`);
+
+// 9. Periodic ring resampling across BASE (24 steps) <-> HIGH (36 steps) without NaN values.
+const rings = 10, baseSteps = 24, highSteps = 36;
+const baseLoft = new Array(rings * (baseSteps + 1) * 3).fill(0);
+for (let r = 0; r < rings; r++) {
+  for (let s = 0; s <= baseSteps; s++) {
+    const theta = ((s % baseSteps) / baseSteps) * Math.PI * 2;
+    const idx = (r * (baseSteps + 1) + s) * 3;
+    baseLoft[idx] = 0.02 * Math.cos(theta);
+    baseLoft[idx + 1] = 0.015 * Math.sin(theta);
+    baseLoft[idx + 2] = 0.004 * r;
+  }
+}
+baseLoft[13] = Number.NaN;
+baseLoft[47] = Number.NEGATIVE_INFINITY;
+
+const resampledHigh = AFShareCode.resampleLoftOffsets(baseLoft, rings, highSteps);
+assert.equal(resampledHigh.length, rings * (highSteps + 1) * 3);
+assert.ok(resampledHigh.every((v) => Number.isFinite(v)), 'resampled HIGH offsets must contain no NaN/Infinity');
+for (let r = 0; r < rings; r++) {
+  const r0 = r * (highSteps + 1) * 3;
+  const rSeam = (r * (highSteps + 1) + highSteps) * 3;
+  // Seam vertex matches step 0, and periodic wrap at step 35 (350 deg) lies smoothly between step 23 (345 deg) and step 0 (360 deg).
+  assert.deepEqual(resampledHigh.slice(rSeam, rSeam + 3), resampledHigh.slice(r0, r0 + 3));
+  const step35X = resampledHigh[(r * (highSteps + 1) + 35) * 3];
+  const expected35X = 0.02 * Math.cos((23 / 24) * Math.PI * 2) * (2 / 3) + 0.02 * (1 / 3);
+  assert.ok(Math.abs(step35X - expected35X) < 1e-9);
+}
+// Also verify 2-sided (DOUBLESIDE) ribbon resampling (500 <-> 740 vertices).
+const doubleBaseLoft = baseLoft.concat(baseLoft.map((v) => (Number.isFinite(v) ? -v : v)));
+const doubleHighLoft = AFShareCode.resampleLoftOffsets(doubleBaseLoft, rings, highSteps, 2);
+assert.equal(doubleHighLoft.length, 2 * rings * (highSteps + 1) * 3);
+assert.ok(doubleHighLoft.every((v) => Number.isFinite(v)));
+
+// 10. Legacy unscoped float arrays map to equipped head part and drop non-finite entries.
+const legacyUnpacked = AFShareCode.unpackHeadSculpt(
+  { headSnoutLoft: [0.012, Number.NaN, -0.008, Number.POSITIVE_INFINITY, 0, 0.005] },
+  'head_wolf',
+);
+assert.deepEqual(legacyUnpacked, {
+  'head_wolf:headSnoutLoft': [0.012, 0, -0.008, 0, 0, 0.005],
+});
+
+// 11. End-to-end Mini App sculpt state harness against telegram-miniapp/index.html:
+//     verifies species key isolation, height scaling, SubD preview round-trip + stroke resampling,
+//     undo persistence across color/slider/height/SubD/species rebuilds, and legacy import after record.parts.
+function createMiniAppHarness() {
+  class Vector3 {
+    constructor(x = 0, y = 0, z = 0) { this.x = x; this.y = y; this.z = z; }
+    clone() { return new Vector3(this.x, this.y, this.z); }
+    set(x, y, z) { this.x = x; this.y = y; this.z = z; return this; }
+    setAll(v) { this.x = v; this.y = v; this.z = v; return this; }
+    scaleInPlace(s) { this.x *= s; this.y *= s; this.z *= s; return this; }
+    add(o) { return new Vector3(this.x + o.x, this.y + o.y, this.z + o.z); }
+    scale(s) { return new Vector3(this.x * s, this.y * s, this.z * s); }
+    static Lerp(a, b, t) { return new Vector3(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t); }
+    static DistanceSquared(a, b) { const dx = a.x - b.x, dy = a.y - b.y, dz = a.z - b.z; return dx * dx + dy * dy + dz * dz; }
+    static TransformCoordinates(v, m) {
+      return new Vector3(v.x * m.sx + m.tx, v.y * m.sy + m.ty, v.z * m.sz + m.tz);
+    }
+    static Minimize(a, b) { return new Vector3(Math.min(a.x, b.x), Math.min(a.y, b.y), Math.min(a.z, b.z)); }
+    static Maximize(a, b) { return new Vector3(Math.max(a.x, b.x), Math.max(a.y, b.y), Math.max(a.z, b.z)); }
+  }
+  class Color3 {
+    constructor(r = 0, g = 0, b = 0) { this.r = r; this.g = g; this.b = b; }
+    clone() { return new Color3(this.r, this.g, this.b); }
+    scale(s) { return new Color3(this.r * s, this.g * s, this.b * s); }
+    static FromHexString() { return new Color3(0.8, 0.6, 0.4); }
+    static Lerp(a, b, t) { return new Color3(a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t); }
+  }
+  class Color4 { constructor(r = 0, g = 0, b = 0, a = 1) { this.r = r; this.g = g; this.b = b; this.a = a; } }
+  class Matrix {
+    constructor(sx = 1, sy = 1, sz = 1, tx = 0, ty = 0, tz = 0) {
+      this.sx = sx; this.sy = sy; this.sz = sz; this.tx = tx; this.ty = ty; this.tz = tz;
+    }
+    clone() { return new Matrix(this.sx, this.sy, this.sz, this.tx, this.ty, this.tz); }
+    multiply(parent) {
+      return new Matrix(
+        this.sx * parent.sx, this.sy * parent.sy, this.sz * parent.sz,
+        this.tx * parent.sx + parent.tx, this.ty * parent.sy + parent.ty, this.tz * parent.sz + parent.tz,
+      );
+    }
+    static Compose(s, _q, p) { return new Matrix(s.x, s.y, s.z, p.x, p.y, p.z); }
+  }
+  class TransformNode {
+    constructor(name) {
+      this.name = name;
+      this.parent = null;
+      this.position = new Vector3(0, 0, 0);
+      this.rotation = new Vector3(0, 0, 0);
+      this.scaling = new Vector3(1, 1, 1);
+      this._world = new Matrix();
+    }
+    computeWorldMatrix() {
+      const local = Matrix.Compose(this.scaling, null, this.position);
+      this._world = this.parent ? local.multiply(this.parent.computeWorldMatrix()) : local;
+      return this._world;
+    }
+    getWorldMatrix() { return this._world; }
+    getAbsolutePosition() { const w = this.computeWorldMatrix(); return new Vector3(w.tx, w.ty, w.tz); }
+  }
+  class MockMesh extends TransformNode {
+    constructor(name, positions, indices) {
+      super(name);
+      this._buffers = { position: Float32Array.from(positions), normal: new Float32Array(positions.length) };
+      this._indices = Uint32Array.from(indices);
+      this.metadata = null;
+      this.disposed = false;
+    }
+    getVerticesData(kind) { return this._buffers[kind] ? Float32Array.from(this._buffers[kind]) : null; }
+    setVerticesData(kind, data) { this._buffers[kind] = Float32Array.from(data); }
+    updateVerticesData(kind, data) { this._buffers[kind] = Float32Array.from(data); }
+    getIndices() { return this._indices; }
+    getTotalVertices() { return this._buffers.position.length / 3; }
+    bakeTransformIntoVertices(m) {
+      const p = this._buffers.position;
+      for (let i = 0; i < p.length; i += 3) {
+        p[i] = p[i] * m.sx + m.tx;
+        p[i + 1] = p[i + 1] * m.sy + m.ty;
+        p[i + 2] = p[i + 2] * m.sz + m.tz;
+      }
+    }
+    dispose() { this.disposed = true; }
+  }
+  const computeNormals = (positions, indices, out) => {
+    out.length = positions.length;
+    out.fill(0);
+    for (let i = 0; i < positions.length; i += 3) {
+      const len = Math.hypot(positions[i], positions[i + 2]) || 1;
+      out[i] = positions[i] / len;
+      out[i + 1] = 0;
+      out[i + 2] = positions[i + 2] / len;
+    }
+    void indices;
+  };
+  const makeDummyPrim = (name, verts = 12) => {
+    const pos = new Float32Array(verts * 3);
+    const idx = [];
+    for (let i = 0; i + 2 < verts; i++) idx.push(0, i + 1, i + 2);
+    return new MockMesh(name, pos, idx);
+  };
+  const BABYLON = {
+    Vector3, Color3, Color4, Matrix, TransformNode,
+    Quaternion: { Identity: () => ({}) },
+    PointerEventTypes: { POINTERDOWN: 1, POINTERMOVE: 2, POINTERUP: 4 },
+    VertexBuffer: { PositionKind: 'position', NormalKind: 'normal', ColorKind: 'color', MatricesIndicesKind: 'mi', MatricesWeightsKind: 'mw' },
+    Mesh: { DOUBLESIDE: 2 },
+    VertexData: { ComputeNormals: computeNormals },
+    Engine: class { runRenderLoop() {} resize() {} setHardwareScalingLevel() {} },
+    Scene: class {
+      constructor() { this.onPointerObservable = { add() {} }; }
+      registerBeforeRender() {}
+      render() {}
+    },
+    ArcRotateCamera: class { constructor() { this.target = new Vector3(); } attachControl() {} detachControl() {} },
+    HemisphericLight: class { constructor() {} },
+    DirectionalLight: class { constructor() {} },
+    PointLight: class { constructor() {} },
+    GlowLayer: class { constructor() {} },
+    StandardMaterial: class { constructor() { this.diffuseColor = new Color3(1, 1, 1); } },
+    FresnelParameters: class {},
+    Skeleton: class {},
+    Bone: class { linkTransformNode() {} updateMatrix() {} setRestMatrix() {} },
+    MeshBuilder: {
+      CreateCylinder: (name) => makeDummyPrim(name, 16),
+      CreateTorus: (name) => makeDummyPrim(name, 16),
+      CreatePolyhedron: (name) => makeDummyPrim(name, 8),
+      CreateSphere: (name) => makeDummyPrim(name, 16),
+      CreateTube: (name) => makeDummyPrim(name, 16),
+      CreateRibbon: (name, opts) => {
+        const ringsArr = opts.pathArray;
+        const close = !!opts.closePath;
+        const ringLen = ringsArr[0].length;
+        const stride = close ? ringLen + 1 : ringLen;
+        const positions = [];
+        for (let r = 0; r < ringsArr.length; r++) {
+          for (let s = 0; s < ringLen; s++) {
+            const v = ringsArr[r][s];
+            positions.push(v.x, v.y, v.z);
+          }
+          if (close) {
+            const v0 = ringsArr[r][0];
+            positions.push(v0.x, v0.y, v0.z);
+          }
+        }
+        const indices = [];
+        for (let r = 0; r < ringsArr.length - 1; r++) {
+          for (let s = 0; s < stride - 1; s++) {
+            const a = r * stride + s, b = a + 1, c = a + stride, d = c + 1;
+            indices.push(a, c, b, b, c, d);
+          }
+        }
+        return new MockMesh(name, positions, indices);
+      },
+    },
+  };
+
+  const elements = new Map();
+  const domListeners = [];
+  const makeEl = (id = '') => ({
+    id, value: '', textContent: '', innerHTML: '', checked: true, style: {}, dataset: {},
+    classList: { add() {}, remove() {}, toggle() {} },
+    addEventListener() {}, appendChild() {}, setAttribute() {}, getAttribute() { return ''; },
+    select() {}, remove() {}, click() {},
+  });
+  const getEl = (id) => {
+    if (!elements.has(id)) elements.set(id, makeEl(id));
+    return elements.get(id);
+  };
+  getEl('af-char-name').value = 'Harness Fox';
+
+  const context = {
+    BABYLON, AFShareCode, AFVocabulary, AFPresets,
+    console, Math, Date, Number, String, Boolean, Object, Array, Set, Map,
+    Float32Array, Uint8Array, Uint16Array, Uint32Array, Int32Array, DataView, ArrayBuffer,
+    TextEncoder, TextDecoder, Blob, Response, CompressionStream, DecompressionStream,
+    URL: { createObjectURL: () => 'blob:mock', revokeObjectURL: () => {} },
+    performance: { now: () => 0 },
+    setTimeout: () => 1, clearTimeout: () => {}, setInterval: () => 1, clearInterval: () => {},
+    navigator: {}, devicePixelRatio: 1,
+    document: {
+      getElementById: getEl,
+      querySelectorAll: () => [],
+      createElement: () => makeEl(),
+      addEventListener: (ev, fn) => { if (ev === 'DOMContentLoaded') domListeners.push(fn); },
+      documentElement: { style: { setProperty() {} } },
+      body: { classList: { add() {} }, appendChild() {} },
+      execCommand: () => true,
+    },
+  };
+  context.window = context;
+  context.globalThis = context;
+  context.window.addEventListener = (ev, fn) => { if (ev === 'DOMContentLoaded') domListeners.push(fn); };
+
+  const html = readFileSync(path.join(ROOT, 'telegram-miniapp', 'index.html'), 'utf8');
+  const scriptBlocks = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
+  assert.equal(scriptBlocks.length, 2);
+  vm.createContext(context);
+  for (const codeBlock of scriptBlocks) vm.runInContext(codeBlock, context);
+  for (const fn of domListeners) fn();
+  return context;
+}
+
+const app = createMiniAppHarness();
+const { __AF } = app;
+const getHeadMesh = () => __AF.meshes.find((m) => m.name === 'headSnoutLoft');
+
+// 11a. Height scaling normalization & species isolation on 'headSnoutLoft'.
+__AF.state.morphs.height = 1.25;
+__AF.state.sculptRadius = 0.14;
+__AF.state.sculptStrength = 0.50;
+__AF.state.sculptTool = 'inflate';
+__AF.rebuildAvatarGeometry();
+
+let fennecHead = getHeadMesh();
+assert.equal(fennecHead.metadata.sculptKey, 'head_fennec:headSnoutLoft');
+assert.equal(fennecHead.metadata.rings, 10);
+assert.equal(fennecHead.metadata.steps, 36);
+assert.equal(fennecHead.getTotalVertices(), 370);
+
+const pickPos = fennecHead.getVerticesData('position');
+// Pick vertex 190 on the snout and run a stroke after recording undo.
+const vIdx = 190;
+const pickPt = new app.BABYLON.Vector3(pickPos[vIdx * 3], pickPos[vIdx * 3 + 1], pickPos[vIdx * 3 + 2]);
+__AF.pushSculptUndo(fennecHead);
+assert.equal(__AF.sculptHeadAt({ pickedMesh: fennecHead, pickedPoint: pickPt }), true);
+
+const savedUnitOffsetX = __AF.state.headSculpt['head_fennec:headSnoutLoft'][vIdx * 3];
+assert.ok(savedUnitOffsetX !== 0 && Number.isFinite(savedUnitOffsetX));
+const postStrokePos = fennecHead.getVerticesData('position');
+const worldDeltaAt125 = postStrokePos[vIdx * 3] - fennecHead.metadata.bindPositions[vIdx * 3];
+assert.ok(Math.abs(worldDeltaAt125 - savedUnitOffsetX * 1.25) < 1e-6, 'stroke delta must divide by morphs.height');
+
+// Changing height scales the applied offset proportionally on rebuild.
+__AF.state.morphs.height = 0.80;
+__AF.rebuildAvatarGeometry();
+fennecHead = getHeadMesh();
+const posAt080 = fennecHead.getVerticesData('position');
+const worldDeltaAt080 = posAt080[vIdx * 3] - fennecHead.metadata.bindPositions[vIdx * 3];
+assert.ok(Math.abs(worldDeltaAt080 - savedUnitOffsetX * 0.80) < 1e-6, 'rebuild must multiply saved offset by morphs.height');
+
+// 11b. SubD preview toggle (HIGH -> BASE -> HIGH) interpolates on read and preserves 370-vert HIGH detail.
+__AF.state.highSubD = false;
+__AF.rebuildAvatarGeometry();
+const baseSubdHead = getHeadMesh();
+assert.equal(baseSubdHead.getTotalVertices(), 250);
+assert.equal(__AF.state.headSculpt['head_fennec:headSnoutLoft'].length, 370 * 3, 'preview toggle must keep HIGH array');
+const baseDiff = baseSubdHead.getVerticesData('position').some((v, i) => Math.abs(v - baseSubdHead.metadata.bindPositions[i]) > 1e-5);
+assert.ok(baseDiff, 'BASE preview must interpolate sculpted HIGH offsets onto mesh');
+
+__AF.state.highSubD = true;
+__AF.rebuildAvatarGeometry();
+fennecHead = getHeadMesh();
+assert.ok(
+  Math.abs(fennecHead.getVerticesData('position')[vIdx * 3] - posAt080[vIdx * 3]) < 1e-6,
+  'HIGH detail must survive BASE -> HIGH preview round-trip',
+);
+
+// 11c. Painting a new stroke after toggling SubD resamples without NaN values.
+__AF.state.highSubD = false;
+__AF.rebuildAvatarGeometry();
+const baseStrokeMesh = getHeadMesh();
+const basePos = baseStrokeMesh.getVerticesData('position');
+__AF.pushSculptUndo(baseStrokeMesh);
+__AF.sculptHeadAt({
+  pickedMesh: baseStrokeMesh,
+  pickedPoint: new app.BABYLON.Vector3(basePos[120 * 3], basePos[120 * 3 + 1], basePos[120 * 3 + 2]),
+});
+assert.equal(__AF.state.headSculpt['head_fennec:headSnoutLoft'].length, 250 * 3);
+assert.ok(__AF.state.headSculpt['head_fennec:headSnoutLoft'].every((v) => Number.isFinite(v)));
+
+// 11d. Switching species isolates 'headSnoutLoft' and preserves undo history across color, slider, SubD, and species changes.
+assert.equal(__AF.state.sculptUndo.length, 2);
+__AF.applySpeciesPreset('wolf');
+const wolfHead = getHeadMesh();
+assert.equal(wolfHead.metadata.sculptKey, 'head_wolf:headSnoutLoft');
+assert.equal(__AF.state.headSculpt['head_wolf:headSnoutLoft'], undefined);
+for (let i = 0; i < wolfHead.metadata.bindPositions.length; i++) {
+  assert.equal(wolfHead.getVerticesData('position')[i], wolfHead.metadata.bindPositions[i]);
+}
+// Color + slider rebuilds do not clear sculptUndo.
+__AF.state.colors.primary = '#112233';
+__AF.state.morphs.muzzle = 1.18;
+__AF.rebuildAvatarGeometry();
+assert.equal(__AF.state.sculptUndo.length, 2);
+
+// Switch back to Fennec, undo both strokes (across HIGH/BASE and slider edits), and verify clean bind restoration.
+__AF.applySpeciesPreset('fennec');
+__AF.state.highSubD = true;
+__AF.rebuildAvatarGeometry();
+__AF.undoSculptStroke(); // restores 370-vert pre-BASE-stroke offsets
+assert.equal(__AF.state.headSculpt['head_fennec:headSnoutLoft'].length, 370 * 3);
+__AF.undoSculptStroke(); // restores unsculpted state
+assert.equal(__AF.state.headSculpt['head_fennec:headSnoutLoft'], undefined);
+fennecHead = getHeadMesh();
+for (let i = 0; i < fennecHead.metadata.bindPositions.length; i++) {
+  assert.ok(Math.abs(fennecHead.getVerticesData('position')[i] - fennecHead.metadata.bindPositions[i]) < 1e-7);
+}
+
+// 11e. AFBuildCode stays < 4,096 chars on 370 sculpted vertices, and AFApplyRecord maps legacy unscoped arrays AFTER record.parts.
+__AF.state.headSculpt['head_fennec:headSnoutLoft'] = full370.map((v) => (Number.isFinite(v) ? v : 0));
+const builtCode = await app.AFBuildCode();
+assert.ok(builtCode.length < 4096);
+
+const legacyWolfRecord = {
+  format: 'anthroforge.character',
+  version: 1,
+  id: 'chr_legacywolf00000000000001',
+  name: 'Legacy Wolf',
+  base: { body: 'af_body_neutral_v1', head: 'af_head_neutral_v2' },
+  sliders: {},
+  species_preset: { preset: 'wolf', label: 'Arctic Wolf Preset' },
+  parts: [{ slot: 'head', part: 'head_wolf' }],
+  fur: {},
+  materials: {},
+  identity: {
+    species: 'wolf',
+    morphs: { height: 1.1 },
+    head_sculpt: {
+      headSnoutLoft: (() => {
+        const a = new Array(370 * 3).fill(0);
+        a[0] = 0.025;
+        a[1] = Number.NaN;
+        return a;
+      })(),
+    },
+  },
+};
+app.AFApplyRecord(legacyWolfRecord);
+assert.equal(__AF.state.equipped.head, 'head_wolf');
+assert.ok(Array.isArray(__AF.state.headSculpt['head_wolf:headSnoutLoft']));
+assert.equal(__AF.state.headSculpt['head_fennec:headSnoutLoft'], undefined);
+assert.equal(__AF.state.headSculpt['head_wolf:headSnoutLoft'][0], 0.025);
+assert.equal(__AF.state.headSculpt['head_wolf:headSnoutLoft'][1], 0);
+const importedWolfHead = getHeadMesh();
+assert.ok(
+  Math.abs(importedWolfHead.getVerticesData('position')[0] - (importedWolfHead.metadata.bindPositions[0] + 0.025 * 1.1)) < 1e-6,
+);
 
 console.log('test_sharecode_js: all checks passed');

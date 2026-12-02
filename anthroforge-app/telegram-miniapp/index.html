@@ -1175,10 +1175,14 @@
       rebuildAvatarGeometry();
 
       let sculptStrokeOpen = false;
+      const sculptStrokeKeys = new Set();
       scene.onPointerObservable.add((pointerInfo) => {
         const pick = pointerInfo.pickInfo;
         if (pointerInfo.type === BABYLON.PointerEventTypes.POINTERDOWN) {
           if (state.sculptEnabled && pick && pick.hit && pick.pickedMesh && pick.pickedMesh.metadata && pick.pickedMesh.metadata.sculptable) {
+            sculptStrokeKeys.clear();
+            const key = pick.pickedMesh.metadata.sculptKey || getHeadSculptKey(pick.pickedMesh.name);
+            sculptStrokeKeys.add(key);
             pushSculptUndo(pick.pickedMesh);
             camera.detachControl();
             sculptStrokeOpen = true;
@@ -1190,10 +1194,18 @@
             selectBoneInUI(pick.pickedMesh.metadata.boneName);
           }
         } else if (pointerInfo.type === BABYLON.PointerEventTypes.POINTERMOVE && sculptStrokeOpen) {
-          if (pick && pick.hit) sculptHeadAt(pick);
+          if (pick && pick.hit && pick.pickedMesh && pick.pickedMesh.metadata && pick.pickedMesh.metadata.sculptable) {
+            const key = pick.pickedMesh.metadata.sculptKey || getHeadSculptKey(pick.pickedMesh.name);
+            if (!sculptStrokeKeys.has(key)) {
+              sculptStrokeKeys.add(key);
+              pushSculptUndo(pick.pickedMesh);
+            }
+            sculptHeadAt(pick);
+          }
         } else if (pointerInfo.type === BABYLON.PointerEventTypes.POINTERUP) {
           if (sculptStrokeOpen) camera.attachControl(canvas, true);
           sculptStrokeOpen = false;
+          sculptStrokeKeys.clear();
         }
       });
 
@@ -1213,6 +1225,7 @@
 
       // v2 verification handle (console / automated checks)
       window.__AF = { state, rigNodes, BONE_HIERARCHY,
+        sculptHeadAt, pushSculptUndo, undoSculptStroke, rebuildAvatarGeometry, applySpeciesPreset,
         get skeleton() { return avatarSkeleton; },
         get bones() { return avatarBones; },
         get meshes() { return avatarMeshGroup; },
@@ -1571,10 +1584,54 @@
       }
     }
 
+    function getHeadSculptKey(meshName, headId = state.equipped && state.equipped.head) {
+      return `${headId || 'head_fennec'}:${meshName}`;
+    }
+
+    function getSculptSideFloats(mesh, totalFloats) {
+      const sides = (mesh && mesh.metadata && mesh.metadata.sides) || 1;
+      return (sides > 1 && totalFloats % sides === 0) ? (totalFloats / sides) : totalFloats;
+    }
+
+    function resolveMeshSculptOffsets(mesh, offsets, sideFloats) {
+      if (!offsets || typeof offsets.length !== 'number' || offsets.length === 0) return null;
+      let src = offsets;
+      const meta = mesh && mesh.metadata;
+      const sides = (meta && meta.sides) || 1;
+      if (sides > 1 && src.length === sideFloats * sides) {
+        src = src.slice(0, sideFloats);
+      } else if (sides > 1 && meta && meta.rings && src.length !== sideFloats && src.length % (sides * meta.rings * 3) === 0) {
+        const perSideStride = src.length / (sides * meta.rings * 3);
+        if (perSideStride >= 2 && (perSideStride - 1) % 2 === 0) {
+          src = src.slice(0, src.length / sides);
+        }
+      }
+      if (src.length === sideFloats) {
+        const clean = new Array(sideFloats);
+        let anyNonZero = false;
+        for (let i = 0; i < sideFloats; i++) {
+          const v = (typeof src[i] === 'number' && Number.isFinite(src[i]) && src[i] !== 0) ? src[i] : 0;
+          clean[i] = v;
+          if (v !== 0) anyNonZero = true;
+        }
+        return anyNonZero ? clean : null;
+      }
+      if (meta && meta.rings && meta.steps && window.AFShareCode && typeof AFShareCode.resampleLoftOffsets === 'function') {
+        const resampled = AFShareCode.resampleLoftOffsets(src, meta.rings, meta.steps);
+        if (resampled && resampled.length === sideFloats) {
+          return resampled.some(v => v !== 0) ? resampled : null;
+        }
+      }
+      return null;
+    }
+
     function pushSculptUndo(mesh) {
-      const p = mesh.getVerticesData(BABYLON.VertexBuffer.PositionKind);
-      state.sculptUndo.push({ name: mesh.name, positions: Array.from(p),
-        offsets: (state.headSculpt[mesh.name] || []).slice() });
+      const sculptKey = (mesh && mesh.metadata && mesh.metadata.sculptKey) || getHeadSculptKey(mesh.name);
+      const existing = state.headSculpt[sculptKey];
+      state.sculptUndo.push({
+        sculptKey,
+        offsets: Array.isArray(existing) ? existing.slice() : null
+      });
       if (state.sculptUndo.length > 30) state.sculptUndo.shift();
     }
 
@@ -1585,21 +1642,52 @@
       const indices = mesh.getIndices();
       const normals = mesh.getVerticesData(BABYLON.VertexBuffer.NormalKind);
       if (!positions || !indices || !normals) return false;
+      const sideFloats = getSculptSideFloats(mesh, positions.length);
+      const sideVerts = sideFloats / 3;
       const point = pick.pickedPoint;
       const radius = state.sculptRadius;
       const strength = state.sculptStrength * 0.012;
-      const offsets = state.headSculpt[mesh.name] || (state.headSculpt[mesh.name] = new Array(positions.length).fill(0));
+      const sculptKey = mesh.metadata.sculptKey || (mesh.metadata.sculptKey = getHeadSculptKey(mesh.name));
+      let offsets = state.headSculpt[sculptKey];
+      if (!Array.isArray(offsets)) {
+        offsets = new Array(sideFloats).fill(0);
+        state.headSculpt[sculptKey] = offsets;
+      } else if (offsets.length !== sideFloats) {
+        const resampled = resolveMeshSculptOffsets(mesh, offsets, sideFloats);
+        offsets = resampled ? resampled.slice() : new Array(sideFloats).fill(0);
+        state.headSculpt[sculptKey] = offsets;
+      } else {
+        for (let i = 0; i < offsets.length; i++) {
+          if (!Number.isFinite(offsets[i])) offsets[i] = 0;
+        }
+      }
       const before = positions.slice();
-      const adjacency = state.sculptTool === 'smooth' ? Array.from({ length: positions.length / 3 }, () => []) : null;
+      const adjacency = state.sculptTool === 'smooth' ? Array.from({ length: sideVerts }, () => []) : null;
       if (adjacency) {
         for (let q = 0; q < indices.length; q += 3) {
           const a = indices[q], b = indices[q + 1], d = indices[q + 2];
-          adjacency[a].push(b, d); adjacency[b].push(a, d); adjacency[d].push(a, b);
+          if (a < sideVerts && b < sideVerts && d < sideVerts) {
+            adjacency[a].push(b, d); adjacency[b].push(a, d); adjacency[d].push(a, b);
+          }
         }
       }
       const centers = [point];
       if (state.symmetry && Math.abs(point.x) > 0.003) centers.push(new BABYLON.Vector3(-point.x, point.y, point.z));
-      for (let v = 0; v < positions.length / 3; v++) {
+      let normalSign = 1;
+      if ((state.sculptTool === 'inflate' || state.sculptTool === 'deflate') && (mesh.metadata.sides || 1) > 1 && sideVerts > 0) {
+        let cx = 0, cy = 0, cz = 0;
+        for (let v = 0; v < sideVerts; v++) {
+          cx += before[v * 3]; cy += before[v * 3 + 1]; cz += before[v * 3 + 2];
+        }
+        cx /= sideVerts; cy /= sideVerts; cz /= sideVerts;
+        let dotSum = 0;
+        for (let v = 0; v < sideVerts; v++) {
+          const k = v * 3;
+          dotSum += normals[k] * (before[k] - cx) + normals[k + 1] * (before[k + 1] - cy) + normals[k + 2] * (before[k + 2] - cz);
+        }
+        if (dotSum < 0) normalSign = -1;
+      }
+      for (let v = 0; v < sideVerts; v++) {
         const x = positions[v * 3], y = positions[v * 3 + 1], z = positions[v * 3 + 2];
         let best = Infinity;
         for (let c = 0; c < centers.length; c++) {
@@ -1612,7 +1700,7 @@
         const falloff = t * t * (3 - 2 * t);
         const k = v * 3;
         if (state.sculptTool === 'inflate' || state.sculptTool === 'deflate') {
-          const direction = state.sculptTool === 'deflate' ? -1 : 1;
+          const direction = (state.sculptTool === 'deflate' ? -1 : 1) * normalSign;
           positions[k] += normals[k] * strength * falloff * direction;
           positions[k + 1] += normals[k + 1] * strength * falloff * direction;
           positions[k + 2] += normals[k + 2] * strength * falloff * direction;
@@ -1634,7 +1722,17 @@
           }
         }
       }
-      for (let i = 0; i < positions.length; i++) offsets[i] = positions[i] - (before[i] - offsets[i]);
+      for (let sOff = sideFloats; sOff < positions.length; sOff += sideFloats) {
+        for (let i = 0; i < sideFloats; i++) {
+          positions[sOff + i] = positions[i];
+        }
+      }
+      const heightScale = state.morphs && state.morphs.height > 0 ? state.morphs.height : 1;
+      for (let i = 0; i < sideFloats; i++) {
+        const delta = positions[i] - before[i];
+        const baseOff = Number.isFinite(offsets[i]) ? offsets[i] : 0;
+        offsets[i] = (delta !== 0 && Number.isFinite(delta)) ? baseOff + delta / heightScale : baseOff;
+      }
       mesh.updateVerticesData(BABYLON.VertexBuffer.PositionKind, positions, true);
       const nextNormals = [];
       BABYLON.VertexData.ComputeNormals(positions, indices, nextNormals);
@@ -1645,12 +1743,29 @@
     function undoSculptStroke() {
       const item = state.sculptUndo.pop();
       if (!item) return;
-      const mesh = avatarMeshGroup.find(m => m.name === item.name);
-      state.headSculpt[item.name] = item.offsets;
-      if (mesh) {
-        mesh.updateVerticesData(BABYLON.VertexBuffer.PositionKind, new Float32Array(item.positions), true);
+      const sculptKey = item.sculptKey || getHeadSculptKey(item.name);
+      const hasActiveOffsets = Array.isArray(item.offsets) && item.offsets.some(v => Number.isFinite(v) && v !== 0);
+      if (hasActiveOffsets) {
+        state.headSculpt[sculptKey] = item.offsets.slice();
+      } else {
+        delete state.headSculpt[sculptKey];
+      }
+      const mesh = avatarMeshGroup.find(m => m.metadata && m.metadata.sculptKey === sculptKey);
+      if (mesh && mesh.metadata.bindPositions) {
+        const nextPositions = Float32Array.from(mesh.metadata.bindPositions);
+        const sideFloats = getSculptSideFloats(mesh, nextPositions.length);
+        const resolved = hasActiveOffsets ? resolveMeshSculptOffsets(mesh, state.headSculpt[sculptKey], sideFloats) : null;
+        if (resolved) {
+          const heightScale = state.morphs && state.morphs.height > 0 ? state.morphs.height : 1;
+          for (let sOff = 0; sOff < nextPositions.length; sOff += sideFloats) {
+            for (let i = 0; i < sideFloats; i++) {
+              nextPositions[sOff + i] += resolved[i] * heightScale;
+            }
+          }
+        }
+        mesh.updateVerticesData(BABYLON.VertexBuffer.PositionKind, nextPositions, true);
         const normals = [];
-        BABYLON.VertexData.ComputeNormals(item.positions, mesh.getIndices(), normals);
+        BABYLON.VertexData.ComputeNormals(nextPositions, mesh.getIndices(), normals);
         mesh.updateVerticesData(BABYLON.VertexBuffer.NormalKind, normals, true);
       }
       document.getElementById('lbl-sculpt-status').textContent = 'Last sculpt stroke undone.';
@@ -1669,14 +1784,26 @@
       mesh.metadata = mesh.metadata || {};
       mesh.metadata.sculptable = boneName === 'Head' && /head|snout|muzzle|jaw|visor|cowl|cheek/i.test(mesh.name);
       if (mesh.metadata.sculptable) {
-        const saved = state.headSculpt && state.headSculpt[mesh.name];
+        const sculptKey = getHeadSculptKey(mesh.name);
+        mesh.metadata.sculptKey = sculptKey;
         const basePositions = mesh.getVerticesData(BABYLON.VertexBuffer.PositionKind);
-        if (saved && saved.length === basePositions.length) {
-          for (let i = 0; i < basePositions.length; i++) basePositions[i] += saved[i];
-          mesh.updateVerticesData(BABYLON.VertexBuffer.PositionKind, basePositions, true);
-          const normals = [];
-          BABYLON.VertexData.ComputeNormals(basePositions, mesh.getIndices(), normals);
-          mesh.updateVerticesData(BABYLON.VertexBuffer.NormalKind, normals, true);
+        if (basePositions) {
+          mesh.metadata.bindPositions = Float32Array.from(basePositions);
+          const sideFloats = getSculptSideFloats(mesh, basePositions.length);
+          const saved = state.headSculpt && state.headSculpt[sculptKey];
+          const resolved = resolveMeshSculptOffsets(mesh, saved, sideFloats);
+          if (resolved) {
+            const heightScale = state.morphs && state.morphs.height > 0 ? state.morphs.height : 1;
+            for (let sOff = 0; sOff < basePositions.length; sOff += sideFloats) {
+              for (let i = 0; i < sideFloats; i++) {
+                basePositions[sOff + i] += resolved[i] * heightScale;
+              }
+            }
+            mesh.updateVerticesData(BABYLON.VertexBuffer.PositionKind, basePositions, true);
+            const normals = [];
+            BABYLON.VertexData.ComputeNormals(basePositions, mesh.getIndices(), normals);
+            mesh.updateVerticesData(BABYLON.VertexBuffer.NormalKind, normals, true);
+          }
         }
       }
       mesh.position.setAll(0);
@@ -1796,7 +1923,9 @@
       }
 
       mesh.setVerticesData(BABYLON.VertexBuffer.ColorKind, colors, true);
-      mesh.metadata = { coatColors: colors };
+      const singleSideVerts = workRings.length * vertsPerRing;
+      const sides = Math.max(1, Math.round(totalVerts / singleSideVerts));
+      mesh.metadata = { coatColors: colors, rings: workRings.length, steps: ringLen, sides };
       return attachPartMesh(mesh, boneName, options.material || materials.organicSkin);
     }
 
@@ -1828,8 +1957,6 @@
     function rebuildAvatarGeometry() {
       avatarMeshGroup.forEach(m => m.dispose());
       avatarMeshGroup = [];
-      // A rebuild changes mesh instances/topology; stale vertex snapshots must not be undoable.
-      state.sculptUndo = [];
 
       // === v2: geometry is baked in TRUE bind pose. Zero every rig rotation and
       // reset scaling first (the render loop reapplies animation + manual offsets
@@ -3818,7 +3945,7 @@
         if (box) { box.textContent = msg; box.style.opacity = '1'; setTimeout(function () { box.style.opacity = '0'; }, 2600); }
       }
 
-      function currentRecord() {
+      function currentRecord(sculptOptions) {
         var sliders = {};
         // Canonical sliders imported from a preset/code go in first:
         // a bodyslide key below overwrites its canonical twin, because
@@ -3834,6 +3961,9 @@
         var nameEl = document.getElementById('af-char-name');
         var name = (nameEl && nameEl.value.trim()) || 'Unnamed';
         var preset = (window.SPECIES_PRESETS || {})[state.activeSpecies] || {};
+        var packedSculpt = window.AFShareCode && typeof AFShareCode.packHeadSculpt === 'function'
+          ? AFShareCode.packHeadSculpt(state.headSculpt, Object.assign({ headPart: state.equipped && state.equipped.head }, sculptOptions || {}))
+          : {};
         var raw = {
           format: 'anthroforge.character',
           version: 1,
@@ -3846,7 +3976,7 @@
           fur: {},
           materials: { colors: state.colors || {} },
           identity: { source: inTelegram ? 'telegram-miniapp' : 'web', species: state.activeSpecies,
-            head_shape: { ...state.headShape }, head_sculpt: state.headSculpt }
+            head_shape: { ...state.headShape }, head_sculpt: packedSculpt }
         };
         // Vocabulary fix (pass 2): translate the web vocabulary to
         // canonical Core form, so the record validates against the
@@ -3874,7 +4004,6 @@
         }
         var sliders = record.sliders || {};
         var identity = record.identity || {};
-        state.headSculpt = identity.head_sculpt && typeof identity.head_sculpt === 'object' ? identity.head_sculpt : {};
         [['morphs', state.morphs], ['head_shape', state.headShape], ['sos', state.sos], ['drivers', state.drivers]].forEach(function (pair) {
           var vals = identity[pair[0]];
           if (vals) {
@@ -3904,6 +4033,10 @@
             state.equipped[entry.slot] = entry.part;
           }
         });
+        state.headSculpt = window.AFShareCode && typeof AFShareCode.unpackHeadSculpt === 'function'
+          ? AFShareCode.unpackHeadSculpt(identity.head_sculpt, state.equipped && state.equipped.head)
+          : (identity.head_sculpt && typeof identity.head_sculpt === 'object' ? identity.head_sculpt : {});
+        state.sculptUndo = [];
         var nameEl = document.getElementById('af-char-name');
         if (nameEl && record.name) nameEl.value = record.name;
         if (typeof updateBaseBodyButtons === 'function') updateBaseBodyButtons();
@@ -3913,10 +4046,17 @@
       }
 
       async function buildCode() {
+        var coarseSteps = [2e-4, 5e-4, 1e-3, 2e-3, 5e-3, 1e-2, 2e-2, 5e-2, 1e-1];
         var code = await AFShareCode.encodeShareCode(currentRecord());
+        for (var i = 0; code.length > 4096 && i < coarseSteps.length; i++) {
+          code = await AFShareCode.encodeShareCode(currentRecord({ step: coarseSteps[i] }));
+        }
         if (code.length > 4096) throw new Error('share code exceeds Telegram sendData limit');
         return code;
       }
+
+      window.AFApplyRecord = applyRecord;
+      window.AFBuildCode = buildCode;
 
       function applyTheme() {
         if (!tg) return;
