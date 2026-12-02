@@ -5,9 +5,10 @@
   "label": "MakeHuman hm08 \u2014 masculine macro (gender 1.0)",
   "package": "makehuman_hm08_masculine.npz",
   "topology": {
-    "verts": 19158,
+    "verts": 13380,
     "body_verts": 13380,
-    "triangles": 36972,
+    "source_verts": 19158,
+    "triangles": 26756,
     "vertex_order": "MPFB base.obj order; .target instances index this order",
     "frame": "frame 1 (base.obj canonical): (x, z_obj, y_obj) x 0.1 m, metres, up = +axis2 in stored array order [width, depth, height] as written by the proof builders (pos = [obj.x, obj.z, obj.y])"
   },

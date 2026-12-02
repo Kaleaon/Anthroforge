@@ -20,12 +20,14 @@ aligned = grounded - offset). Residual after alignment must reproduce
 the documented cross-check (feminine p50 ~3.2 cm / max ~6.2 cm of pure
 macro deformation) or the script fails loudly.
 
-Vertex order is base.obj order throughout (19,158 verts; body rows are
-the first 13,380). Positions are stored float64 on purpose: the belly
+Vertex order is base.obj body order throughout (13,380 body verts sliced
+from the 19,158-vert source mesh; all 153 MakeHuman helper islands above
+BODY_END are stripped). Positions are stored float64 on purpose: the belly
 lineage's thinnest fold-gate margin is a face whose normal dot at +1 is
-+0.0018 (GRAVITY_V5.md) — float32 storage rounding flips its sign. Faces are the triangulated base.obj face list
-(``mh_tris`` from the correspondence packages, 36,972 tris) — the same
-topology every .target instance indexes.
++0.0018 (GRAVITY_V5.md) — float32 storage rounding flips its sign. Faces
+are the 26,756 body triangles from ``mh_tris`` (filtered below BODY_END
+from the 36,972-triangle correspondence mesh); ``source_verts: 19158``
+records the full MPFB ``.target`` index bound.
 """
 
 from __future__ import annotations
@@ -36,26 +38,33 @@ from pathlib import Path
 
 import numpy as np
 
-WS = Path.home() / "workspace"
-APP = WS / "anthroforge-app"
+APP = Path(__file__).resolve().parent.parent
+WS = APP.parent
 OUT = APP / "library" / "bases"
 MPFB_ZIP = WS / "stick-figure-avatar" / "photoreal" / "tools" / "mpfb2.zip"
 FP_WORK = WS / "anthroforge-v2" / "first-proof" / "work"
 MASC = WS / "anthroforge-v2" / "masculine-base"
 
 BODY_END = 13380
+SOURCE_VERTS = 19158
+BODY_TRIS = 26756
 DM_M = 0.1
 
 
 def load_base_obj() -> tuple[np.ndarray, np.ndarray]:
-    with zipfile.ZipFile(MPFB_ZIP) as z:
-        lines = z.read("mpfb/data/3dobjs/base.obj").decode().splitlines()
-    obj = np.array(
-        [[float(x) for x in ln.split()[1:4]] for ln in lines if ln.startswith("v ")],
-        dtype=np.float64,
-    )
-    # frame 1: (x, z_obj, y_obj) * 0.1 m — the builders' canonical frame
-    pos = np.stack([obj[:, 0], obj[:, 2], obj[:, 1]], axis=1) * DM_M
+    if MPFB_ZIP.is_file():
+        with zipfile.ZipFile(MPFB_ZIP) as z:
+            lines = z.read("mpfb/data/3dobjs/base.obj").decode().splitlines()
+        obj = np.array(
+            [[float(x) for x in ln.split()[1:4]] for ln in lines if ln.startswith("v ")],
+            dtype=np.float64,
+        )
+        # frame 1: (x, z_obj, y_obj) * 0.1 m — the builders' canonical frame
+        pos = np.stack([obj[:, 0], obj[:, 2], obj[:, 1]], axis=1) * DM_M
+        return pos, obj
+    with np.load(MASC / "work" / "correspondence_masc.npz") as data:
+        pos = data["pos_raw_baseobj_m"].astype(np.float64)
+    obj = np.stack([pos[:, 0], pos[:, 2], pos[:, 1]], axis=1) / DM_M
     return pos, obj
 
 
@@ -81,36 +90,47 @@ def align_grounded(grounded: np.ndarray, raw: np.ndarray) -> tuple[np.ndarray, n
 def main() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
     raw_pos, _ = load_base_obj()
-    corr = np.load(FP_WORK / "correspondence.npz")
-    tris = corr["mh_tris"].astype(np.int32)
-    assert raw_pos.shape == (19158, 3), raw_pos.shape
-    assert tris.shape == (36972, 3), tris.shape
+    with np.load(FP_WORK / "correspondence.npz") as corr:
+        tris_all = corr["mh_tris"].astype(np.int32)
+        navel_fem = int(corr["navel_mh"])
+    assert raw_pos.shape == (SOURCE_VERTS, 3), raw_pos.shape
+    assert tris_all.shape == (36972, 3), tris_all.shape
+    tris = tris_all[(tris_all < BODY_END).all(axis=1)]
+    assert tris.shape == (BODY_TRIS, 3), tris.shape
 
     # ---- default macro (gender 0.5) -------------------------------------
-    macro = np.load(FP_WORK / "mh_macro_base.npz")["pos_canonical_m"].astype(np.float64)
+    with np.load(FP_WORK / "mh_macro_base.npz") as macro_npz:
+        macro = macro_npz["pos_canonical_m"].astype(np.float64)
     assert len(macro) == BODY_END
     fem, fem_off, fem_res = align_grounded(macro, raw_pos)
+    fem_body = fem[:BODY_END].astype(np.float64)
+    assert fem_body.shape == (BODY_END, 3), fem_body.shape
     print("feminine alignment offset (m):", fem_off, "residual:", fem_res)
     # Documented cross-check: p50 ~3.2 cm, max ~6.2 cm (MASCULINE_BASE.md).
     assert abs(fem_res["p50_cm"] - 3.2) < 1.0, fem_res
     assert abs(fem_res["max_cm"] - 6.2) < 1.5, fem_res
     np.savez_compressed(
         OUT / "makehuman_hm08.npz",
-        positions=fem.astype(np.float64),
+        positions=fem_body,
         triangles=tris,
-        navel=np.int64(int(corr["navel_mh"])),
+        navel=np.int64(navel_fem),
         body_end=np.int64(BODY_END),
     )
 
     # ---- masculine (gender 1.0) ------------------------------------------
-    corrm = np.load(MASC / "work" / "correspondence_masc.npz")
-    masc_pos = corrm["pos_neutral_canonical_m"].astype(np.float64)
-    assert masc_pos.shape == (19158, 3)
+    with np.load(MASC / "work" / "correspondence_masc.npz") as corrm:
+        masc_pos = corrm["pos_neutral_canonical_m"].astype(np.float64)
+        masc_tris_all = corrm["mh_tris"].astype(np.int32)
+        navel_masc = int(corrm["navel_mh"])
+    assert masc_pos.shape == (SOURCE_VERTS, 3), masc_pos.shape
+    masc_body = masc_pos[:BODY_END].astype(np.float64)
+    masc_tris = masc_tris_all[(masc_tris_all < BODY_END).all(axis=1)]
+    assert masc_tris.shape == (BODY_TRIS, 3), masc_tris.shape
     np.savez_compressed(
         OUT / "makehuman_hm08_masculine.npz",
-        positions=masc_pos.astype(np.float64),
-        triangles=corrm["mh_tris"].astype(np.int32),
-        navel=np.int64(int(corrm["navel_mh"])),
+        positions=masc_body,
+        triangles=masc_tris,
+        navel=np.int64(navel_masc),
         body_end=np.int64(BODY_END),
     )
     print("masculine package written (pre-aligned by its own pipeline)")
@@ -125,9 +145,10 @@ def main() -> None:
             "label": label,
             "package": package,
             "topology": {
-                "verts": 19158,
+                "verts": BODY_END,
                 "body_verts": BODY_END,
-                "triangles": 36972,
+                "source_verts": SOURCE_VERTS,
+                "triangles": BODY_TRIS,
                 "vertex_order": "MPFB base.obj order; .target instances index this order",
                 "frame": "frame 1 (base.obj canonical): (x, z_obj, y_obj) x 0.1 m, "
                          "metres, up = +axis2 in stored array order [width, depth, height] "
