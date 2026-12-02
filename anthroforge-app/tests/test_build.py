@@ -165,3 +165,282 @@ def test_build_report_is_not_ok_when_new_faces_collapse():
                          effective_sliders={}, flips_body=0, flips_all=0,
                          new_degenerate_faces=2)
     assert report.ok is False
+
+
+def test_all_15_presets_export_upright_outward_with_pbr_material(tmp_path, library):
+    import sys
+
+    sys.path.insert(0, str(APP.parent / "anthroforge-v2" / "qa-gauntlet"))
+    import validate_glb as v1
+
+    preset_files = sorted((LIB / "presets").glob("*.afchar.json"))
+    assert len(preset_files) == 15
+    for pf in preset_files:
+        char = Character.load(pf)
+        out = tmp_path / f"{pf.stem}.glb"
+        rep = build_character(char, library, out_path=out, run_qa=True)
+        assert rep.flips_body == 0
+        assert rep.body_volume_m3 is not None and rep.body_volume_m3 > 0.05
+        assert rep.qa is not None and rep.qa["blocked"] is False
+        assert rep.qa["up_axis"] == "Y" and rep.qa["upright_y"] is True
+        assert rep.qa["negative_volume_components"] == 0
+
+        base = library.bases.load(rep.base_id)
+        gltf, binbuf = v1.parse_glb(str(out))
+        nrm = v1.read_accessor(gltf, binbuf, 1)
+        assert float(nrm[base.navel, 2]) > 0.99
+        mats = gltf.get("materials", [])
+        assert len(mats) == 1 and mats[0].get("doubleSided") is False
+
+
+def test_run_qa_gauntlet_blocks_synthetic_inside_out_core_glb(tmp_path, library, monkeypatch):
+    import core.build as build
+    from core.build import BuildReport, run_qa_gauntlet
+    from core.errors import GeometryError
+    from core.geometry import write_glb
+
+    base = library.bases.load("makehuman_hm08")
+    # Reversing mh_tris produces an inside-out closed body shell inside the same
+    # primitive as hm08's open helper geometry (primitive boundary_edges > 0)
+    # while still having 0 relative flips if base & target share the inversion.
+    inverted_glb = write_glb(
+        tmp_path / "inside_out_core.glb",
+        base.positions,
+        base.triangles[:, [0, 2, 1]],
+    )
+    qa = run_qa_gauntlet(inverted_glb)
+    assert qa is not None
+    assert qa["negative_volume_components"] > 0
+    assert qa["status"]["winding"] == "fail"
+    assert qa["blocked"] is True
+
+    bad_report = BuildReport(
+        character_id="inv", base_id=base.id, effective_sliders={},
+        flips_body=0, flips_all=0, body_volume_m3=-0.0549, qa=qa,
+    )
+    assert bad_report.ok is False
+
+    monkeypatch.setattr(build, "signed_volume", lambda *a, **kw: -0.0549)
+    with pytest.raises(GeometryError, match="body signed volume"):
+        build_character(
+            Character(name="Strict inverted"),
+            library,
+            out_path=tmp_path / "strict_inv.glb",
+            strict=True,
+            run_qa=False,
+        )
+
+
+def _write_custom_glb(path: Path, gltf: dict, bin_blob: bytes) -> Path:
+    import json
+    import struct
+
+    raw_json = json.dumps(gltf, separators=(",", ":")).encode("utf-8")
+    json_blob = raw_json + b" " * (-len(raw_json) % 4)
+    bin_padded = bin_blob + b"\x00" * (-len(bin_blob) % 4)
+    total = 12 + 8 + len(json_blob) + 8 + len(bin_padded)
+    with path.open("wb") as fh:
+        fh.write(struct.pack("<4sII", b"glTF", 2, total))
+        fh.write(struct.pack("<I4s", len(json_blob), b"JSON"))
+        fh.write(json_blob)
+        fh.write(struct.pack("<I4s", len(bin_padded), b"BIN\x00"))
+        fh.write(bin_padded)
+    return path
+
+
+def test_qa_roles_degenerate_threshold_multinode_and_repaired_assets(tmp_path):
+    import sys
+
+    v2_root = APP.parent / "anthroforge-v2"
+    sys.path.insert(0, str(v2_root / "qa-gauntlet"))
+    import validate_glb as v1
+
+    # 1. Rebuilt offline character GLBs pass avatar-role QA upright on +Y
+    for rel in (
+        "characters/brand/brand_body.glb",
+        "characters/jorge/jorge_body.glb",
+        "characters/pyn/pyn_composed.glb",
+    ):
+        rep = v1.validate(str(v2_root / rel), role="avatar")
+        assert rep["up_axis"] == "Y" and rep["upright_y"] is True
+        assert rep["negative_volume_components"] == 0
+        assert rep["winding_conflicts"] == 0
+        assert rep["signed_volume_m3"] > 0.04
+        assert all(v != "fail" for v in rep["status"].values()), rep
+
+    # 2. Repaired modular part GLBs pass part-role QA
+    for rel in (
+        "parts-lab/kaleaon-anatomy/kaleaon_anatomy_parts.glb",
+        "model-craft/b11-handsfeet/parts/paw_hand_r.glb",
+        "model-craft/b11-handsfeet/parts/paw_foot_digi_r.glb",
+        "model-craft/b13-digitigrade/parts/legs_digitigrade.R.glb",
+        "model-craft/b13-digitigrade/parts/legs_digitigrade.L.glb",
+        "model-craft/b13-digitigrade/parts/legs_digitigrade_pair.glb",
+    ):
+        rep = v1.validate(str(v2_root / rel), role="part")
+        assert rep["negative_volume_components"] == 0
+        assert rep["winding_conflicts"] == 0
+        assert rep["degenerate_triangles"] == 0
+        assert all(v != "fail" for v in rep["status"].values()), f"{rel}: {rep['status']}"
+
+    # 3. Degenerate triangle 0.1% threshold: 1/1000 warns, 2/1000 fails
+    for n_degen, expected in ((1, "warn"), (2, "fail")):
+        n_good = 1000 - n_degen
+        good = np.tile(
+            np.array([[0.0, 0.0, 0.0], [0.2, 0.0, 0.0], [0.0, 0.2, 0.0]], dtype=np.float32),
+            (n_good, 1),
+        )
+        deg = np.zeros((n_degen * 3, 3), dtype=np.float32)
+        pos = np.vstack([good, deg])
+        raw = pos.tobytes()
+        gltf = {
+            "asset": {"version": "2.0"},
+            "scene": 0,
+            "scenes": [{"nodes": [0]}],
+            "nodes": [{"mesh": 0}],
+            "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}],
+            "buffers": [{"byteLength": len(raw)}],
+            "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": len(raw)}],
+            "accessors": [{
+                "bufferView": 0, "componentType": 5126, "count": len(pos), "type": "VEC3",
+            }],
+        }
+        p = _write_custom_glb(tmp_path / f"degen_{n_degen}.glb", gltf, raw)
+        r = v1.validate(str(p), role="part")
+        assert r["status"]["geometry"] == expected
+
+    # 4. Multi-node world transforms: second node mirrors a closed tetrahedron (det < 0)
+    tet_pos = np.array([
+        [0.0, 0.0, 0.0],
+        [0.2, 0.0, 0.0],
+        [0.0, 0.2, 0.0],
+        [0.0, 0.0, 0.2],
+    ], dtype=np.float32)
+    tet_idx = np.array([
+        [0, 2, 1], [0, 1, 3], [1, 2, 3], [0, 3, 2],
+    ], dtype=np.uint32)
+    pos_b = tet_pos.tobytes()
+    idx_b = tet_idx.tobytes()
+    gltf_mn = {
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": [0, 1]}],
+        "nodes": [
+            {"mesh": 0, "translation": [0.0, 0.0, 0.0]},
+            {"mesh": 0, "translation": [1.0, 0.0, 0.0], "scale": [-1.0, 1.0, 1.0]},
+        ],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "indices": 1}]}],
+        "buffers": [{"byteLength": len(pos_b) + len(idx_b)}],
+        "bufferViews": [
+            {"buffer": 0, "byteOffset": 0, "byteLength": len(pos_b)},
+            {"buffer": 0, "byteOffset": len(pos_b), "byteLength": len(idx_b)},
+        ],
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "count": 4, "type": "VEC3"},
+            {"bufferView": 1, "componentType": 5125, "count": 12, "type": "SCALAR"},
+        ],
+    }
+    mn_path = _write_custom_glb(tmp_path / "multinode.glb", gltf_mn, pos_b + idx_b)
+    r_mn = v1.validate(str(mn_path), role="part")
+    assert r_mn["mesh_instances"] == 2
+    assert r_mn["bbox_dims_m"][0] == pytest.approx(1.0, abs=1e-3)
+    assert r_mn["closed_components"] == 2
+    assert r_mn["negative_volume_components"] == 1
+    assert r_mn["status"]["winding"] == "fail"
+
+    # 5. Import role never fails contract on foreign skeletons (and reference VRMs if present)
+    j0 = np.zeros((4, 4), dtype=np.uint8)
+    w0 = np.array([[1.0, 0.0, 0.0, 0.0]] * 4, dtype=np.float32)
+    ibm = np.eye(4, dtype=np.float32)
+    blob = pos_b + idx_b + j0.tobytes() + w0.tobytes() + ibm.tobytes()
+    off1 = len(pos_b)
+    off2 = off1 + len(idx_b)
+    off3 = off2 + len(j0.tobytes())
+    off4 = off3 + len(w0.tobytes())
+    gltf_imp = {
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": [0, 1]}],
+        "nodes": [{"mesh": 0, "skin": 0}, {"name": "J_Bip_C_Hips"}],
+        "skins": [{"joints": [1], "inverseBindMatrices": 4}],
+        "meshes": [{"primitives": [{
+            "attributes": {"POSITION": 0, "JOINTS_0": 2, "WEIGHTS_0": 3},
+            "indices": 1,
+        }]}],
+        "buffers": [{"byteLength": len(blob)}],
+        "bufferViews": [
+            {"buffer": 0, "byteOffset": 0, "byteLength": len(pos_b)},
+            {"buffer": 0, "byteOffset": off1, "byteLength": len(idx_b)},
+            {"buffer": 0, "byteOffset": off2, "byteLength": len(j0.tobytes())},
+            {"buffer": 0, "byteOffset": off3, "byteLength": len(w0.tobytes())},
+            {"buffer": 0, "byteOffset": off4, "byteLength": len(ibm.tobytes())},
+        ],
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "count": 4, "type": "VEC3"},
+            {"bufferView": 1, "componentType": 5125, "count": 12, "type": "SCALAR"},
+            {"bufferView": 2, "componentType": 5121, "count": 4, "type": "VEC4"},
+            {"bufferView": 3, "componentType": 5126, "count": 4, "type": "VEC4"},
+            {"bufferView": 4, "componentType": 5126, "count": 1, "type": "MAT4"},
+        ],
+    }
+    imp_path = _write_custom_glb(tmp_path / "foreign_rig.vrm", gltf_imp, blob)
+    assert v1.validate(str(imp_path), role="avatar")["status"]["contract"] == "fail"
+    assert v1.validate(str(imp_path), role="import")["status"]["contract"] == "warn"
+
+    models_dir = APP.parent.parent / "anthroforge-models"
+    if models_dir.is_dir():
+        vrms = sorted(models_dir.rglob("*.vrm"))
+        assert len(vrms) >= 5
+        for vp in vrms:
+            rv = v1.validate(str(vp), role="import")
+            assert rv["status"]["contract"] != "fail", f"{vp}: {rv['status']}"
+            if vp.name == "maromage_01.vrm":
+                assert all(v != "fail" for v in rv["status"].values())
+
+
+def test_validate_glb2_open_plus_closed_winding_and_fur_card_memory(tmp_path):
+    import sys
+    import tracemalloc
+    from core.geometry import write_glb
+
+    v2_root = APP.parent / "anthroforge-v2"
+    sys.path.insert(0, str(v2_root / "model-craft" / "b3-qa"))
+    import validate_glb2 as v2
+
+    # 1. Inside-out closed tetrahedron + disconnected open triangle in one primitive
+    pos = np.array([
+        [0.0, 0.0, 0.0],
+        [0.2, 0.0, 0.0],
+        [0.0, 0.2, 0.0],
+        [0.0, 0.0, 0.2],
+        [0.5, 0.0, 0.0],
+        [0.6, 0.0, 0.0],
+        [0.5, 0.1, 0.0],
+    ], dtype=np.float64)
+    # Note: write_glb swaps axes [0, 2, 1], so choose indices that invert after swap
+    tris = np.array([
+        [0, 2, 1], [0, 1, 3], [1, 2, 3], [0, 3, 2],  # closed shell -> inverted after [0,2,1]
+        [4, 5, 6],                                   # open card -> boundary_edges = 3
+    ], dtype=np.int64)
+    mixed = write_glb(tmp_path / "open_plus_closed.glb", pos, tris)
+    rep_mix = v2.validate2(str(mixed))
+    assert rep_mix["topology"]["boundary_edges"] == 3
+    assert rep_mix["winding"]["closed_components"] == 1
+    assert rep_mix["winding"]["negative_volume_components"] == 1
+    assert rep_mix["status2"]["winding"] == "fail"
+
+    # 2. Fur-card UV overlap runs with LITE=False in < 64 MiB
+    assert v2.LITE is False
+    for rel in (
+        "characters/sen/fur_cards_sen_lod0.glb",
+        "fur-prototype/fur_cards_lod0.glb",
+    ):
+        tracemalloc.start()
+        rep = v2.validate2(str(v2_root / rel))
+        _, peak = tracemalloc.get_traced_memory()
+        tracemalloc.stop()
+        assert rep["parses"] is True and rep["lite"] is False
+        assert peak < 64 * 1024 * 1024, f"{rel}: peak {peak / (1024 * 1024):.2f} MiB"
+        assert (rep["uv"]["overlap_estimate_area_weighted"] or 0.0) > 0.99
+        assert all(v != "fail" for v in rep["status2"].values())
+

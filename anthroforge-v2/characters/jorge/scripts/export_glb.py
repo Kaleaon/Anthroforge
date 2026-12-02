@@ -8,10 +8,11 @@ scaled by the record export factor x1.39. NO rig, NO skin, NO
 morphs, NO head, NO fur -- a body-shape bake for numeric/visual
 shape work (Joe, Nov 16, 2026).
 
-Axis mapping: canonical (x lateral, y depth, z height) -> glTF
-(x, height, depth); the y/z swap is a reflection, so triangle
-winding is reversed and smooth normals are recomputed from the
-exported geometry -- the file is self-consistent.
+Axis mapping: canonical Frame 1 (x lateral, y depth, z height) -> glTF
+(x, height, depth); Frame 1 already carries one odd axis permutation
+from base.obj without reversing mh_tris, so this second odd swap
+restores outward right-handed winding WITHOUT reversing face indices,
+and smooth outward normals are recomputed from the exported geometry.
 """
 import json
 import struct
@@ -20,11 +21,12 @@ from pathlib import Path
 
 import numpy as np
 
-sys.path.insert(0, str(Path.home()
-                       / "workspace/anthroforge-v2/hyper/scripts"))
+HERE = Path(__file__).resolve().parent
+OUT = HERE.parent
+V2 = OUT.parent.parent
+sys.path.insert(0, str(V2 / "hyper/scripts"))
 from hyper_common import BODY_END, load_base, load_macro, load_target
 
-OUT = Path.home() / "workspace/anthroforge-v2/characters/jorge"
 TG = OUT / "targets"
 SCALE = 1.39
 
@@ -35,8 +37,7 @@ Vm = load_macro(V)
 # hyper_common's Fb keeps only the first triangle of each base.obj
 # quad (13,378) -- fine for the fold gate's consistent subset, but
 # the exported mesh must be complete.
-_corr = np.load(Path.home() / "workspace/anthroforge-v2"
-                / "first-proof/work/correspondence.npz")
+_corr = np.load(V2 / "first-proof/work/correspondence.npz")
 _tris = _corr["mh_tris"].astype(np.int64)
 Fb = _tris[np.all(_tris < BODY_END, axis=1)]
 print(f"export faces: {len(Fb)} (full triangulation)")
@@ -46,7 +47,7 @@ delta = sum(load_target(TG / n) for n in (
     "body.belly.protrusion_terminal_v51.target"))
 
 pos = (Vm[:BODY_END] + delta[:BODY_END]) * SCALE
-faces = Fb[:, [0, 2, 1]].copy()          # winding after axis swap
+faces = Fb.copy()                                 # preserve outward winding after axis swap
 gltf_pos = pos[:, [0, 2, 1]].astype(np.float32)   # (x, height, depth)
 
 # smooth vertex normals from the exported geometry

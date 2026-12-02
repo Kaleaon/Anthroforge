@@ -30,14 +30,21 @@ topology every .target instance indexes.
 
 from __future__ import annotations
 
+import argparse
 import json
+import sys
 import zipfile
 from pathlib import Path
 
 import numpy as np
 
-WS = Path.home() / "workspace"
-APP = WS / "anthroforge-app"
+APP = Path(__file__).resolve().parent.parent
+WS = APP.parent
+sys.path.insert(0, str(APP))
+
+from core.bases import BaseRegistry  # noqa: E402
+from core.geometry import export_positions, signed_volume  # noqa: E402
+
 OUT = APP / "library" / "bases"
 MPFB_ZIP = WS / "stick-figure-avatar" / "photoreal" / "tools" / "mpfb2.zip"
 FP_WORK = WS / "anthroforge-v2" / "first-proof" / "work"
@@ -45,6 +52,29 @@ MASC = WS / "anthroforge-v2" / "masculine-base"
 
 BODY_END = 13380
 DM_M = 0.1
+
+
+def verify_body_shell_volume(name: str, positions: np.ndarray, triangles: np.ndarray,
+                             body_end: int = BODY_END) -> float:
+    """Verify that the exported closed body shell has positive signed volume."""
+    body_tris = triangles[np.all(triangles < body_end, axis=1)]
+    vol = signed_volume(export_positions(positions), body_tris)
+    print(f"{name}: exported closed body volume = {vol:.6f} m^3")
+    if vol <= 0.0:
+        raise RuntimeError(
+            f"base package {name!r} has non-positive exported body volume ({vol:.6f} m^3) "
+            "— base mesh shell is inverted"
+        )
+    return vol
+
+
+def verify_existing_packages() -> dict[str, float]:
+    reg = BaseRegistry(OUT)
+    vols: dict[str, float] = {}
+    for bid in reg.ids():
+        base = reg.load(bid)
+        vols[bid] = verify_body_shell_volume(bid, base.positions, base.triangles, base.body_end)
+    return vols
 
 
 def load_base_obj() -> tuple[np.ndarray, np.ndarray]:
@@ -79,6 +109,14 @@ def align_grounded(grounded: np.ndarray, raw: np.ndarray) -> tuple[np.ndarray, n
 
 
 def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--verify-existing", action="store_true",
+                    help="verify shipped library/bases/*.npz packages without rewriting")
+    args = ap.parse_args()
+    if args.verify_existing:
+        verify_existing_packages()
+        return
+
     OUT.mkdir(parents=True, exist_ok=True)
     raw_pos, _ = load_base_obj()
     corr = np.load(FP_WORK / "correspondence.npz")
@@ -94,6 +132,7 @@ def main() -> None:
     # Documented cross-check: p50 ~3.2 cm, max ~6.2 cm (MASCULINE_BASE.md).
     assert abs(fem_res["p50_cm"] - 3.2) < 1.0, fem_res
     assert abs(fem_res["max_cm"] - 6.2) < 1.5, fem_res
+    verify_body_shell_volume("makehuman_hm08", fem, tris)
     np.savez_compressed(
         OUT / "makehuman_hm08.npz",
         positions=fem.astype(np.float64),
@@ -105,11 +144,13 @@ def main() -> None:
     # ---- masculine (gender 1.0) ------------------------------------------
     corrm = np.load(MASC / "work" / "correspondence_masc.npz")
     masc_pos = corrm["pos_neutral_canonical_m"].astype(np.float64)
+    masc_tris = corrm["mh_tris"].astype(np.int32)
     assert masc_pos.shape == (19158, 3)
+    verify_body_shell_volume("makehuman_hm08_masculine", masc_pos, masc_tris)
     np.savez_compressed(
         OUT / "makehuman_hm08_masculine.npz",
         positions=masc_pos.astype(np.float64),
-        triangles=corrm["mh_tris"].astype(np.int32),
+        triangles=masc_tris,
         navel=np.int64(int(corrm["navel_mh"])),
         body_end=np.int64(BODY_END),
     )

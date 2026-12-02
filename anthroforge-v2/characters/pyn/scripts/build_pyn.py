@@ -44,21 +44,61 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 PYN = HERE.parent
 V2 = PYN.parent.parent
+WS = V2.parent
 WORK = PYN / "work"
 TG = PYN / "targets"
-APP = Path.home() / "workspace/anthroforge-app"
+APP = WS / "anthroforge-app"
+HIMBO_NIF = (WS / "character_assets/_himbo_work/"
+             "CalienteTools/BodySlide/ShapeData/HIMBO/HIMBO Body - Vanilla.nif")
+MPFB_ZIP = WS / "stick-figure-avatar/photoreal/tools/mpfb2.zip"
+RAW_BODY_MIN = np.array([-0.49627, -0.10154, -0.81676], dtype=np.float64)
+RAW_BODY_MAX = np.array([0.49627, 0.32147, 0.84913], dtype=np.float64)
+BODY_END = 13380
 
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(APP))
 sys.path.insert(0, str(V2 / "characters/sen/scripts"))
 
-import pyn_machinery as M          # noqa: E402  (executes build_bara loads)
 import bara_machinery as BM        # noqa: E402  (Sen's verbatim rulers)
 from core.build import Library, evaluate_character   # noqa: E402
 from core.character import Character                 # noqa: E402
 from core.geometry import write_glb                  # noqa: E402
 
 DM_M = 0.1
+
+# When external HIMBO / MPFB source assets are absent (NOT_INCLUDED.md),
+# re-export body-only pyn_composed.glb directly from the shipped
+# targets/body.pyn.target without touching .target or .npz artefacts.
+if not (HIMBO_NIF.is_file() and MPFB_ZIP.is_file()):
+    lib = Library.load(APP / "library")
+    app_base = lib.bases.load("makehuman_hm08")
+    corr = np.load(V2 / "first-proof/work/correspondence.npz")
+    mh_tris = corr["mh_tris"].astype(np.int64)
+    faces_b = mh_tris[np.all(mh_tris < BODY_END, axis=1)]
+    mac = np.load(V2 / "first-proof/work/mh_macro_base.npz")["pos_canonical_m"].astype(np.float64)
+    mh_pos_mac = app_base.positions.copy()
+    mb = mac.copy()
+    for ax in range(3):
+        m0, m1 = mb[:, ax].min(), mb[:, ax].max()
+        mb[:, ax] = RAW_BODY_MIN[ax] + (mb[:, ax] - m0) * (RAW_BODY_MAX[ax] - RAW_BODY_MIN[ax]) / (m1 - m0)
+    mh_pos_mac[:BODY_END] = mb
+    with np.load(WORK / "pyn_fields.npz") as pf:
+        S = float(pf["export_scale"])
+    target_path = TG / "body.pyn.target"
+    Dq = np.zeros_like(mh_pos_mac)
+    for line in target_path.read_text().splitlines():
+        if not line or line.startswith("#"):
+            continue
+        p = line.split()
+        Dq[int(p[0])] = [float(p[1]), float(p[3]), float(p[2])]
+    Dq *= DM_M
+    pos_out = (mh_pos_mac + Dq) * S
+    glb_path = PYN / "pyn_composed.glb"
+    write_glb(glb_path, pos_out[:BODY_END], faces_b)
+    print(f"wrote body-only {glb_path} from shipped target (scale {S:.5f})")
+    sys.exit(0)
+
+import pyn_machinery as M          # noqa: E402  (executes build_bara loads)
 
 # ---------------------------------------------------------- effective vector
 preset = json.loads((APP / "library/presets/pyn.afchar.json").read_text())
@@ -227,7 +267,7 @@ h_out = float(pos_out[:, 2].max() - pos_out[:, 2].min())
 print(f"composed height at base scale {h_base:.4f} m -> export scale "
       f"{S:.5f} -> GLB height {h_out:.4f} m")
 GLB = PYN / "pyn_composed.glb"
-write_glb(GLB, pos_out, M.mh_tris)
+write_glb(GLB, pos_out[:M.BODY_END], M.FACES_B)
 print("wrote", GLB)
 
 # ---------------------------------------------------------- grade (bara rulers)
