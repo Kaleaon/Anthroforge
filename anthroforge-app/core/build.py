@@ -1,22 +1,23 @@
-"""The build service — a character, evaluated end to end.
+"""The build service — a character, evaluated end to end across staged body
+and layered species-head surface fields.
 
-Pipeline (the composition doctrine, MUSCLE_TISSUE_MODEL.md):
+Pipeline (the composition doctrine, MUSCLE_TISSUE_MODEL.md & APP_BLUEPRINT.md):
 
     character record
       -> validate against the slider registry (unknown ids are errors)
       -> couplings: raw vector -> effective vector + derived quantities
-      -> geometry: every effective slider with an instance on the
-         character's base contributes its field at its effective value
-         (sliders without an instance are reported, never faked)
-      -> fold gate over body faces (0 flips is the lineage's hard gate;
-         flips are reported, and ``strict`` turns them into an error)
-      -> GLB export (core.geometry.write_glb)
-      -> QA gauntlet (anthroforge-v2/qa-gauntlet/validate_glb.py) when
-         available: parse / NaN / degenerate / scale verdicts ride back
-         on the report.
-
-This module is the Core Service the MCP tools wrap (APP_BLUEPRINT §4:
-the MCP server contains no implementation; it calls this).
+      -> body geometry: staged evaluation in ``muscle_tissue.composition``
+         ``field_order`` (``base -> muscle_field -> tissue_field -> gravity_drape``)
+         with ``distribution.*``, ``tissue.*``, ``wrap.factor.*``,
+         ``power_belly.*``, and per-stage ``repair_inc`` fold repair
+      -> head geometry: layered evaluation (``bone -> muscle -> tissue``) on
+         ``character.base["head"]`` (``af_head_neutral_v2`` -> ``base-head-v5``)
+         with forward ``Skull``/``Muscles`` -> ``TissueHead`` and
+         ``SkullMandible`` -> ``Jaw`` offsets plus analytical eye/tooth/part
+         re-seating
+      -> fold & degenerate-face gates over body and head meshes (float64)
+      -> multi-node GLB export (core.geometry.write_glb)
+      -> QA gauntlet (anthroforge-v2/qa-gauntlet/validate_glb.py) when requested
 """
 
 from __future__ import annotations
@@ -33,13 +34,68 @@ import numpy as np
 from .bases import BaseRegistry
 from .character import Character
 from .errors import GeometryError
-from .geometry import count_degenerate_faces, count_flips, degenerate_face_mask, load_instance, write_glb
+from .geometry import (
+    DEFAULT_FIELD_ORDER,
+    DEFAULT_TISSUE_PROFILE,
+    compose_body_fields,
+    compose_head_fields,
+    count_flips,
+    degenerate_face_mask,
+    face_normals,
+    get_rest_mesh_metrics,
+    write_glb,
+)
 from .sliders import CouplingRegistry, SliderRegistry
 
 APP_ROOT = Path(__file__).resolve().parent.parent
 WORKSPACE_ROOT = APP_ROOT.parent
 DEFAULT_LIBRARY = APP_ROOT / "library"
 QA_GAUNTLET = WORKSPACE_ROOT / "anthroforge-v2" / "qa-gauntlet" / "validate_glb.py"
+
+# Maps PascalCase species-head-spec.md names in character.species_preset["head_sliders"]
+# to canonical head.* slider IDs when not explicitly overridden in character.sliders.
+SPEC_HEAD_SLIDER_MAP: dict[str, str] = {
+    "MuzzleLength": "head.muzzle.length",
+    "MuzzleWidth": "head.muzzle.width",
+    "MuzzleTaper": "head.muzzle.taper",
+    "MuzzleDepth": "head.muzzle.depth",
+    "NoseSize": "head.nose.size",
+    "CraniumWidth": "head.cranium.width",
+    "CraniumHeight": "head.cranium.height",
+    "CraniumLength": "head.cranium.length",
+    "CraniumRise": "head.cranium.rise",
+    "BraincaseRise": "head.cranium.rise",
+    "StopAngle": "head.stop.angle",
+    "StopDepth": "head.stop.depth",
+    "ForeheadWidth": "head.forehead.width",
+    "EarHeight": "head.ear.length",
+    "EarLength": "head.ear.length",
+    "EarWidth": "head.ear.width",
+    "EarPlacementHeight": "head.ear.base_height",
+    "EarBaseHeight": "head.ear.base_height",
+    "EarSpread": "head.ear.spread",
+    "EarTilt": "head.ear.tilt",
+    "EarTipPoint": "head.ear.tip_point",
+    "EarTipHeight": "head.ear.tip_height",
+    "JawDepth": "head.jaw.depth",
+    "JawLength": "head.jaw.length",
+    "JawWidth": "head.jaw.width",
+    "JawDepthProfile": "head.jaw.depth_profile",
+    "CheekWidth": "head.cheek.width",
+    "RuffVolume": "head.ruff.volume",
+    "EyeSize": "head.eye.size",
+    "EyeSpacing": "head.eye.spacing",
+    "EyeForwardness": "head.eye.forwardness",
+    "OrbitHeight": "head.orbit.height",
+    "OrbitRise": "head.orbit.rise",
+    "BrowProjection": "head.brow.projection",
+    "BrowThickness": "head.brow.thickness",
+    "BrowContinuity": "head.brow.continuity",
+    "BrowShelf": "head.brow.shelf",
+    "BrowPosition": "head.brow.position",
+    "BrowPadding": "head.brow.padding",
+    "BrowScowl": "head.brow.scowl",
+}
 
 
 @dataclass
@@ -67,11 +123,14 @@ class BuildReport:
     character_id: str
     base_id: str
     effective_sliders: dict[str, float]
+    head_base_id: Optional[str] = None
+    field_order: list[str] = field(default_factory=list)
     derived: dict[str, float] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
     applied: list[str] = field(default_factory=list)       # slider ids with geometry
     unapplied: list[str] = field(default_factory=list)     # effective, no instance on base
     flips_body: Optional[int] = None
+    flips_head: Optional[int] = None
     flips_all: Optional[int] = None
     min_body_dot: Optional[float] = None   # thinnest body fold-gate margin
     min_all_dot: Optional[float] = None    # thinnest full-mesh fold-gate margin
@@ -86,6 +145,7 @@ class BuildReport:
     def ok(self) -> bool:
         return (
             self.flips_body in (0, None)
+            and self.flips_head in (0, None)
             and self.flips_all in (0, None)
             and self.new_degenerate_faces in (0, None)
             and self.nonfinite_vertices == 0
@@ -117,17 +177,9 @@ def run_qa_gauntlet(glb_path: str | Path) -> Optional[dict]:
         )
         results = sorted(out_dir.glob("*.qa.json")) if out_dir.is_dir() else []
         if not results:
-            # QA never ran, so nothing about this GLB was verified:
-            # the report must block, not silently pass (BuildReport.ok
-            # keys off qa["blocked"]).
             return {"error": (proc.stderr or proc.stdout or "gauntlet produced no result")[-500:],
                     "blocked": True}
         data = json.loads(results[0].read_text(encoding="utf-8"))
-    # Gauntlet report shape: flat fields + a `status` dict whose values
-    # are ok / warn / fail per gate (parse, skin, contract, morphs,
-    # textures, geometry, scale). The block list (qa-gauntlet REPORT.md):
-    # parse failure, NaN/Inf verts, external texture URIs, degenerate
-    # tris > 0.1% — a `fail` status or any of those raw signals blocks.
     status = data.get("status", {}) if isinstance(data, dict) else {}
     textures = data.get("textures", {}) if isinstance(data, dict) else {}
     blocked = (
@@ -148,6 +200,35 @@ def run_qa_gauntlet(glb_path: str | Path) -> Optional[dict]:
     }
 
 
+def _resolve_head_sliders(
+    character: Character,
+    effective_sliders: dict[str, float],
+    slider_registry: SliderRegistry,
+) -> tuple[dict[str, float], list[str]]:
+    """Collect active canonical ``head.*`` slider values, merging any preset
+    ``species_preset['head_sliders']`` values not explicitly overridden."""
+    head_vals: dict[str, float] = {
+        sid: float(val)
+        for sid, val in effective_sliders.items()
+        if sid.startswith("head.") and abs(float(val)) >= 1e-12
+    }
+    preset_warnings: list[str] = []
+    sp = character.species_preset
+    if isinstance(sp, dict) and isinstance(sp.get("head_sliders"), dict):
+        weight = float(sp.get("weight", 1.0))
+        for raw_key, raw_val in sp["head_sliders"].items():
+            cid = SPEC_HEAD_SLIDER_MAP.get(raw_key)
+            if cid is None or cid in effective_sliders:
+                continue
+            val = float(raw_val) * weight
+            if abs(val) < 1e-12:
+                continue
+            clamped, warns = slider_registry.clamp_value(cid, val)
+            preset_warnings.extend(w.message for w in warns)
+            head_vals[cid] = clamped
+    return head_vals, preset_warnings
+
+
 def build_character(
     character: Character,
     library: Library,
@@ -156,69 +237,133 @@ def build_character(
     belly_variant: Optional[str] = None,
     strict: bool = False,
     run_qa: bool = True,
+    include_anatomy_layers: bool = True,
 ) -> BuildReport:
-    """Evaluate a character onto its base and export a GLB.
-
-    Raises ValidationError (via the report) when the character names
-    sliders the registry does not hold; GeometryError when an instance
-    is malformed or (with ``strict``) when the fold gate fails.
-    """
+    """Evaluate a character onto its body and head bases and export a GLB."""
     report, effective = evaluate_character(character, library)
     report.raise_if_errors()
 
+    # Read composition field_order & coupling parameters directly from library.couplings
+    comp_rec = library.couplings.find_kind("composition_order")
+    field_order = (
+        list(comp_rec.params["field_order"])
+        if comp_rec and "field_order" in comp_rec.params
+        else list(DEFAULT_FIELD_ORDER)
+    )
+    reg_rec = library.couplings.find_kind("regional_tissue")
+    if reg_rec and "profiles" in reg_rec.params:
+        prof_name = reg_rec.params.get("default_profile", "lifter")
+        tissue_profile = {k: float(v) for k, v in reg_rec.params["profiles"][prof_name].items()}
+    else:
+        tissue_profile = DEFAULT_TISSUE_PROFILE
+    wrap_rec = library.couplings.find_kind("tissue_wrap")
+    wrap_floor = float(wrap_rec.params.get("floor_ratio", 0.40)) if wrap_rec else 0.40
+
+    # 1. Staged Body Composition
     base_id = BaseRegistry.resolve(character.base.get("body", ""))
     base = library.bases.load(base_id)
-    positions = base.positions.copy()
-    applied: list[str] = []
-    unapplied: list[str] = []
-    for sid in sorted(effective.sliders):
-        value = effective.sliders[sid]
-        if abs(value) < 1e-12:
-            continue
-        rec = library.sliders.find(sid)
-        instance = (rec.instances or {}).get(base.id) if rec else None
-        if instance is None:
-            unapplied.append(sid)
-            continue
-        variant = belly_variant if sid == "body.belly.protrusion" else None
-        fld = load_instance(sid, instance, base.id, base.n_verts,
-                            WORKSPACE_ROOT, variant=variant)
-        positions = positions + fld.at(value)
-        applied.append(sid)
+    body_res = compose_body_fields(
+        base,
+        effective.sliders,
+        effective.derived,
+        library.sliders,
+        WORKSPACE_ROOT,
+        field_order=field_order,
+        tissue_profile=tissue_profile,
+        wrap_floor_ratio=wrap_floor,
+        belly_variant=belly_variant,
+    )
+    positions = body_res.positions
 
+    # 2. Layered Head Composition & Part Re-Seating
+    head_id_raw = character.base.get("head", "")
+    head_base = None
+    head_res = None
+    preset_head_warnings: list[str] = []
+    if head_id_raw:
+        head_base = library.bases.load(head_id_raw)
+        head_vals, preset_head_warnings = _resolve_head_sliders(
+            character, effective.sliders, library.sliders
+        )
+        head_res = compose_head_fields(
+            head_base, head_vals, library.sliders, WORKSPACE_ROOT
+        )
+
+    applied = sorted(set(body_res.applied) | set(head_res.applied if head_res else ()))
+    unapplied = sorted(set(body_res.unapplied) | set(head_res.unapplied if head_res else ()))
+
+    # 3. Finite, Fold, & Degenerate-Face Gates (body + head)
     nonfinite_vertices = int((~np.isfinite(positions).all(axis=1)).sum())
+    if head_res is not None:
+        for hpos in head_res.meshes.values():
+            nonfinite_vertices += int((~np.isfinite(hpos).all(axis=1)).sum())
     if nonfinite_vertices:
         raise GeometryError(
             f"build of character {character.id!r} on base {base.id!r}: "
             f"{nonfinite_vertices} vertices contain NaN or infinity"
         )
-    flips_body = count_flips(base.positions, positions, base.triangles,
-                             base.body_face_mask)
-    flips_all = count_flips(base.positions, positions, base.triangles)
-    base_degenerate_faces = count_degenerate_faces(base.positions, base.triangles)
-    degenerate_faces = count_degenerate_faces(positions, base.triangles)
-    from .geometry import face_normals
+
+    flips_body = count_flips(base.positions, positions, base.triangles, base.body_face_mask)
+    flips_body_all = count_flips(base.positions, positions, base.triangles)
+    flips_head = head_res.flips_surface if head_res is not None else 0
+    flips_all = flips_body_all + (head_res.flips_all if head_res is not None else 0)
+
+    body_rest_m = get_rest_mesh_metrics(base.positions, base.triangles)
+    body_def_dmask = degenerate_face_mask(positions, base.triangles)
+    base_degenerate_faces = body_rest_m["degen_count"]
+    degenerate_faces = int(body_def_dmask.sum())
+    new_degenerate_faces = int((body_def_dmask & ~body_rest_m["degen_mask"]).sum())
+    if head_res is not None:
+        base_degenerate_faces += head_res.base_degenerate_faces
+        degenerate_faces += head_res.degenerate_faces
+        new_degenerate_faces += head_res.new_degenerate_faces
 
     dots = np.einsum(
         "ij,ij->i",
-        face_normals(base.positions, base.triangles),
+        body_rest_m["normals"],
         face_normals(positions, base.triangles),
     )
-    min_body_dot = (float(dots[base.body_face_mask].min())
-                    if np.any(base.body_face_mask) else None)
+    min_body_dot = (
+        float(dots[base.body_face_mask].min())
+        if np.any(base.body_face_mask)
+        else None
+    )
     min_all_dot = float(dots.min()) if len(dots) else None
-    new_degenerate_faces = int((degenerate_face_mask(positions, base.triangles) &
-                                ~degenerate_face_mask(base.positions, base.triangles)).sum())
+    if head_res is not None and min_all_dot is not None:
+        min_all_dot = min(min_all_dot, head_res.min_surface_dot)
+
     if strict and (flips_all or new_degenerate_faces):
         raise GeometryError(
             f"build of character {character.id!r} on base {base.id!r}: "
             f"geometry gate failed — {flips_all} flipped faces across the full mesh, "
             f"{new_degenerate_faces} newly degenerate faces"
         )
-    glb = write_glb(out_path, positions, base.triangles)
+
+    # 4. Multi-Node GLB Export
+    head_glb_meshes: Optional[dict[str, tuple[np.ndarray, np.ndarray]]] = None
+    head_mount = None
+    if head_res is not None and head_base is not None:
+        head_glb_meshes = {}
+        for mname, mp in head_base.meshes.items():
+            if mp.role == "anatomy" and not include_anatomy_layers:
+                continue
+            head_glb_meshes[mname] = (head_res.meshes[mname], mp.triangles)
+        head_mount = head_base.neck_mount
+
+    glb = write_glb(
+        out_path,
+        positions,
+        base.triangles,
+        head_meshes=head_glb_meshes,
+        head_mount=head_mount,
+    )
     qa = run_qa_gauntlet(glb) if run_qa else None
-    warnings = [w.message for w in report.warnings] + \
-               [w.message for w in effective.warnings]
+
+    warnings = (
+        [w.message for w in report.warnings]
+        + [w.message for w in effective.warnings]
+        + preset_head_warnings
+    )
     if unapplied:
         warnings.append(
             f"{len(unapplied)} active slider(s) have no geometry instance on "
@@ -228,15 +373,19 @@ def build_character(
         warnings.append(f"Full-mesh fold gate: {flips_all} face(s) flipped")
     if new_degenerate_faces:
         warnings.append(f"Geometry gate: {new_degenerate_faces} newly degenerate face(s)")
+
     return BuildReport(
         character_id=character.id,
         base_id=base.id,
+        head_base_id=head_base.id if head_base is not None else None,
+        field_order=field_order,
         effective_sliders=dict(effective.sliders),
         derived=dict(effective.derived),
         warnings=warnings,
         applied=applied,
         unapplied=unapplied,
         flips_body=flips_body,
+        flips_head=flips_head if head_base is not None else None,
         flips_all=flips_all,
         min_body_dot=min_body_dot,
         min_all_dot=min_all_dot,

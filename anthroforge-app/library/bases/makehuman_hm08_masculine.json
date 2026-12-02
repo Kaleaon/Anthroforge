@@ -2,6 +2,7 @@
   "format": "anthroforge.base",
   "version": 1,
   "id": "makehuman_hm08_masculine",
+  "kind": "body",
   "label": "MakeHuman hm08 \u2014 masculine macro (gender 1.0)",
   "package": "makehuman_hm08_masculine.npz",
   "topology": {
@@ -9,7 +10,27 @@
     "body_verts": 13380,
     "triangles": 36972,
     "vertex_order": "MPFB base.obj order; .target instances index this order",
-    "frame": "frame 1 (base.obj canonical): (x, z_obj, y_obj) x 0.1 m, metres, up = +axis2 in stored array order [width, depth, height] as written by the proof builders (pos = [obj.x, obj.z, obj.y])"
+    "frame": "frame 1 (base.obj canonical): (x, z_obj, y_obj) x 0.1 m, metres, up = +axis2 in stored array order [width, depth, height] as written by the proof builders (pos = [obj.x, obj.z, obj.y])",
+    "macro_regions": [
+      "chest",
+      "waist",
+      "hips_glutes",
+      "thighs"
+    ],
+    "tissue_regions": [
+      "abdomen",
+      "back",
+      "calf",
+      "chest",
+      "flanks",
+      "foot",
+      "forearm",
+      "glutes",
+      "hand",
+      "neck",
+      "thigh",
+      "upper_arm"
+    ]
   },
   "macro": "Identical default macro dict with exactly one change: gender 0.5 -> 1.0. Under male weighting the cupsize/firmness macros are inert.",
   "provenance": {
