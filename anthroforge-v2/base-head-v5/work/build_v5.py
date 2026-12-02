@@ -621,8 +621,13 @@ LOG["tissue"] = {"verts": len(tis_nv), "faces": len(tis_nf)}
 LOG["jaw"] = {"verts": len(jaw_nv), "faces": len(jaw_nf)}
 def swap_mesh(obj, nv, nf):
     old = obj.data
+    old_mats = list(old.materials)
     m2 = bpy.data.meshes.new(obj.name + "_v5")
     m2.from_pydata(nv, [], nf); m2.update()
+    for mat in old_mats:
+        m2.materials.append(mat)
+    if not m2.materials and "TissueClay" in bpy.data.materials:
+        m2.materials.append(bpy.data.materials["TissueClay"])
     obj.data = m2
     bpy.data.meshes.remove(old)
 swap_mesh(TIS, tis_nv, tis_nf)
@@ -747,6 +752,50 @@ LOG["cage_counts"] = {"tissue": len(lipcage_t), "jaw": len(lipcage_j),
                       "commissureL": [len(comL_t), len(comL_j)], "commissureR": [len(comR_t), len(comR_j)],
                       "philtrum": len(ph)}
 
+# ---------------------------------------------------------------- UVs + materials + tangents (UV.md U1/U2/U3/U8/U9/U10)
+def _ensure_blender_symmetric_uvs(ob, box, occlusal_tilt=0.0, is_ear=False):
+    me = ob.data
+    if not me.materials:
+        mat_name = "MouthInterior" if "Teeth" in ob.name else "TissueClay"
+        if mat_name in bpy.data.materials:
+            me.materials.append(bpy.data.materials[mat_name])
+    uv_layer = me.uv_layers.active or me.uv_layers.new(name="UVMap")
+    P = np.array([tuple(v.co) for v in me.vertices], dtype=np.float64)
+    # Blender head axes: X = left/right, Y = forward (+Y nose), Z = up (+Z crown)
+    ax = np.abs(P[:, 0])
+    fwd = P[:, 1]
+    up = P[:, 2]
+    if is_ear:
+        u_raw = (ax - ax.min()) / max(float(ax.max() - ax.min()), 1e-8)
+        v_raw = (up - up.min()) / max(float(up.max() - up.min()), 1e-8)
+        ui0, ui1, vi0, vi1 = (0.58, 0.77, 0.52, 0.98)
+        ub0, ub1, vb0, vb1 = (0.79, 0.98, 0.52, 0.98)
+        for poly in me.polygons:
+            is_inner = poly.normal.y >= 0.0
+            for li in poly.loop_indices:
+                vi = me.loops[li].vertex_index
+                u = (ui0 + u_raw[vi] * (ui1 - ui0)) if is_inner else (ub0 + u_raw[vi] * (ub1 - ub0))
+                v = (vi0 + v_raw[vi] * (vi1 - vi0)) if is_inner else (vb0 + v_raw[vi] * (vb1 - vb0))
+                uv_layer.data[li].uv = (float(np.clip(u, 0.0, 1.0)), float(np.clip(v, 0.0, 1.0)))
+    else:
+        c_fwd = 0.5 * (fwd.min() + fwd.max())
+        theta = np.arctan2(ax, fwd - c_fwd) / np.pi
+        up_adj = up + occlusal_tilt * np.hypot(ax, fwd - c_fwd) if occlusal_tilt else up
+        v_norm = (up_adj - up_adj.min()) / max(float(up_adj.max() - up_adj.min()), 1e-8)
+        u0, u1, v0, v1 = box
+        u_arr = np.clip(u0 + theta * (u1 - u0), 0.0, 1.0)
+        v_arr = np.clip(v0 + v_norm * (v1 - v0), 0.0, 1.0)
+        for lp in me.loops:
+            vi = lp.vertex_index
+            uv_layer.data[lp.index].uv = (float(u_arr[vi]), float(v_arr[vi]))
+
+_ensure_blender_symmetric_uvs(T4, (0.02, 0.56, 0.36, 0.98))
+_ensure_blender_symmetric_uvs(J4, (0.02, 0.56, 0.02, 0.34))
+_ensure_blender_symmetric_uvs(O["Ear_L"], (0.58, 0.98, 0.52, 0.98), is_ear=True)
+_ensure_blender_symmetric_uvs(O["Ear_R"], (0.58, 0.98, 0.52, 0.98), is_ear=True)
+_ensure_blender_symmetric_uvs(O["TeethUpper"], (0.58, 0.98, 0.27, 0.49), occlusal_tilt=0.18)
+_ensure_blender_symmetric_uvs(O["TeethLower"], (0.58, 0.98, 0.02, 0.24), occlusal_tilt=0.18)
+
 # ---------------------------------------------------------------- save + export
 FINAL = ["TissueHead", "Jaw", "Ear_L", "Ear_R", "Eyeball_L", "Eyeball_R", "Iris_L", "Iris_R", "Pupil_L", "Pupil_R",
          "Eyelid_L", "Eyelid_R", "LidMargin_L", "LidMargin_R", "NoseLeather", "TeethUpper", "TeethLower", "Tongue", "Throat",
@@ -755,7 +804,15 @@ bpy.ops.wm.save_as_mainfile(filepath=OUT + "/neutral_base_head_v5.blend")
 bpy.ops.object.select_all(action='DESELECT')
 for nm in FINAL: bpy.data.objects[nm].select_set(True)
 bpy.context.view_layer.objects.active = T4
-bpy.ops.export_scene.gltf(filepath=OUT + "/neutral_base_head_v5.glb", export_format='GLB', use_selection=True)
+bpy.ops.export_scene.gltf(
+    filepath=OUT + "/neutral_base_head_v5.glb",
+    export_format='GLB',
+    use_selection=True,
+    export_texcoords=True,
+    export_normals=True,
+    export_tangents=True,
+    export_materials='EXPORT',
+)
 bpy.ops.object.select_all(action='DESELECT')
 LOG["objects_total"] = len(bpy.data.objects)
 json.dump(LOG, open(WORK + "/build_log_v5.json", "w"), indent=1)
