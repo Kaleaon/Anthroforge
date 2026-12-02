@@ -14,29 +14,36 @@ from pathlib import Path
 
 import numpy as np
 
-HOME = Path.home()
-V2 = HOME / "workspace/anthroforge-v2"
+V2 = Path(__file__).resolve().parent.parent.parent
+WS = V2.parent
 FP = V2 / "first-proof"
 BP = V2 / "bara-proof"
 HYPER = V2 / "hyper"
-MPFB_ZIP = HOME / "workspace/stick-figure-avatar/photoreal/tools/mpfb2.zip"
+MPFB_ZIP = WS / "stick-figure-avatar/photoreal/tools/mpfb2.zip"
+APP_HM08_NPZ = WS / "anthroforge-app/library/bases/makehuman_hm08.npz"
+RAW_BODY_MIN = np.array([-0.49627, -0.10154, -0.81676], dtype=np.float64)
+RAW_BODY_MAX = np.array([0.49627, 0.32147, 0.84913], dtype=np.float64)
 BODY_END = 13380
 NV = 19158
 
 
 def load_base():
-    z = zipfile.ZipFile(MPFB_ZIP)
-    obj = z.read("mpfb/data/3dobjs/base.obj").decode().splitlines()
-    z.close()
-    V, F = [], []
-    for l in obj:
-        if l.startswith("v "):
-            p = l.split()
-            V.append([float(p[1]), float(p[3]), float(p[2])])
-        elif l.startswith("f "):
-            F.append([int(t.split("/")[0]) - 1 for t in l.split()[1:4]])
-    V = np.array(V) * 0.1
-    F = np.array(F)
+    if MPFB_ZIP.is_file():
+        with zipfile.ZipFile(MPFB_ZIP) as z:
+            obj = z.read("mpfb/data/3dobjs/base.obj").decode().splitlines()
+        V, F = [], []
+        for l in obj:
+            if l.startswith("v "):
+                p = l.split()
+                V.append([float(p[1]), float(p[3]), float(p[2])])
+            elif l.startswith("f "):
+                F.append([int(t.split("/")[0]) - 1 for t in l.split()[1:4]])
+        V = np.array(V) * 0.1
+        F = np.array(F)
+    else:
+        with np.load(APP_HM08_NPZ) as pkg:
+            V = pkg["positions"].astype(np.float64).copy()
+            F = pkg["triangles"].astype(np.int64).copy()
     BODY = np.zeros(len(V), bool)
     BODY[:BODY_END] = True
     Fb = F[np.array([BODY[f].all() for f in F])]
@@ -50,8 +57,12 @@ def load_macro(V):
     mac = np.load(FP / "work/mh_macro_base.npz")["pos_canonical_m"]
     out = V.copy()
     mb = mac.copy()
+    use_raw_bbox = MPFB_ZIP.is_file()
     for ax in range(3):
-        r0, r1 = V[:BODY_END, ax].min(), V[:BODY_END, ax].max()
+        if use_raw_bbox:
+            r0, r1 = V[:BODY_END, ax].min(), V[:BODY_END, ax].max()
+        else:
+            r0, r1 = RAW_BODY_MIN[ax], RAW_BODY_MAX[ax]
         m0, m1 = mb[:, ax].min(), mb[:, ax].max()
         mb[:, ax] = r0 + (mb[:, ax] - m0) * (r1 - r0) / (m1 - m0)
     out[:len(mb)] = mb
