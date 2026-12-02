@@ -52,13 +52,31 @@ from .errors import GeometryError
 DM_M = 0.1  # .target deltas are decimetres
 
 
-def parse_target(path: str | Path, n_verts: int) -> np.ndarray:
+def parse_target(
+    path: str | Path,
+    n_verts: int,
+    source_verts: Optional[int] = None,
+) -> np.ndarray:
     """Parse a MakeHuman .target file into a dense (n_verts, 3) field
     in stored base axes, metres. Raises GeometryError naming the file
-    on any malformed line or out-of-range vertex index."""
+    on any malformed line or out-of-range vertex index.
+
+    When ``source_verts`` is given (e.g. 19,158 for MPFB hm08 targets
+    applied to the 13,380-vert body-only base package), vertex indices
+    in ``[n_verts, source_verts)`` are validated for syntax, finiteness
+    and uniqueness and then ignored, while indices ``< 0`` or
+    ``>= source_verts`` still raise GeometryError."""
     path = Path(path)
     if not isinstance(n_verts, int) or isinstance(n_verts, bool) or n_verts <= 0:
         raise GeometryError(f"target instance {path}: n_verts must be a positive integer")
+    if source_verts is None:
+        bound = n_verts
+    else:
+        if not isinstance(source_verts, int) or isinstance(source_verts, bool) or source_verts < n_verts:
+            raise GeometryError(
+                f"target instance {path}: source_verts must be an integer >= n_verts ({n_verts})"
+            )
+        bound = source_verts
     try:
         text = path.read_text(encoding="utf-8")
     except OSError as exc:
@@ -86,18 +104,19 @@ def parse_target(path: str | Path, n_verts: int) -> np.ndarray:
             raise GeometryError(
                 f"target instance {path}:{lineno}: vertex deltas must be finite numbers"
             )
-        if not (0 <= idx < n_verts):
+        if not (0 <= idx < bound):
             raise GeometryError(
                 f"target instance {path}:{lineno}: vertex index {idx} outside "
-                f"[0, {n_verts}) — instance does not belong to this base"
+                f"[0, {bound}) — instance does not belong to this base"
             )
         if idx in seen:
             raise GeometryError(
                 f"target instance {path}:{lineno}: duplicate vertex index {idx}"
             )
         seen.add(idx)
-        # file (dx, dy, dz) dm -> stored (dx, dz, dy) metres
-        field[idx] = (dx * DM_M, dz * DM_M, dy * DM_M)
+        if idx < n_verts:
+            # file (dx, dy, dz) dm -> stored (dx, dz, dy) metres
+            field[idx] = (dx * DM_M, dz * DM_M, dy * DM_M)
     if not seen:
         raise GeometryError(f"target instance {path}: no vertex deltas found")
     return field
@@ -179,6 +198,7 @@ def load_instance(
     workspace_root: str | Path,
     *,
     variant: Optional[str] = None,
+    source_verts: Optional[int] = None,
 ) -> InstanceField:
     """Load one record instance entry as an :class:`InstanceField`.
 
@@ -244,8 +264,10 @@ def load_instance(
             raise GeometryError(
                 f"slider {slider_id!r}: components instance needs 'combined' and 'sag'"
             )
-        combined = parse_target(_resolve(root, combined_rel, slider_id), n_verts)
-        sag = parse_target(_resolve(root, comps["sag"], slider_id), n_verts)
+        combined = parse_target(_resolve(root, combined_rel, slider_id), n_verts,
+                                source_verts=source_verts)
+        sag = parse_target(_resolve(root, comps["sag"], slider_id), n_verts,
+                           source_verts=source_verts)
         return InstanceField(
             slider_id=slider_id, base_id=base_id,
             linear=combined - sag, sag=sag,
@@ -259,7 +281,8 @@ def load_instance(
         )
     return InstanceField(
         slider_id=slider_id, base_id=base_id,
-        linear=parse_target(_resolve(root, rel, slider_id), n_verts),
+        linear=parse_target(_resolve(root, rel, slider_id), n_verts,
+                            source_verts=source_verts),
     )
 
 

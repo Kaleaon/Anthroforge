@@ -28,6 +28,8 @@ def test_belly_build_holds_the_fold_gate(tmp_path, library):
     rep = build_character(char, library, out_path=tmp_path / "belly.glb")
     assert rep.applied == ["body.belly.protrusion"]
     assert rep.flips_body == 0
+    assert rep.flips_all == 0
+    assert rep.ok is True
     assert rep.qa is not None and rep.qa["blocked"] is False
     base = library.bases.load(rep.base_id)
     import core.geometry as geom
@@ -46,6 +48,8 @@ def test_belly_contact_variant_builds(tmp_path, library):
     rep = build_character(char, library, out_path=tmp_path / "c.glb",
                           belly_variant="contact")
     assert rep.flips_body == 0
+    assert rep.flips_all == 0
+    assert rep.ok is True
 
 
 def test_bara_combined_build_holds_the_fold_gate(tmp_path, library):
@@ -53,6 +57,8 @@ def test_bara_combined_build_holds_the_fold_gate(tmp_path, library):
     rep = build_character(char, library, out_path=tmp_path / "bara.glb")
     assert rep.applied == ["body.build.bara_strongman"]
     assert rep.flips_body == 0
+    assert rep.flips_all == 0
+    assert rep.ok is True
 
 
 def test_bara_components_sum_to_the_combined_build(tmp_path, library):
@@ -84,6 +90,8 @@ def test_masculine_base_belly_instance(tmp_path, library):
     assert rep.base_id == "makehuman_hm08_masculine"
     assert rep.applied == ["body.belly.protrusion"]
     assert rep.flips_body == 0
+    assert rep.flips_all == 0
+    assert rep.ok is True
 
 
 def test_sen_preset_evaluates_and_builds(tmp_path, library):
@@ -100,6 +108,8 @@ def test_sen_preset_evaluates_and_builds(tmp_path, library):
     rep = build_character(sen, library, out_path=tmp_path / "sen.glb")
     assert "body.definition.traps_valleys" in rep.applied
     assert rep.flips_body == 0
+    assert rep.flips_all == 0
+    assert rep.ok is True
     # The HIMBO vocabulary majority is record-only for now — reported,
     # never silently dropped.
     assert len(rep.unapplied) > 20
@@ -120,6 +130,8 @@ def test_every_hm08_instance_holds_the_fold_gate_at_full_value(tmp_path, library
         assert rep.applied == [sid]
         assert rep.flips_body == 0, f"{sid}: {rep.flips_body} flips, " \
                                     f"min dot {rep.min_body_dot}"
+        assert rep.flips_all == 0, f"{sid}: {rep.flips_all} full-mesh flips"
+        assert rep.ok is True
         swept.append(sid)
     assert swept == [
         "body.belly.protrusion", "body.build.bara_strongman",
@@ -165,3 +177,72 @@ def test_build_report_is_not_ok_when_new_faces_collapse():
                          effective_sliders={}, flips_body=0, flips_all=0,
                          new_degenerate_faces=2)
     assert report.ok is False
+
+
+def test_exported_glb_carries_single_body_shell_without_helpers(tmp_path, library):
+    import json
+    import struct
+
+    glb_path = tmp_path / "body_only.glb"
+    char = Character(name="Body only", sliders={"body.build.bara_strongman": 1.0})
+    rep = build_character(char, library, out_path=glb_path, run_qa=False)
+    assert rep.ok is True
+    raw = glb_path.read_bytes()
+    json_len, chunk_type = struct.unpack_from("<I4s", raw, 12)
+    assert chunk_type == b"JSON"
+    gltf = json.loads(raw[20:20 + json_len].decode("utf-8"))
+    assert gltf["accessors"][0]["count"] == 13380
+    assert gltf["accessors"][2]["count"] == 26756 * 3
+
+
+def test_build_character_accepts_mpfb_target_with_helper_rows(tmp_path, library, monkeypatch):
+    """A .target-only instance indexing MPFB's 19,158-vert mesh (helper
+    rows up to 19,137) loads cleanly against the 13,380-vert body base
+    via base.source_n_verts."""
+    rec = library.sliders.get("body.neck.mass")
+    target_only = {k: v for k, v in rec.instances["makehuman_hm08"].items() if k != "arrays"}
+    monkeypatch.setitem(rec.instances, "makehuman_hm08", target_only)
+    char = Character(name="Target fallback", sliders={"body.neck.mass": 1.0})
+    rep = build_character(char, library, out_path=tmp_path / "neck_target.glb",
+                          run_qa=False)
+    assert rep.applied == ["body.neck.mass"]
+    assert rep.flips_body == 0
+    assert rep.flips_all == 0
+    assert rep.ok is True
+
+
+def test_uncapped_neck_over_full_muscle_still_fails_throat_fold_gate(tmp_path, library):
+    """BRAND_BUILD.md §3: uncapped body.neck.mass = 0.90 over the full
+    muscle recipe folds 3 true body throat faces and must fail BuildReport.ok,
+    while the build-layer cap (0.30) holds the gate."""
+    from core.errors import GeometryError
+
+    brand = Character.load(LIB / "presets" / "brand.afchar.json")
+    uncapped_sliders = dict(brand.sliders)
+    uncapped_sliders.update({
+        "body.build.muscle": 1.0,
+        "body.build.chest_width": 1.0,
+        "body.build.tissue_strongman": 0.45,
+        "body.belly.protrusion": 0.30,
+        "body.neck.mass": 0.90,
+    })
+    uncapped = Character(name="Brand uncapped", sliders=uncapped_sliders)
+    rep_bad = build_character(uncapped, library,
+                              out_path=tmp_path / "brand_uncapped.glb",
+                              run_qa=False)
+    assert rep_bad.flips_body == 3
+    assert rep_bad.flips_all == 3
+    assert rep_bad.ok is False
+    with pytest.raises(GeometryError, match="full mesh"):
+        build_character(uncapped, library,
+                        out_path=tmp_path / "brand_strict.glb",
+                        strict=True, run_qa=False)
+
+    capped_sliders = dict(uncapped_sliders, **{"body.neck.mass": 0.30})
+    capped = Character(name="Brand capped", sliders=capped_sliders)
+    rep_ok = build_character(capped, library,
+                             out_path=tmp_path / "brand_capped.glb",
+                             run_qa=False)
+    assert rep_ok.flips_body == 0
+    assert rep_ok.flips_all == 0
+    assert rep_ok.ok is True
