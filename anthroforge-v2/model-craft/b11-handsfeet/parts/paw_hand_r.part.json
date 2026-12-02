@@ -28,6 +28,7 @@
   "tool": "parts-lab/fit_score.py (res 128)",
   "verdict": "partial (ships with this note, per PARTS_STANDARD S5)"
  },
+ "format": "anthroforge.part",
  "function": {
   "hand": {
    "claws": "non-retractile, blunt (canine pattern)",
@@ -43,8 +44,16 @@
  },
  "id": "paw_hand_r",
  "kind": "anatomy",
+ "label": "Anthro paw-hand (right)",
+ "licence": {
+  "attribution": "AnthroForge in-house, procedurally authored",
+  "spdx": "CC-BY-4.0",
+  "tier": "build"
+ },
  "licence_tier": "build \u2014 original procedural geometry authored for AnthroForge (no donor mesh); anatomy per WikiVet canine phalanges + art references cited in HANDS_FEET.md",
- "name": "Anthro paw-hand (right)",
+ "meshes": {
+  "lod0": "paw_hand_r.glb"
+ },
  "plan_fit": {
   "excluded_plans": [
    "plan.quadruped_feral"
@@ -67,6 +76,24 @@
  },
  "size_class": "M",
  "skin": {
+  "bones": [
+   "Wrist_R",
+   "Thumb1_R",
+   "Thumb2_R",
+   "Thumb3_R",
+   "Index1_R",
+   "Index2_R",
+   "Index3_R",
+   "Middle1_R",
+   "Middle2_R",
+   "Middle3_R",
+   "Ring1_R",
+   "Ring2_R",
+   "Ring3_R",
+   "Pinky1_R",
+   "Pinky2_R",
+   "Pinky3_R"
+  ],
   "bones_core": [
    "Wrist_R"
   ],
@@ -95,7 +122,10 @@
   ],
   "mode": "own-weights"
  },
- "socket": "arm.R",
  "socket_note": "Distal sub-part of the arm.R family: the catalogue's arm socket is shoulder-anchored (whole-arm parts); this part anchors at Wrist_R and seats its cuff into the forearm. Catalogue gap flagged in HANDS_FEET.md S7 (no distal-extremity socket exists for hands; leg.digi is the foot-side precedent).",
- "tier": 3
+ "sockets": [
+  "arm.R"
+ ],
+ "tier": 3,
+ "version": 1
 }

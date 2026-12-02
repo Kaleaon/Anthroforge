@@ -1,8 +1,9 @@
-"""Plan-aware, rig-validated anatomy part manifests.
+"""Plan-aware, rig-validated anatomy and hair part manifests.
 
 The character record remains the source of truth. This module validates
-swappable anatomy parts against the canonical socket/body-plan contract;
-it does not invent meshes or pretend a metadata-only part is exportable.
+swappable anatomy and hair/fur-clump parts against the canonical
+socket/body-plan contract; it does not invent meshes or pretend a
+metadata-only part is exportable.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ from typing import Any, Iterable
 
 PART_FORMAT = "anthroforge.part"
 PART_VERSION = 1
+PART_KINDS = frozenset({"anatomy", "hair"})
 BODY_PLANS = frozenset({
     "plan.biped",
     "plan.quadruped_taur",
@@ -35,6 +37,7 @@ class AnatomyValidation:
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     resolved_parts: list[dict[str, Any]] = field(default_factory=list)
+    unapplied_parts: list[dict[str, Any]] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -43,6 +46,46 @@ class AnatomyValidation:
 
 def _is_nonempty_string(value: Any) -> bool:
     return isinstance(value, str) and bool(value.strip())
+
+
+def _validate_contained_asset_path(
+    asset_rel: str,
+    field_name: str,
+    *,
+    source: str,
+    require_mesh_files: bool,
+) -> list[str]:
+    """Validate that a manifest-relative asset path stays inside its part folder."""
+    errors: list[str] = []
+    windows_asset = PureWindowsPath(asset_rel)
+    portable_asset = Path(asset_rel.replace("\\", "/"))
+    unsafe_path = (
+        portable_asset.is_absolute()
+        or windows_asset.is_absolute()
+        or bool(windows_asset.drive)
+        or ".." in portable_asset.parts
+        or ".." in windows_asset.parts
+        or "\x00" in asset_rel
+    )
+    if unsafe_path:
+        errors.append(f"{source}: {field_name} must stay inside the part folder")
+    elif require_mesh_files:
+        part_root = Path(source).parent.resolve()
+        try:
+            asset_path = (part_root / portable_asset).resolve()
+            contained = asset_path.is_relative_to(part_root)
+        except (OSError, RuntimeError, ValueError):
+            contained = False
+            asset_path = part_root
+        # resolve() follows symlinks, preventing a relative asset path
+        # from escaping the part folder through a linked file.
+        if not contained:
+            errors.append(f"{source}: {field_name} resolves outside the part folder")
+        elif not asset_path.is_file():
+            errors.append(f"{source}: {field_name} asset does not exist: {asset_rel}")
+        elif asset_path.stat().st_size <= 0:
+            errors.append(f"{source}: {field_name} asset is empty: {asset_rel}")
+    return errors
 
 
 def validate_part_manifest(
@@ -54,7 +97,8 @@ def validate_part_manifest(
     """Validate the common part contract and additional genital-module rules.
 
     Mesh paths are relative to the part manifest. When require_mesh_files is
-    true, LOD0 must exist on disk; a manifest alone is never an exportable part.
+    true, LOD0 (or mirrored lod0_L + lod0_R) must exist on disk; a manifest
+    alone is never an exportable part.
     """
     errors: list[str] = []
     if not isinstance(data, dict):
@@ -65,48 +109,37 @@ def validate_part_manifest(
         errors.append(f"{source}: version must be {PART_VERSION}")
     if not _is_nonempty_string(data.get("id")):
         errors.append(f"{source}: id must be a non-empty string")
-    if data.get("kind") != "anatomy":
-        errors.append(f"{source}: kind must be 'anatomy'")
+    if data.get("kind") not in PART_KINDS:
+        errors.append(f"{source}: kind must be one of {sorted(PART_KINDS)}")
 
     sockets = data.get("sockets")
     if not isinstance(sockets, list) or not sockets or any(not _is_nonempty_string(s) for s in sockets):
         errors.append(f"{source}: sockets must be a non-empty list of names")
 
     meshes = data.get("meshes")
-    lod0 = meshes.get("lod0") if isinstance(meshes, dict) else None
-    if not _is_nonempty_string(lod0):
+    if not isinstance(meshes, dict):
         errors.append(f"{source}: meshes.lod0 is required")
     else:
-        # Validate both path grammars so manifests behave consistently on
-        # Windows and POSIX (where backslashes are otherwise ordinary chars).
-        windows_asset = PureWindowsPath(lod0)
-        portable_asset = Path(lod0.replace("\\", "/"))
-        unsafe_path = (
-            portable_asset.is_absolute()
-            or windows_asset.is_absolute()
-            or bool(windows_asset.drive)
-            or ".." in portable_asset.parts
-            or ".." in windows_asset.parts
-            or "\x00" in lod0
-        )
-        if unsafe_path:
-            errors.append(f"{source}: meshes.lod0 must stay inside the part folder")
-        elif require_mesh_files:
-            part_root = Path(source).parent.resolve()
-            try:
-                asset_path = (part_root / portable_asset).resolve()
-                contained = asset_path.is_relative_to(part_root)
-            except (OSError, RuntimeError, ValueError):
-                contained = False
-                asset_path = part_root
-            # resolve() follows symlinks, preventing a relative asset path
-            # from escaping the part folder through a linked file.
-            if not contained:
-                errors.append(f"{source}: meshes.lod0 resolves outside the part folder")
-            elif not asset_path.is_file():
-                errors.append(f"{source}: meshes.lod0 asset does not exist: {lod0}")
-            elif asset_path.stat().st_size <= 0:
-                errors.append(f"{source}: meshes.lod0 asset is empty: {lod0}")
+        lod0 = meshes.get("lod0")
+        lod0_l = meshes.get("lod0_L")
+        lod0_r = meshes.get("lod0_R")
+        has_single_lod0 = _is_nonempty_string(lod0)
+        has_mirrored_lod0 = _is_nonempty_string(lod0_l) and _is_nonempty_string(lod0_r)
+        if not has_single_lod0 and not has_mirrored_lod0:
+            errors.append(f"{source}: meshes.lod0 (or meshes.lod0_L and meshes.lod0_R) is required")
+        for key, val in sorted(meshes.items()):
+            if not _is_nonempty_string(val):
+                errors.append(f"{source}: meshes.{key} must be a non-empty path string")
+                continue
+            check_disk = require_mesh_files and key in {"lod0", "lod0_L", "lod0_R"}
+            errors.extend(
+                _validate_contained_asset_path(
+                    val,
+                    f"meshes.{key}",
+                    source=source,
+                    require_mesh_files=check_disk,
+                )
+            )
 
     skin = data.get("skin")
     if not isinstance(skin, dict):
@@ -179,11 +212,29 @@ def validate_part_manifest(
     return errors
 
 
-class AnatomyLibrary:
-    """Loads anatomy part manifests from library/parts/**/part.json."""
+def _discover_manifest_paths(root: Path) -> list[Path]:
+    """Return sorted, deduplicated part.json and *.part.json paths under root."""
+    seen: set[Path] = set()
+    ordered: list[Path] = []
+    for candidate in sorted({*root.rglob("part.json"), *root.rglob("*.part.json")}):
+        resolved = candidate.resolve()
+        if resolved not in seen:
+            seen.add(resolved)
+            ordered.append(candidate)
+    return ordered
 
-    def __init__(self, parts: dict[str, dict[str, Any]] | None = None):
+
+class AnatomyLibrary:
+    """Loads anatomy and hair part manifests from part.json and *.part.json."""
+
+    def __init__(
+        self,
+        parts: dict[str, dict[str, Any]] | None = None,
+        *,
+        manifest_paths: dict[str, Path] | None = None,
+    ):
         self.parts = dict(parts or {})
+        self.manifest_paths: dict[str, Path] = dict(manifest_paths or {})
 
     @classmethod
     def from_folder(
@@ -195,27 +246,85 @@ class AnatomyLibrary:
         root = Path(folder)
         if not root.is_dir():
             raise FileNotFoundError(f"anatomy parts folder not found: {root}")
+        return cls.from_folders([root], require_mesh_files=require_mesh_files)
+
+    @classmethod
+    def from_folders(
+        cls,
+        folders: Iterable[str | Path],
+        *,
+        require_mesh_files: bool = True,
+    ) -> "AnatomyLibrary":
         loaded: dict[str, dict[str, Any]] = {}
-        for manifest_path in sorted(root.rglob("part.json")):
-            try:
-                data = json.loads(manifest_path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError) as exc:
-                raise ValueError(f"{manifest_path}: unreadable part manifest: {exc}") from exc
-            if not isinstance(data, dict) or data.get("kind") != "anatomy":
+        manifest_paths: dict[str, Path] = {}
+        seen_files: set[Path] = set()
+        for folder in folders:
+            root = Path(folder)
+            if not root.is_dir():
                 continue
-            errors = validate_part_manifest(
-                data, source=str(manifest_path), require_mesh_files=require_mesh_files
-            )
-            if errors:
-                raise ValueError("; ".join(errors))
-            part_id = data["id"]
-            if part_id in loaded:
-                raise ValueError(f"duplicate anatomy part id: {part_id!r}")
-            loaded[part_id] = data
-        return cls(loaded)
+            for manifest_path in _discover_manifest_paths(root):
+                resolved_manifest = manifest_path.resolve()
+                if resolved_manifest in seen_files:
+                    continue
+                seen_files.add(resolved_manifest)
+                try:
+                    data = json.loads(manifest_path.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError) as exc:
+                    raise ValueError(f"{manifest_path}: unreadable part manifest: {exc}") from exc
+                if not isinstance(data, dict) or data.get("kind") not in PART_KINDS:
+                    continue
+                errors = validate_part_manifest(
+                    data, source=str(manifest_path), require_mesh_files=require_mesh_files
+                )
+                if errors:
+                    raise ValueError("; ".join(errors))
+                part_id = data["id"]
+                if part_id in loaded:
+                    raise ValueError(f"duplicate anatomy part id: {part_id!r}")
+                loaded[part_id] = data
+                manifest_paths[part_id] = resolved_manifest
+        return cls(loaded, manifest_paths=manifest_paths)
+
+    def __len__(self) -> int:
+        return len(self.parts)
+
+    def __contains__(self, part_id: str) -> bool:
+        return part_id in self.parts
+
+    def ids(self) -> list[str]:
+        return sorted(self.parts)
 
     def get(self, part_id: str) -> dict[str, Any] | None:
         return self.parts.get(part_id)
+
+    def resolve_mesh_paths(self, part_id: str, slot: str | None = None) -> list[Path]:
+        """Resolve confined LOD0 GLB path(s) for an authored part."""
+        manifest = self.parts.get(part_id)
+        manifest_path = self.manifest_paths.get(part_id)
+        if manifest is None or manifest_path is None:
+            return []
+        meshes = manifest.get("meshes") or {}
+        part_root = manifest_path.parent.resolve()
+        selected_keys: list[str] = []
+        if slot and slot.endswith(".L") and _is_nonempty_string(meshes.get("lod0_L")):
+            selected_keys = ["lod0_L"]
+        elif slot and slot.endswith(".R") and _is_nonempty_string(meshes.get("lod0_R")):
+            selected_keys = ["lod0_R"]
+        elif _is_nonempty_string(meshes.get("lod0")):
+            selected_keys = ["lod0"]
+        elif _is_nonempty_string(meshes.get("lod0_L")) and _is_nonempty_string(meshes.get("lod0_R")):
+            selected_keys = ["lod0_L", "lod0_R"]
+
+        out: list[Path] = []
+        for key in selected_keys:
+            rel = str(meshes[key]).replace("\\", "/")
+            asset_path = (part_root / Path(rel)).resolve()
+            if not asset_path.is_relative_to(part_root):
+                raise ValueError(f"{manifest_path}: meshes.{key} resolves outside the part folder")
+            if not asset_path.is_file():
+                raise FileNotFoundError(f"{manifest_path}: meshes.{key} asset does not exist: {rel}")
+            out.append(asset_path)
+        return out
 
 
 def validate_character_anatomy(
@@ -224,8 +333,9 @@ def validate_character_anatomy(
     *,
     body_plan: str = "plan.biped",
     adult_content_enabled: bool = False,
+    strict_unknown: bool = False,
 ) -> AnatomyValidation:
-    """Validate equipped anatomy against plan, socket, and adult-content settings.
+    """Validate equipped anatomy/hair parts against plan, socket, and adult-content settings.
 
     adult_content_enabled is a presentation/export preference, not age
     verification. Applications must apply their own account/age policy.
@@ -240,6 +350,9 @@ def validate_character_anatomy(
         return result
 
     occupied_genital_socket = False
+    occupied_sockets: dict[str, str] = {}
+    equipped_ids: set[str] = set()
+
     for index, entry in enumerate(parts):
         if not isinstance(entry, dict):
             result.errors.append(f"parts[{index}] must be an object")
@@ -251,8 +364,14 @@ def validate_character_anatomy(
             continue
         manifest = library.get(part_id)
         if manifest is None:
-            if slot == GENITAL_SOCKET:
+            if slot == GENITAL_SOCKET or strict_unknown:
                 result.errors.append(f"parts[{index}]: unknown anatomy part {part_id!r}")
+            else:
+                result.warnings.append(
+                    f"parts[{index}]: part {part_id!r} on slot {slot!r} has no authored "
+                    "part manifest in library; skipped during mesh assembly"
+                )
+                result.unapplied_parts.append({"slot": slot, "part": part_id})
             continue
         if slot not in manifest.get("sockets", []):
             result.errors.append(
@@ -285,16 +404,63 @@ def validate_character_anatomy(
                 result.errors.append("only one part may occupy pelvis.genital")
                 continue
             occupied_genital_socket = True
-            if manifest.get("adult_only") is True and not adult_content_enabled:
-                result.errors.append(
-                    f"{part_id!r} is adult-only; enable adult anatomy to equip/export it"
-                )
-                continue
+
+        if manifest.get("adult_only") is True and not adult_content_enabled:
+            result.errors.append(
+                f"{part_id!r} is adult-only; enable adult anatomy to equip/export it"
+            )
+            continue
+
+        part_kind = manifest.get("kind", "anatomy")
+        occ_key = (slot, part_kind)
+        if occ_key in occupied_sockets and slot != "hair":
+            result.errors.append(
+                f"only one {part_kind} part may occupy {slot!r} "
+                f"(already occupied by {occupied_sockets[occ_key]!r})"
+            )
+            continue
+        occupied_sockets[occ_key] = part_id
+        equipped_ids.add(part_id)
+
+        licence = manifest.get("licence") if isinstance(manifest.get("licence"), dict) else {}
+        lic_tier = licence.get("tier") or manifest.get("licence_tier")
+        if lic_tier == "study":
+            ship_note = licence.get("ship_status") or "study-only tier; not cleared for build distribution"
+            result.warnings.append(
+                f"parts[{index}]: {part_id!r} has study licence tier ({ship_note})"
+            )
 
         result.resolved_parts.append({
             "part": part_id,
             "slot": slot,
+            "kind": part_kind,
             "body_plan": body_plan,
             "adult_only": bool(manifest.get("adult_only", False)),
         })
+
+    reported_conflicts: set[tuple[str, str, str]] = set()
+    for resolved in result.resolved_parts:
+        manifest = library.get(resolved["part"]) or {}
+        for conflict in manifest.get("conflicts", []) or []:
+            if not isinstance(conflict, dict):
+                continue
+            conflict_plans = conflict.get("plans")
+            if isinstance(conflict_plans, list) and conflict_plans and body_plan not in conflict_plans:
+                continue
+            other = conflict.get("with")
+            if other and other in equipped_ids:
+                kind = str(conflict.get("kind", "conflict"))
+                pair_key = (min(resolved["part"], other), max(resolved["part"], other), kind)
+                if pair_key in reported_conflicts:
+                    continue
+                reported_conflicts.add(pair_key)
+                note = conflict.get("note", "")
+                msg = f"part {resolved['part']!r} declares {kind} conflict with {other!r}"
+                if note:
+                    msg += f" ({note})"
+                if kind in {"exclude", "exclusive"}:
+                    result.errors.append(msg)
+                else:
+                    result.warnings.append(msg)
+
     return result
