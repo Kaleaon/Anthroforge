@@ -74,6 +74,62 @@ def test_contact_variant_swaps_the_combined_field(bases, registry):
                       base.id, base.n_verts, WS, variant="nope")
 
 
+def test_sag_applies_only_above_zero(bases, registry):
+    base = bases.load("makehuman_hm08")
+    rec = registry.get("body.belly.protrusion")
+    fld = load_instance(rec.id, rec.instances["makehuman_hm08"],
+                        base.id, base.n_verts, WS)
+    neg = fld.at(-0.5)
+    assert np.allclose(neg, -0.5 * fld.linear)
+    assert not np.allclose(neg, -0.5 * fld.linear - 0.25 * fld.sag)
+
+
+def test_hyper_segment_and_contact_keys_evaluate_fold_free(bases, registry):
+    base = bases.load("makehuman_hm08")
+    rec = registry.get("body.belly.protrusion")
+    plain = load_instance(rec.id, rec.instances["makehuman_hm08"],
+                          base.id, base.n_verts, WS)
+    contact = load_instance(rec.id, rec.instances["makehuman_hm08"],
+                            base.id, base.n_verts, WS, variant="contact")
+    assert plain.max_value == 2.0 and contact.max_value == 2.0
+    # Segment [1.0, 2.0] is piecewise-linear over the 1.0 state.
+    assert np.allclose(plain.at(1.5), 0.5 * (plain.at(1.0) + plain.at(2.0)))
+    # Contact keys {1.0, 1.5, 2.0} interpolate piecewise-linearly at quarter points.
+    c10 = contact.at(1.0) - plain.at(1.0)
+    c15 = contact.at(1.5) - plain.at(1.5)
+    c20 = contact.at(2.0) - plain.at(2.0)
+    assert np.allclose(contact.at(1.25) - plain.at(1.25), 0.5 * (c10 + c15))
+    assert np.allclose(contact.at(1.75) - plain.at(1.75), 0.5 * (c15 + c20))
+    for w in (1.0, 1.25, 1.5, 1.75, 2.0):
+        assert count_flips(base.positions, base.positions + plain.at(w),
+                           base.triangles, base.body_face_mask) == 0
+        assert count_flips(base.positions, base.positions + contact.at(w),
+                           base.triangles, base.body_face_mask) == 0
+    nav2 = plain.at(2.0)[base.navel]
+    assert nav2[1] == pytest.approx(0.1605, abs=0.006)
+    assert nav2[2] == pytest.approx(-0.1009, abs=0.006)
+    # Extrapolation past the last segment clamps hard at 2.0.
+    clamped, warn = plain.clamp(2.5)
+    assert clamped == 2.0 and warn is not None and "clamped to 2.0" in warn
+    assert np.allclose(plain.at(2.5), plain.at(2.0))
+    # Fallback .target components loader also wires segments + contact_keys.
+    no_arrays = {k: v for k, v in rec.instances["makehuman_hm08"].items() if k != "arrays"}
+    target_ct = load_instance(rec.id, no_arrays, base.id, base.n_verts, WS, variant="contact")
+    assert target_ct.max_value == 2.0 and len(target_ct.contact_keys) == 3
+
+
+def test_masculine_instance_clamps_above_one_without_folding(bases, registry):
+    masc = bases.load("makehuman_hm08_masculine")
+    rec = registry.get("body.belly.protrusion")
+    fld = load_instance(rec.id, rec.instances[masc.id], masc.id, masc.n_verts, WS)
+    assert fld.max_value == 1.0
+    clamped, warn = fld.clamp(2.0)
+    assert clamped == 1.0 and warn is not None and masc.id in warn
+    assert np.allclose(fld.at(2.0), fld.at(1.0))
+    assert count_flips(masc.positions, masc.positions + fld.at(2.0),
+                       masc.triangles, masc.body_face_mask) == 0
+
+
 def test_parse_target_rejects_bad_index(tmp_path):
     bad = tmp_path / "bad.target"
     bad.write_text("# basemesh hm08\n999999 0.1 0.0 0.0\n")

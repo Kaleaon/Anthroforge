@@ -229,6 +229,22 @@ def test_power_belly_bare_belly_advisory(registry, couplings):
                for w in out.warnings)
 
 
+def test_power_belly_clamps_core_share_for_hyper_and_negative_inputs(registry, couplings):
+    hyper = ev(registry, couplings, {
+        "body.muscle": 0.8, "body.belly.protrusion": 2.0,
+    })
+    assert hyper.derived["power_belly.core_share"] == pytest.approx(1.0)
+    assert hyper.derived["power_belly.drape_share"] == pytest.approx(0.0)
+    neg = ev(registry, couplings, {
+        "body.muscle": 0.8, "body.belly.protrusion": -0.5,
+    })
+    assert neg.derived["power_belly.core_share"] == pytest.approx(0.0)
+    assert neg.derived["power_belly.drape_share"] == pytest.approx(1.0)
+    assert neg.sliders["body.belly.protrusion"] == 0.0
+    assert any(w.slider_id == "body.belly.protrusion" and w.kind == "range"
+               for w in neg.warnings)
+
+
 # -- mass distribution axis ---------------------------------------------------------
 
 
