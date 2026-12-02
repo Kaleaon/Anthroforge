@@ -173,7 +173,7 @@ def test_head_spec_scale_clamps_at_100(registry):
     assert applied == -100.0 and warnings[0].kind == "range"
     rec = registry.get("head.cheek.width")
     assert rec.default == 0.0 and rec.units == "index points"
-    assert rec.group == "head/jaw" and rec.instances == {}
+    assert rec.group == "head/jaw" and "base-head-v5" in rec.instances
 
 
 def test_unknown_slider_lookup_raises_named_error(registry):
