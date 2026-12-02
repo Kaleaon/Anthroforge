@@ -64,6 +64,12 @@ class FurDataError(AnthroForgeError):
     The message always names the file and field."""
 
 
+class MaterialDataError(AnthroForgeError):
+    """A material data file (library/materials/) is malformed or violates
+    canonical PBR invariants. The message always names the file and field."""
+
+
+
 class ShareCodeError(AnthroForgeError):
     """A share code cannot be decoded: bad prefix, bad checksum, or a
     corrupt payload. The message says which."""

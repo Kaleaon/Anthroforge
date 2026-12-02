@@ -12,6 +12,7 @@
   <script src="https://cdn.jsdelivr.net/npm/babylonjs@7.31.2/babylon.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/babylonjs-loaders@7.31.2/babylonjs.loaders.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/babylonjs-serializers@7.31.2/babylonjs.serializers.min.js"></script>
+  <script src="../anthroforge-app/library/materials/studio_pbr.js"></script>
   <style>
     :root {
       --bg-deep: #070b14;
@@ -631,16 +632,16 @@
             <label class="block bg-slate-950/90 p-2 rounded border border-slate-800">
               <span class="text-[11px] text-slate-300 block mb-1">Iris &amp; Bioluminescence</span>
               <div class="flex items-center gap-2">
-                <input type="color" id="col-glow" value="#06b6d4" class="w-7 h-7 rounded cursor-pointer bg-transparent border-0" />
-                <span id="hex-glow" class="text-xs font-mono-code text-slate-400">#06B6D4</span>
+                <input type="color" id="col-glow" value="#d9a441" class="w-7 h-7 rounded cursor-pointer bg-transparent border-0" />
+                <span id="hex-glow" class="text-xs font-mono-code text-slate-400">#D9A441</span>
               </div>
             </label>
 
             <label class="block bg-slate-950/90 p-2 rounded border border-slate-800 col-span-2">
               <span class="text-[11px] text-slate-300 block mb-1">Keratin Claws, Horns &amp; Alloy</span>
               <div class="flex items-center gap-2">
-                <input type="color" id="col-claws" value="#d4af37" class="w-7 h-7 rounded cursor-pointer bg-transparent border-0" />
-                <span id="hex-claws" class="text-xs font-mono-code text-slate-400">#D4AF37</span>
+                <input type="color" id="col-claws" value="#4a3f33" class="w-7 h-7 rounded cursor-pointer bg-transparent border-0" />
+                <span id="hex-claws" class="text-xs font-mono-code text-slate-400">#4A3F33</span>
               </div>
             </label>
           </div>
@@ -649,7 +650,7 @@
           <div>
             <label for="sel-finish" class="text-xs text-slate-300 block mb-1">Surface Shader Profile</label>
             <select id="sel-finish" class="w-full bg-slate-950 border border-slate-700 rounded-md px-2.5 py-1.5 text-xs text-slate-100 outline-none">
-              <option value="fur">Anisotropic Velvet Fur (Fresnel Rim)</option>
+              <option value="fur">Anisotropic Pelt &amp; Charlie Sheen Fur</option>
               <option value="sleek">Sleek Satin Coat (Balanced Sheen)</option>
               <option value="scales">Iridescent Draconic Scales (High Specular)</option>
               <option value="cyber">Anodized Cyber Alloy &amp; Black Glass</option>
@@ -932,7 +933,7 @@
           armL: 'arm_paw', armR: 'arm_paw', legL: 'leg_digitigrade', legR: 'leg_digitigrade',
           wings: 'wing_none', tail: 'tail_fennec', pelvis: 'pelvis_smooth'
         },
-        colors: { primary: '#e09f5a', secondary: '#fff3e0', accent: '#3b2314', glow: '#06b6d4', claws: '#d4af37', finish: 'fur' },
+        colors: { primary: '#e09f5a', secondary: '#fff3e0', accent: '#3b2314', glow: '#d9a441', claws: '#4a3f33', finish: 'fur' },
         morphs: { height: 0.95, torso: 0.94, shoulders: 0.95, muzzle: 0.95, ears: 1.42, limbs: 0.95, tail: 1.32, wings: 1.0 }
       },
       wolf: {
@@ -1061,6 +1062,8 @@
     // ============================================================================
     let engine, scene, camera, glowLayer;
     let keyLight, rimLight, fillLight, hemiLight;
+    let studioRig = null, shadowGenerator = null;
+    let activeRuffMeshes = [], activeTailMeshes = [], lastFurStats = null;
     const rigNodes = {};
     let avatarSkeleton = null;
     const avatarBones = {};
@@ -1135,33 +1138,23 @@
 
       camera = new BABYLON.ArcRotateCamera('cam', Math.PI / 2.22, Math.PI / 2.25, 3.65, new BABYLON.Vector3(0, 1.15, 0), scene);
       camera.attachControl(canvas, true);
-      camera.lowerRadiusLimit = 1.0;
+      camera.minZ = 0.04;
+      camera.maxZ = 40.0;
+      camera.lowerRadiusLimit = 0.45;
       camera.upperRadiusLimit = 8.5;
       camera.wheelPrecision = 42;
       camera.panningSensibility = 900;
 
-      hemiLight = new BABYLON.HemisphericLight('hemi', new BABYLON.Vector3(0, 1, 0), scene);
-      hemiLight.intensity = 0.72;
-      hemiLight.groundColor = new BABYLON.Color3(0.09, 0.13, 0.24);
+      studioRig = AFStudioPBR.configureStudioLightingAndPost(BABYLON, scene);
+      hemiLight = studioRig.hemiLight;
+      keyLight = studioRig.keyLight;
+      rimLight = studioRig.rimLight;
+      fillLight = studioRig.fillLight;
+      glowLayer = studioRig.glowLayer;
+      shadowGenerator = studioRig.shadowGenerator;
 
-      keyLight = new BABYLON.DirectionalLight('key', new BABYLON.Vector3(-0.55, -0.75, -0.45), scene);
-      keyLight.position = new BABYLON.Vector3(4, 6, 4);
-      keyLight.intensity = 1.45;
-      keyLight.diffuse = new BABYLON.Color3(1.0, 0.96, 0.88);
-
-      rimLight = new BABYLON.PointLight('rim', new BABYLON.Vector3(-2.6, 2.7, -2.6), scene);
-      rimLight.diffuse = new BABYLON.Color3(0.02, 0.75, 0.90);
-      rimLight.intensity = 1.25;
-
-      fillLight = new BABYLON.PointLight('fill', new BABYLON.Vector3(2.6, 1.3, 2.3), scene);
-      fillLight.diffuse = new BABYLON.Color3(0.96, 0.62, 0.08);
-      fillLight.intensity = 0.85;
-
-      glowLayer = new BABYLON.GlowLayer('glow', scene, { blurKernelSize: 32 });
-      glowLayer.intensity = 0.62;
-
-      createStudioPlatform();
       initMaterials();
+      createStudioPlatform();
       buildSkeletonHierarchy();
       createSocketHighlightRings();
       rebuildAvatarGeometry();
@@ -1190,35 +1183,37 @@
       });
 
       // v2 verification handle (console / automated checks)
-      window.__AF = { state, rigNodes, BONE_HIERARCHY,
+      window.__AF = { state, rigNodes, BONE_HIERARCHY, materials, AFStudioPBR,
         get skeleton() { return avatarSkeleton; },
         get bones() { return avatarBones; },
         get meshes() { return avatarMeshGroup; },
+        get furStats() { return lastFurStats; },
         get scene() { return scene; } };
     }
 
     function createStudioPlatform() {
-      const platformMat = new BABYLON.StandardMaterial('platMat', scene);
-      platformMat.diffuseColor = new BABYLON.Color3(0.05, 0.08, 0.15);
-      platformMat.specularColor = new BABYLON.Color3(0.15, 0.2, 0.3);
-
       const disc = BABYLON.MeshBuilder.CreateCylinder('pedestal', { diameterTop: 2.3, diameterBottom: 2.5, height: 0.08, tessellation: 8 }, scene);
       disc.position.y = -0.04;
-      disc.material = platformMat;
+      disc.material = materials.pedestal;
+      disc.receiveShadows = true;
       disc.isPickable = false;
 
-      const ringMat = new BABYLON.StandardMaterial('ringMat', scene);
+      const ringMat = new BABYLON.PBRMaterial('mat_gizmo_ring_outer', scene);
+      ringMat.albedoColor = new BABYLON.Color3(0.96, 0.62, 0.04);
       ringMat.emissiveColor = new BABYLON.Color3(0.96, 0.62, 0.04);
-      ringMat.disableLighting = true;
+      ringMat.unlit = true;
+      ringMat.metadata = { isGizmo: true, isOrganic: false, allowCyberBloom: false };
 
       const outerRing = BABYLON.MeshBuilder.CreateTorus('pedestalRing', { diameter: 2.32, thickness: 0.022, tessellation: 64 }, scene);
       outerRing.position.y = 0.005;
       outerRing.material = ringMat;
       outerRing.isPickable = false;
 
-      const innerRingMat = new BABYLON.StandardMaterial('innerRingMat', scene);
+      const innerRingMat = new BABYLON.PBRMaterial('mat_gizmo_ring_inner', scene);
+      innerRingMat.albedoColor = new BABYLON.Color3(0.02, 0.71, 0.83);
       innerRingMat.emissiveColor = new BABYLON.Color3(0.02, 0.71, 0.83);
-      innerRingMat.disableLighting = true;
+      innerRingMat.unlit = true;
+      innerRingMat.metadata = { isGizmo: true, isOrganic: false, allowCyberBloom: false };
 
       const innerRing = BABYLON.MeshBuilder.CreateTorus('innerRing', { diameter: 1.55, thickness: 0.015, tessellation: 48 }, scene);
       innerRing.position.y = 0.006;
@@ -1227,85 +1222,26 @@
     }
 
     function initMaterials() {
-      materials.organicSkin = new BABYLON.StandardMaterial('matOrganicSkin', scene);
-      materials.organicSkin.diffuseColor = new BABYLON.Color3(1, 1, 1);
-      materials.organicSkin.useVertexColors = true;
-      materials.organicSkin.backFaceCulling = false;
-
-      materials.organicSkin.emissiveFresnelParameters = new BABYLON.FresnelParameters();
-      materials.organicSkin.emissiveFresnelParameters.bias = 0.15;
-      materials.organicSkin.emissiveFresnelParameters.power = 3.2;
-      materials.organicSkin.emissiveFresnelParameters.leftColor = new BABYLON.Color3(0.22, 0.18, 0.12);
-      materials.organicSkin.emissiveFresnelParameters.rightColor = new BABYLON.Color3(0.0, 0.0, 0.0);
-
-      // Weight Paint Heatmap Material (Unlit vivid vertex-color spectrum)
-      materials.weightHeatmap = new BABYLON.StandardMaterial('matWeightHeatmap', scene);
-      materials.weightHeatmap.diffuseColor = new BABYLON.Color3(1, 1, 1);
-      materials.weightHeatmap.emissiveColor = new BABYLON.Color3(0.35, 0.35, 0.35);
-      materials.weightHeatmap.useVertexColors = true;
-      materials.weightHeatmap.backFaceCulling = false;
-      materials.weightHeatmap.specularColor = new BABYLON.Color3(0.05, 0.05, 0.05);
-
-      materials.primary = new BABYLON.StandardMaterial('matPrimary', scene);
-      materials.secondary = new BABYLON.StandardMaterial('matSecondary', scene);
-      materials.accent = new BABYLON.StandardMaterial('matAccent', scene);
-      materials.glow = new BABYLON.StandardMaterial('matGlow', scene);
-      materials.claws = new BABYLON.StandardMaterial('matClaws', scene);
-      materials.visorGlass = new BABYLON.StandardMaterial('matVisor', scene);
-      materials.wingMembrane = new BABYLON.StandardMaterial('matMembrane', scene);
-      materials.boneJoint = new BABYLON.StandardMaterial('matBoneJoint', scene);
-
-      materials.visorGlass.diffuseColor = new BABYLON.Color3(0.02, 0.04, 0.08);
-      materials.visorGlass.specularColor = new BABYLON.Color3(0.95, 0.98, 1.0);
-      materials.visorGlass.specularPower = 128;
-
-      materials.boneJoint.emissiveColor = new BABYLON.Color3(0.02, 0.85, 0.98);
-      materials.boneJoint.diffuseColor = new BABYLON.Color3(0.02, 0.85, 0.98);
-      materials.boneJoint.alpha = 0.82;
-
+      Object.assign(materials, AFStudioPBR.createAvatarMaterials(BABYLON, scene, {
+        primaryHex: state.colors.primary,
+        secondaryHex: state.colors.secondary,
+        accentHex: state.colors.accent,
+        glowHex: state.colors.glow,
+        clawHex: state.colors.claws
+      }));
+      materials.visorGlass = materials.visor;
       updateMaterialsFromState();
     }
 
     function updateMaterialsFromState() {
-      const c1 = BABYLON.Color3.FromHexString(state.colors.primary);
-      const c2 = BABYLON.Color3.FromHexString(state.colors.secondary);
-      const c3 = BABYLON.Color3.FromHexString(state.colors.accent);
-      const cg = BABYLON.Color3.FromHexString(state.colors.glow);
-      const cc = BABYLON.Color3.FromHexString(state.colors.claws);
-
-      materials.primary.diffuseColor = c1;
-      materials.secondary.diffuseColor = c2;
-      materials.accent.diffuseColor = c3;
-
-      materials.glow.diffuseColor = cg;
-      materials.glow.emissiveColor = cg.scale(0.92);
-
-      materials.claws.diffuseColor = cc;
-      materials.claws.specularColor = new BABYLON.Color3(0.75, 0.70, 0.55);
-      materials.claws.specularPower = 64;
-
-      materials.wingMembrane.diffuseColor = c2.scale(0.88);
-      materials.wingMembrane.emissiveColor = cg.scale(0.16);
-      materials.wingMembrane.alpha = state.equipped.wings === 'wing_holo' ? 0.68 : 0.94;
-      materials.wingMembrane.backFaceCulling = false;
-
-      let specVal = 0.10;
-      let specPow = 18;
-      if (state.colors.finish === 'sleek') { specVal = 0.34; specPow = 36; }
-      else if (state.colors.finish === 'scales') { specVal = 0.72; specPow = 72; }
-      else if (state.colors.finish === 'cyber') { specVal = 0.88; specPow = 110; }
-
-      if (materials.organicSkin.emissiveFresnelParameters) {
-        materials.organicSkin.emissiveFresnelParameters.leftColor = c2.scale(state.colors.finish === 'fur' ? 0.26 : 0.12);
-      }
-
-      [materials.organicSkin, materials.weightHeatmap, materials.primary, materials.secondary, materials.accent].forEach(m => {
-        m.specularColor = new BABYLON.Color3(specVal, specVal, specVal);
-        m.specularPower = specPow;
-        m.wireframe = state.wireframe;
+      AFStudioPBR.syncAvatarMaterials(BABYLON, scene, materials, state);
+      avatarMeshGroup.forEach(mesh => {
+        if (!mesh || !mesh.metadata) return;
+        if (mesh.metadata.defaultMaterial === materials.skinFurredBase || mesh.metadata.defaultMaterial === materials.skinSmooth) {
+          mesh.metadata.defaultMaterial = materials.organicSkin;
+          if (!state.showWeightHeatmap) mesh.material = materials.organicSkin;
+        }
       });
-      materials.claws.wireframe = state.wireframe;
-      materials.wingMembrane.wireframe = state.wireframe;
     }
 
     function buildSkeletonHierarchy() {
@@ -1355,9 +1291,11 @@
         tail: 'Tail_1',
         pelvis: 'GenBase'
       };
-      const ringMat = new BABYLON.StandardMaterial('dropRingMat', scene);
+      const ringMat = new BABYLON.PBRMaterial('mat_gizmo_drop_ring', scene);
+      ringMat.albedoColor = new BABYLON.Color3(0.02, 0.88, 1.0);
       ringMat.emissiveColor = new BABYLON.Color3(0.02, 0.88, 1.0);
-      ringMat.disableLighting = true;
+      ringMat.unlit = true;
+      ringMat.metadata = { isGizmo: true, isOrganic: false, allowCyberBloom: false };
 
       Object.keys(socketMap).forEach(slot => {
         const ring = BABYLON.MeshBuilder.CreateTorus('dropRing_' + slot, { diameter: 0.42, thickness: 0.02, tessellation: 32 }, scene);
@@ -1503,6 +1441,10 @@
       let maxWeightSeen = 0;
 
       avatarMeshGroup.forEach(mesh => {
+        if (mesh.metadata && mesh.metadata.isFurShell) {
+          mesh.isVisible = !state.showWeightHeatmap;
+          return;
+        }
         if (!mesh.metadata || !mesh.metadata.coatColors) return;
         if (!state.showWeightHeatmap) {
           mesh.setVerticesData(BABYLON.VertexBuffer.ColorKind, mesh.metadata.coatColors, true);
@@ -1567,18 +1509,20 @@
       mesh.metadata = mesh.metadata || {};
       mesh.metadata.boneName = boneName;
       mesh.metadata.defaultMaterial = chosenMat;
+      mesh.metadata.allowCyberBloom = !!(chosenMat && chosenMat.metadata && chosenMat.metadata.allowCyberBloom);
+      AFStudioPBR.ensureMeshTangents(BABYLON, mesh);
 
-      // Ensure every mesh has a Coat Color buffer so Heatmap Mode can toggle cleanly
+      // Ensure every non-loft mesh has a neutral [1,1,1,1] Coat Color buffer so albedoColor stays exact
+      // while Bone Weight Heatmap Mode can still toggle cleanly
       if (!mesh.metadata.coatColors) {
         const pos = mesh.getVerticesData(BABYLON.VertexBuffer.PositionKind);
         if (pos) {
           const count = pos.length / 3;
           const fallbackCols = new Float32Array(count * 4);
-          const baseCol = chosenMat.diffuseColor || new BABYLON.Color3(0.9, 0.7, 0.5);
           for (let i = 0; i < count; i++) {
-            fallbackCols[i * 4] = baseCol.r;
-            fallbackCols[i * 4 + 1] = baseCol.g;
-            fallbackCols[i * 4 + 2] = baseCol.b;
+            fallbackCols[i * 4] = 1.0;
+            fallbackCols[i * 4 + 1] = 1.0;
+            fallbackCols[i * 4 + 2] = 1.0;
             fallbackCols[i * 4 + 3] = 1.0;
           }
           mesh.metadata.coatColors = fallbackCols;
@@ -1590,6 +1534,9 @@
         mesh.skeleton = avatarSkeleton;
         mesh.numBoneInfluencers = 4;
       }
+      if (studioRig && chosenMat !== materials.eyeCornea) {
+        studioRig.registerShadowCaster(mesh, true);
+      }
       avatarMeshGroup.push(mesh);
       return mesh;
     }
@@ -1598,86 +1545,14 @@
     // 5. ORGANIC CROSS-SECTION RIBBON LOFT ENGINE & TAUBIN/LAPLACIAN SMOOTHER
     // ============================================================================
     function createOrganicLoftMesh(name, rings, boneName, options = {}) {
-      const ringLen = rings[0].length;
+      const chosenMat = options.material || materials.organicSkin;
       const smoothPasses = state.highSubD ? (options.smoothPasses ?? 2) : 0;
-      let workRings = rings.map(r => r.map(v => v.clone()));
-
-      for (let pass = 0; pass < smoothPasses; pass++) {
-        const nextRings = workRings.map(r => r.map(v => v.clone()));
-        for (let i = 1; i < workRings.length - 1; i++) {
-          for (let j = 0; j < ringLen; j++) {
-            const jPrev = (j - 1 + ringLen) % ringLen;
-            const jNext = (j + 1) % ringLen;
-            const avg = workRings[i - 1][j]
-              .add(workRings[i + 1][j])
-              .add(workRings[i][jPrev])
-              .add(workRings[i][jNext])
-              .scale(0.25);
-            nextRings[i][j] = BABYLON.Vector3.Lerp(workRings[i][j], avg, 0.28);
-          }
-        }
-        workRings = nextRings;
-      }
-
-      const mesh = BABYLON.MeshBuilder.CreateRibbon(name, {
-        pathArray: workRings,
-        closePath: true,
-        closeArray: false,
-        sideOrientation: BABYLON.Mesh.DOUBLESIDE,
-        updatable: true
-      }, scene);
-
-      const positions = mesh.getVerticesData(BABYLON.VertexBuffer.PositionKind);
-      const indices = mesh.getIndices();
-      const normals = [];
-      BABYLON.VertexData.ComputeNormals(positions, indices, normals);
-      mesh.setVerticesData(BABYLON.VertexBuffer.NormalKind, normals);
-
-      const cPrimary = BABYLON.Color3.FromHexString(state.colors.primary);
-      const cSecondary = BABYLON.Color3.FromHexString(state.colors.secondary);
-      const cAccent = BABYLON.Color3.FromHexString(state.colors.accent);
-      const colors = new Float32Array((positions.length / 3) * 4);
-
-      const totalVerts = positions.length / 3;
-      const vertsPerRing = ringLen + 1;
-      const numRings = Math.max(1, Math.round(totalVerts / vertsPerRing));
-
-      for (let v = 0; v < totalVerts; v++) {
-        const px = positions[v * 3];
-        const py = positions[v * 3 + 1];
-        const pz = positions[v * 3 + 2];
-        const ringIdx = Math.floor(v / vertsPerRing);
-        const vNorm = ringIdx / Math.max(1, numRings - 1);
-
-        let col = cPrimary.clone();
-
-        if (options.ventralCountershade) {
-          const frontFactor = Math.max(0, Math.min(1, (pz / (options.maxZ || 0.16) - 0.15) * 1.35));
-          const centerFactor = Math.max(0, 1 - Math.abs(px) / (options.ventralWidth || 0.15));
-          const bellyBlend = frontFactor * centerFactor * (options.ventralStrength ?? 0.88);
-          col = BABYLON.Color3.Lerp(col, cSecondary, bellyBlend);
-        }
-
-        if (options.undersideCountershade) {
-          const underFactor = Math.max(0, Math.min(1, (-py / 0.10 + 0.2) * 0.85));
-          col = BABYLON.Color3.Lerp(col, cSecondary, underFactor * 0.75);
-        }
-
-        if (options.tipAccentStart !== undefined) {
-          const tipT = Math.max(0, Math.min(1, (vNorm - options.tipAccentStart) / (1 - options.tipAccentStart)));
-          const tipCol = options.tipUseSecondary ? cSecondary : cAccent;
-          col = BABYLON.Color3.Lerp(col, tipCol, tipT * (options.tipStrength ?? 0.9));
-        }
-
-        colors[v * 4] = col.r;
-        colors[v * 4 + 1] = col.g;
-        colors[v * 4 + 2] = col.b;
-        colors[v * 4 + 3] = 1.0;
-      }
-
-      mesh.setVerticesData(BABYLON.VertexBuffer.ColorKind, colors, true);
-      mesh.metadata = { coatColors: colors };
-      return attachPartMesh(mesh, boneName, options.material || materials.organicSkin);
+      const mesh = AFStudioPBR.createStudioLoftMesh(BABYLON, scene, name, rings, state.colors, {
+        ...options,
+        material: chosenMat,
+        smoothPasses
+      });
+      return attachPartMesh(mesh, boneName, chosenMat);
     }
 
     function makeAnatomicalRing(center, rx, rz, steps, modFn) {
@@ -1708,6 +1583,8 @@
     function rebuildAvatarGeometry() {
       avatarMeshGroup.forEach(m => m.dispose());
       avatarMeshGroup = [];
+      activeRuffMeshes = [];
+      activeTailMeshes = [];
 
       // === v2: geometry is baked in TRUE bind pose. Zero every rig rotation and
       // reset scaling first (the render loop reapplies animation + manual offsets
@@ -1760,6 +1637,7 @@
       rigNodes['Gen03'].position.set(0, 0.00, 0.055 * sosLen);
       rigNodes['Gen04'].position.set(0, 0.005, 0.045 * sosLen);
 
+      updateMaterialsFromState();
       buildTorsoGeometry(state.equipped.torso, base, { samsonBoost, samuelBelly, samaelLean, gluteBoost });
       buildPelvicSoSGeometry(state.equipped.pelvis);
       buildHeadGeometry(state.equipped.head);
@@ -1773,7 +1651,19 @@
 
       applyMorphScalers();
       refreshSkeletonBindPose();
-      updateMaterialsFromState();
+      lastFurStats = AFStudioPBR.buildBudgetedFurSystem(BABYLON, scene, {
+        ruffMeshes: activeRuffMeshes,
+        tailMeshes: activeTailMeshes,
+        skeleton: avatarSkeleton,
+        materials,
+        avatarMeshGroup,
+        registerShadowCaster: studioRig ? studioRig.registerShadowCaster : null,
+        finish: state.colors.finish,
+        tipHex: state.colors.secondary,
+        ruffAmount: 0.55,
+        tailSize: state.morphs.tail,
+        heatmapMode: state.showWeightHeatmap
+      });
       refreshSkinWeightHeatmapView();
       updateBoneOverlayVisibility();
       updatePolyCounter();
@@ -1912,19 +1802,22 @@
           { y: 0.26, r: 0.16 * sScale, z: 0.12 * tScale },
           { y: 0.31, r: 0.11, z: 0.06 }
         ];
-        const ruffRings = ruffSlices.map((s, rIdx) => makeAnatomicalRing(
+        const ruffRings = ruffSlices.map((s) => makeAnatomicalRing(
           new BABYLON.Vector3(0, s.y, s.z * 0.35),
           s.r,
           s.z * 0.68,
           steps,
           (theta, cosT, sinT) => {
-            const furWave = Math.cos(theta * 8 + rIdx) * 0.016 * (sinT > 0 ? 1.4 : 0.5);
-            return { addX: cosT * furWave, addZ: sinT * furWave };
+            const sternumPuff = sinT > 0 ? Math.pow(sinT, 1.35) * 0.014 : 0.002;
+            return { addX: cosT * sternumPuff * 0.35, addZ: sinT * sternumPuff };
           }
         ));
-        createOrganicLoftMesh('chestRuffLoft', ruffRings, 'Chest', {
-          material: materials.secondary, smoothPasses: 1
+        const ruffMesh = createOrganicLoftMesh('chestRuffLoft', ruffRings, 'Chest', {
+          baseHex: state.colors.secondary,
+          material: materials.organicSkin,
+          smoothPasses: 1
         });
+        activeRuffMeshes.push(ruffMesh);
       } else if (torsoId === 'torso_protogen') {
         const coreRing = BABYLON.MeshBuilder.CreateTorus('cyberCoreRing', { diameter: 0.17, thickness: 0.026, tessellation: 32 }, scene);
         coreRing.rotation.x = Math.PI / 2;
@@ -2158,7 +2051,7 @@
           let y = sinT * s.ry;
 
           if (s.cheek > 0 && sinT < 0.15 && sinT > -0.75) {
-            const ruffShape = Math.pow(Math.abs(cosT), 2) * (1 + Math.cos(theta * 6) * 0.22);
+            const ruffShape = Math.pow(Math.abs(cosT), 2);
             x += Math.sign(cosT) * ruffShape * 0.058 * cheekTuftMul * s.cheek;
             y -= ruffShape * 0.018 * s.cheek;
           }
@@ -2186,10 +2079,10 @@
 
       if (!isGryphon) {
         const nose = BABYLON.MeshBuilder.CreateSphere('rhinarium', {
-          diameterX: 0.058 * snoutWidthMul, diameterY: 0.044, diameterZ: 0.048, segments: 14
+          diameterX: 0.058 * snoutWidthMul, diameterY: 0.044, diameterZ: 0.048, segments: 20
         }, scene);
         nose.position.set(0, 0.055, 0.315 * snoutLenMul);
-        attachPartMesh(nose, 'Head', isDragon ? materials.claws : materials.accent);
+        attachPartMesh(nose, 'Head', materials.noseLeather);
       } else {
         const beakTip = BABYLON.MeshBuilder.CreateCylinder('beakHook', {
           diameterTop: 0.004, diameterBottom: 0.065, height: 0.09, tessellation: 14
@@ -2199,23 +2092,16 @@
         attachPartMesh(beakTip, 'Head', materials.claws);
       }
 
-      [-1, 1].forEach(side => {
-        const eyeBall = BABYLON.MeshBuilder.CreateSphere('eyeIris_' + side, {
-          diameterX: 0.064, diameterY: 0.068, diameterZ: 0.052, segments: 16
-        }, scene);
-        eyeBall.position.set(side * 0.078, 0.092, 0.105);
-        eyeBall.rotation.y = side * 0.25;
-        attachPartMesh(eyeBall, 'Head', materials.glow);
-
-        const pupil = BABYLON.MeshBuilder.CreateSphere('eyePupil_' + side, {
-          diameterX: (isDragon || isLeopard) ? 0.018 : 0.032,
-          diameterY: 0.046,
-          diameterZ: 0.022,
-          segments: 12
-        }, scene);
-        pupil.position.set(side * 0.083, 0.092, 0.126);
-        pupil.rotation.y = side * 0.25;
-        attachPartMesh(pupil, 'Head', materials.accent);
+      AFStudioPBR.buildCompositeEyePair(BABYLON, scene, {
+        eyeX: 0.078,
+        eyeY: 0.092,
+        eyeZ: 0.105,
+        diameterX: 0.064,
+        diameterY: 0.068,
+        diameterZ: 0.054,
+        yaw: 0.22,
+        materials,
+        attachPartMesh
       });
 
       const jawSlices = [
@@ -2236,16 +2122,27 @@
         return ring;
       });
       createOrganicLoftMesh('mandibleLoft', jawRings, 'Jaw', {
-        material: isGryphon ? materials.claws : materials.secondary, smoothPasses: 1
+        baseHex: state.colors.secondary,
+        material: isGryphon ? materials.claws : materials.organicSkin,
+        smoothPasses: 1
       });
+
+      const tongue = BABYLON.MeshBuilder.CreateSphere('mouthTongue', {
+        diameterX: 0.048 * snoutWidthMul,
+        diameterY: 0.014,
+        diameterZ: 0.12 * snoutLenMul,
+        segments: 12
+      }, scene);
+      tongue.position.set(0, 0.009, 0.105 * snoutLenMul);
+      attachPartMesh(tongue, 'Jaw', materials.tongueMouth);
 
       if (!isGryphon) {
         [-1, 1].forEach(side => {
-          const fang = BABYLON.MeshBuilder.CreateCylinder('lowerFang_' + side, {
+          const fang = BABYLON.MeshBuilder.CreateCylinder('lowerFang_' + (side > 0 ? 'L' : 'R'), {
             diameterTop: 0.002, diameterBottom: 0.014, height: 0.032, tessellation: 10
           }, scene);
           fang.position.set(side * 0.032 * snoutWidthMul, 0.016, 0.16 * snoutLenMul);
-          attachPartMesh(fang, 'Jaw', materials.claws);
+          attachPartMesh(fang, 'Jaw', materials.teethEnamel);
         });
       }
     }
@@ -2682,21 +2579,22 @@
               let modR = 0;
               if (isDragon && sinT > 0.75) {
                 modR = 0.035 * (1 - uGlobal * 0.5);
-              } else if (!isCyber && !isDragon) {
-                modR = Math.cos(theta * 7 + uGlobal * 6) * r * 0.08;
               }
               return { addX: cosT * modR, addY: sinT * modR };
             }
           ));
         }
 
-        createOrganicLoftMesh('tailSegLoft_' + segIdx, rings, boneName, {
+        const tailSegMesh = createOrganicLoftMesh('tailSegLoft_' + segIdx, rings, boneName, {
           undersideCountershade: !isCyber,
           tipAccentStart: segIdx === 2 ? 0.15 : 1.1,
           tipUseSecondary: isFennec,
           material: isCyber ? (segIdx === 2 ? materials.glow : materials.accent) : materials.organicSkin,
           smoothPasses: 1
         });
+        if (!isCyber && !isDragon) {
+          activeTailMeshes.push(tailSegMesh);
+        }
       });
     }
 
@@ -2864,11 +2762,14 @@
       BONE_HIERARCHY.forEach(def => {
         const node = rigNodes[def.name];
         const manual = state.manualBoneOffsets[def.name] || { rx: 0, ry: 0, rz: 0 };
+        const mrx = manual.rx ?? manual.x ?? 0;
+        const mry = manual.ry ?? manual.y ?? 0;
+        const mrz = manual.rz ?? manual.z ?? 0;
         const p = proc[def.name];
         node.rotation.set(
-          p.x + manual.rx * deg2rad,
-          p.y + manual.ry * deg2rad,
-          p.z + manual.rz * deg2rad
+          p.x + mrx * deg2rad,
+          p.y + mry * deg2rad,
+          p.z + mrz * deg2rad
         );
       });
     }
@@ -3235,12 +3136,7 @@
       document.getElementById('rng-weight-falloff').addEventListener('input', (e) => {
         state.weightFalloffSigma = parseFloat(e.target.value);
         document.getElementById('val-weight-falloff').textContent = state.weightFalloffSigma.toFixed(2) + 'σ';
-        avatarMeshGroup.forEach(m => {
-          if (m.metadata && m.metadata.boneName) {
-            computeMeshSkinWeights(m, m.metadata.boneName);
-          }
-        });
-        refreshSkinWeightHeatmapView();
+        rebuildAvatarGeometry();
       });
 
       document.getElementById('btn-toggle-smoothing').addEventListener('click', (e) => {
@@ -3396,7 +3292,7 @@
 
       document.getElementById('sel-finish').addEventListener('change', (e) => {
         state.colors.finish = e.target.value;
-        updateMaterialsFromState();
+        rebuildAvatarGeometry();
       });
 
       document.getElementById('sel-lighting').addEventListener('change', (e) => {
@@ -3474,22 +3370,12 @@
           const key = Object.keys(files).find(k => k.toLowerCase().endsWith('.glb'));
           if (!key) throw new Error('serializer produced no .glb file');
           const buf = await files[key].arrayBuffer();
-          const dv = new DataView(buf);
-          if (dv.getUint32(0, true) !== 0x46546C67) throw new Error('bad GLB magic');
-          const jsonLen = dv.getUint32(12, true);
-          const gj = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 20, jsonLen)));
-          const checks = [];
+          const pbrExportValidation = AFStudioPBR.validateExportedGlbBuffer(buf, BONE_HIERARCHY.length, avatarMeshGroup.length);
+          const gj = pbrExportValidation.gltf;
           const skins = gj.skins || [];
-          checks.push({ name: 'skin present', ok: skins.length >= 1 });
-          checks.push({ name: `skin joints == ${BONE_HIERARCHY.length}`, ok: skins.length >= 1 && (skins[0].joints || []).length === BONE_HIERARCHY.length, detail: skins.length ? String((skins[0].joints || []).length) : '0' });
-          checks.push({ name: 'inverseBindMatrices present', ok: skins.length >= 1 && typeof skins[0].inverseBindMatrices === 'number' });
-          let prims = 0, skinnedPrims = 0;
-          (gj.meshes || []).forEach(m => (m.primitives || []).forEach(pr => {
-            prims++;
-            if (pr.attributes && pr.attributes.JOINTS_0 !== undefined && pr.attributes.WEIGHTS_0 !== undefined) skinnedPrims++;
-          }));
-          // Imported external meshes legitimately stay unskinned; avatar prims must all be skinned.
-          checks.push({ name: 'all avatar prims carry JOINTS_0+WEIGHTS_0', ok: skinnedPrims >= avatarMeshGroup.length, detail: `${skinnedPrims}/${prims} prims skinned, ${avatarMeshGroup.length} avatar meshes` });
+          const prims = pbrExportValidation.totalPrims;
+          const skinnedPrims = pbrExportValidation.skinnedPrims;
+          const checks = pbrExportValidation.checks;
           const failed = checks.filter(c => !c.ok);
           const report = {
             file: key, bytes: buf.byteLength, generatedBy: 'AnthroForge 3D Pro v2',
