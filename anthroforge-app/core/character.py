@@ -230,30 +230,35 @@ class Character:
         registry: Optional[SliderRegistry] = None,
         *,
         apply_clamps: bool = True,
+        materials: Optional[Any] = None,
+        fur: Optional[Any] = None,
     ) -> ValidationReport:
-        """Validate the slider vector against a registry.
+        """Validate the character against slider, material, and fur registries.
 
-        Unknown slider ids become named errors on the report (the ids
-        are kept in the record — rejection means the report fails, not
-        that data vanishes). Known-but-out-of-range values produce
-        clamp warnings; the stored record is never rewritten —
-        validation is a read, not an edit. ``apply_clamps`` is kept
-        for signature compatibility and no longer writes anything
-        back; callers that need clamped values clamp a copy
-        (see :meth:`effective_sliders`).
+        Unknown slider ids, unknown material ids, malformed pattern layers,
+        and unknown fur profiles become named errors on the report (the data
+        is kept in the record — rejection means the report fails, not that
+        data vanishes). Known-but-out-of-range slider values produce clamp
+        warnings; the stored record is never rewritten — validation is a
+        read, not an edit. ``apply_clamps`` is kept for signature
+        compatibility and no longer writes anything back; callers that need
+        clamped values clamp a copy (see :meth:`effective_sliders`).
         """
         report = ValidationReport()
-        if registry is None:
-            return report
-        for sid, value in self.sliders.items():
-            rec = registry.find(sid)
-            if rec is None:
-                report.errors.append(
-                    f"unknown slider id: {sid!r} (not in the slider registry)"
-                )
-                continue
-            _, warnings = rec.clamp(value)
-            report.warnings.extend(warnings)
+        if registry is not None:
+            for sid, value in self.sliders.items():
+                rec = registry.find(sid)
+                if rec is None:
+                    report.errors.append(
+                        f"unknown slider id: {sid!r} (not in the slider registry)"
+                    )
+                    continue
+                _, warnings = rec.clamp(value)
+                report.warnings.extend(warnings)
+        if materials is not None:
+            report.errors.extend(materials.validate_character_materials(self.materials))
+        if fur is not None:
+            report.errors.extend(fur.validate_character_fur(self.fur))
         return report
 
     def effective_sliders(

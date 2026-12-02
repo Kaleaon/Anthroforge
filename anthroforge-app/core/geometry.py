@@ -306,87 +306,621 @@ def count_degenerate_faces(positions: np.ndarray, triangles: np.ndarray, *, area
     """Count faces with cross-product magnitude at or below epsilon (m^2)."""
     return int(degenerate_face_mask(positions, triangles, area_epsilon=area_epsilon).sum())
 
-def write_glb(path: str | Path, positions: np.ndarray, triangles: np.ndarray) -> Path:
-    """Write a minimal, valid GLB (one mesh, positions + computed
-    normals + uint32 indices, no skin/materials — a geometry-proof
-    export). The QA gauntlet parses GLB directly, so this file is the
-    artefact the gate runs on."""
+
+def compute_vertex_normals(positions: np.ndarray, triangles: np.ndarray) -> np.ndarray:
+    """Compute unit per-vertex normals (float32) on welded canonical topology."""
+    pos = np.asarray(positions, dtype=np.float64)
+    tris = np.asarray(triangles, dtype=np.int64)
+    if pos.ndim != 2 or pos.shape[1:] != (3,) or not len(pos):
+        raise GeometryError(f"compute_vertex_normals: positions must have shape (N, 3), got {pos.shape}")
+    if tris.ndim != 2 or tris.shape[1:] != (3,) or not len(tris):
+        raise GeometryError(f"compute_vertex_normals: triangles must have shape (M, 3), got {tris.shape}")
+    if tris.min() < 0 or tris.max() >= len(pos):
+        raise GeometryError("compute_vertex_normals: triangle index is outside the vertex array")
+    if not np.isfinite(pos).all():
+        raise GeometryError("compute_vertex_normals: positions contain non-finite values")
+
+    tri_pos = pos[tris]
+    fn = np.cross(tri_pos[:, 1] - tri_pos[:, 0], tri_pos[:, 2] - tri_pos[:, 0])
+    vn = np.zeros_like(pos, dtype=np.float64)
+    np.add.at(vn, tris.ravel(), np.repeat(fn, 3, axis=0))
+    ln = np.linalg.norm(vn, axis=1, keepdims=True)
+    unit = np.where(ln > 1e-12, vn / np.maximum(ln, 1e-12), np.array([0.0, 1.0, 0.0]))
+    return np.ascontiguousarray(unit, dtype=np.float32)
+
+
+def split_uv_seams(
+    positions: np.ndarray,
+    triangles: np.ndarray,
+    uvs: np.ndarray,
+    uv_triangles: np.ndarray,
+    normals: Optional[np.ndarray] = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Split canonical vertices along UV seams (and shared-texel mirror folds).
+
+    Must be called AFTER canonical float64 slider deformation and fold-gate
+    evaluation. Preserves smooth welded ``normals`` across UV seams while
+    deduplicating ``(vertex_idx, uv_idx, uv_handedness)`` corner wedges so
+    mirrored shared-texel islands receive clean MikkTSpace handedness.
+
+    Returns ``(wedge_positions, wedge_normals, wedge_uvs, wedge_triangles)``.
+    """
+    pos = np.asarray(positions, dtype=np.float64)
+    tris = np.asarray(triangles)
+    uv = np.asarray(uvs, dtype=np.float64)
+    uv_tris = np.asarray(uv_triangles)
+
+    if pos.ndim != 2 or pos.shape[1:] != (3,) or not len(pos):
+        raise GeometryError(f"split_uv_seams: positions must have non-empty shape (N, 3), got {pos.shape}")
+    if not np.isfinite(pos).all():
+        raise GeometryError("split_uv_seams: positions contain non-finite values")
+    if tris.ndim != 2 or tris.shape[1:] != (3,) or not len(tris):
+        raise GeometryError(f"split_uv_seams: triangles must have non-empty shape (M, 3), got {tris.shape}")
+    if not np.issubdtype(tris.dtype, np.integer):
+        raise GeometryError("split_uv_seams: triangle indices must be integers")
+    if tris.min() < 0 or tris.max() >= len(pos):
+        raise GeometryError("split_uv_seams: triangle index is outside the vertex array")
+
+    if uv.ndim != 2 or uv.shape[1:] != (2,) or not len(uv):
+        raise GeometryError(f"split_uv_seams: uvs must have non-empty shape (K, 2), got {uv.shape}")
+    if not np.isfinite(uv).all():
+        raise GeometryError("split_uv_seams: uvs contain non-finite values")
+    if uv.min() < -1e-6 or uv.max() > 1.0 + 1e-6:
+        raise GeometryError(
+            f"split_uv_seams: UV coordinates must lie in single [0, 1] tile (no UDIMs); "
+            f"got range [{uv.min():.4f}, {uv.max():.4f}]"
+        )
+    uv = np.clip(uv, 0.0, 1.0)
+
+    if uv_tris.shape != tris.shape:
+        raise GeometryError(
+            f"split_uv_seams: uv_triangles shape {uv_tris.shape} does not match triangles {tris.shape}"
+        )
+    if not np.issubdtype(uv_tris.dtype, np.integer):
+        raise GeometryError("split_uv_seams: uv_triangles indices must be integers")
+    if uv_tris.min() < 0 or uv_tris.max() >= len(uv):
+        raise GeometryError("split_uv_seams: uv_triangles index is outside the uvs array")
+
+    if normals is None:
+        nrm = compute_vertex_normals(pos, tris)
+    else:
+        nrm = np.asarray(normals, dtype=np.float32)
+        if nrm.shape != pos.shape or not np.isfinite(nrm).all():
+            raise GeometryError("split_uv_seams: normals must be finite with shape matching positions")
+
+    tris_i64 = tris.astype(np.int64, copy=False)
+    uv_tris_i64 = uv_tris.astype(np.int64, copy=False)
+
+    # Determine per-triangle UV orientation sign (0 = positive/degenerate, 1 = mirrored negative)
+    # so shared-texel mirror seams split cleanly for opposite tangent handedness.
+    duv1 = uv[uv_tris_i64[:, 1]] - uv[uv_tris_i64[:, 0]]
+    duv2 = uv[uv_tris_i64[:, 2]] - uv[uv_tris_i64[:, 0]]
+    det = duv1[:, 0] * duv2[:, 1] - duv2[:, 0] * duv1[:, 1]
+    mirrored_flag = (det < -1e-12).astype(np.int64)
+    corner_mirror = np.repeat(mirrored_flag, 3)
+
+    v_flat = tris_i64.ravel()
+    uv_flat = uv_tris_i64.ravel()
+    n_uv = np.int64(len(uv))
+    keys = (v_flat * n_uv + uv_flat) * 2 + corner_mirror
+    unique_keys, inverse = np.unique(keys, return_inverse=True)
+
+    pair_keys = unique_keys // 2
+    w_v = pair_keys // n_uv
+    w_uv = pair_keys % n_uv
+
+    wedge_pos = np.ascontiguousarray(pos[w_v], dtype=np.float32)
+    wedge_nrm = np.ascontiguousarray(nrm[w_v], dtype=np.float32)
+    wedge_uv = np.ascontiguousarray(uv[w_uv], dtype=np.float32)
+    wedge_tris = np.ascontiguousarray(inverse.reshape(-1, 3), dtype=np.uint32)
+    return wedge_pos, wedge_nrm, wedge_uv, wedge_tris
+
+
+def compute_tangents(
+    positions: np.ndarray,
+    normals: np.ndarray,
+    uvs: np.ndarray,
+    triangles: np.ndarray,
+) -> np.ndarray:
+    """Compute MikkTSpace/Lengyel per-vertex TANGENT vectors (VEC4 float32).
+
+    Returns shape ``(N, 4)`` where ``xyz`` is a unit tangent orthogonal to
+    ``normals`` and ``w`` in ``{-1.0, +1.0}`` encodes bitangent handedness
+    (``B = w * cross(N, T)``).
+    """
+    pos = np.asarray(positions, dtype=np.float64)
+    nrm = np.asarray(normals, dtype=np.float64)
+    uv = np.asarray(uvs, dtype=np.float64)
+    tris = np.asarray(triangles)
+
+    if pos.ndim != 2 or pos.shape[1:] != (3,) or not len(pos):
+        raise GeometryError(f"compute_tangents: positions must have shape (N, 3), got {pos.shape}")
+    if nrm.shape != pos.shape:
+        raise GeometryError(f"compute_tangents: normals shape {nrm.shape} != positions {pos.shape}")
+    if uv.shape != (len(pos), 2):
+        raise GeometryError(f"compute_tangents: uvs shape {uv.shape} != ({len(pos)}, 2)")
+    if tris.ndim != 2 or tris.shape[1:] != (3,) or not len(tris):
+        raise GeometryError(f"compute_tangents: triangles must have shape (M, 3), got {tris.shape}")
+    if not np.issubdtype(tris.dtype, np.integer):
+        raise GeometryError("compute_tangents: triangle indices must be integers")
+    if tris.min() < 0 or tris.max() >= len(pos):
+        raise GeometryError("compute_tangents: triangle index is outside the vertex array")
+    if not (np.isfinite(pos).all() and np.isfinite(nrm).all() and np.isfinite(uv).all()):
+        raise GeometryError("compute_tangents: inputs contain non-finite values")
+
+    nrm_len = np.linalg.norm(nrm, axis=1, keepdims=True)
+    nrm = np.where(nrm_len > 1e-12, nrm / np.maximum(nrm_len, 1e-12), np.array([0.0, 1.0, 0.0]))
+
+    tris_i64 = tris.astype(np.int64, copy=False)
+    i0, i1, i2 = tris_i64[:, 0], tris_i64[:, 1], tris_i64[:, 2]
+    e1 = pos[i1] - pos[i0]
+    e2 = pos[i2] - pos[i0]
+    duv1 = uv[i1] - uv[i0]
+    duv2 = uv[i2] - uv[i0]
+
+    det = duv1[:, 0] * duv2[:, 1] - duv2[:, 0] * duv1[:, 1]
+    valid = np.abs(det) > 1e-12
+    inv_det = np.where(valid, 1.0 / np.where(valid, det, 1.0), 0.0)
+
+    sdir = (duv2[:, 1:2] * e1 - duv1[:, 1:2] * e2) * inv_det[:, None]
+    tdir = (duv1[:, 0:1] * e2 - duv2[:, 0:1] * e1) * inv_det[:, None]
+
+    tan1 = np.zeros_like(pos)
+    tan2 = np.zeros_like(pos)
+    for corner in (i0, i1, i2):
+        np.add.at(tan1, corner, sdir)
+        np.add.at(tan2, corner, tdir)
+
+    t_ortho = tan1 - nrm * np.einsum("ij,ij->i", nrm, tan1)[:, None]
+    t_len = np.linalg.norm(t_ortho, axis=1)
+
+    ref_x = np.broadcast_to(np.array([1.0, 0.0, 0.0]), pos.shape)
+    ref_z = np.broadcast_to(np.array([0.0, 0.0, 1.0]), pos.shape)
+    fallback_axis = np.where(np.abs(nrm[:, 0:1]) < 0.9, ref_x, ref_z)
+    fallback = np.cross(nrm, fallback_axis)
+    fallback /= np.maximum(np.linalg.norm(fallback, axis=1, keepdims=True), 1e-12)
+
+    good = t_len > 1e-8
+    t_unit = np.where(good[:, None], t_ortho / np.maximum(t_len[:, None], 1e-12), fallback)
+
+    cross_nt = np.cross(nrm, t_unit)
+    handed = np.where(np.einsum("ij,ij->i", cross_nt, tan2) < 0.0, -1.0, 1.0)
+    handed = np.where(good, handed, 1.0)
+    return np.ascontiguousarray(np.concatenate([t_unit, handed[:, None]], axis=1), dtype=np.float32)
+
+
+def build_gltf_material_spec(
+    record: "object",
+    *,
+    name: Optional[str] = None,
+    base_color_hex: Optional[str] = None,
+    roughness: Optional[float] = None,
+    coat_weight: Optional[float] = None,
+    sheen_tint_hex: Optional[str] = None,
+    anisotropy_strength: Optional[float] = None,
+    anisotropy_rotation_rad: Optional[float] = None,
+    base_color_png: Optional[bytes] = None,
+    metallic_roughness_png: Optional[bytes] = None,
+    normal_png: Optional[bytes] = None,
+) -> dict:
+    """Build a calibrated material descriptor for :func:`write_glb` from a
+    :class:`~core.materials.MaterialRecord` and character overrides."""
+    from .materials import is_hex_color, srgb_hex_to_linear, srgb_hex_to_rgb01, srgb_to_linear_channel
+
+    mat_name = name or getattr(record, "id", "material")
+    hex_col = base_color_hex if is_hex_color(base_color_hex) else record.default_base_color_hex()
+    rough_val = float(roughness if roughness is not None else record.default_roughness())
+    coat_w = float(coat_weight if coat_weight is not None else record.coat_weight())
+    coat_r = float(record.coat_roughness())
+    sheen_w = float(record.sheen_weight())
+    sheen_r = float(record.sheen_roughness())
+    aniso_s = float(
+        anisotropy_strength if anisotropy_strength is not None else record.anisotropy_strength()
+    )
+    aniso_rot = float(
+        anisotropy_rotation_rad
+        if anisotropy_rotation_rad is not None
+        else record.anisotropy_rotation_rad()
+    )
+    ior_val = float(record.ior())
+    spec_val = float(record.specular_level())
+    trans_w = float(record.transmission_weight())
+    alpha_mode = str(record.alpha_mode())
+    alpha_cutoff = record.alpha_cutoff()
+    double_sided = bool(record.double_sided())
+    normal_scale = float(record.normal_strength())
+
+    if base_color_png is not None:
+        # Baked baseColorTexture already encodes base sRGB colour + markings
+        base_factor = [1.0, 1.0, 1.0, 1.0]
+    else:
+        r_l, g_l, b_l = srgb_hex_to_linear(hex_col)
+        base_factor = [round(r_l, 6), round(g_l, 6), round(b_l, 6), 1.0]
+
+    rough_factor = 1.0 if metallic_roughness_png is not None else round(rough_val, 4)
+
+    pbr_mr: dict = {
+        "baseColorFactor": base_factor,
+        "metallicFactor": 0.0,
+        "roughnessFactor": rough_factor,
+    }
+    extensions: dict = {}
+    if abs(ior_val - 1.5) > 1e-4:
+        extensions["KHR_materials_ior"] = {"ior": round(ior_val, 4)}
+    extensions["KHR_materials_specular"] = {"specularFactor": round(spec_val, 4)}
+
+    if sheen_w > 0.0:
+        if is_hex_color(sheen_tint_hex) and sheen_tint_hex.upper() != "#FFFFFF":
+            sr, sg, sb = srgb_hex_to_linear(sheen_tint_hex)
+        else:
+            # FUR_SHADING.md §2.2: guard-hair highlight tint of the coat, never white
+            br, bg, bb = srgb_hex_to_rgb01(hex_col)
+            hr = min(0.94, br + 0.30 * (0.94 - br))
+            hg = min(0.92, bg + 0.30 * (0.92 - bg))
+            hb = min(0.88, bb + 0.30 * (0.88 - bb))
+            sr, sg, sb = (
+                srgb_to_linear_channel(hr),
+                srgb_to_linear_channel(hg),
+                srgb_to_linear_channel(hb),
+            )
+        extensions["KHR_materials_sheen"] = {
+            "sheenColorFactor": [
+                round(sr * sheen_w, 5),
+                round(sg * sheen_w, 5),
+                round(sb * sheen_w, 5),
+            ],
+            "sheenRoughnessFactor": round(sheen_r, 4),
+        }
+
+    if coat_w > 0.0:
+        extensions["KHR_materials_clearcoat"] = {
+            "clearcoatFactor": round(coat_w, 4),
+            "clearcoatRoughnessFactor": round(coat_r, 4),
+        }
+
+    if trans_w > 0.0:
+        extensions["KHR_materials_transmission"] = {
+            "transmissionFactor": round(trans_w, 4),
+        }
+
+    if aniso_s > 0.0:
+        extensions["KHR_materials_anisotropy"] = {
+            "anisotropyStrength": round(aniso_s, 4),
+            "anisotropyRotation": round(aniso_rot, 5),
+        }
+
+    spec: dict = {
+        "name": mat_name,
+        "pbrMetallicRoughness": pbr_mr,
+    }
+    if extensions:
+        spec["extensions"] = extensions
+    if alpha_mode != "OPAQUE":
+        spec["alphaMode"] = alpha_mode
+        if alpha_mode == "MASK" and alpha_cutoff is not None:
+            spec["alphaCutoff"] = round(float(alpha_cutoff), 4)
+    if double_sided:
+        spec["doubleSided"] = True
+    if base_color_png is not None:
+        spec["_base_color_png"] = base_color_png
+    if metallic_roughness_png is not None:
+        spec["_metallic_roughness_png"] = metallic_roughness_png
+    if normal_png is not None and normal_scale > 0.0:
+        spec["_normal_png"] = normal_png
+        spec["_normal_scale"] = round(max(normal_scale, 0.05), 4)
+    return spec
+
+
+def write_glb(
+    path: str | Path,
+    positions: np.ndarray,
+    triangles: np.ndarray,
+    *,
+    normals: Optional[np.ndarray] = None,
+    uvs: Optional[np.ndarray] = None,
+    uv_triangles: Optional[np.ndarray] = None,
+    tangents: Optional[np.ndarray] = None,
+    materials: Optional[list[dict]] = None,
+    primitives: Optional[list[dict]] = None,
+    compute_missing_tangents: bool = True,
+) -> Path:
+    """Write a self-contained binary glTF 2.0 (GLB) file.
+
+    Backward-compatible with ``write_glb(path, positions, triangles)`` (writes
+    ``POSITION``, ``NORMAL``, and ``uint32`` ``indices``). When ``uvs`` /
+    ``uv_triangles`` / ``materials`` / ``primitives`` are supplied, splits UV
+    seam wedges as needed, computes ``TANGENT`` (``VEC4``) attributes, embeds
+    PNG textures into ``BIN`` bufferViews with zero external URIs, serializes
+    ratified ``KHR_materials_*`` extensions, and strips
+    ``KHR_materials_anisotropy`` from any primitive lacking both ``TANGENT``
+    and ``normalTexture`` (FUR_SHADING.md §2.3 / §5.4).
+    """
+    import copy
+    import hashlib
     import json as _json
     import struct
 
-    source_positions = np.asarray(positions)
-    source_triangles = np.asarray(triangles)
-    if source_positions.ndim != 2 or source_positions.shape[1:] != (3,) or not len(source_positions):
-        raise GeometryError(
-            f"write_glb: positions must have non-empty shape (N, 3), got {source_positions.shape}"
-        )
-    if source_triangles.ndim != 2 or source_triangles.shape[1:] != (3,) or not len(source_triangles):
-        raise GeometryError(
-            f"write_glb: triangles must have non-empty shape (M, 3), got {source_triangles.shape}"
-        )
-    if not np.issubdtype(source_triangles.dtype, np.integer):
-        raise GeometryError("write_glb: triangle indices must be integers")
-    if source_triangles.min() < 0 or source_triangles.max() >= len(source_positions):
-        raise GeometryError("write_glb: triangle index is outside the vertex array")
-    pos = np.ascontiguousarray(source_positions, dtype=np.float32)
-    triangles = np.ascontiguousarray(source_triangles, dtype=np.uint32)
-    # A non-finite vertex would serialise as an invalid NaN/Infinity
-    # token in the glTF JSON chunk (accessor min/max) — refuse the
-    # export instead of writing a file no strict parser accepts.
-    if not np.isfinite(pos).all():
-        raise GeometryError(
-            "write_glb: vertex positions contain non-finite values (NaN or infinity) — "
-            "refusing to write an invalid GLB"
-        )
-    nrm = np.ascontiguousarray(face_normals(pos, triangles), dtype=np.float32)
-    if not np.isfinite(nrm).all():
-        raise GeometryError("write_glb: computed normals contain non-finite values")
-    # per-vertex normals: average of adjacent face normals
-    vn = np.zeros_like(pos)
-    flat = triangles.ravel()
-    np.add.at(vn, flat, np.repeat(nrm, 3, axis=0))
-    ln = np.linalg.norm(vn, axis=1, keepdims=True)
-    vn = np.divide(vn, ln, out=np.zeros_like(vn), where=ln > 0).astype(np.float32)
-    idx = triangles
+    def _validate_and_prepare_prim(p_dict: dict) -> dict:
+        src_pos = np.asarray(p_dict["positions"])
+        src_tris = np.asarray(p_dict["triangles"])
+        if src_pos.ndim != 2 or src_pos.shape[1:] != (3,) or not len(src_pos):
+            raise GeometryError(
+                f"write_glb: positions must have non-empty shape (N, 3), got {src_pos.shape}"
+            )
+        if src_tris.ndim != 2 or src_tris.shape[1:] != (3,) or not len(src_tris):
+            raise GeometryError(
+                f"write_glb: triangles must have non-empty shape (M, 3), got {src_tris.shape}"
+            )
+        if not np.issubdtype(src_tris.dtype, np.integer):
+            raise GeometryError("write_glb: triangle indices must be integers")
+        if src_tris.min() < 0 or src_tris.max() >= len(src_pos):
+            raise GeometryError("write_glb: triangle index is outside the vertex array")
+
+        pos_f32 = np.ascontiguousarray(src_pos, dtype=np.float32)
+        if not np.isfinite(pos_f32).all():
+            raise GeometryError(
+                "write_glb: vertex positions contain non-finite values (NaN or infinity) — "
+                "refusing to write an invalid GLB"
+            )
+
+        p_normals = p_dict.get("normals")
+        p_uvs = p_dict.get("uvs")
+        p_uv_tris = p_dict.get("uv_triangles")
+        p_tangents = p_dict.get("tangents")
+        auto_tan = bool(p_dict.get("compute_missing_tangents", compute_missing_tangents))
+
+        if p_uvs is not None and p_uv_tris is not None:
+            pos_f32, vn_f32, uv_f32, idx_u32 = split_uv_seams(
+                src_pos, src_tris, p_uvs, p_uv_tris, normals=p_normals
+            )
+        else:
+            idx_u32 = np.ascontiguousarray(src_tris, dtype=np.uint32)
+            if p_normals is not None:
+                vn_f32 = np.ascontiguousarray(p_normals, dtype=np.float32)
+                if vn_f32.shape != pos_f32.shape or not np.isfinite(vn_f32).all():
+                    raise GeometryError("write_glb: normals must be finite with shape (N, 3)")
+            else:
+                nrm = np.ascontiguousarray(face_normals(pos_f32, idx_u32), dtype=np.float32)
+                if not np.isfinite(nrm).all():
+                    raise GeometryError("write_glb: computed normals contain non-finite values")
+                vn = np.zeros_like(pos_f32)
+                np.add.at(vn, idx_u32.ravel(), np.repeat(nrm, 3, axis=0))
+                ln = np.linalg.norm(vn, axis=1, keepdims=True)
+                vn_f32 = np.divide(vn, ln, out=np.zeros_like(vn), where=ln > 0).astype(np.float32)
+
+            if p_uvs is not None:
+                uv_arr = np.asarray(p_uvs, dtype=np.float64)
+                if uv_arr.shape != (len(pos_f32), 2) or not np.isfinite(uv_arr).all():
+                    raise GeometryError(
+                        f"write_glb: per-vertex uvs must be finite with shape ({len(pos_f32)}, 2)"
+                    )
+                if uv_arr.min() < -1e-6 or uv_arr.max() > 1.0 + 1e-6:
+                    raise GeometryError(
+                        f"write_glb: UV coordinates must lie in single [0, 1] tile (no UDIMs); "
+                        f"got [{uv_arr.min():.4f}, {uv_arr.max():.4f}]"
+                    )
+                uv_f32 = np.ascontiguousarray(np.clip(uv_arr, 0.0, 1.0), dtype=np.float32)
+            else:
+                uv_f32 = None
+
+        if p_tangents is not None:
+            tan_f32 = np.ascontiguousarray(p_tangents, dtype=np.float32)
+            if tan_f32.shape != (len(pos_f32), 4) or not np.isfinite(tan_f32).all():
+                raise GeometryError(
+                    f"write_glb: tangents must be finite with shape ({len(pos_f32)}, 4)"
+                )
+        elif uv_f32 is not None and auto_tan:
+            tan_f32 = compute_tangents(pos_f32, vn_f32, uv_f32, idx_u32)
+        else:
+            tan_f32 = None
+
+        return {
+            "pos": pos_f32,
+            "nrm": vn_f32,
+            "uv": uv_f32,
+            "tan": tan_f32,
+            "idx": idx_u32,
+            "material": p_dict.get("material"),
+        }
+
+    if primitives is not None:
+        if not primitives:
+            raise GeometryError("write_glb: primitives list cannot be empty")
+        prepared_prims = [_validate_and_prepare_prim(p) for p in primitives]
+    else:
+        prepared_prims = [
+            _validate_and_prepare_prim(
+                {
+                    "positions": positions,
+                    "triangles": triangles,
+                    "normals": normals,
+                    "uvs": uvs,
+                    "uv_triangles": uv_triangles,
+                    "tangents": tangents,
+                    "material": 0 if materials else None,
+                    "compute_missing_tangents": compute_missing_tangents,
+                }
+            )
+        ]
 
     def pad4(b: bytes) -> bytes:
         return b + b"\x00" * (-len(b) % 4)
 
     bin_parts: list[bytes] = []
     views: list[dict] = []
+    accessors: list[dict] = []
     offset = 0
-    for arr, target in ((pos, 34962), (vn, 34962), (idx, 34963)):
-        raw = pad4(arr.tobytes())
-        views.append({
-            "buffer": 0, "byteOffset": offset, "byteLength": len(arr.tobytes()),
-            "target": target,
-        })
-        bin_parts.append(raw)
-        offset += len(raw)
+
+    def _add_buffer_view(raw_bytes: bytes, target: Optional[int] = None) -> int:
+        nonlocal offset
+        padded = pad4(raw_bytes)
+        entry: dict = {
+            "buffer": 0,
+            "byteOffset": offset,
+            "byteLength": len(raw_bytes),
+        }
+        if target is not None:
+            entry["target"] = target
+        bv_idx = len(views)
+        views.append(entry)
+        bin_parts.append(padded)
+        offset += len(padded)
+        return bv_idx
+
+    def _add_accessor(
+        arr: np.ndarray,
+        component_type: int,
+        acc_type: str,
+        target: int,
+        *,
+        with_minmax: bool = False,
+    ) -> int:
+        raw_bytes = arr.tobytes()
+        bv_idx = _add_buffer_view(raw_bytes, target=target)
+        acc: dict = {
+            "bufferView": bv_idx,
+            "componentType": component_type,
+            "count": int(arr.size if acc_type == "SCALAR" else len(arr)),
+            "type": acc_type,
+        }
+        if with_minmax:
+            acc["min"] = arr.min(axis=0).tolist()
+            acc["max"] = arr.max(axis=0).tolist()
+        acc_idx = len(accessors)
+        accessors.append(acc)
+        return acc_idx
+
+    gltf_prims: list[dict] = []
+    for prep in prepared_prims:
+        pos_acc = _add_accessor(prep["pos"], 5126, "VEC3", 34962, with_minmax=True)
+        nrm_acc = _add_accessor(prep["nrm"], 5126, "VEC3", 34962)
+        attrs: dict[str, int] = {"POSITION": pos_acc, "NORMAL": nrm_acc}
+        if prep["uv"] is not None:
+            attrs["TEXCOORD_0"] = _add_accessor(prep["uv"], 5126, "VEC2", 34962, with_minmax=True)
+        if prep["tan"] is not None:
+            attrs["TANGENT"] = _add_accessor(prep["tan"], 5126, "VEC4", 34962)
+        idx_acc = _add_accessor(prep["idx"], 5125, "SCALAR", 34963)
+        prim_entry: dict = {"attributes": attrs, "indices": idx_acc, "mode": 4}
+        if prep["material"] is not None:
+            prim_entry["material"] = int(prep["material"])
+        gltf_prims.append(prim_entry)
+
+    images: list[dict] = []
+    textures: list[dict] = []
+    png_to_tex_idx: dict[bytes, int] = {}
+
+    def _embed_png_texture(png_bytes: bytes, label: str) -> int:
+        if not isinstance(png_bytes, (bytes, bytearray)) or not bytes(png_bytes).startswith(
+            b"\x89PNG\r\n\x1a\n"
+        ):
+            raise GeometryError(f"write_glb: texture {label!r} must be embedded PNG bytes")
+        raw_png = bytes(png_bytes)
+        digest = hashlib.sha256(raw_png).digest()
+        if digest in png_to_tex_idx:
+            return png_to_tex_idx[digest]
+        # Per glTF 2.0 §3.6.2, image bufferViews MUST NOT set bufferView.target
+        bv_idx = _add_buffer_view(raw_png, target=None)
+        img_idx = len(images)
+        images.append({"bufferView": bv_idx, "mimeType": "image/png", "name": label})
+        tex_idx = len(textures)
+        textures.append({"sampler": 0, "source": img_idx, "name": label})
+        png_to_tex_idx[digest] = tex_idx
+        return tex_idx
+
+    gltf_materials: list[dict] = []
+    if materials:
+        for m_i, m_in in enumerate(materials):
+            m_copy = copy.deepcopy(m_in)
+            m_name = str(m_copy.get("name", f"material_{m_i}"))
+            # Reject any external URI references inside caller-supplied materials
+            if "uri" in m_copy:
+                raise GeometryError("write_glb: external material/image URIs are forbidden")
+            pbr_mr = dict(m_copy.get("pbrMetallicRoughness") or {})
+            base_png = m_copy.pop("_base_color_png", None)
+            mr_png = m_copy.pop("_metallic_roughness_png", None)
+            nrm_png = m_copy.pop("_normal_png", None)
+            nrm_scale = m_copy.pop("_normal_scale", 1.0)
+
+            if base_png is not None:
+                t_idx = _embed_png_texture(base_png, f"{m_name}_baseColor")
+                pbr_mr["baseColorTexture"] = {"index": t_idx}
+            if mr_png is not None:
+                t_idx = _embed_png_texture(mr_png, f"{m_name}_metallicRoughness")
+                pbr_mr["metallicRoughnessTexture"] = {"index": t_idx}
+            if nrm_png is not None:
+                t_idx = _embed_png_texture(nrm_png, f"{m_name}_normal")
+                m_copy["normalTexture"] = {"index": t_idx, "scale": float(nrm_scale)}
+
+            m_copy["name"] = m_name
+            m_copy["pbrMetallicRoughness"] = pbr_mr
+            gltf_materials.append(m_copy)
+
+        # FUR_SHADING.md:L113-L129 guardrail:
+        # Strip KHR_materials_anisotropy if a primitive lacks BOTH TANGENT and normalTexture.
+        mat_has_valid_prim: set[int] = set()
+        for gp in gltf_prims:
+            m_idx = gp.get("material")
+            if m_idx is None:
+                continue
+            if not (0 <= m_idx < len(gltf_materials)):
+                raise GeometryError(f"write_glb: primitive material index {m_idx} out of range")
+            mat_obj = gltf_materials[m_idx]
+            if "TANGENT" in gp["attributes"] or "normalTexture" in mat_obj:
+                mat_has_valid_prim.add(m_idx)
+
+        stripped_clone_map: dict[int, int] = {}
+        for gp in gltf_prims:
+            m_idx = gp.get("material")
+            if m_idx is None:
+                continue
+            mat_obj = gltf_materials[m_idx]
+            exts = mat_obj.get("extensions") or {}
+            if (
+                "KHR_materials_anisotropy" in exts
+                and "TANGENT" not in gp["attributes"]
+                and "normalTexture" not in mat_obj
+            ):
+                if m_idx not in mat_has_valid_prim:
+                    exts.pop("KHR_materials_anisotropy", None)
+                    if not exts:
+                        mat_obj.pop("extensions", None)
+                else:
+                    if m_idx not in stripped_clone_map:
+                        cloned = copy.deepcopy(mat_obj)
+                        cloned["name"] = f"{mat_obj['name']}_no_aniso"
+                        cloned_exts = cloned.get("extensions") or {}
+                        cloned_exts.pop("KHR_materials_anisotropy", None)
+                        if not cloned_exts:
+                            cloned.pop("extensions", None)
+                        stripped_clone_map[m_idx] = len(gltf_materials)
+                        gltf_materials.append(cloned)
+                    gp["material"] = stripped_clone_map[m_idx]
+
     bin_blob = b"".join(bin_parts)
-    gltf = {
+    gltf: dict = {
         "asset": {"version": "2.0", "generator": "AnthroForge core.geometry"},
         "scene": 0,
         "scenes": [{"nodes": [0]}],
         "nodes": [{"mesh": 0, "name": "body"}],
-        "meshes": [{
-            "name": "body",
-            "primitives": [{
-                "attributes": {"POSITION": 0, "NORMAL": 1},
-                "indices": 2, "mode": 4,
-            }],
-        }],
+        "meshes": [{"name": "body", "primitives": gltf_prims}],
         "buffers": [{"byteLength": len(bin_blob)}],
         "bufferViews": views,
-        "accessors": [
-            {"bufferView": 0, "componentType": 5126, "count": len(pos),
-             "type": "VEC3", "min": pos.min(axis=0).tolist(),
-             "max": pos.max(axis=0).tolist()},
-            {"bufferView": 1, "componentType": 5126, "count": len(vn), "type": "VEC3"},
-            {"bufferView": 2, "componentType": 5125, "count": idx.size,
-             "type": "SCALAR"},
-        ],
+        "accessors": accessors,
     }
+    if textures:
+        gltf["samplers"] = [
+            {"magFilter": 9729, "minFilter": 9987, "wrapS": 10497, "wrapT": 10497}
+        ]
+        gltf["images"] = images
+        gltf["textures"] = textures
+    if gltf_materials:
+        gltf["materials"] = gltf_materials
+        exts_used: set[str] = set()
+        for mat_obj in gltf_materials:
+            exts_used.update((mat_obj.get("extensions") or {}).keys())
+        if exts_used:
+            gltf["extensionsUsed"] = sorted(exts_used)
+
     # glTF: the JSON chunk is padded with spaces (0x20), the BIN chunk
     # with zeros — strict parsers reject NUL-padded JSON.
     raw_json = _json.dumps(gltf, separators=(",", ":")).encode("utf-8")

@@ -64,6 +64,11 @@ class FurDataError(AnthroForgeError):
     The message always names the file and field."""
 
 
+class MaterialRecordError(AnthroForgeError):
+    """A material record file (library/materials/) is malformed or
+    inconsistent. The message always names the source file and field."""
+
+
 class ShareCodeError(AnthroForgeError):
     """A share code cannot be decoded: bad prefix, bad checksum, or a
     corrupt payload. The message says which."""

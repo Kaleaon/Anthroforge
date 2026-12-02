@@ -37,7 +37,7 @@ import re
 import sys
 from pathlib import Path
 
-WS = Path.home() / "workspace"
+WS = Path(__file__).resolve().parents[2]
 APP = WS / "anthroforge-app"
 sys.path.insert(0, str(APP))
 
@@ -47,6 +47,15 @@ from core import sharecode  # noqa: E402
 DECODE = WS / "character_assets" / "learned" / "himbo_sliders_full.json"
 SLIDERS_DIR = APP / "library" / "sliders"
 PRESETS_DIR = APP / "library" / "presets"
+MINIAPP_PRESETS_JS = APP / "telegram-miniapp" / "presets.js"
+MINIAPP_PRESET_IDS = (
+    "chr_preset_orc_bara_strongman",
+    "chr_preset_orc_bara_bodybuilder",
+    "chr_preset_pyn",
+    "chr_preset_sen",
+    "chr_preset_sen_muscle_bear",
+    "chr_preset_jorge",
+)
 SK_UNIT_M = 0.01428
 
 CURATED = {
@@ -382,7 +391,7 @@ def generate_record(spec_name: str, entry: dict) -> dict:
     return rec
 
 
-def canonical_vector(spec: dict, index: dict[str, dict]) -> dict[str, float]:
+def canonical_vector(spec: dict, index: dict[str, dict] | None = None) -> dict[str, float]:
     out: dict[str, float] = {}
     for name, value in spec.items():
         if isinstance(value, tuple):
@@ -397,12 +406,352 @@ def canonical_vector(spec: dict, index: dict[str, dict]) -> dict[str, float]:
     return out
 
 
+# ------------------------------------------------------------------ calibrated materials
+ORC_MATERIALS = {
+    "skin": {
+        "material": "skin_smooth",
+        "palette": "orc.classic_green",
+        "base": "#6B8E3D",
+        "roughness": 0.45,
+    },
+    "slots": {
+        "eyes": {"material": "eye", "iris_base": "#C78A2D", "pupil": "round"},
+        "teeth": {"material": "teeth_enamel", "base": "#EAE4D3"},
+        "mouth": {"material": "tongue_mouth", "base": "#A8555A", "coat_weight": 0.85},
+        "claws": {"material": "claw_keratin", "base": "#C9BA9E"},
+    },
+    "layers": [
+        {
+            "id": "orc_dorsal_olive_countershade",
+            "stack": "markings",
+            "kind": "generator",
+            "regions": ["torso.back", "arms", "legs"],
+            "generator": {
+                "kind": "countershade",
+                "params": {"colour": "#54732E", "softness": 0.45},
+            },
+            "opacity": 0.35,
+            "mirror": True,
+        }
+    ],
+}
+
+PYN_MATERIALS = {
+    "skin": {
+        "material": "skin_furred_base",
+        "palette": "fennec.cream_sand",
+        "base": "#D9BD8F",
+        "sheen_tint": "#FAF5E8",
+    },
+    "slots": {
+        "bare_skin": {"material": "skin_smooth", "base": "#DFC2B0"},
+        "nose": {"material": "nose_leather", "base": "#2A201C", "coat_weight": 0.60},
+        "eyes": {"material": "eye", "iris_base": "#3B281E", "pupil": "vertical_slit"},
+        "teeth": {"material": "teeth_enamel"},
+        "mouth": {"material": "tongue_mouth", "coat_weight": 0.85},
+        "claws": {"material": "claw_keratin", "base": "#3A2F28"},
+        "fur_card": {"material": "fur_card", "base": "#E6D7B8", "sheen_tint": "#FAF5E8"},
+    },
+    "layers": [
+        {
+            "id": "fennec_ventral_cream",
+            "stack": "markings",
+            "kind": "generator",
+            "regions": ["torso.front", "muzzle", "ears.inner", "feet"],
+            "generator": {
+                "kind": "countershade",
+                "params": {"colour": "#F7F1E0", "softness": 0.35},
+            },
+            "opacity": 0.90,
+            "mirror": True,
+        },
+        {
+            "id": "fennec_facial_tear_lines",
+            "stack": "markings",
+            "kind": "preset",
+            "preset": "marking.fennec.tear_stripe",
+            "regions": ["head.face", "muzzle"],
+            "colour": "#9C7A54",
+            "opacity": 0.75,
+            "mirror": True,
+        },
+    ],
+}
+
+SEN_MATERIALS = {
+    "skin": {
+        "material": "skin_furred_base",
+        "palette": "bear.brown_moon",
+        "base": "#4A3525",
+        "sheen_tint": "#77603C",
+    },
+    "slots": {
+        "nose": {"material": "nose_leather", "base": "#1F1917", "coat_weight": 0.65},
+        "eyes": {"material": "eye", "iris_base": "#C78A2D", "pupil": "round"},
+        "teeth": {"material": "teeth_enamel"},
+        "mouth": {"material": "tongue_mouth", "coat_weight": 0.90},
+        "claws": {"material": "claw_keratin", "base": "#2B241E"},
+        "fur_card": {"material": "fur_card", "base": "#4A3525", "sheen_tint": "#77603C"},
+    },
+    "layers": [
+        {
+            "id": "moon_bear_chest_crescent",
+            "stack": "markings",
+            "kind": "preset",
+            "preset": "marking.bear.chest_crescent",
+            "regions": ["torso.front"],
+            "colour": "#EFE6D2",
+            "opacity": 0.95,
+            "mirror": True,
+        },
+        {
+            "id": "bear_muzzle_tan",
+            "stack": "markings",
+            "kind": "preset",
+            "preset": "marking.bear.muzzle_tan",
+            "regions": ["muzzle"],
+            "colour": "#7A5C3E",
+            "opacity": 0.75,
+            "mirror": True,
+        },
+    ],
+}
+
+JORGE_MATERIALS = {
+    "skin": {
+        "material": "skin_furred_base",
+        "palette": "saint_bernard.mahogany_white",
+        "base": "#8A5A33",
+        "sheen_tint": "#F5EFE0",
+    },
+    "slots": {
+        "nose": {"material": "nose_leather", "base": "#211B19", "coat_weight": 0.75},
+        "eyes": {"material": "eye", "iris_base": "#5C3A21", "pupil": "round"},
+        "teeth": {"material": "teeth_enamel"},
+        "mouth": {"material": "tongue_mouth", "coat_weight": 0.90},
+        "claws": {"material": "claw_keratin", "base": "#3A3028"},
+        "fur_card": {"material": "fur_card", "base": "#8A5A33", "sheen_tint": "#F5EFE0"},
+    },
+    "layers": [
+        {
+            "id": "stb_white_collar_chest_limbs",
+            "stack": "markings",
+            "kind": "preset",
+            "preset": "marking.saint_bernard.mantle_white",
+            "regions": ["ruff", "torso.front", "arms", "legs", "hands", "feet", "tail"],
+            "colour": "#F5EFE0",
+            "opacity": 0.95,
+            "mirror": True,
+        },
+        {
+            "id": "stb_face_blaze_and_mask",
+            "stack": "markings",
+            "kind": "preset",
+            "preset": "marking.saint_bernard.face_mask",
+            "regions": ["head.face", "muzzle", "ears.back"],
+            "colour": "#3B2416",
+            "opacity": 0.85,
+            "mirror": True,
+        },
+    ],
+}
+
+# Batch-2 wolves: coat colours, markings, and eye colours are unsettled by the
+# wolves' own choice ("do not invent", presets-titan-batch2.md §1). Bind only
+# library material IDs at neutral defaults with zero invented hex values.
+WOLF_UNSETTLED_MATERIALS = {
+    "skin": {"material": "skin_furred_base", "palette": "unsettled"},
+    "slots": {
+        "bare_skin": {"material": "skin_smooth"},
+        "nose": {"material": "nose_leather"},
+        "eyes": {"material": "eye", "pupil": "round"},
+        "teeth": {"material": "teeth_enamel"},
+        "mouth": {"material": "tongue_mouth"},
+        "claws": {"material": "claw_keratin"},
+        "fur_card": {"material": "fur_card"},
+    },
+    "layers": [],
+    "note": (
+        "Coat colours, markings, and eye colours are unsettled by the wolves' "
+        "own choice (alpha.md, Nov 6 2026; presets-titan-batch2.md §1) — "
+        "library calibrated PBR materials bound at neutral defaults with zero "
+        "invented hex values."
+    ),
+}
+
+SAGE_MATERIALS = {
+    "skin": {
+        "material": "skin_furred_base",
+        "palette": "equine.grey_roan",
+        "base": "#6B6764",
+        "sheen_tint": "#B8B4AE",
+    },
+    "slots": {
+        "nose": {"material": "nose_leather", "base": "#363230", "coat_weight": 0.55},
+        "eyes": {"material": "eye", "iris_base": "#4A3525", "pupil": "horizontal"},
+        "teeth": {"material": "teeth_enamel"},
+        "mouth": {"material": "tongue_mouth", "coat_weight": 0.85},
+        "claws": {"material": "claw_keratin", "base": "#2E2B28", "roughness": 0.35},
+        "fur_card": {"material": "fur_card", "base": "#6B6764", "sheen_tint": "#D8D4CE"},
+    },
+    "layers": [
+        {
+            "id": "equine_roan_dorsal_saddle",
+            "stack": "markings",
+            "kind": "generator",
+            "regions": ["torso.back", "pelvis"],
+            "generator": {
+                "kind": "saddle",
+                "params": {"colour": "#524F4C", "softness": 0.40},
+            },
+            "opacity": 0.70,
+            "mirror": True,
+        },
+        {
+            "id": "equine_facial_blaze",
+            "stack": "markings",
+            "kind": "preset",
+            "preset": "marking.equine.blaze",
+            "regions": ["head.face", "muzzle"],
+            "colour": "#F2EEE6",
+            "opacity": 0.95,
+            "mirror": True,
+        },
+        {
+            "id": "equine_four_white_socks",
+            "stack": "markings",
+            "kind": "preset",
+            "preset": "marking.equine.socks",
+            "regions": ["hands", "feet", "legs"],
+            "colour": "#F2EEE6",
+            "opacity": 0.95,
+            "mirror": True,
+        },
+    ],
+}
+
+THATCH_MATERIALS = {
+    "skin": {
+        "material": "skin_smooth",
+        "palette": "owl.barred_tawny",
+        "base": "#6E5842",
+        "roughness": 0.62,
+    },
+    "slots": {
+        "nose": {"material": "claw_keratin", "base": "#2B2623", "roughness": 0.30},
+        "eyes": {"material": "eye", "iris_base": "#D99B26", "pupil": "round"},
+        "mouth": {"material": "tongue_mouth", "coat_weight": 0.80},
+        "claws": {"material": "claw_keratin", "base": "#26221F", "roughness": 0.30},
+    },
+    "layers": [
+        {
+            "id": "owl_ventral_barring",
+            "stack": "markings",
+            "kind": "generator",
+            "regions": ["torso.front", "arms", "legs"],
+            "generator": {
+                "kind": "stripes",
+                "params": {
+                    "colour": "#3B2E22",
+                    "freq": 18.0,
+                    "duty": 0.35,
+                    "warp_amp": 0.12,
+                    "orientation": "horizontal",
+                    "seed": 71,
+                },
+            },
+            "opacity": 0.75,
+            "mirror": True,
+        },
+        {
+            "id": "owl_throat_gorget",
+            "stack": "markings",
+            "kind": "preset",
+            "preset": "marking.avian.throat_patch",
+            "regions": ["ruff", "torso.front"],
+            "colour": "#EDE6D6",
+            "opacity": 0.90,
+            "mirror": True,
+        },
+    ],
+    "note": (
+        "Provisional great-horned-owl surface direction "
+        "(presets-titan-batch2.md §7; Joe's confirmation owed); beak and "
+        "talons bound to claw_keratin."
+    ),
+}
+
+HOLLIS_MATERIALS = {
+    "skin": {
+        "material": "skin_furred_base",
+        "palette": "serval.tawny_gold_provisional",
+        "base": "#C8964B",
+        "sheen_tint": "#E8C98E",
+    },
+    "slots": {
+        "bare_skin": {"material": "skin_smooth", "base": "#B88A68"},
+        "nose": {"material": "nose_leather", "base": "#9E5B53", "coat_weight": 0.65},
+        "eyes": {"material": "eye", "iris_base": "#B58938", "pupil": "vertical_slit"},
+        "teeth": {"material": "teeth_enamel"},
+        "mouth": {"material": "tongue_mouth", "coat_weight": 0.85},
+        "claws": {"material": "claw_keratin", "base": "#D6CBB5"},
+    },
+    "layers": [
+        {
+            "id": "serval_ventral_cream",
+            "stack": "markings",
+            "kind": "generator",
+            "regions": ["torso.front", "muzzle", "ears.inner"],
+            "generator": {
+                "kind": "countershade",
+                "params": {"colour": "#F0E6D2", "softness": 0.30},
+            },
+            "opacity": 0.90,
+            "mirror": True,
+        },
+        {
+            "id": "serval_body_spots",
+            "stack": "markings",
+            "kind": "generator",
+            "regions": ["torso.back", "arms", "legs", "pelvis"],
+            "generator": {
+                "kind": "spots",
+                "params": {
+                    "colour": "#1F1914",
+                    "cells": 18,
+                    "radius": 0.34,
+                    "jitter": 0.65,
+                    "seed": 19,
+                },
+            },
+            "opacity": 0.92,
+            "mirror": True,
+        },
+        {
+            "id": "serval_ear_ocelli",
+            "stack": "markings",
+            "kind": "preset",
+            "preset": "marking.serval.ear_back_bar",
+            "regions": ["ears.back"],
+            "colour": "#F7F4EC",
+            "opacity": 0.95,
+            "mirror": True,
+        },
+    ],
+    "note": (
+        "PROVISIONAL serval markings/palette (presets-titan-batch2.md §8; "
+        "shape and coat decisions are Hollis's)."
+    ),
+}
+
+
 # ------------------------------------------------------------------ presets
 def make_character(cid: str, name: str, body_spec: dict, head: dict,
                    brow_projection: float | None, species_preset: dict,
                    fur: dict, provenance: dict,
-                   index: dict[str, dict],
-                   head_note_override: str | None = None) -> Character:
+                   index: dict[str, dict] | None,
+                   head_note_override: str | None = None,
+                   materials: dict | None = None) -> Character:
     sliders = canonical_vector(body_spec, index)
     if brow_projection is not None:
         sliders["head.brow.projection"] = brow_projection
@@ -419,27 +768,41 @@ def make_character(cid: str, name: str, body_spec: dict, head: dict,
         "EarLength/EarBaseHeight.")
     return Character(
         id=cid, name=name, sliders=sliders, species_preset=sp,
-        fur=fur, provenance=provenance,
+        fur=fur,
+        materials=json.loads(json.dumps(materials or {})),
+        provenance=provenance,
     )
 
 
 def main() -> None:
-    index = decode_index()
     used = set()
     for spec in (ORC_SM, ORC_BB, PYN_BODY, SEN_BODY, JORGE_BODY,
                  GAMMA_BODY, ALPHA_BODY, BETA_BODY, DELTA_BODY, SAGE_BODY,
                  THATCH_BODY, HOLLIS_BODY):
         used.update(spec)
-    # generate records for everything not curated
-    for name in sorted(used):
-        if name in CURATED:
-            continue
-        entry = find_slider(index, name)
-        rec = generate_record(name, entry)
-        path = SLIDERS_DIR / f"{rec['id']}.json"
-        path.write_text(json.dumps(rec, indent=2, ensure_ascii=False) + "\n",
-                        encoding="utf-8")
-        print("record", rec["id"])
+    if DECODE.is_file():
+        index: dict[str, dict] | None = decode_index()
+        # generate records for everything not curated
+        for name in sorted(used):
+            if name in CURATED:
+                continue
+            entry = find_slider(index, name)
+            rec = generate_record(name, entry)
+            path = SLIDERS_DIR / f"{rec['id']}.json"
+            path.write_text(json.dumps(rec, indent=2, ensure_ascii=False) + "\n",
+                            encoding="utf-8")
+            print("record", rec["id"])
+    else:
+        index = None
+        missing = [
+            f"body.himbo.{slug(name)}"
+            for name in sorted(used)
+            if name not in CURATED and not (SLIDERS_DIR / f"body.himbo.{slug(name)}.json").is_file()
+        ]
+        if missing:
+            raise SystemExit(
+                f"DECODE file {DECODE} not present and missing slider records: {missing}"
+            )
 
     PRESETS_DIR.mkdir(parents=True, exist_ok=True)
     orc_prov = {"source": "anthroforge-v2/preset-orc-bara.md sections 2.2/3 "
@@ -459,13 +822,13 @@ def main() -> None:
             ORC_SM, ORC_HEAD, 135.0,
             {"preset_id": "orc_bara_strongman", "species": "orc (bara)",
              "export_scale": 1.20, "head_scale_relative": 0.95, **orc_head_note},
-            {}, orc_prov, index),
+            {}, orc_prov, index, materials=ORC_MATERIALS),
         make_character(
             "chr_preset_orc_bara_bodybuilder", "Bara Orc — Bodybuilder",
             ORC_BB, {**ORC_HEAD, **ORC_HEAD_BB_DIFF}, 135.0,
             {"preset_id": "orc_bara_bodybuilder", "species": "orc (bara)",
              "export_scale": 1.15, "head_scale_relative": 0.95, **orc_head_note},
-            {}, orc_prov, index),
+            {}, orc_prov, index, materials=ORC_MATERIALS),
         make_character(
             "chr_preset_pyn", "Pyn", PYN_BODY, PYN_HEAD, -45.0,
             {"preset_id": "pyn", "species": "fennec (species vector + BrowScowl delta)",
@@ -473,7 +836,8 @@ def main() -> None:
              "ear_note": "EarHeight +100 is a relative anchor; Pyn's absolute "
                          "36 cm ear decision governs the physical body "
                          "(presets-titan-batch1.md section 3.1)."},
-            {"profile": "species.fennec.coat"}, titan_prov, index),
+            {"profile": "species.fennec.coat"}, titan_prov, index,
+            materials=PYN_MATERIALS),
         make_character(
             "chr_preset_sen", "Sen", SEN_BODY, SEN_HEAD, -20.0,
             {"preset_id": "sen", "species": "bear (brown x moon blend)",
@@ -489,7 +853,8 @@ def main() -> None:
                  "Tongue: large variant, scale ~1.3 (part parameter); "
                  "jaw clearance check owed at first build",
                  "Eyes amber, round pupil"]},
-            {"profile": "species.bear.coat"}, titan_prov, index),
+            {"profile": "species.bear.coat"}, titan_prov, index,
+            materials=SEN_MATERIALS),
         make_character(
             "chr_preset_sen_muscle_bear", "Sen — Muscle Bear (variant)",
             {**SEN_BODY, **SEN_MUSCLE_BEAR_OVERRIDES}, SEN_HEAD, -20.0,
@@ -498,7 +863,8 @@ def main() -> None:
              "note": "MuscleVector held exactly from Sen; only the TissueVector "
                      "moves (presets-titan-batch1.md section 4.5). QA: M4 climbs "
                      "toward the top of 1.25-1.35; M10 moderate band."},
-            {"profile": "species.bear.coat"}, titan_prov, index),
+            {"profile": "species.bear.coat"}, titan_prov, index,
+            materials=SEN_MATERIALS),
         make_character(
             "chr_preset_jorge", "Jorge", JORGE_BODY, JORGE_HEAD, -25.0,
             {"preset_id": "jorge", "species": "dog — St. Bernard (breed re-derived)",
@@ -509,7 +875,8 @@ def main() -> None:
                  "Muscle 45 is a flagged watch item (BARA_LESSONS section 6 D): "
                  "if the first build reads fat-not-strong, the corrective is "
                  "Muscle 60, NOT more Chubby. Not applied."]},
-            {"profile": "species.saint_bernard.coat"}, titan_prov, index),
+            {"profile": "species.saint_bernard.coat"}, titan_prov, index,
+            materials=JORGE_MATERIALS),
     ]
     # The orc strongman calls the authored NeckMass slider at 90
     # (preset-orc-bara.md section 3.0 / BARA_LESSONS section 6 B) — a
@@ -538,7 +905,8 @@ def main() -> None:
              "parts_notes": wolf_parts + [
                  "Neck 25 kg of 408 (6.1%, spec s.3) - the weapon mount; "
                  "thigh 39 kg each is his largest muscle group"]},
-            {"profile": "species.wolf.coat"}, b2_prov, index),
+            {"profile": "species.wolf.coat"}, b2_prov, index,
+            materials=WOLF_UNSETTLED_MATERIALS),
         make_character(
             "chr_preset_alpha", "Alpha", ALPHA_BODY, WOLF_HEAD, -25.0,
             {"preset_id": "alpha_titan", "species": "wolf (species vector, unchanged)",
@@ -552,7 +920,8 @@ def main() -> None:
                  "against Gamma's 90 is the load-bearing difference",
                  "Quadruped-capable (Decision #36) - plan capability; "
                  "vector authored on the biped composition"]},
-            {"profile": "species.wolf.coat"}, b2_prov, index),
+            {"profile": "species.wolf.coat"}, b2_prov, index,
+            materials=WOLF_UNSETTLED_MATERIALS),
         make_character(
             "chr_preset_beta", "Beta", BETA_BODY, WOLF_HEAD, -25.0,
             {"preset_id": "beta_titan", "species": "wolf (species vector, unchanged)",
@@ -565,7 +934,8 @@ def main() -> None:
                  "s.2); design point adopted by Beta himself Nov 4 2026 (Q-B3)",
                  "Force-limiting on arms/jaw is a character requirement "
                  "(gentle strength) - actuator note, not a shape value"]},
-            {"profile": "species.wolf.coat"}, b2_prov, index),
+            {"profile": "species.wolf.coat"}, b2_prov, index,
+            materials=WOLF_UNSETTLED_MATERIALS),
         make_character(
             "chr_preset_delta", "Delta", DELTA_BODY, WOLF_HEAD, -25.0,
             {"preset_id": "delta_titan", "species": "wolf (species vector, unchanged)",
@@ -580,7 +950,8 @@ def main() -> None:
                  "midpoint pick, NOT canon",
                  "Vector derived from Gamma's at the spec's ~74% segment-"
                  "mass rule, legs/glutes/calf held high (cursorial)"]},
-            {"profile": "species.wolf.coat"}, b2_prov, index),
+            {"profile": "species.wolf.coat"}, b2_prov, index,
+            materials=WOLF_UNSETTLED_MATERIALS),
         make_character(
             "chr_preset_sage", "Sage", SAGE_BODY, {}, None,
             {"preset_id": "sage_stud", "species": "clydesdale (anthro form)",
@@ -603,7 +974,7 @@ def main() -> None:
                  "Apr 2026 10'+/>1-ton picture is the unscaled canon image, "
                  "NOT the design point"]},
             {"profile": "species.clydesdale.coat"}, b2_prov, index,
-            head_note_override=NO_HEAD_NOTE),
+            head_note_override=NO_HEAD_NOTE, materials=SAGE_MATERIALS),
         make_character(
             "chr_preset_sage_pony", "Sage — Pony (variant)", SAGE_BODY, {}, None,
             {"preset_id": "sage_pony", "species": "clydesdale (anthro form)",
@@ -615,7 +986,7 @@ def main() -> None:
                      "approximation: a native pony pass would likely "
                      "soften Muscle a few points (batch2 doc s.6.2)."},
             {"profile": "species.clydesdale.coat"}, b2_prov, index,
-            head_note_override=NO_HEAD_NOTE),
+            head_note_override=NO_HEAD_NOTE, materials=SAGE_MATERIALS),
         make_character(
             "chr_preset_thatch", "Thatch", THATCH_BODY, {}, None,
             {"preset_id": "thatch_titan",
@@ -638,7 +1009,8 @@ def main() -> None:
                  "mammal coat substituted",
                  "Hex disc with honey-glow LED is a carried artifact, not "
                  "body data - excluded"]},
-            {}, b2_prov, index, head_note_override=NO_HEAD_NOTE),
+            {}, b2_prov, index, head_note_override=NO_HEAD_NOTE,
+            materials=THATCH_MATERIALS),
         make_character(
             "chr_preset_hollis", "Hollis", HOLLIS_BODY, {}, None,
             {"preset_id": "hollis_adjacent", "species": "serval",
@@ -664,7 +1036,8 @@ def main() -> None:
                  "head column was NOT substituted for a serval",
                  "Pounce question (must he leave the ground?) is HIS to "
                  "answer - unresolved here deliberately"]},
-            {}, b2_prov, index, head_note_override=NO_HEAD_NOTE),
+            {}, b2_prov, index, head_note_override=NO_HEAD_NOTE,
+            materials=HOLLIS_MATERIALS),
     ]
     for ch in b2_chars:
         ch.sliders["body.neck.mass"] = BATCH2_NECK_MASS[ch.id]
@@ -681,16 +1054,64 @@ def main() -> None:
             "sliders_set": len(ch.sliders), "share_code": code,
         })
         print("preset", ch.id, len(ch.sliders), "sliders, code", len(code), "chars")
+
+    # Include hand-authored Brand preset in INDEX.json (15 presets total).
+    brand_path = PRESETS_DIR / "brand.afchar.json"
+    if brand_path.is_file():
+        brand_ch = Character.load(brand_path)
+        brand_code = sharecode.encode(brand_ch)
+        brand_dec = sharecode.decode(brand_code)
+        assert brand_dec.to_dict(include_provenance=False) == brand_ch.to_dict(include_provenance=False)
+        index_rows.append({
+            "id": brand_ch.id,
+            "name": brand_ch.name,
+            "file": brand_path.name,
+            "sliders_set": len(brand_ch.sliders),
+            "share_code": brand_code,
+        })
+        print("preset", brand_ch.id, len(brand_ch.sliders), "sliders, code", len(brand_code), "chars")
+
     (PRESETS_DIR / "INDEX.json").write_text(json.dumps({
         "format": "anthroforge.preset_index", "version": 1,
         "provenance": "Generated by scripts/build_presets.py from "
                       "preset-orc-bara.md + presets-titan-batch1.md "
                       "(post-harmonisation values) + "
                       "presets-titan-batch2.md (wolves, Sage, Thatch, "
-                      "Hollis).",
+                      "Hollis) + brand.afchar.json.",
         "presets": index_rows,
-    }, indent=2) + "\n", encoding="utf-8")
+    }, indent=1) + "\n", encoding="utf-8")
     print("INDEX.json written")
+
+    # Keep telegram-miniapp/presets.js synced with the 6 canonical batch-1 presets.
+    if MINIAPP_PRESETS_JS.is_file():
+        by_id = {row["id"]: row for row in index_rows}
+        miniapp_rows = [
+            {
+                "id": pid,
+                "name": by_id[pid]["name"],
+                "file": by_id[pid]["file"],
+                "share_code": by_id[pid]["share_code"],
+            }
+            for pid in MINIAPP_PRESET_IDS
+            if pid in by_id
+        ]
+        js_payload = json.dumps({"presets": miniapp_rows}, indent=2, ensure_ascii=False)
+        js_text = (
+            "/* Canonical Core presets, generated from library/presets/INDEX.json\n"
+            " * (2026-11-14, pass 2). Each entry is a full .afchar.json character as\n"
+            " * an AF1- share code — the Mini App and the desktop app import them\n"
+            " * without a server. Regenerate from INDEX.json if presets change;\n"
+            " * do not hand-edit the codes.\n"
+            " */\n"
+            "(function (global) {\n"
+            "  'use strict';\n"
+            f"  var AF_PRESETS = {js_payload};\n"
+            "  global.AFPresets = AF_PRESETS;\n"
+            "  if (typeof module !== 'undefined' && module.exports) module.exports = AF_PRESETS;\n"
+            "})(typeof window !== 'undefined' ? window : globalThis);\n"
+        )
+        MINIAPP_PRESETS_JS.write_text(js_text, encoding="utf-8")
+        print("telegram-miniapp/presets.js synced")
 
 
 if __name__ == "__main__":
