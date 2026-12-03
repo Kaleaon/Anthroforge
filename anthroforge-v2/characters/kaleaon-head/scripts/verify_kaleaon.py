@@ -11,22 +11,18 @@ from pathlib import Path
 
 import numpy as np
 
-VHP = Path("/home/hatch/workspace/anthroforge-v2/characters/pyn/scripts/verify_head.py")
-sys.argv = ["verify_head.py", "--base",
-            "/home/hatch/workspace/anthroforge-v2/base-head-v5/neutral_base_head_v5.glb",
-            "--built",
-            "/home/hatch/workspace/anthroforge-v2/characters/kaleaon-head/kaleaon_head.glb",
-            "--vector",
-            "/home/hatch/workspace/anthroforge-v2/characters/kaleaon-head/scripts/kaleaon_vector.json",
-            "--out",
-            "/home/hatch/workspace/anthroforge-v2/characters/kaleaon-head/work/head_verify.json"]
+CHAR = Path(__file__).resolve().parent.parent
+V2 = CHAR.parent.parent
+BASE = str(V2 / "base-head-v6" / "neutral_base_head_v6.glb")
+BUILT = str(CHAR / "kaleaon_head.glb")
+VHP = V2 / "characters" / "pyn" / "scripts" / "verify_head.py"
+sys.argv = ["verify_head.py", "--base", BASE,
+            "--built", BUILT,
+            "--vector", str(CHAR / "scripts" / "kaleaon_vector.json"),
+            "--out", str(CHAR / "work" / "head_verify.json")]
 spec = importlib.util.spec_from_file_location("vh", VHP)
 vh = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(vh)
-
-CHAR = Path("/home/hatch/workspace/anthroforge-v2/characters/kaleaon-head")
-BASE = "/home/hatch/workspace/anthroforge-v2/base-head-v5/neutral_base_head_v5.glb"
-BUILT = str(CHAR / "kaleaon_head.glb")
 Mb = vh.glb_meshes(BASE)
 Mk = vh.glb_meshes(BUILT)
 Rb = vh.rulers(Mb)

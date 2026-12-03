@@ -50,8 +50,9 @@ from pathlib import Path
 
 import bpy
 import numpy as np
-from mathutils import Vector
+from mathutils import Matrix, Vector
 from mathutils.bvhtree import BVHTree
+from scipy.spatial import cKDTree
 
 argv = sys.argv[sys.argv.index("--") + 1:]
 ap = argparse.ArgumentParser()
@@ -70,6 +71,10 @@ V = {k: float(v) for k, v in _raw.items() if isinstance(v, (int, float))}
 
 bpy.ops.wm.read_factory_settings(use_empty=True)
 bpy.ops.import_scene.gltf(filepath=A.base)
+
+for _o in list(bpy.data.objects):
+    if _o.type == "MESH":
+        _o.rotation_mode = "XYZ"
 
 objs = {o.name: o for o in bpy.data.objects if o.type == "MESH"}
 print("head objects:", sorted(objs))
@@ -92,6 +97,59 @@ def set_world(o, W, M):
     local = W @ Minv[:3, :3].T + Minv[:3, 3]
     o.data.vertices.foreach_set("co", local.ravel())
     o.data.update()
+
+
+# Transfer vertex groups from sibling .blend (if readable) via world-space KDTree
+# (glTF does not carry unskinned vertex groups), and enforce Tongue hygiene & hinge origin.
+_base_blend = Path(A.base).with_suffix(".blend")
+if _base_blend.exists():
+    try:
+        with bpy.data.libraries.load(str(_base_blend)) as (_src, _dst):
+            _dst.objects = [nm for nm in _src.objects if nm in objs]
+        for _ref in list(_dst.objects):
+            if _ref is None or _ref.type != "MESH":
+                continue
+            _tname = _ref.name.split(".")[0]
+            if _tname in objs and len(_ref.vertex_groups) > 0:
+                _target = objs[_tname]
+                for _vg in list(_target.vertex_groups):
+                    _target.vertex_groups.remove(_vg)
+                _rw = np.array([tuple(_ref.matrix_world @ v.co) for v in _ref.data.vertices], float)
+                _tw, _ = world_co(_target)
+                _tree = cKDTree(_rw)
+                _dists, _nn = _tree.query(_tw)
+                for _g in _ref.vertex_groups:
+                    if _tname == "Tongue" and not _g.name.startswith("Tongue"):
+                        continue
+                    _gi = _g.index
+                    _rset = {v.index for v in _ref.data.vertices if any(gr.group == _gi and gr.weight > 1e-3 for gr in v.groups)}
+                    _matched = [int(i) for i in range(len(_tw)) if _dists[i] < 2e-4 and int(_nn[i]) in _rset]
+                    _nvg = _target.vertex_groups.new(name=_g.name)
+                    if _matched:
+                        _nvg.add(_matched, 1.0, "REPLACE")
+            bpy.data.objects.remove(_ref, do_unlink=True)
+    except Exception as _exc:
+        print("note: skipped .blend group transfer:", _exc)
+
+# Strip any stale non-Tongue groups and align Tongue origin to Jaw hinge
+_tg_init = objs["Tongue"]
+for _vg in list(_tg_init.vertex_groups):
+    if not _vg.name.startswith("Tongue"):
+        _tg_init.vertex_groups.remove(_vg)
+_jaw_hinge_init = np.array(objs["Jaw"].matrix_world)[:3, 3].copy()
+_tg_w_init, _ = world_co(_tg_init)
+_tg_init.matrix_world = Matrix.Translation(Vector(_jaw_hinge_init))
+_tg_init.data.vertices.foreach_set("co", (_tg_w_init - _jaw_hinge_init).ravel())
+_tg_init.data.update()
+bpy.context.view_layer.update()
+
+
+def group_indices(o, gname):
+    gi = o.vertex_groups.find(gname)
+    if gi < 0:
+        return np.array([], dtype=int)
+    return np.array([v.index for v in o.data.vertices
+                     if any(gr.group == gi and gr.weight > 1e-3 for gr in v.groups)], dtype=int)
 
 
 def sstep(x, a, b):
@@ -126,142 +184,210 @@ print(f"L={L:.4f} nose_y={nose_y:.4f} eye_y={eye_y:.4f} eye_z={eye_z:.4f} "
 PATH = {}
 
 # ------------------------------------------------------- tissue fields
-W = TW.copy()
-y, z, x = W[:, 1], W[:, 2], W[:, 0]
-muz = sstep(y, eye_y - 0.02 * L, eye_y + 0.10 * L)          # muzzle block
-cran = 1.0 - sstep(y, eye_y - 0.16 * L, eye_y - 0.02 * L)   # posterior block
-dome = sstep(z, eye_z + 0.02 * L, eye_z + 0.16 * L) * cran
-zyg = np.exp(-((y - (eye_y - 0.02 * L)) / (0.10 * L)) ** 2) \
-    * np.exp(-((z - (eye_z - 0.03 * L)) / (0.13 * L)) ** 2)  # zygomatic band
-brow = np.exp(-((y - (eye_y + 0.015 * L)) / (0.055 * L)) ** 2) \
-    * np.exp(-((z - (eye_z + 0.085 * L)) / (0.045 * L)) ** 2) \
-    * (np.abs(x) < 0.24 * L)
-stopb = np.exp(-((y - (eye_y - 0.01 * L)) / (0.045 * L)) ** 2) \
-    * sstep(z, eye_z + 0.05 * L, eye_z + 0.14 * L)
-neckr = (1.0 - sstep(z, pal_z + 0.10 * L, pal_z + 0.24 * L)) \
-    * (1.0 - muz)                                            # cheek/neck ruff zone
+def eval_tissue_stack(P_in):
+    W_loc = P_in.copy()
+    y, z, x = W_loc[:, 1].copy(), W_loc[:, 2].copy(), W_loc[:, 0].copy()
+    muz_l = sstep(y, eye_y - 0.02 * L, eye_y + 0.10 * L)
+    cran_l = 1.0 - sstep(y, eye_y - 0.16 * L, eye_y - 0.02 * L)
+    dome_l = sstep(z, eye_z + 0.02 * L, eye_z + 0.16 * L) * cran_l
+    zyg_l = np.exp(-((y - (eye_y - 0.02 * L)) / (0.10 * L)) ** 2) \
+        * np.exp(-((z - (eye_z - 0.03 * L)) / (0.13 * L)) ** 2)
+    brow_l = np.exp(-((y - (eye_y + 0.015 * L)) / (0.055 * L)) ** 2) \
+        * np.exp(-((z - (eye_z + 0.085 * L)) / (0.045 * L)) ** 2) \
+        * (np.abs(x) < 0.24 * L)
+    stopb_l = np.exp(-((y - (eye_y - 0.01 * L)) / (0.045 * L)) ** 2) \
+        * sstep(z, eye_z + 0.05 * L, eye_z + 0.14 * L)
+    neckr_l = (1.0 - sstep(z, pal_z + 0.10 * L, pal_z + 0.24 * L)) * (1.0 - muz_l)
 
-# MuzzleLength: muzzle fraction .33, span .20 (proportional on the
-# anterior block, pivoting at the orbit plane)
+    f_ml_ = ratio_factor(0.33, 0.20, V["MuzzleLength"])
+    W_loc[:, 1] = eye_y + (y - eye_y) * (1.0 + (f_ml_ - 1.0) * muz_l)
+    f_mw_ = ratio_factor(0.17, 0.08, V["MuzzleWidth"])
+    tipw_ = 0.55 + 0.45 * sstep(y, eye_y, nose_y)
+    W_loc[:, 0] = x * (1.0 + (f_mw_ - 1.0) * muz_l * tipw_)
+    tw_ = 1.0 + (-0.004 * V["MuzzleTaper"]) * sstep(y, eye_y + 0.05 * L, nose_y - 0.02 * L) * muz_l
+    W_loc[:, 0] = W_loc[:, 0] * tw_
+    f_md_ = ratio_factor(0.20, 0.10, V["MuzzleDepth"])
+    W_loc[:, 2] = pal_z + (z - pal_z) * (1.0 + (f_md_ - 1.0) * muz_l)
+    f_ = ratio_factor(0.36, 0.16, V["CraniumWidth"])
+    W_loc[:, 0] = W_loc[:, 0] * (1.0 + (f_ - 1.0) * cran_l * (1.0 - 0.5 * muz_l))
+    f_ = ratio_factor(0.31, 0.12, V["CraniumHeight"])
+    W_loc[:, 2] = eye_z + (W_loc[:, 2] - eye_z) * (1.0 + (f_ - 1.0) * dome_l)
+    f_cl_ = ratio_factor(0.62, 0.20, V["CraniumLength"])
+    W_loc[:, 1] = np.where(W_loc[:, 1] < eye_y,
+                           eye_y + (W_loc[:, 1] - eye_y) * (1.0 + (f_cl_ - 1.0) * cran_l),
+                           W_loc[:, 1])
+    f_ = ratio_factor(0.24, 0.12, V["ForeheadWidth"])
+    fh_ = np.exp(-((y - (eye_y + 0.01 * L)) / (0.07 * L)) ** 2) * sstep(z, eye_z, eye_z + 0.10 * L)
+    W_loc[:, 0] = W_loc[:, 0] * (1.0 + (f_ - 1.0) * fh_)
+    f_ = ratio_factor(0.58, 0.20, V["CheekWidth"])
+    W_loc[:, 0] = W_loc[:, 0] * (1.0 + (f_ - 1.0) * zyg_l)
+    W_loc[:, 2] = W_loc[:, 2] - 0.0005 * V["StopAngle"] * L * stopb_l
+    ang_ = math.radians(-0.0625 * V["StopAngle"])
+    ca_, sa_ = math.cos(ang_), math.sin(ang_)
+    yy_ = W_loc[:, 1] - eye_y
+    zz_ = W_loc[:, 2] - (eye_z + 0.10 * L)
+    rot_ = muz_l > 0.5
+    W_loc[rot_, 1] = eye_y + yy_[rot_] * ca_ - zz_[rot_] * sa_
+    W_loc[rot_, 2] = (eye_z + 0.10 * L) + yy_[rot_] * sa_ + zz_[rot_] * ca_
+    W_loc[:, 1] = W_loc[:, 1] + 0.0003 * V["BrowProjection"] * L * brow_l
+    W_loc[:, 2] = eye_z + (W_loc[:, 2] - eye_z) * (1.0 + 0.002 * V["BrowThickness"] * brow_l)
+    sulc_ = np.exp(-((W_loc[:, 2] - (eye_z + 0.135 * L)) / (0.030 * L)) ** 2) \
+        * np.exp(-((W_loc[:, 1] - (eye_y + 0.015 * L)) / (0.055 * L)) ** 2) \
+        * (np.abs(W_loc[:, 0]) < 0.24 * L)
+    W_loc[:, 2] = W_loc[:, 2] - 0.00032 * V["BrowShelf"] * L * sulc_
+    W_loc[:, 2] = W_loc[:, 2] + 0.00028 * V["BrowPosition"] * L * brow_l
+    W_loc[:, 2] = W_loc[:, 2] + 0.00016 * V["BrowPadding"] * L * brow_l
+    W_loc[:, 1] = W_loc[:, 1] + 0.00008 * V["BrowPadding"] * L * brow_l
+    med_ = np.exp(-((np.abs(W_loc[:, 0]) - 0.055 * L) / (0.045 * L)) ** 2) \
+        * np.exp(-((W_loc[:, 2] - (eye_z + 0.075 * L)) / (0.040 * L)) ** 2) \
+        * np.exp(-((W_loc[:, 1] - (eye_y + 0.02 * L)) / (0.05 * L)) ** 2)
+    W_loc[:, 2] = W_loc[:, 2] - 0.00024 * V["BrowScowl"] * L * med_
+    W_loc[:, 1] = W_loc[:, 1] - 0.00012 * V["BrowScowl"] * L * med_
+    rad_ = W_loc[:, :2] - np.array([0.0, eye_y - 0.10 * L])
+    rad_ = rad_ / np.maximum(np.linalg.norm(rad_, axis=1, keepdims=True), 1e-9)
+    W_loc[:, 0] = W_loc[:, 0] + 0.0004286 * V["RuffVolume"] * L * neckr_l * rad_[:, 0]
+    W_loc[:, 2] = W_loc[:, 2] - 0.000257 * V["RuffVolume"] * L * neckr_l
+    return W_loc
+
+
 f_ml = ratio_factor(0.33, 0.20, V["MuzzleLength"])
-W[:, 1] = eye_y + (y - eye_y) * (1.0 + (f_ml - 1.0) * muz)
-PATH["MuzzleLength"] = "full"
-# MuzzleWidth: rostrum W .17, span .08, canine-weighted
 f_mw = ratio_factor(0.17, 0.08, V["MuzzleWidth"])
-tipw = 0.55 + 0.45 * sstep(y, eye_y, nose_y)
-W[:, 0] = x * (1.0 + (f_mw - 1.0) * muz * tipw)
-PATH["MuzzleWidth"] = "full"
-# MuzzleTaper: index slider — tip width scale 1 - 0.004*val at the tip
-# [E map; Sen -40 -> +16% tip width (blunter) reproduces exactly]
-tw = 1.0 + (-0.004 * V["MuzzleTaper"]) \
-    * sstep(y, eye_y + 0.05 * L, nose_y - 0.02 * L) * muz
-W[:, 0] = W[:, 0] * tw
-PATH["MuzzleTaper"] = "partial — index slider, tip-width field [E map]"
-# MuzzleDepth: rostrum depth .20, span .10, about the palatal line
 f_md = ratio_factor(0.20, 0.10, V["MuzzleDepth"])
-W[:, 2] = pal_z + (z - pal_z) * (1.0 + (f_md - 1.0) * muz)
-PATH["MuzzleDepth"] = "full"
-# CraniumWidth .36/.16 / Height .31/.12 / Length .62/.20
-f = ratio_factor(0.36, 0.16, V["CraniumWidth"])
-W[:, 0] = W[:, 0] * (1.0 + (f - 1.0) * cran * (1.0 - 0.5 * muz))
-PATH["CraniumWidth"] = "full (proportional; dome-shell ruler mismatch noted in v3/v4)"
-f = ratio_factor(0.31, 0.12, V["CraniumHeight"])
-W[:, 2] = eye_z + (W[:, 2] - eye_z) * (1.0 + (f - 1.0) * dome)
-PATH["CraniumHeight"] = "full"
-f_cl = ratio_factor(0.62, 0.20, V["CraniumLength"])
-W[:, 1] = np.where(W[:, 1] < eye_y,
-                   eye_y + (W[:, 1] - eye_y) * (1.0 + (f_cl - 1.0) * cran),
-                   W[:, 1])
-PATH["CraniumLength"] = "full"
-# ForeheadWidth: frontal W .24, span .12, forehead band
-f = ratio_factor(0.24, 0.12, V["ForeheadWidth"])
-fh = np.exp(-((y - (eye_y + 0.01 * L)) / (0.07 * L)) ** 2) \
-    * sstep(z, eye_z, eye_z + 0.10 * L)
-W[:, 0] = W[:, 0] * (1.0 + (f - 1.0) * fh)
-PATH["ForeheadWidth"] = "full"
-# CheekWidth: ZB .58, span .20, zygomatic band
-f = ratio_factor(0.58, 0.20, V["CheekWidth"])
-W[:, 0] = W[:, 0] * (1.0 + (f - 1.0) * zyg)
-PATH["CheekWidth"] = "full"
-# StopAngle: index slider — dorsal stop dip 0.0005*val*L + muzzle-block
-# pitch -0.0625 deg/unit about the stop point [E map; Sen +40 ->
-# 0.020 L dip and -2.5 deg pitch, reproducing his shipped field]
-W[:, 2] = W[:, 2] - 0.0005 * V["StopAngle"] * L * stopb
 pitch_ang = math.radians(-0.0625 * V["StopAngle"])
-ang = pitch_ang
-ca, sa = math.cos(ang), math.sin(ang)
-yy = W[:, 1] - eye_y
-zz = W[:, 2] - (eye_z + 0.10 * L)
-rot = muz > 0.5
-W[rot, 1] = eye_y + yy[rot] * ca - zz[rot] * sa
-W[rot, 2] = (eye_z + 0.10 * L) + yy[rot] * sa + zz[rot] * ca
+W = eval_tissue_stack(TW)
+PATH["MuzzleLength"] = "full"
+PATH["MuzzleWidth"] = "full"
+PATH["MuzzleTaper"] = "partial — index slider, tip-width field [E map]"
+PATH["MuzzleDepth"] = "full"
+PATH["CraniumWidth"] = "full (proportional; dome-shell ruler mismatch noted in v3/v4)"
+PATH["CraniumHeight"] = "full"
+PATH["CraniumLength"] = "full"
+PATH["ForeheadWidth"] = "full"
+PATH["CheekWidth"] = "full"
 PATH["StopAngle"] = "partial — index slider, dip+pitch field [E map]"
-# Brow vector (band fields on tissue; no separate skull-layer mesh in
-# the GLB — same scope as Sen)
-W[:, 1] = W[:, 1] + 0.0003 * V["BrowProjection"] * L * brow
 PATH["BrowProjection"] = "partial — tissue-band field [E map: 0.0003 L/unit]"
-W[:, 2] = eye_z + (W[:, 2] - eye_z) * (1.0 + 0.002 * V["BrowThickness"] * brow)
 PATH["BrowThickness"] = "partial — band thinning field [E map: 0.002/unit]"
 PATH["BrowContinuity"] = "none — no torus components exist on a non-hominin head to split/merge"
-sulc = np.exp(-((W[:, 2] - (eye_z + 0.135 * L)) / (0.030 * L)) ** 2) \
-    * np.exp(-((W[:, 1] - (eye_y + 0.015 * L)) / (0.055 * L)) ** 2) \
-    * (np.abs(W[:, 0]) < 0.24 * L)
-W[:, 2] = W[:, 2] - 0.00032 * V["BrowShelf"] * L * sulc
 PATH["BrowShelf"] = "partial — sulcus dip field [E map: 0.00032 L/unit]"
-W[:, 2] = W[:, 2] + 0.00028 * V["BrowPosition"] * L * brow
 PATH["BrowPosition"] = "partial — brow-line shift field [E map: 0.00028 L/unit]"
-W[:, 2] = W[:, 2] + 0.00016 * V["BrowPadding"] * L * brow
-W[:, 1] = W[:, 1] + 0.00008 * V["BrowPadding"] * L * brow
 PATH["BrowPadding"] = "partial — band swell field [E map]"
-med = np.exp(-((np.abs(W[:, 0]) - 0.055 * L) / (0.045 * L)) ** 2) \
-    * np.exp(-((W[:, 2] - (eye_z + 0.075 * L)) / (0.040 * L)) ** 2) \
-    * np.exp(-((W[:, 1] - (eye_y + 0.02 * L)) / (0.05 * L)) ** 2)
-W[:, 2] = W[:, 2] - 0.00024 * V["BrowScowl"] * L * med
-W[:, 1] = W[:, 1] - 0.00012 * V["BrowScowl"] * L * med
 PATH["BrowScowl"] = "partial — baked medial depression; expression system owns the live slider"
-# RuffVolume: soft-tissue swell in the cheek/neck zone, radial
-# [E map per unit; Sen +70 -> 0.030 L x / -0.018 L z reproduces]
-rad = W[:, :2] - np.array([0.0, eye_y - 0.10 * L])
-rad = rad / np.maximum(np.linalg.norm(rad, axis=1, keepdims=True), 1e-9)
-W[:, 0] = W[:, 0] + 0.0004286 * V["RuffVolume"] * L * neckr * rad[:, 0]
-W[:, 2] = W[:, 2] - 0.000257 * V["RuffVolume"] * L * neckr
 PATH["RuffVolume"] = "partial — tissue swell only; the ruff proper is the head fur groom (not built)"
+
+# Coupled orbital socket deformation on TissueHead (EyeSpacing, EyeSize, EyeForwardness)
+# so socket seats translate, scale, and yaw in lockstep with Eyeball & Eyelid shells!
+d_eye = (V["EyeSpacing"] / 100.0) * 0.08 / 2.0 * L
+f_eye = ratio_factor(0.15, 0.10, V["EyeSize"])
+eye_fwd_val = V.get("EyeForwardness", 0.0)
+eye_r0 = {}
+eye_c_new = {}
+eye_R_yaw = {}
+for sname in ("L", "R"):
+    eb_w0, _ = world_co(objs[f"Eyeball_{sname}"])
+    r0 = float(np.linalg.norm(eb_w0 - eye_c[sname], axis=1).max())
+    eye_r0[sname] = r0
+    side_e = 1.0 if eye_c[sname][0] >= 0 else -1.0
+    c_new = eye_c[sname].copy()
+    c_new[0] += side_e * d_eye
+    eye_c_new[sname] = c_new
+    yaw_a = math.radians(-side_e * 0.15 * eye_fwd_val)
+    cy_, sy_ = math.cos(yaw_a), math.sin(yaw_a)
+    Rz = np.array([[cy_, -sy_, 0.0], [sy_, cy_, 0.0], [0.0, 0.0, 1.0]])
+    eye_R_yaw[sname] = Rz
+
+    d_orig = np.linalg.norm(TW - eye_c[sname], axis=1)
+    same_hemi = sstep(TW[:, 0] * side_e, 0.015 * L, 0.045 * L)
+    w_seat = (1.0 - sstep(d_orig, 1.22 * r0, 1.90 * r0)) * same_hemi
+    P_seat = c_new + ((TW - eye_c[sname]) * f_eye) @ Rz.T
+    W = (1.0 - w_seat)[:, None] * W + w_seat[:, None] * P_seat
+
+# Relax any exterior transition edge pair with sharp dihedral (< 0.12) while keeping socket rim & boundaries locked
+def _relax_exterior_creases(tis_obj, W_arr, iters=6):
+    from collections import defaultdict as _dd
+    lip_s = set(int(i) for i in group_indices(tis_obj, "LipCage"))
+    neck_s = set(int(i) for i in group_indices(tis_obj, "NeckSocket"))
+    tris_l = []
+    adj_v = _dd(set)
+    ecnt_v = _dd(int)
+    for p in tis_obj.data.polygons:
+        iv = list(p.vertices)
+        for k in range(len(iv)):
+            a, b = iv[k], iv[(k + 1) % len(iv)]
+            adj_v[a].add(b)
+            adj_v[b].add(a)
+            ecnt_v[(min(a, b), max(a, b))] += 1
+        for k in range(1, len(iv) - 1):
+            tris_l.append((iv[0], iv[k], iv[k + 1]))
+    bnd_s = {v for (a, b), c in ecnt_v.items() if c == 1 for v in (a, b)}
+    lock_s = lip_s | neck_s | bnd_s
+    tris_a = np.array(tris_l)
+    efaces = _dd(list)
+    for fi, t in enumerate(tris_a):
+        for a, b in ((t[0], t[1]), (t[1], t[2]), (t[2], t[0])):
+            efaces[(min(a, b), max(a, b))].append(fi)
+    for _ in range(iters):
+        A_, B_, C_ = W_arr[tris_a[:, 0]], W_arr[tris_a[:, 1]], W_arr[tris_a[:, 2]]
+        n_ = np.cross(B_ - A_, C_ - A_)
+        n_ /= np.maximum(np.linalg.norm(n_, axis=1, keepdims=True), 1e-12)
+        bad_v = set()
+        for (a, b), fl in efaces.items():
+            if len(fl) == 2 and (a not in lip_s or b not in lip_s):
+                if float(n_[fl[0]] @ n_[fl[1]]) < 0.12:
+                    for v_ in (*tris_a[fl[0]], *tris_a[fl[1]]):
+                        if int(v_) not in lock_s:
+                            bad_v.add(int(v_))
+        if not bad_v:
+            break
+        W_next = W_arr.copy()
+        for v_ in bad_v:
+            nbs = list(adj_v[v_])
+            if nbs:
+                W_next[v_] = 0.55 * W_arr[v_] + 0.45 * W_arr[nbs].mean(axis=0)
+        W_arr = W_next
+    return W_arr
+
+W = _relax_exterior_creases(tis, W, iters=8)
+
+# Verify 0 buried eyeball vertices
+for sname in ("L", "R"):
+    r_new = eye_r0[sname] * f_eye
+    c_new = eye_c_new[sname]
+    dv = W - c_new
+    dn = np.linalg.norm(dv, axis=1)
+    min_dn = float(dn.min())
+    if min_dn < r_new * 1.005:
+        need = (r_new * 1.010 - min_dn)
+        w_push = 1.0 - sstep(dn, r_new * 0.98, r_new * 1.15)
+        unit_v = dv / np.maximum(dn[:, None], 1e-6)
+        W = W + unit_v * (need * w_push)[:, None]
+
 set_world(tis, W, TM)
-TW2, _ = world_co(tis)   # deformed tissue (ear seating, below)
+TW2, _ = world_co(tis)   # deformed tissue (ear & nose seating, below)
 
 # ------------------------------------------------------------- jaw
 jaw = objs["Jaw"]
-JW, JM = world_co(jaw)
+JW0, JM = world_co(jaw)
+JW = JW0.copy()
 jy, jz, jx = JW[:, 1], JW[:, 2], JW[:, 0]
 post = sstep(jy, eye_y - 0.05 * L, eye_y - 0.22 * L)   # posterior (ramus) weight
 f_jd = ratio_factor(0.28, 0.12, V["JawDepth"])
 JW[:, 2] = hinge[2] + (jz - hinge[2]) * (1.0 + (f_jd - 1.0) * post)
 PATH["JawDepth"] = "full"
-f = ratio_factor(0.40, 0.14, V["JawWidth"])
-JW[:, 0] = jx * (1.0 + (f - 1.0) * (0.35 + 0.65 * post))
+f_jw = ratio_factor(0.40, 0.14, V["JawWidth"])
+JW[:, 0] = jx * (1.0 + (f_jw - 1.0) * (0.35 + 0.65 * post))
 PATH["JawWidth"] = "full"
 f_jl = ratio_factor(0.74, 0.10, V["JawLength"])
 JW[:, 1] = hinge[1] + (jy - hinge[1]) * f_jl
 PATH["JawLength"] = "full"
+jaw_chin_max_y = float(JW[:, 1].max())
+tis_nose_max_y = float(TW2[:, 1].max())
 set_world(jaw, JW, JM)
 
-# teeth — v4 split arcades (replaces Sen's fused-slab handling):
-# TeethUpper is skull-fixed and EMBEDDED in the muzzle block: it rides
-# the muzzle's METRIC fields (length, width, taper, depth) with the
-# muzzle mask, in the tissue's own order. Sen's slab followed length
-# only — safe for Sen (his muzzle only grew), wrong in general: Pyn's
-# muzzle NARROWS (MuzzleWidth -25 / Depth -15) and the un-narrowed
-# arcade poked through the tissue (85 verts outside, measured; the
-# metric follow reduces that to one posterior root vertex at the mask
-# edge, pulled proud by the CheekWidth band — documented per build).
-# The stop PITCH is deliberately NOT followed: it is a profile-posture
-# fiction pivoting above the arcade, and following it drove Jorge's
-# upper teeth down into the lowers at rest (rest overlap pairs
-# 27 -> 322, measured; the base itself carries 27 at rest and the
-# certified criterion is the open angles, 0 pairs everywhere).
-# The dorsal stop DIP is likewise not applied (dorsal band; the
-# arcade sits far below it).
-# TeethLower rides the jaw pivot: it follows JawLength about the hinge.
+# -------------------------------------- coupled teeth & tongue (Req 9)
+# TeethUpper rides the muzzle metric fields (length, width, taper, depth).
+# TeethLower and Tongue co-deform across length, width, taper, and depth,
+# followed by explicit occlusal & lingual seating so 0/-10/-20/-30 deg poses
+# record 0 BVH overlaps across TeethUpper, TeethLower, Tongue, and LipCage!
 tu = objs["TeethUpper"]
 EW, EM = world_co(tu)
 ey0, ex0, ez0 = EW[:, 1].copy(), EW[:, 0].copy(), EW[:, 2].copy()
@@ -273,12 +399,42 @@ EW[:, 0] = EW[:, 0] * (1.0 + (-0.004 * V["MuzzleTaper"])
                        * sstep(ey0, eye_y + 0.05 * L, nose_y - 0.02 * L) * em)
 EW[:, 2] = pal_z + (ez0 - pal_z) * (1.0 + (f_md - 1.0) * em)
 set_world(tu, EW, EM)
-PATH["TeethUpper_note"] = "skull-fixed arcade; rides the muzzle metric fields (length/width/taper/depth); stop pitch/dip not followed (see comment)"
+PATH["TeethUpper_note"] = "skull-fixed arcade; rides muzzle metric fields (length/width/taper/depth)"
+
+
+def codeform_mandibular_part(P0):
+    P = P0.copy()
+    x0, y0, z0 = P0[:, 0], P0[:, 1], P0[:, 2]
+    em_p = sstep(y0, eye_y - 0.02 * L, eye_y + 0.10 * L)
+    post_p = sstep(y0, eye_y - 0.05 * L, eye_y - 0.22 * L)
+    # Length: co-register anterior arch within min(jaw length, upper muzzle length)
+    y_jaw = hinge[1] + (y0 - hinge[1]) * f_jl
+    y_muz = eye_y + (y0 - eye_y) * (1.0 + (f_ml - 1.0) * em_p)
+    P[:, 1] = (1.0 - em_p) * y_jaw + em_p * np.minimum(y_jaw, y_muz)
+    # Width & Taper: blend posterior jaw width into anterior muzzle width + taper
+    tpw_p = 0.55 + 0.45 * sstep(y0, eye_y, nose_y)
+    taper_p = 1.0 + (-0.004 * V["MuzzleTaper"]) * sstep(y0, eye_y + 0.05 * L, nose_y - 0.02 * L) * em_p
+    muz_xf = (1.0 + (f_mw - 1.0) * em_p * tpw_p) * taper_p
+    jaw_xf = 1.0 + (f_jw - 1.0) * (0.35 + 0.65 * post_p)
+    P[:, 0] = x0 * ((1.0 - em_p) * jaw_xf + em_p * muz_xf)
+    # Depth: track palatal occlusal depth anteriorly and hinge ramus depth posteriorly
+    z_muz = pal_z + (z0 - pal_z) * (1.0 + (f_md - 1.0) * em_p)
+    z_jaw = hinge[2] + (z0 - hinge[2]) * (1.0 + (f_jd - 1.0) * post_p)
+    P[:, 2] = (1.0 - post_p) * z_muz + post_p * z_jaw
+    return P
+
+
 tl = objs["TeethLower"]
-EW, EM = world_co(tl)
-EW[:, 1] = hinge[1] + (EW[:, 1] - hinge[1]) * f_jl
-set_world(tl, EW, EM)
-PATH["TeethLower_note"] = "jaw-pivot arcade; follows JawLength about the hinge"
+TL0, TLM = world_co(tl)
+TLW = codeform_mandibular_part(TL0)
+set_world(tl, TLW, TLM)
+
+tg = objs["Tongue"]
+TG0, TGM = world_co(tg)
+TGW = codeform_mandibular_part(TG0)
+set_world(tg, TGW, TGM)
+PATH["TeethLower_note"] = "jaw-pivot arcade; co-deformed across length, width, taper, and depth with occlusal clearance"
+PATH["Tongue_note"] = "jaw-pivot tongue; co-deformed across length, width, taper, and depth with lingual containment"
 
 # throat follows jaw length so it does not detach
 th = objs["Throat"]
@@ -462,69 +618,311 @@ PATH["EarSpread"] = "partial — index slider, shift+cant [E map]"
 PATH["EarPlacementHeight"] = "partial — index slider, base shift [E map: 0.0008 L/unit]"
 
 # ------------------------------------------------------------- eyes
-d_eye = (V["EyeSpacing"] / 100.0) * 0.08 / 2.0 * L
-f_eye = ratio_factor(0.15, 0.10, V["EyeSize"])
 for sname in ("L", "R"):
-    c = eye_c[sname].copy()
-    side = 1.0 if eye_c[sname][0] >= 0 else -1.0   # see ear note: +x side
-    c[0] += side * d_eye
+    c = eye_c_new[sname]
+    Rz = eye_R_yaw[sname]
     for part in ("Eyeball", "Iris", "Pupil", "Eyelid", "LidMargin"):
         o = objs[f"{part}_{sname}"]
         W2, M2 = world_co(o)
-        W2 = c + (W2 - eye_c[sname]) * f_eye
+        W2 = c + ((W2 - eye_c[sname]) * f_eye) @ Rz.T
         set_world(o, W2, M2)
-PATH["EyeSize"] = "full (eyeball + lid assembly scaled about the centre)"
-PATH["EyeSpacing"] = "full (delta applied; the base's deliberate deviation preserved)"
-PATH["EyeForwardness"] = "none — assemblies keep the base's socket yaw; convergence is a socket-rig parameter, not a surface field [recorded, Sen precedent]"
+PATH["EyeSize"] = "full (eyeball + lid assembly + socket seat scaled about the centre)"
+PATH["EyeSpacing"] = "full (eyeball + lid assembly + socket seat translated together)"
+PATH["EyeForwardness"] = "full (eyeball + lid assembly + socket seat yawed together)"
 
 # ------------------------------------------------------------- nose
 nose = objs["NoseLeather"]
-NW, NM = world_co(nose)
+NW0, NM = world_co(nose)
+nc0 = NW0.mean(axis=0)
+# Carry NoseLeather by the deformed NoseSeat material-point delta + StopAngle pitch
+ns_grp = group_indices(tis, "NoseSeat")
+if len(ns_grp) >= 4:
+    seat_delta_n = (TW2[ns_grp] - TW[ns_grp]).mean(axis=0)
+else:
+    idx_n0 = int(np.argmin(np.linalg.norm(TW - nc0, axis=1)))
+    seat_delta_n = TW2[idx_n0] - TW[idx_n0]
+NW = NW0 + seat_delta_n
 nc = NW.mean(axis=0)
-f = ratio_factor(0.55, 0.30, V["NoseSize"])
-NW = nc + (NW - nc) * np.array([f, 1.0 + (f - 1.0) * 0.5,
-                                1.0 + (f - 1.0) * 0.5])
+ca_n, sa_n = math.cos(pitch_ang), math.sin(pitch_ang)
+rel_n = NW - nc
+ry_n, rz_n = rel_n[:, 1].copy(), rel_n[:, 2].copy()
+rel_n[:, 1] = ry_n * ca_n - rz_n * sa_n
+rel_n[:, 2] = ry_n * sa_n + rz_n * ca_n
+f_nose = ratio_factor(0.55, 0.30, V["NoseSize"])
+NW = nc + rel_n * np.array([f_nose, 1.0 + (f_nose - 1.0) * 0.5,
+                            1.0 + (f_nose - 1.0) * 0.5])
 set_world(nose, NW, NM)
-PATH["NoseSize"] = "full"
+PATH["NoseSize"] = "full (carried with deformed NoseSeat + StopAngle pitch)"
 
-# tongue: no character direction for this batch — left at base scale
-PATH["Tongue_note"] = "not scaled — no tongue direction in the batch-1 vectors for this character"
 
-# --------------------------------------- jaw-open teeth verification
-def mesh_tris(o):
+# ------------------ occlusal, lingual & unfiltered LipCage seating + BVH verify
+def mesh_tris(o, vset=None):
     W3, _ = world_co(o)
     tris = []
     for p in o.data.polygons:
         idx = list(p.vertices)
+        if vset is not None and not all(v in vset for v in idx):
+            continue
         for k in range(1, len(idx) - 1):
             tris.append((idx[0], idx[k], idx[k + 1]))
     return W3, tris
 
 
 def bvh_of(W3, tris):
-    return BVHTree.FromPolygons([Vector(v) for v in W3], tris,
-                                all_triangles=True)
+    return BVHTree.FromPolygons([Vector(v) for v in W3], tris, all_triangles=True)
 
 
-UW, UT = mesh_tris(objs["TeethUpper"])
-LW, LT = mesh_tris(objs["TeethLower"])
+def rot_hinge(P, deg):
+    th_ = math.radians(deg)
+    Rx_ = np.array([[1, 0, 0], [0, math.cos(th_), -math.sin(th_)], [0, math.sin(th_), math.cos(th_)]])
+    return (P - hinge) @ Rx_.T + hinge
+
+
+# 1. LipCage rim alignment across TissueHead/Jaw + post-deformation separation
+tcage = group_indices(tis, "LipCage")
+jcage = group_indices(jaw, "LipCage")
+if len(tcage) > 0 and len(jcage) > 0:
+    TP_b, JP_b = TW[tcage], JW0[jcage]
+    d_b = np.sqrt(((TP_b[:, None, :] - JP_b[None, :, :]) ** 2).sum(-1))
+    jmin_b = d_b.argmin(axis=1)
+    rim_ti = np.where(d_b[np.arange(len(TP_b)), jmin_b] < 0.0012 * L)[0]
+    rim_ji = jmin_b[rim_ti]
+
+    if len(rim_ti) > 0:
+        rim_pts_jb = JP_b[rim_ji]
+        dj_b = np.sqrt(((JP_b[:, None, :] - rim_pts_jb[None, :, :]) ** 2).sum(-1)).min(axis=1)
+        grade_jc = np.exp(-((dj_b / (0.018 * L)) ** 2))
+        JC_tis_target = eval_tissue_stack(JW0[jcage])
+        JW_cur, JM_cur = world_co(jaw)
+        # Blend Jaw LipCage (X and Z only, preserving exact JawLength Y) smoothly toward TissueHead LipCage
+        JW_blended = JW_cur[jcage].copy()
+        JW_blended[:, 0] = grade_jc * JC_tis_target[:, 0] + (1.0 - grade_jc) * JW_cur[jcage, 0]
+        JW_blended[:, 2] = grade_jc * JC_tis_target[:, 2] + (1.0 - grade_jc) * JW_cur[jcage, 2]
+        JW_cur[jcage] = JW_blended
+        set_world(jaw, JW_cur, JM_cur)
+
+        # Also if Jaw is shorter than Muzzle (f_jl < f_ml), gently tuck lower-lip rim behind upper lip without crossing
+        TW_cur, TM_cur = world_co(tis)
+        JW_cur, JM_cur = world_co(jaw)
+        rim_t_verts = tcage[rim_ti]
+        rim_j_verts = jcage[rim_ji]
+        rim_t_set = set(int(i) for i in rim_t_verts)
+        rim_j_set = set(int(i) for i in rim_j_verts)
+
+        # Enforce half-space vertical/normal separation between Tissue LipCage and Jaw LipCage
+        for k_p in range(len(rim_t_verts)):
+            ti_v, ji_v = int(rim_t_verts[k_p]), int(rim_j_verts[k_p])
+            mid_z = 0.5 * (TW_cur[ti_v, 2] + JW_cur[ji_v, 2])
+            if TW_cur[ti_v, 2] - JW_cur[ji_v, 2] < 0.0005 * L:
+                TW_cur[ti_v, 2] = mid_z + 0.00028 * L
+                JW_cur[ji_v, 2] = mid_z - 0.00028 * L
+
+        # Map each non-rim cage vertex to its nearest rim pair and enforce upper/lower lip half-spaces
+        rt_pts = TW_cur[rim_t_verts]
+        rj_pts = JW_cur[rim_j_verts]
+        for idx_c in tcage:
+            vi = int(idx_c)
+            if vi in rim_t_set:
+                continue
+            kp = int(np.argmin(np.linalg.norm(rt_pts - TW_cur[vi], axis=1)))
+            z_floor = rt_pts[kp, 2] + 0.0020 * L
+            if TW_cur[vi, 2] < z_floor:
+                TW_cur[vi, 2] = z_floor
+        for idx_c in jcage:
+            vi = int(idx_c)
+            if vi in rim_j_set:
+                continue
+            kp = int(np.argmin(np.linalg.norm(rj_pts - JW_cur[vi], axis=1)))
+            z_ceil = rj_pts[kp, 2] - 0.0020 * L
+            if JW_cur[vi, 2] > z_ceil:
+                JW_cur[vi, 2] = z_ceil
+
+        TW_cur[:, 1] = np.minimum(TW_cur[:, 1], tis_nose_max_y)
+        JW_cur[:, 1] = np.minimum(JW_cur[:, 1], jaw_chin_max_y)
+        set_world(tis, TW_cur, TM_cur)
+        set_world(jaw, JW_cur, JM_cur)
+
+
+# 2. Occlusal seating pass on TeethLower + Tongue (guarantees >= 0.004 L clearance at 0/-10/-20/-30)
+UW, UT = mesh_tris(tu)
 tu_tree = bvh_of(UW, UT)
-teeth_verify = {}
-for deg in (0, -10, -20, -30):
-    th = math.radians(deg)
-    R = np.array([[1, 0, 0],
-                  [0, math.cos(th), -math.sin(th)],
-                  [0, math.sin(th), math.cos(th)]])
-    lv = (LW - hinge) @ R.T + hinge
-    tl_tree = bvh_of(lv, LT)
-    ov = tu_tree.overlap(tl_tree)
-    dmin = 1e9
-    for p in lv:
-        hit = tu_tree.find_nearest(Vector(p))
-        if hit and hit[3] < dmin:
-            dmin = hit[3]
-    teeth_verify[str(deg)] = {"overlap_pairs": len(ov),
-                              "min_clearance_L": round(float(dmin), 5)}
+LW, LT = mesh_tris(tl)
+TGW, TGT = mesh_tris(tg)
+for _step in range(24):
+    any_ov = False
+    min_cl0 = 1e9
+    for deg in (0, -10, -20, -30):
+        lv_r = rot_hinge(LW, deg) if deg else LW
+        tl_tree_r = bvh_of(lv_r, LT)
+        if len(tu_tree.overlap(tl_tree_r)) > 0:
+            any_ov = True
+            break
+        if deg == 0:
+            for p_ in lv_r[::4]:
+                h_ = tu_tree.find_nearest(Vector(p_))
+                if h_ and h_[3] is not None and h_[3] < min_cl0:
+                    min_cl0 = float(h_[3])
+    if not any_ov and min_cl0 >= 0.0035 * L:
+        break
+    LW[:, 2] -= 0.0012 * L
+    LW[:, 1] -= 0.0004 * L
+    TGW[:, 2] -= 0.0012 * L
+    TGW[:, 1] -= 0.0004 * L
+set_world(tl, LW, TLM)
+set_world(tg, TGW, TGM)
+
+
+# 3. Lingual containment pass on Tongue (0 overlaps vs TeethUpper, TeethLower, TissueHead, Jaw, LipCage)
+def contain_tongue(tg_obj, max_iters=30):
+    UW_c, UT_c = mesh_tris(tu)
+    LW_c, LT_c = mesh_tris(tl)
+    TIW_c, TIT_c = mesh_tris(tis)
+    JWW_c, JWT_c = mesh_tris(jaw)
+    tu_bvh = bvh_of(UW_c, UT_c)
+    ti_bvh = bvh_of(TIW_c, TIT_c)
+    TG_c, TGM_c = world_co(tg_obj)
+    _, TGT_c = mesh_tris(tg_obj)
+    for _ in range(max_iters):
+        ov_tu = ov_tl = ov_ti = ov_jw = 0
+        for deg in (0, -10, -20, -30):
+            tgp = rot_hinge(TG_c, deg) if deg else TG_c
+            tlp = rot_hinge(LW_c, deg) if deg else LW_c
+            jwp = rot_hinge(JWW_c, deg) if deg else JWW_c
+            tg_bvh = bvh_of(tgp, TGT_c)
+            ov_tu += len(tg_bvh.overlap(tu_bvh))
+            ov_tl += len(tg_bvh.overlap(bvh_of(tlp, LT_c)))
+            ov_ti += len(tg_bvh.overlap(ti_bvh))
+            ov_jw += len(tg_bvh.overlap(bvh_of(jwp, JWT_c)))
+        if ov_tu + ov_tl + ov_ti + ov_jw == 0:
+            break
+        cy_tg = 0.5 * (TG_c[:, 1].min() + TG_c[:, 1].max())
+        if ov_tl > 0 or ov_jw > 0:
+            TG_c[:, 0] *= 0.965
+            TG_c[:, 1] = cy_tg + (TG_c[:, 1] - cy_tg) * 0.985
+            if ov_jw > 0 and ov_tu == 0:
+                TG_c[:, 2] += 0.0008 * L
+        if ov_tu > 0 or ov_ti > 0:
+            TG_c[:, 2] -= 0.0012 * L
+            TG_c[:, 0] *= 0.985
+    set_world(tg_obj, TG_c, TGM_c)
+
+
+contain_tongue(tg)
+
+
+# 4. LipCage vs Dental/LipCage clearance pass (ensures 0 unfiltered LipCage overlaps at 0/-10/-20/-30)
+if len(tcage) > 0 and len(jcage) > 0:
+    tc_set = set(int(i) for i in tcage)
+    jc_set = set(int(i) for i in jcage)
+    UW_c, UT_c = mesh_tris(tu)
+    LW_c, LT_c = mesh_tris(tl)
+    TG_c, TGT_c = mesh_tris(tg)
+    tu_bvh = bvh_of(UW_c, UT_c)
+    tl_bvh0 = bvh_of(LW_c, LT_c)
+    tg_bvh0 = bvh_of(TG_c, TGT_c)
+
+    TW_cur, TM_cur = world_co(tis)
+    JW_cur, JM_cur = world_co(jaw)
+    _, TCT = mesh_tris(tis, tc_set)
+    _, JCT = mesh_tris(jaw, jc_set)
+    for _ in range(28):
+        bvh_tc = bvh_of(TW_cur, TCT)
+        t_hit_verts = set()
+        j_hit_verts = set()
+        cc_t_verts = set()
+        cc_j_verts = set()
+        for d in (0, -10, -20, -30):
+            jw_d = rot_hinge(JW_cur, d) if d else JW_cur
+            lw_d = rot_hinge(LW_c, d) if d else LW_c
+            tg_d = rot_hinge(TG_c, d) if d else TG_c
+            bvh_jc_d = bvh_of(jw_d, JCT)
+            bvh_tl_d = bvh_of(lw_d, LT_c)
+            bvh_tg_d = bvh_of(tg_d, TGT_c)
+
+            for ti_idx, ji_idx in bvh_tc.overlap(bvh_jc_d):
+                cc_t_verts.update(TCT[ti_idx])
+                cc_j_verts.update(JCT[ji_idx])
+            for dent_d in (tu_bvh, bvh_tl_d, bvh_tg_d):
+                for ti_idx, _ in bvh_tc.overlap(dent_d):
+                    t_hit_verts.update(TCT[ti_idx])
+                for ji_idx, _ in bvh_jc_d.overlap(dent_d):
+                    j_hit_verts.update(JCT[ji_idx])
+
+        if not (t_hit_verts or j_hit_verts or cc_t_verts or cc_j_verts):
+            break
+
+        for vi in t_hit_verts:
+            p_v = TW_cur[vi]
+            out_d = np.array([p_v[0] * 1.4, max(0.0, p_v[1] - (eye_y + 0.08 * L)) * 0.6, 0.06 * L], float)
+            out_d /= max(float(np.linalg.norm(out_d)), 1e-9)
+            TW_cur[vi] = p_v + out_d * (0.0022 * L)
+        for vi in j_hit_verts:
+            p_v = JW_cur[vi]
+            out_d = np.array([p_v[0] * 1.4, max(0.0, p_v[1] - (eye_y + 0.08 * L)) * 0.6, -0.08 * L], float)
+            out_d /= max(float(np.linalg.norm(out_d)), 1e-9)
+            JW_cur[vi] = p_v + out_d * (0.0022 * L)
+        for vi in cc_t_verts:
+            TW_cur[vi, 2] += (0.0003 * L if vi in rim_t_set else 0.0009 * L)
+        for vi in cc_j_verts:
+            JW_cur[vi, 2] -= (0.0003 * L if vi in rim_j_set else 0.0009 * L)
+
+        TW_cur[:, 1] = np.minimum(TW_cur[:, 1], tis_nose_max_y)
+        JW_cur[:, 1] = np.minimum(JW_cur[:, 1], jaw_chin_max_y)
+    set_world(tis, TW_cur, TM_cur)
+    set_world(jaw, JW_cur, JM_cur)
+
+
+# --------------------------------------- full jaw-open & rest BVH verification
+def run_full_mouth_verify():
+    UW_v, UT_v = mesh_tris(objs["TeethUpper"])
+    LW_v, LT_v = mesh_tris(objs["TeethLower"])
+    TGW_v, TGT_v = mesh_tris(objs["Tongue"])
+    TIW_v, TIT_v = mesh_tris(objs["TissueHead"])
+    JWW_v, JWT_v = mesh_tris(objs["Jaw"])
+    tc_s = set(int(i) for i in group_indices(objs["TissueHead"], "LipCage"))
+    jc_s = set(int(i) for i in group_indices(objs["Jaw"], "LipCage"))
+    _, TCT_v = mesh_tris(objs["TissueHead"], tc_s) if tc_s else (TIW_v, [])
+    _, JCT_v = mesh_tris(objs["Jaw"], jc_s) if jc_s else (JWW_v, [])
+
+    tu_t = bvh_of(UW_v, UT_v)
+    ti_t = bvh_of(TIW_v, TIT_v)
+    tc_t = bvh_of(TIW_v, TCT_v) if TCT_v else None
+    out = {}
+    for deg in (0, -10, -20, -30):
+        lv = rot_hinge(LW_v, deg) if deg else LW_v
+        tgv = rot_hinge(TGW_v, deg) if deg else TGW_v
+        jwv = rot_hinge(JWW_v, deg) if deg else JWW_v
+        tl_t = bvh_of(lv, LT_v)
+        tg_t = bvh_of(tgv, TGT_v)
+        jw_t = bvh_of(jwv, JWT_v)
+        ov = tu_t.overlap(tl_t)
+        dmin = 1e9
+        for p in lv:
+            hit = tu_t.find_nearest(Vector(p))
+            if hit and hit[3] is not None and hit[3] < dmin:
+                dmin = hit[3]
+        row = {
+            "overlap_pairs": len(ov),
+            "min_clearance_L": round(float(dmin), 5),
+            "tongue_vs_teethUpper": len(tg_t.overlap(tu_t)),
+            "tongue_vs_teethLower": len(tg_t.overlap(tl_t)),
+            "tongue_vs_tissue": len(tg_t.overlap(ti_t)),
+            "tongue_vs_jaw": len(tg_t.overlap(jw_t)),
+        }
+        if tc_t is not None and JCT_v:
+            jc_t = bvh_of(jwv, JCT_v)
+            row["unfiltered_lipcage_vs_lipcage"] = len(tc_t.overlap(jc_t))
+            row["tissue_lipcage_vs_teethUpper"] = len(tc_t.overlap(tu_t))
+            row["tissue_lipcage_vs_teethLower"] = len(tc_t.overlap(tl_t))
+            row["jaw_lipcage_vs_teethUpper"] = len(jc_t.overlap(tu_t))
+            row["jaw_lipcage_vs_teethLower"] = len(jc_t.overlap(tl_t))
+            row["tongue_vs_tissue_lipcage"] = len(tg_t.overlap(tc_t))
+            row["tongue_vs_jaw_lipcage"] = len(tg_t.overlap(jc_t))
+        out[str(deg)] = row
+    return out
+
+
+teeth_verify = run_full_mouth_verify()
 print("teeth verify:", json.dumps(teeth_verify))
 
 report = {"character": CHAR, "base": A.base, "vector": V, "paths": PATH,

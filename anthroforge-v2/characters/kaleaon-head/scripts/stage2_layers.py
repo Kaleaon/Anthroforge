@@ -21,14 +21,20 @@ sys.path.insert(0, str(Path(__file__).parent))
 import kaleaon_fields as F
 from kaleaon_io import world_co, set_world
 
-CHAR = Path("/home/hatch/workspace/anthroforge-v2/characters/kaleaon-head")
-V5 = "/home/hatch/workspace/anthroforge-v2/base-head-v5/neutral_base_head_v5.blend"
+CHAR = Path(__file__).resolve().parent.parent
+V6 = str(CHAR.parent.parent / "base-head-v6" / "neutral_base_head_v6.blend")
 V = {k: float(v) for k, v in json.loads(
     (CHAR / "scripts" / "kaleaon_vector.json").read_text()).items()
     if isinstance(v, (int, float))}
 
-bpy.ops.wm.open_mainfile(filepath=V5)
+bpy.ops.wm.open_mainfile(filepath=V6)
+for _o in bpy.data.objects:
+    if _o.type == "MESH":
+        _o.rotation_mode = "XYZ"
 objs = {o.name: o for o in bpy.data.objects if o.type == "MESH"}
+for _vg in list(objs["Tongue"].vertex_groups):
+    if not _vg.name.startswith("Tongue"):
+        objs["Tongue"].vertex_groups.remove(_vg)
 
 TW, _ = world_co(objs["TissueHead"])
 EL, _ = world_co(objs["Eyeball_L"])
