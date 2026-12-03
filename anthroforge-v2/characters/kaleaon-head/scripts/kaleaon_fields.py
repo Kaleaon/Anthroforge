@@ -63,7 +63,7 @@ def masks(W, LM):
         * np.exp(-((z - (eye_z - 0.03 * L)) / (0.13 * L)) ** 2)
     brow = np.exp(-((y - (eye_y + 0.015 * L)) / (0.055 * L)) ** 2) \
         * np.exp(-((z - (eye_z + 0.085 * L)) / (0.045 * L)) ** 2) \
-        * (np.abs(x) < 0.24 * L)
+        * (1.0 - sstep(np.abs(x), 0.20 * L, 0.28 * L))
     stopb = np.exp(-((y - (eye_y - 0.01 * L)) / (0.045 * L)) ** 2) \
         * sstep(z, eye_z + 0.05 * L, eye_z + 0.14 * L)
     neckr = (1.0 - sstep(z, pal_z + 0.10 * L, pal_z + 0.24 * L)) \
@@ -98,7 +98,7 @@ def brow_fields(W, V, LM, M):
                                            * V["BrowThickness"] * brow)
     sulc = np.exp(-((W[:, 2] - (eye_z + 0.135 * L)) / (0.030 * L)) ** 2) \
         * np.exp(-((W[:, 1] - (eye_y + 0.015 * L)) / (0.055 * L)) ** 2) \
-        * (np.abs(W[:, 0]) < 0.24 * L)
+        * (1.0 - sstep(np.abs(W[:, 0]), 0.20 * L, 0.28 * L))
     W[:, 2] = W[:, 2] - 0.00032 * V["BrowShelf"] * L * sulc
     W[:, 2] = W[:, 2] + 0.00028 * V["BrowPosition"] * L * brow
     W[:, 2] = W[:, 2] + 0.00016 * V["BrowPadding"] * L * brow
@@ -185,15 +185,14 @@ def tissue_fields(W, V, LM):
     # CheekWidth
     f = ratio_factor(0.58, 0.20, V["CheekWidth"])
     W[:, 0] = W[:, 0] * (1.0 + (f - 1.0) * zyg)
-    # StopAngle: dip + muzzle-block pitch (pitch reads current W)
+    # StopAngle: dip + smooth muz-weighted muzzle-block pitch
     W[:, 2] = W[:, 2] - 0.0005 * V["StopAngle"] * L * stopb
-    ang = math.radians(-0.0625 * V["StopAngle"])
-    ca, sa = math.cos(ang), math.sin(ang)
+    ang = math.radians(-0.0625 * V["StopAngle"]) * muz
+    ca, sa = np.cos(ang), np.sin(ang)
     yy = W[:, 1] - eye_y
     zz = W[:, 2] - (eye_z + 0.10 * L)
-    rot = muz > 0.5
-    W[rot, 1] = eye_y + yy[rot] * ca - zz[rot] * sa
-    W[rot, 2] = (eye_z + 0.10 * L) + yy[rot] * sa + zz[rot] * ca
+    W[:, 1] = eye_y + yy * ca - zz * sa
+    W[:, 2] = (eye_z + 0.10 * L) + yy * sa + zz * ca
     # Brow stack
     W = brow_fields(W, V, LM, M)
     # RuffVolume

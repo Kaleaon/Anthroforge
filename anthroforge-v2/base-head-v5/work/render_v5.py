@@ -4,7 +4,8 @@ this VM), single clay material override, flat grey world + two sun lights --
 flat studio, NO HDRI (v4 shipped no renders at all). Does not save the blend."""
 import bpy, math, os
 from mathutils import Vector, Matrix
-OUT = "/home/hatch/workspace/anthroforge-v2/base-head-v5"
+from pathlib import Path
+OUT = str(Path(__file__).resolve().parent.parent)
 bpy.ops.wm.open_mainfile(filepath=OUT + "/neutral_base_head_v5.blend")
 REF = ["Skull", "SkullMandible", "Muscles"]
 O = {o.name: o for o in bpy.data.objects}

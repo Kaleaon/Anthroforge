@@ -4,17 +4,17 @@
   "ZB": 0.5466,
   "CraniumWidth_domeShell": 0.478,
   "MuzzleWidth_slab": 0.2342,
-  "MuzzleWidth_section": 0.2412,
+  "MuzzleWidth_section": 0.2417,
   "MuzzleDepth": 0.231,
   "SkullHeight_domeRise": 0.3168,
-  "MuzzleFrac_antOrbit": 0.3435,
+  "MuzzleFrac_antOrbit": 0.3448,
   "OrbitDiameter": 0.15,
-  "Interorbital": 0.1122,
+  "Interorbital": 0.1115,
   "OrbitHeight": 0.172,
   "OrbitRise": 0.2035,
-  "EarLength_baseTip": 0.2924,
-  "EarLength_stageF": 0.369,
-  "JawLength": 0.7066,
+  "EarLength_baseTip": 0.2926,
+  "EarLength_stageF": 0.3776,
+  "JawLength": 0.709,
   "JawLength_nodeHinge": 0.7122,
   "JawWidth": 0.533,
   "RamusDepth": 0.2697,
@@ -24,9 +24,9 @@
   "StopBandZ_probe": 0.1469,
   "OcciputY": -0.5,
   "eye_centre": [
-   3.259629011154175e-09,
-   0.08154535747210806,
-   -0.007876698554415877
+   -0.0009580120626019317,
+   0.08022676522775393,
+   -0.007876699236108035
   ],
   "pal_z": -0.1799
  },
@@ -35,17 +35,17 @@
   "ZB": 0.634,
   "CraniumWidth_domeShell": 0.3799,
   "MuzzleWidth_slab": 0.2648,
-  "MuzzleWidth_section": 0.2581,
+  "MuzzleWidth_section": 0.2599,
   "MuzzleDepth": 0.2759,
   "SkullHeight_domeRise": 0.3239,
-  "MuzzleFrac_antOrbit": 0.2872,
+  "MuzzleFrac_antOrbit": 0.2888,
   "OrbitDiameter": 0.17,
-  "Interorbital": 0.1122,
+  "Interorbital": 0.1114,
   "OrbitHeight": 0.1905,
-  "OrbitRise": 0.2068,
-  "EarLength_baseTip": 0.1591,
-  "EarLength_stageF": 0.2256,
-  "JawLength": 0.6826,
+  "OrbitRise": 0.207,
+  "EarLength_baseTip": 0.1525,
+  "EarLength_stageF": 0.2266,
+  "JawLength": 0.6825,
   "JawLength_nodeHinge": 0.6913,
   "JawWidth": 0.5719,
   "RamusDepth": 0.3403,
@@ -55,9 +55,9 @@
   "StopBandZ_probe": 0.1616,
   "OcciputY": -0.5188,
   "eye_centre": [
-   3.4691765848915423e-09,
-   0.0815453574438834,
-   0.004264688449135671
+   -0.0010857472695955384,
+   0.08005095296844601,
+   0.004264687724048044
   ],
   "pal_z": -0.1862
  },
@@ -88,12 +88,12 @@
    "station": "MuzzleWidth \u2014 merged section (v4-verdict ruler)",
    "slider": "MuzzleWidth",
    "value": 20.0,
-   "base": 0.2412,
-   "built": 0.2581,
+   "base": 0.2417,
+   "built": 0.2599,
    "species_target": 0.186,
-   "built_vs_target_pct": 38.7,
-   "expected_proportional": 0.2639,
-   "built_vs_expected_pct": -2.2
+   "built_vs_target_pct": 39.7,
+   "expected_proportional": 0.2644,
+   "built_vs_expected_pct": -1.7
   },
   {
    "station": "MuzzleDepth",
@@ -110,12 +110,12 @@
    "station": "MuzzleFrac (MuzzleLength)",
    "slider": "MuzzleLength",
    "value": -25.0,
-   "base": 0.3435,
-   "built": 0.2872,
+   "base": 0.3448,
+   "built": 0.2888,
    "species_target": 0.28,
-   "built_vs_target_pct": 2.6,
-   "expected_proportional": 0.2914,
-   "built_vs_expected_pct": -1.4
+   "built_vs_target_pct": 3.1,
+   "expected_proportional": 0.2925,
+   "built_vs_expected_pct": -1.3
   },
   {
    "station": "CraniumWidth (dome shell)",
@@ -154,34 +154,34 @@
    "station": "EarLength base->tip (EarHeight)",
    "slider": "EarHeight",
    "value": -30.0,
-   "base": 0.2924,
-   "built": 0.1591,
+   "base": 0.2926,
+   "built": 0.1525,
    "species_target": 0.205,
-   "built_vs_target_pct": -22.4,
-   "expected_proportional": 0.1499,
-   "built_vs_expected_pct": 6.1
+   "built_vs_target_pct": -25.6,
+   "expected_proportional": 0.15,
+   "built_vs_expected_pct": 1.7
   },
   {
    "station": "EarLength stage-F ruler (EarHeight)",
    "slider": "EarHeight",
    "value": -30.0,
-   "base": 0.369,
-   "built": 0.2256,
+   "base": 0.3776,
+   "built": 0.2266,
    "species_target": 0.205,
-   "built_vs_target_pct": 10.1,
-   "expected_proportional": 0.1891,
-   "built_vs_expected_pct": 19.3
+   "built_vs_target_pct": 10.5,
+   "expected_proportional": 0.1935,
+   "built_vs_expected_pct": 17.1
   },
   {
    "station": "JawLength",
    "slider": "JawLength",
    "value": 0.0,
-   "base": 0.7066,
-   "built": 0.6826,
+   "base": 0.709,
+   "built": 0.6825,
    "species_target": 0.74,
    "built_vs_target_pct": -7.8,
-   "expected_proportional": 0.7066,
-   "built_vs_expected_pct": -3.4
+   "expected_proportional": 0.709,
+   "built_vs_expected_pct": -3.7
   },
   {
    "station": "JawWidth",
@@ -209,9 +209,9 @@
  "extra": [
   {
    "station": "Interorbital (EyeSpacing, delta)",
-   "base": 0.1122,
-   "built": 0.1122,
-   "delta_measured": -0.0,
+   "base": 0.1115,
+   "built": 0.1114,
+   "delta_measured": -0.0001,
    "delta_expected": 0.02
   },
   {
@@ -238,7 +238,7 @@
    "station": "StopBandZ probe (StopAngle evidence)",
    "base": 0.1469,
    "built": 0.1616,
-   "delta": 0.0147
+   "delta": 0.0148
   },
   {
    "station": "OcciputY (CraniumLength evidence)",
@@ -263,8 +263,8 @@
   {
    "station": "OrbitRise (no slider \u2014 drift check)",
    "base": 0.2035,
-   "built": 0.2068,
-   "delta": 0.0032
+   "built": 0.207,
+   "delta": 0.0034
   }
  ]
 }

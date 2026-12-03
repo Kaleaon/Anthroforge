@@ -9,8 +9,10 @@ import numpy as np
 from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 
-V4D = "/home/hatch/workspace/anthroforge-v2/base-head-v4"
-V5D = "/home/hatch/workspace/anthroforge-v2/base-head-v5"
+from pathlib import Path
+_V2 = Path(__file__).resolve().parent.parent.parent
+V4D = str(_V2 / "base-head-v4")
+V5D = str(_V2 / "base-head-v5")
 
 def cent(vs):
     c = Vector((0, 0, 0))

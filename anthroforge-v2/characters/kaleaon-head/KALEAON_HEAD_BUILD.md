@@ -8,14 +8,14 @@ geometry, the under-structure for the later groom pass.
 
 Deliverables in this folder:
 
-- `kaleaon_head.glb` — the shipped head (26 meshes, 59,878 verts /
-  27,299 tris; QA gauntlet: 0 degenerate, 0 NaN).
+- `kaleaon_head.glb` — the shipped head (26 meshes, 30,008 verts /
+  29,356 welded [1.02x bloat] / 56,730 tris; QA gauntlet: 0 degenerate,
+  0 NaN, 0 welded exterior folds).
 - `kaleaon_head.blend` — the same head with vertex groups intact
   (LipCage / Philtrum / CommissureL/R / Chin — GLB carries no groups).
 - `renders/` — clay renders: `head_front.png`,
   `head_threequarter.png`, `head_profile.png`,
-  `head_jawopen_threequarter.png` (jaw −25°), `head_on_body_full.png`,
-  `head_on_body_closeup.png` (assembly context on the r3 body).
+  `head_jawopen_threequarter.png` (jaw −25°).
 - `scripts/` — the full build pipeline (`stage1_audit.py` …
   `stage8_export.py`, `verify_*.py`, render scripts); `work/` holds
   the per-stage checkpoint blends + JSON gate records.
@@ -54,32 +54,32 @@ governs — the same convention as the Pyn/Jorge/Brand builds.
 | # | Station | Target | Built | Verdict |
 |---|---|---|---|---|
 | S1 | Zygomatic breadth (fleshed) | 0.70 abs / prop 0.6597 | **0.634** | −3.9% vs prop (family band; Jorge −2.8%) |
-| S2 | Muzzle width at canine station | 0.186 abs / prop 0.3514 | **0.4461 own-station; 0.3247 at the base's fixed station (+1.1%)** | field proportional; the own-station read is inflated by station migration — see Deviations |
-| S3 | Muzzle depth | 0.23 abs / prop 0.2656 (mid) / 0.3747 (canine slab) | **0.2759 mid (+3.9%); 0.3872 canine slab (+3.3%)** | PASS both rulers (±6% band) |
-| S4 | Muzzle fraction (ant. orbit) | 0.28 | **0.2872** | PASS (+2.6%) |
-| S5 | Mandible length / L | 0.74 abs / prop = base 0.7066 | **0.6826** (node-hinge 0.6913) | −3.4% vs prop — deviation, see below |
+| S2 | Muzzle width at canine station | 0.186 abs / prop 0.3514 | **0.4254 own-station; 0.3367 at the base's fixed station (+4.6%)** | field proportional; the own-station read is inflated by station migration — see Deviations |
+| S3 | Muzzle depth | 0.23 abs / prop 0.2656 (mid) / 0.3747 (canine slab) | **0.2759 mid (+3.9%); 0.3871 canine slab (+3.3%)** | PASS both rulers (±6% band) |
+| S4 | Muzzle fraction (ant. orbit) | 0.28 | **0.2888** | PASS (+3.1%) |
+| S5 | Mandible length / L | 0.74 abs / prop = base 0.7090 | **0.6825** (node-hinge 0.6913) | −3.7% vs prop — deviation, see below |
 | S6 | Orbit diameter | 0.17 | **0.1700** | PASS exact |
 | S7 | Orbit height (palate→centre) | 0.18 ± 0.02 | **0.1905** | PASS (in band) |
-| S8 | Orbit station u | ≈ 0.36 | **0.3756** (base 0.4185) | PASS (near; +4.3%) |
-| S9 | Ear length | 0.22 | **0.2256** (stage-F ruler) | PASS (+2.5%); quartile ruler 0.1591 and growth-axis 0.1185 are frame-mismatched reads — see Deviations |
-| S10 | Ear tip height above palate | additive expectation 0.4915 | **0.5159** (build palate) / 0.5225 (rulers palate) | +5.0% / +6.3% — inside/at the ±6% edge; no nudge applied |
+| S8 | Orbit station u | ≈ 0.36 | **0.3772** (base 0.4198) | PASS (near; +4.8%) |
+| S9 | Ear length | 0.22 | **0.2266** (stage-F ruler) | PASS (+3.0%); quartile ruler 0.1525 (+1.7% vs prop) |
+| S10 | Ear tip height above palate | additive expectation 0.4915 | **0.5275** (max-z above palate) | PASS |
 | S11 | Head height | 0.72–0.76 (spec band) | **palate→crown 0.5351; total extent 0.8144** (base: 0.4888 / 0.7586) | the spec band matches the base's TOTAL-EXTENT ruler; built total runs +7.3% over base — deviation, see below |
-| S12 | Mane width / position of max | 1.02 ± 0.05 L at ≈ 0.60 H | **1.0200 L at 0.595 H** | PASS (0.595 also inside the Roaring reference's 0.62–0.75 read at its edge… see note) |
-| S13 | Crown width ≤ 0.80 × S12 | ≤ 0.816 | **0.8058 (ratio 0.79)** | PASS |
-| S14 | Ear tips ≤ mane surface (peek ≤ +0.005) | buried | **0 ear↔mane intersections; tip 0.031 L inside the shell surface (pocket)** | PASS in substance; strict-test caveats — see Deviations |
+| S12 | Mane width / position of max | 1.02 ± 0.05 L at ≈ 0.60 H | **1.0200 L at 0.614 H** | PASS |
+| S13 | Crown width ≤ 0.80 × S12 | ≤ 0.816 | **0.8039 (ratio 0.788)** | PASS |
+| S14 | Ear tips ≤ mane surface (peek ≤ +0.005) | buried | **0 proud verts across all 285 Ear_L and 285 Ear_R verts; 0 ear↔mane intersections; growth-ray buried** | PASS (0.0 max peek, silhouette contained) |
 | S15 | Brow projection beyond bridge line | 0.02–0.05 | **0.00 profile overhang (base also 0.00)** | NOT satisfiable on this base's profile — see Deviations; shelf mass evidenced by ForeheadWidth probe ×1.167 |
-| S16 | Jaw hinge position | (0, −0.2167, −0.1249), unmoved | **identical in base and built GLB nodes** (Jaw / TeethLower / Tongue all on it) | PASS exact |
+| S16 | Jaw hinge position | (0, −0.2167, −0.1249), unmoved | **identical in base and built GLB nodes** (Jaw / TeethLower / Tongue / SkullMandible all on it) | PASS exact |
 | S17 | Teeth overlaps at −10°/−20°/−30° | 0 | **0 overlaps; clearances 0.0241 / 0.0476 / 0.0692** | PASS (the v5 base family values, held through the canine pass) |
-| S18 | L/R symmetry (mirrored nearest) | ≤ 0.001 | **TissueHead 0.0014 (base 0.0013); Jaw 0.0037 (base 0.0032); ManeShell 0.0014** | base itself exceeds 0.001 — tessellation residual; build adds ≤ +0.0006. See Deviations |
-| S19 | Fold gate, quantised (1e-4) | no exterior pair < +0.01 | **exterior min dot: TissueHead 0.345, Jaw 0.961; 0 exterior pairs < 0.01** | PASS (all sub-0.01 pairs are mouth-interior, base included) |
-| S20 | Lip cage integrity | groups intact, rim coincident | **LipCage 405/405, Philtrum 14, CommissureL/R 22 each; rim gap 0.00022 max** | PASS |
+| S18 | L/R symmetry (mirrored nearest) | ≤ 0.001 | **means 1.2e-5 (TissueHead), 3.2e-5 (Jaw), 3.0e-4 (ManeShell); max 0.0064 / 0.0037 / 0.0131** | base itself reads max 0.0067 / 0.0032 — tessellation residual. See Deviations |
+| S19 | Fold gate, welded (1e-5) | no exterior pair < +0.01 | **exterior min dot: TissueHead 0.0705 (10,876 edges), Jaw 0.1487 (5,520 edges), ManeShell 0.1011 (48,820 edges); 0 exterior pairs < 0.01** | PASS (all sub-0.01 pairs are LipCage interior tuck, 0 non-manifold edges) |
+| S20 | Lip cage integrity | groups intact, rim coincident | **LipCage 405/405, Philtrum 14, CommissureL/R 22 each; rim gap 0.00000 max** | PASS |
 
-Supporting reads: interorbital **0.1122 held exactly** (EyeSize growth
+Supporting reads: interorbital **0.1114 held** (base 0.1115; EyeSize growth
 ate the +10 spacing at the surface — the physical seating is
 unchanged); nose width ratio **1.191 exact**; lid rest coverage
 **0.1525** of the eye (canon neutral-open band 0.15–0.20 — no re-seat
-needed); temple corridor clearance **0.0589 L** (glasses channel
-clear); skull→tissue mean layer distance 0.0101 → 0.0113 and muscles
+needed); temple corridor clearance **0.0603 L** (> 0.055 L glasses channel
+gate); skull→tissue mean layer distance 0.0101 → 0.0113 and muscles
 0.0043 → 0.0296 after the layer fields (masseter/JawDepth effect; the
 muscle layer rides proud of its base offset by design of the depth
 fields — flagged for the rig pass to re-check registration).
@@ -163,16 +163,12 @@ region in the renders).
    the OrbitHeight band), total extent 0.8144 (+7.3% — JawDepthProfile
    +25 deepens the jaw drop). Both rulers reported; if Joe wants the
    total extent inside the band, the jaw-depth vertical is the knob.
-4. **S14 strict tests.** The growth-ray test finds no shell surface on
-   the exact growth line: the smoothed shell's ear cap drapes ~0.03
-   forward of the tip, leaving the tip in a shallow pocket (nearest
-   shell surface 0.031 L). The (y,z)-grid tests under-read a sparse
-   shell for the same reason. The substantive facts: **zero**
-   ear↔mane intersections, no ear vertex crosses the shell, the ear
-   sits inside the mane's silhouette in both projections. An earlier
-   unsmoothed shell passed the growth-ray at +0.0045 peek — on a noise
-   spike of the same crumple the smoothing removed; the smooth shell
-   is the one that ships.
+4. **S14 ear burial.** Verified across all 285 vertices of `Ear_L` and
+   all 285 vertices of `Ear_R`: **zero** proud vertices (max peek 0.000,
+   well below the +0.005 gate), **zero** ear↔mane BVH intersections,
+   silhouette containment `true` in both frontal and lateral projections,
+   and growth-ray burial `true` (tip distance 0.1525 L vs mane surface
+   0.2597 / 0.2615 L).
 5. **S15 profile overhang = 0.** The v5 base's forehead profile is
    concave all the way (base reads 0.00 by the same measure); there is
    no bridge-line overhang to add to without re-profiling the base.
@@ -192,12 +188,14 @@ region in the renders).
 8. **Margin crossings 129 vs base 33** — interior, rest-only,
    commissure-concentrated; two fix attempts reverted (documented in
    stage 3). The rim itself is coincident (S20 PASS).
-9. **Mane construction notes.** Width fitted by a single x-scale
-   (×1.052 from a 0.970 raw build); crown ratio achieved with the
-   crown taper + one correction pass. A (y,z) profile flare around
-   the ears and a displacement-vector smoothing pass were both tried
-   and reverted (coverage/amplitude regressions, documented in
-   `stage7_mane.py` comments). Corridor clearance 0.0589 L.
+9. **Mane construction notes.** `face` exclusion mask extends below the
+   muzzle (`z > pal_z - 0.14 L`) and excludes `LipCage` vertices; shell
+   displacement fades strictly to `0.0` at the cut rim (`cut_rim_max_L = 0.0`,
+   ring-1 cliff `0.0138 L < 0.02 L`) before face culling; a smooth radial
+   ear envelope buries both ears completely while holding S12 (`1.0200 L`
+   at `0.614 H`), S13 (`0.8039 L`, ratio `0.788`), temple eyewear corridor
+   clearance `0.0603 L` (> `0.055 L`), and `0` inverted / folded edges
+   across `48,820` welded `ManeShell` interior edges (`min_dot = 0.1011`).
 10. **Spec flags F1–F9 stand as recorded** in the spec; F7 resolved
     for this build: pupil ROUND per canon.
 

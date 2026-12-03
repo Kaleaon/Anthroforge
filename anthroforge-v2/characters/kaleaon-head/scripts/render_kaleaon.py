@@ -9,7 +9,9 @@ import os
 import bpy
 from mathutils import Vector
 
-CHAR = "/home/hatch/workspace/anthroforge-v2/characters/kaleaon-head"
+from pathlib import Path
+
+CHAR = str(Path(__file__).resolve().parent.parent)
 bpy.ops.wm.open_mainfile(filepath=CHAR + "/kaleaon_head.blend")
 REF = ["Skull", "SkullMandible", "Muscles"]
 O = {o.name: o for o in bpy.data.objects}

@@ -32,11 +32,10 @@ from pathlib import Path
 
 import numpy as np
 
-SEN = Path("/home/hatch/workspace/anthroforge-v2/characters/sen")
-BUILDER = Path("/home/hatch/workspace/anthroforge-v2/characters/pyn"
-               "/scripts/build_head.py")
-BASE = Path("/home/hatch/workspace/anthroforge-v2/base-head-v4"
-            "/neutral_base_head_v4.glb")
+SEN = Path(__file__).resolve().parent.parent
+_V2 = SEN.parent.parent
+BUILDER = _V2 / "characters" / "pyn" / "scripts" / "build_head.py"
+BASE = _V2 / "base-head-v5" / "neutral_base_head_v5.glb"
 
 sys.argv = ["blender", "-b", "--python", str(BUILDER), "--",
             "--char", "sen",
@@ -80,8 +79,17 @@ print("tongue report:", json.dumps(tongue_report, indent=1))
 
 # re-export so the shipped files carry the scaled tongue (same calls
 # as the builder's own export)
+for _o in bpy.data.objects:
+    if _o.type == "MESH":
+        if _o.data.has_custom_normals:
+            bpy.context.view_layer.objects.active = _o
+            bpy.ops.mesh.customdata_custom_splitnormals_clear()
+        if len(_o.data.polygons):
+            _o.data.polygons.foreach_set("use_smooth", [True] * len(_o.data.polygons))
+        _o.data.update()
 bpy.ops.object.select_all(action="SELECT")
 bpy.ops.export_scene.gltf(filepath=str(SEN / "sen_head.glb"),
-                          export_format="GLB", use_selection=True)
+                          export_format="GLB", use_selection=True,
+                          export_normals=True)
 bpy.ops.wm.save_as_mainfile(filepath=str(SEN / "sen_head.blend"))
 print("SEN HEAD REBUILD DONE (corrected builder + tongue x1.3)")

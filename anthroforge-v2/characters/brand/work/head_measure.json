@@ -1,6 +1,6 @@
 {
  "character": "brand",
- "base": "/home/hatch/workspace/anthroforge-v2/base-head-v4/neutral_base_head_v4.glb",
+ "base": "anthroforge-v2/base-head-v5/neutral_base_head_v5.glb",
  "vector": {
   "BrowContinuity": -30.0,
   "BrowPadding": 15.0,
@@ -59,8 +59,9 @@
   "TeethUpper_note": "skull-fixed arcade; rides the muzzle metric fields (length/width/taper/depth); stop pitch/dip not followed (see comment)",
   "TeethLower_note": "jaw-pivot arcade; follows JawLength about the hinge",
   "EarTilt": "partial \u2014 index slider, pitch rotation [E map: 0.35 deg/unit]",
-  "EarHeight": "full",
+  "EarHeight": "full \u2014 blade only; sub-base root preserved at base length (skull interface, ear fix Nov 16, 2026)",
   "EarWidth": "full",
+  "EarFlare": "partial \u2014 long-ear fan stage [E]: envelope remap + aspect -> 0.58 + cup deepening, k = sstep(f_len, 1.15, 2.20); inert (k = 0) at ordinary length factors (ear fix Nov 16, 2026)",
   "EarTipPoint": "partial \u2014 tip pinch field; a discrete round-ear silhouette variant is separate (spec 1.4/2.4)",
   "EarSpread": "partial \u2014 index slider, shift+cant [E map]",
   "EarPlacementHeight": "partial \u2014 index slider, base shift [E map: 0.0008 L/unit]",
@@ -72,8 +73,8 @@
  },
  "landmarks": {
   "L": 1.0,
-  "eye_y": 0.08154535747210806,
-  "eye_z": -0.007876698554415877,
+  "eye_y": 0.08154535751191921,
+  "eye_z": -0.00787669857159073,
   "pal_z": -0.17987968027591705,
   "nose_y": 0.5,
   "hinge": [
@@ -84,7 +85,10 @@
  },
  "ears": {
   "L": {
-   "base_tip_len_after": 0.3589449665579431,
+   "flare_k": 0.0,
+   "width_before": 0.2445,
+   "width_target": 0.2445,
+   "base_tip_len_after": 0.36995875327214406,
    "seat_delta_L": [
     0.0119,
     0.0055,
@@ -92,7 +96,10 @@
    ]
   },
   "R": {
-   "base_tip_len_after": 0.3589449668572628,
+   "flare_k": 0.0,
+   "width_before": 0.2445,
+   "width_target": 0.2445,
+   "base_tip_len_after": 0.3699587525323055,
    "seat_delta_L": [
     -0.0119,
     0.0055,
@@ -102,7 +109,7 @@
  },
  "teeth_verify": {
   "0": {
-   "overlap_pairs": 334,
+   "overlap_pairs": 333,
    "min_clearance_L": 3e-05
   },
   "-10": {
@@ -117,12 +124,5 @@
    "overlap_pairs": 0,
    "min_clearance_L": 0.06619
   }
- },
- "teeth_verify_base_reference": {
-  "0": 27,
-  "-10": 0,
-  "-20": 0,
-  "-30": 0,
-  "note": "raw base-head-v4 GLB, identical BVH test: the base itself carries 27 overlapping pairs AT REST (split certified at open angles only); open-angle counts are 0 in base and all builds"
  }
 }

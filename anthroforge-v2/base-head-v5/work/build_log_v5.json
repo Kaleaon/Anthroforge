@@ -127,6 +127,18 @@
   "merged_edges_with_gt2_faces": 80
  },
  "new_faces_degenerate_area": 0,
+ "exterior_fold_stats": {
+  "T": {
+   "exterior_pairs": 10876,
+   "exterior_min_dot": 0.1406,
+   "exterior_below_0.01": 0
+  },
+  "J": {
+   "exterior_pairs": 5520,
+   "exterior_min_dot": 0.1617,
+   "exterior_below_0.01": 0
+  }
+ },
  "tissue": {
   "verts": 4099,
   "faces": 4152
@@ -137,28 +149,28 @@
  },
  "pal_z": -0.1799,
  "layers": {
-  "skull": 3532,
-  "muscles": 759,
+  "skull": 3536,
+  "muscles": 745,
   "skullmandible": 2348
  },
  "groups": {
   "TissueHead": {
    "Muzzle": 3075,
-   "MuzzleTip": 406,
-   "NoseLeather": 258,
+   "MuzzleTip": 404,
+   "NoseLeather": 256,
    "MuzzleBridge": 1002,
-   "Cranium": 1959,
+   "Cranium": 1955,
    "CraniumDome": 370,
-   "CheekL": 421,
-   "CheekR": 421,
+   "CheekL": 424,
+   "CheekR": 424,
    "BrowL": 947,
-   "EyeSocketL": 832,
+   "EyeSocketL": 834,
    "BrowR": 940,
-   "EyeSocketR": 832,
+   "EyeSocketR": 834,
    "LipCage": 405,
    "Philtrum": 14,
-   "CommissureL": 9,
-   "CommissureR": 9
+   "CommissureL": 6,
+   "CommissureR": 6
   },
   "Ear_L": {
    "Ear_L": 285,
@@ -174,20 +186,20 @@
    "Jaw": 2348,
    "Chin": 851,
    "LipCage": 405,
-   "CommissureL": 13,
-   "CommissureR": 13
+   "CommissureL": 8,
+   "CommissureR": 8
   }
  },
  "cage_counts": {
   "tissue": 405,
   "jaw": 405,
   "commissureL": [
-   9,
-   13
+   6,
+   8
   ],
   "commissureR": [
-   9,
-   13
+   6,
+   8
   ],
   "philtrum": 14
  },

@@ -190,8 +190,8 @@
     "Jaw": 2348,
     "Chin": 851,
     "LipCage": 405,
-    "CommissureL": 13,
-    "CommissureR": 13
+    "CommissureL": 8,
+    "CommissureR": 8
    }
   },
   "LidMargin_L": {
@@ -235,8 +235,8 @@
    "groups": {}
   },
   "Muscles": {
-   "verts": 759,
-   "faces": 631,
+   "verts": 745,
+   "faces": 623,
    "bbox_min": [
     -0.2712,
     -0.3161,
@@ -244,7 +244,7 @@
    ],
    "bbox_max": [
     0.2712,
-    0.1167,
+    0.1117,
     0.2935
    ],
    "origin": [
@@ -355,8 +355,8 @@
    "groups": {}
   },
   "Skull": {
-   "verts": 3532,
-   "faces": 3521,
+   "verts": 3536,
+   "faces": 3529,
    "bbox_min": [
     -0.2607,
     -0.491,
@@ -474,21 +474,21 @@
    ],
    "groups": {
     "Muzzle": 3075,
-    "MuzzleTip": 406,
-    "NoseLeather": 258,
+    "MuzzleTip": 404,
+    "NoseLeather": 256,
     "MuzzleBridge": 1002,
-    "Cranium": 1959,
+    "Cranium": 1955,
     "CraniumDome": 370,
-    "CheekL": 421,
-    "CheekR": 421,
+    "CheekL": 424,
+    "CheekR": 424,
     "BrowL": 947,
-    "EyeSocketL": 832,
+    "EyeSocketL": 834,
     "BrowR": 940,
-    "EyeSocketR": 832,
+    "EyeSocketR": 834,
     "LipCage": 405,
     "Philtrum": 14,
-    "CommissureL": 9,
-    "CommissureR": 9
+    "CommissureL": 6,
+    "CommissureR": 6
    }
   },
   "Tongue": {

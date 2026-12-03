@@ -24,7 +24,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 import kaleaon_fields as F
 from kaleaon_io import world_co, set_world
 
-CHAR = Path("/home/hatch/workspace/anthroforge-v2/characters/kaleaon-head")
+CHAR = Path(__file__).resolve().parent.parent
 V = {k: float(v) for k, v in json.loads(
     (CHAR / "scripts" / "kaleaon_vector.json").read_text()).items()
     if isinstance(v, (int, float))}

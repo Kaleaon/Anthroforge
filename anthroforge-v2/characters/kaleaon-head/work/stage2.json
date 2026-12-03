@@ -1,12 +1,12 @@
 {
  "Skull": {
-  "dist_to_tissue_before_mean": 0.010089985223981133,
-  "dist_to_tissue_after_mean": 0.011342624409109407,
+  "dist_to_tissue_before_mean": 0.010221169184118152,
+  "dist_to_tissue_after_mean": 0.011467584362949318,
   "dist_to_tissue_after_max": 0.04341969254466531
  },
  "Muscles": {
-  "dist_to_tissue_before_mean": 0.004313445937546699,
-  "dist_to_tissue_after_mean": 0.029589979129322853,
+  "dist_to_tissue_before_mean": 0.004235562306144419,
+  "dist_to_tissue_after_mean": 0.029955111558323217,
   "dist_to_tissue_after_max": 0.08847008051553835
  },
  "CrestStrip": {
