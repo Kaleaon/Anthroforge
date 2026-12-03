@@ -1,6 +1,6 @@
 {
  "pal_z_rulers_def": -0.18624889850616455,
- "L_built": 0.9614408910274506,
+ "L_built": 0.9614385962486267,
  "S10_S14_L": {
   "tip_vert_found_dist": 1.861296104946287e-05,
   "tip_pos": [
@@ -8,12 +8,12 @@
    -0.13710184395313263,
    0.3161184787750244
   ],
-  "tip_height_L": 0.5225150937197299,
-  "maxz_height_L": 0.527482545816022,
+  "tip_height_L": 0.5225163408680937,
+  "maxz_height_L": 0.5274838048207894,
   "growth_ray": {
    "tip_dist": 0.09533634931799437,
-   "mane_surface_dist": null,
-   "buried": false
+   "mane_surface_dist": 0.09812182933092117,
+   "buried": true
   }
  },
  "S10_S14_R": {
@@ -23,12 +23,12 @@
    -0.13710175454616547,
    0.3161184787750244
   ],
-  "tip_height_L": 0.5225150937197299,
-  "maxz_height_L": 0.527482545816022,
+  "tip_height_L": 0.5225163408680937,
+  "maxz_height_L": 0.5274838048207894,
   "growth_ray": {
    "tip_dist": 0.09533634749167126,
-   "mane_surface_dist": null,
-   "buried": false
+   "mane_surface_dist": 0.09812185168266296,
+   "buried": true
   }
  }
 }

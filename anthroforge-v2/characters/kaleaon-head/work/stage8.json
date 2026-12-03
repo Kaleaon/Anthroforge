@@ -14,7 +14,7 @@
    -0.2167,
    -0.1249
   ],
-  "world_sum_delta": 1.3850105460733175e-05,
+  "world_sum_delta": 1.3671291526407003e-05,
   "bbox_same": true
  },
  "origins": {
@@ -169,22 +169,22 @@
   "TissueHead_Philtrum": 14,
   "Jaw_LipCage": 405,
   "Jaw_Philtrum": -1,
-  "CommissureL": 22,
-  "CommissureR": 22,
+  "CommissureL": 14,
+  "CommissureR": 14,
   "Jaw_Chin": 851
  },
  "object_counts": {
   "CheekTuft_L": [
-   190,
-   293
+   185,
+   288
   ],
   "CheekTuft_R": [
-   186,
-   290
+   185,
+   288
   ],
   "ChinTuft": [
-   851,
-   1530
+   668,
+   1192
   ],
   "CrestStrip": [
    90,
@@ -235,12 +235,12 @@
    280
   ],
   "ManeShell": [
-   1593,
-   2824
+   16653,
+   32736
   ],
   "Muscles": [
-   759,
-   631
+   745,
+   623
   ],
   "NeckSocket": [
    280,
@@ -263,8 +263,8 @@
    320
   ],
   "Skull": [
-   3532,
-   3521
+   3536,
+   3529
   ],
   "SkullMandible": [
    2348,

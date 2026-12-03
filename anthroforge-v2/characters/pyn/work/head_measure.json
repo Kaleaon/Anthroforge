@@ -1,6 +1,6 @@
 {
  "character": "pyn",
- "base": "/home/hatch/workspace/anthroforge-v2/base-head-v4/neutral_base_head_v4.glb",
+ "base": "anthroforge-v2/base-head-v5/neutral_base_head_v5.glb",
  "vector": {
   "BrowContinuity": -50.0,
   "BrowPadding": -10.0,
@@ -73,8 +73,8 @@
  },
  "landmarks": {
   "L": 1.0,
-  "eye_y": 0.08154535747210806,
-  "eye_z": -0.007876698554415877,
+  "eye_y": 0.08154535751191921,
+  "eye_z": -0.00787669857159073,
   "pal_z": -0.17987968027591705,
   "nose_y": 0.5,
   "hinge": [
@@ -86,9 +86,9 @@
  "ears": {
   "L": {
    "flare_k": 1.0,
-   "width_before": 0.2652,
-   "width_target": 0.4221,
-   "base_tip_len_after": 0.7278231131240191,
+   "width_before": 0.2651,
+   "width_target": 0.4299,
+   "base_tip_len_after": 0.7409436980805587,
    "seat_delta_L": [
     -0.0102,
     0.0041,
@@ -97,9 +97,9 @@
   },
   "R": {
    "flare_k": 1.0,
-   "width_before": 0.2652,
-   "width_target": 0.4221,
-   "base_tip_len_after": 0.7278231300037453,
+   "width_before": 0.2651,
+   "width_target": 0.4299,
+   "base_tip_len_after": 0.740943710486869,
    "seat_delta_L": [
     0.0102,
     0.0041,

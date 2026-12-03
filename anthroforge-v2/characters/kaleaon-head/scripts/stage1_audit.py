@@ -17,8 +17,8 @@ from pathlib import Path
 import bpy
 import numpy as np
 
-CHAR = Path("/home/hatch/workspace/anthroforge-v2/characters/kaleaon-head")
-V5 = "/home/hatch/workspace/anthroforge-v2/base-head-v5/neutral_base_head_v5.blend"
+CHAR = Path(__file__).resolve().parent.parent
+V5 = str(CHAR.parent.parent / "base-head-v5" / "neutral_base_head_v5.blend")
 RIG = "/home/hatch/workspace/bodies-3d/kaleaon-rigged3/kaleaon_rigged3.blend"
 
 
@@ -182,31 +182,32 @@ print("tongue:", json.dumps(audit["tongue"], indent=1))
 print("lid coverage:", json.dumps(cov, indent=1))
 
 # ------------------------------------------------------------ r3 rig
-bpy.ops.wm.open_mainfile(filepath=RIG)
-rig = {"objects": {}, "bones": {}}
-arm = None
-for o in bpy.data.objects:
-    if o.type == "ARMATURE":
-        arm = o
-        for b in o.data.bones:
-            rig["bones"][b.name] = {
-                "head": np.round(np.array(b.head_local), 4).tolist(),
-                "tail": np.round(np.array(b.tail_local), 4).tolist(),
-                "parent": b.parent.name if b.parent else None,
-            }
-for o in bpy.data.objects:
-    if o.type != "MESH":
-        continue
-    W, _ = world_co(o)
-    rig["objects"][o.name] = {
-        "verts": len(o.data.vertices),
-        "bbox_min": np.round(W.min(axis=0), 3).tolist(),
-        "bbox_max": np.round(W.max(axis=0), 3).tolist(),
-        "centre": np.round(W.mean(axis=0), 3).tolist(),
-        "parent": o.parent.name if o.parent else None,
-    }
-(CHAR / "work" / "rig_audit.json").write_text(json.dumps(rig, indent=1))
-print("RIG bones:", len(rig["bones"]))
-print("JawRoot:", rig["bones"].get("CC_Base_JawRoot"))
-print("RIG objects:", sorted(rig["objects"]))
+if Path(RIG).exists():
+    bpy.ops.wm.open_mainfile(filepath=RIG)
+    rig = {"objects": {}, "bones": {}}
+    for o in bpy.data.objects:
+        if o.type == "ARMATURE":
+            for b in o.data.bones:
+                rig["bones"][b.name] = {
+                    "head": np.round(np.array(b.head_local), 4).tolist(),
+                    "tail": np.round(np.array(b.tail_local), 4).tolist(),
+                    "parent": b.parent.name if b.parent else None,
+                }
+    for o in bpy.data.objects:
+        if o.type != "MESH":
+            continue
+        W, _ = world_co(o)
+        rig["objects"][o.name] = {
+            "verts": len(o.data.vertices),
+            "bbox_min": np.round(W.min(axis=0), 3).tolist(),
+            "bbox_max": np.round(W.max(axis=0), 3).tolist(),
+            "centre": np.round(W.mean(axis=0), 3).tolist(),
+            "parent": o.parent.name if o.parent else None,
+        }
+    (CHAR / "work" / "rig_audit.json").write_text(json.dumps(rig, indent=1))
+    print("RIG bones:", len(rig["bones"]))
+    print("JawRoot:", rig["bones"].get("CC_Base_JawRoot"))
+    print("RIG objects:", sorted(rig["objects"]))
+else:
+    print("RIG file absent (withheld external study rig); keeping existing rig_audit.json if present")
 print("STAGE 1 AUDIT DONE")

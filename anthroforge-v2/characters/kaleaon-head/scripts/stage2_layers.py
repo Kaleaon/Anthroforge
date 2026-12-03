@@ -21,8 +21,8 @@ sys.path.insert(0, str(Path(__file__).parent))
 import kaleaon_fields as F
 from kaleaon_io import world_co, set_world
 
-CHAR = Path("/home/hatch/workspace/anthroforge-v2/characters/kaleaon-head")
-V5 = "/home/hatch/workspace/anthroforge-v2/base-head-v5/neutral_base_head_v5.blend"
+CHAR = Path(__file__).resolve().parent.parent
+V5 = str(CHAR.parent.parent / "base-head-v5" / "neutral_base_head_v5.blend")
 V = {k: float(v) for k, v in json.loads(
     (CHAR / "scripts" / "kaleaon_vector.json").read_text()).items()
     if isinstance(v, (int, float))}
@@ -131,6 +131,8 @@ faces.append((b + 1, b + 4, b + 5, b + 2))
 
 mesh = bpy.data.meshes.new("CrestStrip")
 mesh.from_pydata([tuple(v) for v in verts], [], [tuple(f) for f in faces])
+if len(mesh.polygons):
+    mesh.polygons.foreach_set("use_smooth", [True] * len(mesh.polygons))
 mesh.update()
 crest = bpy.data.objects.new("CrestStrip", mesh)
 bpy.context.scene.collection.objects.link(crest)

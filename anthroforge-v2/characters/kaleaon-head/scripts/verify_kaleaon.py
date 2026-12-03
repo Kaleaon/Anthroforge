@@ -7,26 +7,24 @@ S19 quantised fold gate. Pure python on the two GLBs."""
 import importlib.util
 import json
 import sys
+from collections import defaultdict
 from pathlib import Path
 
 import numpy as np
 
-VHP = Path("/home/hatch/workspace/anthroforge-v2/characters/pyn/scripts/verify_head.py")
-sys.argv = ["verify_head.py", "--base",
-            "/home/hatch/workspace/anthroforge-v2/base-head-v5/neutral_base_head_v5.glb",
-            "--built",
-            "/home/hatch/workspace/anthroforge-v2/characters/kaleaon-head/kaleaon_head.glb",
-            "--vector",
-            "/home/hatch/workspace/anthroforge-v2/characters/kaleaon-head/scripts/kaleaon_vector.json",
-            "--out",
-            "/home/hatch/workspace/anthroforge-v2/characters/kaleaon-head/work/head_verify.json"]
+CHAR = Path(__file__).resolve().parent.parent
+_V2 = CHAR.parent.parent
+VHP = _V2 / "characters" / "pyn" / "scripts" / "verify_head.py"
+BASE = str(_V2 / "base-head-v5" / "neutral_base_head_v5.glb")
+BUILT = str(CHAR / "kaleaon_head.glb")
+sys.argv = ["verify_head.py", "--base", BASE,
+            "--built", BUILT,
+            "--vector", str(CHAR / "scripts" / "kaleaon_vector.json"),
+            "--out", str(CHAR / "work" / "head_verify.json")]
 spec = importlib.util.spec_from_file_location("vh", VHP)
 vh = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(vh)
 
-CHAR = Path("/home/hatch/workspace/anthroforge-v2/characters/kaleaon-head")
-BASE = "/home/hatch/workspace/anthroforge-v2/base-head-v5/neutral_base_head_v5.glb"
-BUILT = str(CHAR / "kaleaon_head.glb")
 Mb = vh.glb_meshes(BASE)
 Mk = vh.glb_meshes(BUILT)
 Rb = vh.rulers(Mb)
@@ -129,11 +127,16 @@ out["S12_S13_mane"] = {
     "crown_width_L": float((crown_band[:, 0].max() - crown_band[:, 0].min()) / Lk),
 }
 
-# --- S14 growth-ray burial -------------------------------------------
+# --- S14 growth-ray burial + all-285-vertex silhouette containment ----
 def ray_burial(M, R, ec):
-    """For each ear: ray from the quartile base through the tracked
-    tip; buried if the mane surface along the ray lies at or beyond
-    the tip (- 0.005 tolerance). Vectorised Moller-Trumbore."""
+    """For each ear:
+    1. Cast the growth ray from the quartile base through the tracked tip;
+       buried if the mane surface along the ray lies at or beyond the tip
+       (- 0.005 tolerance).
+    2. Check silhouette containment across all 285 ear vertices via both
+       (y, z)-grid silhouette bins and lateral inward rays (+-x) within the
+       0.005 peek tolerance.
+    Vectorised Moller-Trumbore."""
     MWl, tris = M["ManeShell"][0], M["ManeShell"][1]
     A = MWl[tris[:, 0]]
     B = MWl[tris[:, 1]]
@@ -149,25 +152,62 @@ def ray_burial(M, R, ec):
         tvec = origin - A
         u = np.einsum("ij,ij->i", tvec, pvec) * inv
         qvec = np.cross(tvec, e1)
-        v = (direction @ qvec.T).diagonal() * inv if False else \
-            np.einsum("j,ij->i", direction, qvec) * inv
+        v = np.einsum("j,ij->i", direction, qvec) * inv
         t = np.einsum("ij,ij->i", e2, qvec) * inv
         hit = ok & (u >= -1e-6) & (v >= -1e-6) & (u + v <= 1 + 1e-6) \
             & (t > 1e-6) & (t <= max_t)
         return float(t[hit].min()) if hit.any() else None
 
+    BIN = 0.02
+    grid = defaultdict(float)
+    for p in MWl:
+        key = (int(np.floor(p[1] / BIN)), int(np.floor(p[2] / BIN)))
+        grid[key] = max(grid[key], abs(float(p[0])))
+
     tis = W(M, "TissueHead")
     res = {}
     for s in ("L", "R"):
         E = W(M, f"Ear_{s}")
+        side = 1.0 if E[:, 0].mean() >= 0 else -1.0
         qb = vh.ear_base_len(E, tis)[0]
         d = np.linalg.norm(E - qb, axis=1)
         tip = E[int(np.argmax(d))]
         direction = tip - qb
         dist_tip = float(np.linalg.norm(direction))
         surf = first_hit(qb, direction / dist_tip, dist_tip * 3)
-        res[s] = {"tip_dist": dist_tip, "mane_surface_dist": surf,
-                  "buried": bool(surf is not None and surf >= dist_tip - 0.005)}
+
+        proud_sil = 0
+        proud_lat_ray = 0
+        max_peek = 0.0
+        lat_dir = np.array([-side, 0.0, 0.0])
+        for p in E:
+            ky, kz = int(np.floor(p[1] / BIN)), int(np.floor(p[2] / BIN))
+            best = max(grid.get((ky + dy, kz + dz), 0.0)
+                       for dy in (-1, 0, 1) for dz in (-1, 0, 1))
+            peek = abs(float(p[0])) - best
+            if peek > max_peek:
+                max_peek = peek
+            if peek > 0.005:
+                proud_sil += 1
+            th = first_hit(np.array([side * 2.0, p[1], p[2]]), lat_dir, 10.0)
+            mane_x = (2.0 - th) if th is not None else 0.0
+            if abs(float(p[0])) > mane_x + 0.005:
+                proud_lat_ray += 1
+
+        ray_ok = bool(surf is not None and surf >= dist_tip - 0.005)
+        sil_ok = (proud_sil == 0 and proud_lat_ray == 0)
+        res[s] = {
+            "total_verts": int(len(E)),
+            "proud_verts": int(max(proud_sil, proud_lat_ray)),
+            "silhouette_proud_verts": int(proud_sil),
+            "lateral_ray_proud_verts": int(proud_lat_ray),
+            "max_peek": float(max(0.0, max_peek)),
+            "silhouette_contained": bool(sil_ok),
+            "tip_dist": dist_tip,
+            "mane_surface_dist": surf,
+            "growth_ray_buried": ray_ok,
+            "buried": bool(ray_ok and sil_ok),
+        }
     return res
 
 out["S14_growth_ray"] = ray_burial(Mk, Rk, eck)
@@ -213,41 +253,155 @@ def symmetry(M, name):
 out["S18_symmetry"] = {n: symmetry(Mk, n)
                        for n in ("TissueHead", "Jaw", "ManeShell")}
 
-# --- S19 quantised fold gate ------------------------------------------
+# --- S19 welded fold & vertex bloat gate ------------------------------
+def _weld_mesh(V, tris, tol=1e-5):
+    q = np.round(V / tol).astype(np.int64)
+    uniq, inv = np.unique(q, axis=0, return_inverse=True)
+    Vw = np.zeros((len(uniq), 3), dtype=np.float64)
+    cnt = np.bincount(inv)
+    for ax in range(3):
+        Vw[:, ax] = np.bincount(inv, weights=V[:, ax]) / cnt
+    Fw = inv[tris]
+    keep = ((Fw[:, 0] != Fw[:, 1]) & (Fw[:, 1] != Fw[:, 2])
+            & (Fw[:, 2] != Fw[:, 0]))
+    return Vw, Fw[keep]
+
+
+def _detect_lipcage_verts(Fw):
+    ef = defaultdict(list)
+    adj = defaultdict(set)
+    for fi, (a, b, c) in enumerate(Fw):
+        for u, v in ((a, b), (b, c), (c, a)):
+            ef[(min(int(u), int(v)), max(int(u), int(v)))].append(fi)
+            adj[int(u)].add(int(v))
+            adj[int(v)].add(int(u))
+    bnd = defaultdict(list)
+    for (u, v), fs in ef.items():
+        if len(fs) == 1:
+            bnd[u].append(v)
+            bnd[v].append(u)
+    seen, loops = set(), []
+    for s in sorted(bnd):
+        if s in seen:
+            continue
+        lp = [s]
+        seen.add(s)
+        prev, cur = -1, s
+        while True:
+            nxt = [x for x in bnd[cur] if x != prev]
+            if not nxt:
+                break
+            w = nxt[0]
+            if w == s or w in seen:
+                break
+            lp.append(w)
+            seen.add(w)
+            prev, cur = cur, w
+        loops.append(lp)
+    if not loops:
+        return set()
+    loops.sort(key=len, reverse=True)
+    lp = loops[0]
+    n_lp = len(lp)
+    if n_lp < 95:
+        return set()
+    cands = []
+    for i in range(n_lp):
+        arc = [lp[(i + k) % n_lp] for k in range(81)]
+        if len(adj[arc[0]]) <= 3 and len(adj[arc[-1]]) <= 3:
+            d4 = sum(1 for v in arc[1:-1] if len(adj[v]) == 4)
+            if d4 >= 70:
+                cands.append((d4, i, arc))
+    if not cands:
+        return set()
+    cands.sort(reverse=True)
+    _, i0, row0 = cands[0]
+    left_col = [lp[(i0 - k) % n_lp] for k in range(5)]
+    right_col = [lp[(i0 + 80 + k) % n_lp] for k in range(5)]
+    rows = [row0]
+    used = set(row0)
+    for r in range(1, 5):
+        pr = rows[-1]
+        cr = [None] * 81
+        cr[0] = left_col[r]
+        cr[80] = right_col[r]
+        used.add(cr[0])
+        used.add(cr[80])
+        for c in range(1, 80):
+            com = (adj[pr[c]] & adj[cr[c - 1]]) - used
+            if not com:
+                return set()
+            v = (next(iter(com)) if len(com) == 1
+                 else min(com, key=lambda x: len(adj[x])))
+            cr[c] = v
+            used.add(v)
+        rows.append(cr)
+    return {v for r in rows for v in r}
+
+
 def fold_gate(M, name, R):
     V, tris = M[name][0], M[name][1]
-    Vq = np.round(V, 4)
-    A, B, C = Vq[tris[:, 0]], Vq[tris[:, 1]], Vq[tris[:, 2]]
+    Vw, Fw = _weld_mesh(V, tris)
+    cset = (_detect_lipcage_verts(Fw)
+            if name in ("TissueHead", "Jaw") else set())
+    cage_face = np.array([all(int(v) in cset for v in t) for t in Fw],
+                         dtype=bool)
+    A, B, C = Vw[Fw[:, 0]], Vw[Fw[:, 1]], Vw[Fw[:, 2]]
     n1 = np.cross(B - A, C - A)
-    cents = (A + B + C) / 3
-    dots = []
-    from collections import defaultdict
-    edge = defaultdict(list)
-    for fi, t in enumerate(tris):
-        for a, b in ((t[0], t[1]), (t[1], t[2]), (t[2], t[0])):
-            edge[(min(a, b), max(a, b))].append(fi)
     nrm = np.linalg.norm(n1, axis=1)
     n1 = n1 / np.maximum(nrm, 1e-12)[:, None]
+    edge = defaultdict(list)
+    for fi, t in enumerate(Fw):
+        for a, b in ((t[0], t[1]), (t[1], t[2]), (t[2], t[0])):
+            edge[(min(int(a), int(b)), max(int(a), int(b)))].append(fi)
+    non_manifold = sum(1 for fl in edge.values() if len(fl) > 2)
+    all_dots, ext_dots, cage_dots = [], [], []
     for fl in edge.values():
-        if len(fl) == 2:
-            dots.append(float(n1[fl[0]] @ n1[fl[1]]))
-    dots = np.array(dots)
-    mouth = np.array([np.abs(cents[f][0]) < 0.30 and cents[f][2] < R["pal_z"] + 0.06
-                      and cents[f][1] > R["eye_centre"][1] - 0.14 for f in range(len(tris))])
-    pair_mouth = []
-    for fl in edge.values():
-        if len(fl) == 2:
-            pair_mouth.append(bool(mouth[fl[0]] and mouth[fl[1]]))
-    pair_mouth = np.array(pair_mouth)
-    return {"min_all": float(dots.min()),
-            "min_exterior": float(dots[~pair_mouth].min()) if (~pair_mouth).any() else None,
-            "n_below_0.01_all": int((dots < 0.01).sum()),
-            "n_below_0.01_exterior": int(((dots < 0.01) & ~pair_mouth).sum())}
+        if len(fl) == 2 and nrm[fl[0]] > 1e-10 and nrm[fl[1]] > 1e-10:
+            d = float(n1[fl[0]] @ n1[fl[1]])
+            all_dots.append(d)
+            if cage_face[fl[0]] or cage_face[fl[1]]:
+                cage_dots.append(d)
+            else:
+                ext_dots.append(d)
+    all_a = np.array(all_dots) if all_dots else np.array([1.0])
+    ext_a = np.array(ext_dots) if ext_dots else np.array([1.0])
+    cage_a = np.array(cage_dots) if cage_dots else np.array([])
+    ext_min = float(ext_a.min()) if len(ext_dots) else None
+    ext_below = int((ext_a < 0.01).sum()) if len(ext_dots) else 0
+    return {
+        "raw_vertices": int(len(V)),
+        "welded_vertices": int(len(Vw)),
+        "vertex_bloat_ratio": float(len(V) / max(len(Vw), 1)),
+        "non_manifold_edges": int(non_manifold),
+        "exterior_pairs": int(len(ext_dots)),
+        "exterior_min_dot": ext_min,
+        "exterior_below_0.01": ext_below,
+        "cage_pairs": int(len(cage_dots)),
+        "cage_below_0.01": int((cage_a < 0.01).sum()) if len(cage_dots) else 0,
+        "min_all": float(all_a.min()),
+        "min_exterior": ext_min,
+        "n_below_0.01_all": int((all_a < 0.01).sum()),
+        "n_below_0.01_exterior": ext_below,
+    }
+
+
+def bloat_summary(M):
+    tot_raw = sum(len(v[0]) for v in M.values())
+    tot_weld = sum(len(_weld_mesh(v[0], v[1])[0]) for v in M.values())
+    return {
+        "raw_vertices": int(tot_raw),
+        "welded_vertices": int(tot_weld),
+        "vertex_bloat_ratio": float(tot_raw / max(tot_weld, 1)),
+    }
+
 
 out["S19_fold_gate"] = {
     "base": {n: fold_gate(Mb, n, Rb) for n in ("TissueHead", "Jaw")},
-    "built": {n: fold_gate(Mk, n, Rk) for n in ("TissueHead", "Jaw")},
+    "built": {n: fold_gate(Mk, n, Rk)
+              for n in ("TissueHead", "Jaw", "ManeShell")},
 }
+out["vertex_bloat"] = {"base": bloat_summary(Mb), "built": bloat_summary(Mk)}
 
 print(json.dumps(out, indent=1, default=str))
 (CHAR / "work" / "verify_kaleaon.json").write_text(

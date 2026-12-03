@@ -1,7 +1,7 @@
 {
  "file": "neutral_base_head_v5.glb",
- "path": "/home/hatch/workspace/anthroforge-v2/base-head-v5/neutral_base_head_v5.glb",
- "size_bytes": 1316172,
+ "path": "/app/Anthroforge/anthroforge-v2/base-head-v5/neutral_base_head_v5.glb",
+ "size_bytes": 467996,
  "parses": true,
  "error": null,
  "generator": "Khronos glTF Blender I/O v5.2.41",
@@ -10,10 +10,108 @@
  ],
  "meshes": 21,
  "primitives": 21,
- "vertices": 44161,
+ "vertices": 12227,
+ "welded_vertices": 11575,
+ "vertex_bloat_ratio": 1.0563,
+ "vertex_bloat_flag": false,
  "triangles": 22050,
  "degenerate_triangles": 0,
  "nan_vertices": 0,
+ "welded_exterior_folds": 0,
+ "welded_non_manifold_edges": 0,
+ "min_exterior_dot": 0.1406,
+ "welded_fold_audit": {
+  "Eyeball_L": {
+   "raw_vertices": 205,
+   "welded_vertices": 162,
+   "vertex_bloat_ratio": 1.2654,
+   "non_manifold_edges": 0,
+   "exterior_pairs": 480,
+   "min_exterior_dot": 0.9832,
+   "exterior_folds_below_0.01": 0
+  },
+  "Eyeball_R": {
+   "raw_vertices": 205,
+   "welded_vertices": 162,
+   "vertex_bloat_ratio": 1.2654,
+   "non_manifold_edges": 0,
+   "exterior_pairs": 480,
+   "min_exterior_dot": 0.9832,
+   "exterior_folds_below_0.01": 0
+  },
+  "Iris_L": {
+   "raw_vertices": 205,
+   "welded_vertices": 162,
+   "vertex_bloat_ratio": 1.2654,
+   "non_manifold_edges": 0,
+   "exterior_pairs": 480,
+   "min_exterior_dot": 0.9219,
+   "exterior_folds_below_0.01": 0
+  },
+  "Iris_R": {
+   "raw_vertices": 205,
+   "welded_vertices": 162,
+   "vertex_bloat_ratio": 1.2654,
+   "non_manifold_edges": 0,
+   "exterior_pairs": 480,
+   "min_exterior_dot": 0.9219,
+   "exterior_folds_below_0.01": 0
+  },
+  "Jaw": {
+   "raw_vertices": 2348,
+   "welded_vertices": 2348,
+   "vertex_bloat_ratio": 1.0,
+   "non_manifold_edges": 0,
+   "exterior_pairs": 5520,
+   "min_exterior_dot": 0.1617,
+   "exterior_folds_below_0.01": 0
+  },
+  "NeckSocketDisc": {
+   "raw_vertices": 63,
+   "welded_vertices": 42,
+   "vertex_bloat_ratio": 1.5,
+   "non_manifold_edges": 0,
+   "exterior_pairs": 120,
+   "min_exterior_dot": 0.3974,
+   "exterior_folds_below_0.01": 0
+  },
+  "Pupil_L": {
+   "raw_vertices": 205,
+   "welded_vertices": 162,
+   "vertex_bloat_ratio": 1.2654,
+   "non_manifold_edges": 0,
+   "exterior_pairs": 480,
+   "min_exterior_dot": 0.954,
+   "exterior_folds_below_0.01": 0
+  },
+  "Pupil_R": {
+   "raw_vertices": 205,
+   "welded_vertices": 162,
+   "vertex_bloat_ratio": 1.2654,
+   "non_manifold_edges": 0,
+   "exterior_pairs": 480,
+   "min_exterior_dot": 0.954,
+   "exterior_folds_below_0.01": 0
+  },
+  "Throat": {
+   "raw_vertices": 63,
+   "welded_vertices": 42,
+   "vertex_bloat_ratio": 1.5,
+   "non_manifold_edges": 0,
+   "exterior_pairs": 120,
+   "min_exterior_dot": 0.5743,
+   "exterior_folds_below_0.01": 0
+  },
+  "TissueHead": {
+   "raw_vertices": 4099,
+   "welded_vertices": 4099,
+   "vertex_bloat_ratio": 1.0,
+   "non_manifold_edges": 0,
+   "exterior_pairs": 10876,
+   "min_exterior_dot": 0.1406,
+   "exterior_folds_below_0.01": 0
+  }
+ },
  "morph_targets_total": 0,
  "morph_targets_max_per_primitive": 0,
  "bbox_min": [
