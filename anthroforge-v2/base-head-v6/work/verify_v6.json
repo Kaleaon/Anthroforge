@@ -1,0 +1,170 @@
+{
+ "glb_qa": {
+  "meshes": 21,
+  "vertices": 53152,
+  "triangles": 20744,
+  "degenerate_triangles": 0,
+  "nan_vertices": 0,
+  "max_extent_m": 1.0928
+ },
+ "neck_socket_preservation": {
+  "NeckSocket": {
+   "verts": 280,
+   "max_diff_vs_v4": 0.0
+  },
+  "NeckSocketDisc": {
+   "verts": 42,
+   "max_diff_vs_v4": 0.0
+  }
+ },
+ "tissue_head": {
+  "verts": 3840,
+  "faces": 6482,
+  "boundary_loops": [
+   164,
+   32,
+   32,
+   32,
+   32
+  ],
+  "orbital_socket_loops": [
+   32,
+   32
+  ],
+  "ear_base_loops": [
+   32,
+   32
+  ],
+  "lip_ventral_loops": [
+   164
+  ],
+  "buried_eyeball_verts": {
+   "L": 0,
+   "R": 0
+  },
+  "interorbital": 0.19
+ },
+ "eyelids": {
+  "Eyelid_L": {
+   "verts": 192,
+   "quads": 160,
+   "boundary_loops": [
+    32,
+    32
+   ],
+   "radial_quad_rows": 5
+  },
+  "Eyelid_R": {
+   "verts": 192,
+   "quads": 160,
+   "boundary_loops": [
+    32,
+    32
+   ],
+   "radial_quad_rows": 5
+  },
+  "LidMargin_L": {
+   "verts": 160,
+   "quads": 128,
+   "boundary_loops": [
+    32,
+    32
+   ],
+   "radial_quad_rows": 4
+  },
+  "LidMargin_R": {
+   "verts": 160,
+   "quads": 128,
+   "boundary_loops": [
+    32,
+    32
+   ],
+   "radial_quad_rows": 4
+  }
+ },
+ "nose_leather": {
+  "verts": 423,
+  "faces": 348,
+  "boundary_loops": [
+   68,
+   18,
+   18
+  ],
+  "open_nostril_loops": 2,
+  "median_gap_L": 0.00297
+ },
+ "rostrum_structures": {
+  "StopLine_verts": 125,
+  "Philtrum_verts": 29,
+  "NoseSeat_verts": 82,
+  "WhiskerPad": {
+   "L": {
+    "verts": 143,
+    "anchors": 20,
+    "area_L2": 0.00544,
+    "verts_per_L2": 26292.5
+   },
+   "R": {
+    "verts": 143,
+    "anchors": 20,
+    "area_L2": 0.00567,
+    "verts_per_L2": 25230.1
+   }
+  }
+ },
+ "ears": {
+  "L": {
+   "verts": 463,
+   "faces": 448,
+   "boundary_loops": [
+    32
+   ],
+   "min_interior_dot": 0.3635,
+   "interior_folds_below_0.01": 0,
+   "median_shell_thickness_L": 0.00695,
+   "groups": [
+    "EarAntihelix_L",
+    "EarBaseCrease_L",
+    "EarConcha_L",
+    "EarScapha_L",
+    "EarTip_L"
+   ]
+  },
+  "R": {
+   "verts": 463,
+   "faces": 448,
+   "boundary_loops": [
+    32
+   ],
+   "min_interior_dot": 0.3915,
+   "interior_folds_below_0.01": 0,
+   "median_shell_thickness_L": 0.00696,
+   "groups": [
+    "EarAntihelix_R",
+    "EarBaseCrease_R",
+    "EarConcha_R",
+    "EarScapha_R",
+    "EarTip_R"
+   ]
+  }
+ },
+ "hinge_and_tongue": {
+  "Tongue_origin": [
+   0.0,
+   -0.2167,
+   -0.1249
+  ],
+  "SkullMandible_origin": [
+   0.0,
+   -0.2167,
+   -0.1249
+  ],
+  "Tongue_groups": [
+   "Tongue",
+   "TongueBase",
+   "TongueMid",
+   "TongueTip"
+  ],
+  "Tongue_stale_body_groups": 0
+ }
+}

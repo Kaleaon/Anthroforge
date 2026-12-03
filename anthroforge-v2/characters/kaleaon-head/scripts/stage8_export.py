@@ -14,9 +14,15 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).parent))
 from kaleaon_io import world_co
 
-CHAR = Path("/home/hatch/workspace/anthroforge-v2/characters/kaleaon-head")
+CHAR = Path(__file__).resolve().parent.parent
 bpy.ops.wm.open_mainfile(filepath=str(CHAR / "work" / "stage7.blend"))
+for _o in bpy.data.objects:
+    if _o.type == "MESH":
+        _o.rotation_mode = "XYZ"
 objs = {o.name: o for o in bpy.data.objects if o.type == "MESH"}
+for _vg in list(objs["Tongue"].vertex_groups):
+    if not _vg.name.startswith("Tongue"):
+        objs["Tongue"].vertex_groups.remove(_vg)
 HINGE = np.array([0.0, -0.2167, -0.1249])
 
 rep = {}

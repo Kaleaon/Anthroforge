@@ -15,7 +15,7 @@ from mathutils.bvhtree import BVHTree
 sys.path.insert(0, str(Path(__file__).parent))
 from kaleaon_io import world_co
 
-CHAR = Path("/home/hatch/workspace/anthroforge-v2/characters/kaleaon-head")
+CHAR = Path(__file__).resolve().parent.parent
 bpy.ops.wm.open_mainfile(filepath=str(CHAR / "kaleaon_head.blend"))
 objs = {o.name: o for o in bpy.data.objects if o.type == "MESH"}
 rep = {}
