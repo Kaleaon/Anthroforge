@@ -19,6 +19,7 @@ throat, and ears.
 from __future__ import annotations
 
 import json as _json
+import os
 import struct
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -70,6 +71,36 @@ def _cross3(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     out[:, 1] = a[:, 2] * b[:, 0] - a[:, 0] * b[:, 2]
     out[:, 2] = a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]
     return out
+
+
+def _tri_cross_dot_soa(
+    pos: np.ndarray,
+    t0: np.ndarray,
+    t1: np.ndarray,
+    t2: np.ndarray,
+    bn0: np.ndarray,
+    bn1: np.ndarray,
+    bn2: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Compute triangle cross product components (cx, cy, cz) and dot(base_n, cross)
+    using contiguous SoA coordinate arrays with minimal temporaries."""
+    px = np.ascontiguousarray(pos[:, 0])
+    py = np.ascontiguousarray(pos[:, 1])
+    pz = np.ascontiguousarray(pos[:, 2])
+    x0, y0, z0 = px[t0], py[t0], pz[t0]
+    e1x = px[t1]; e1x -= x0
+    e1y = py[t1]; e1y -= y0
+    e1z = pz[t1]; e1z -= z0
+    e2x = px[t2]; e2x -= x0
+    e2y = py[t2]; e2y -= y0
+    e2z = pz[t2]; e2z -= z0
+    cx = e1y * e2z; cx -= e1z * e2y
+    cy = e1z * e2x; cy -= e1x * e2z
+    cz = e1x * e2y; cz -= e1y * e2x
+    dot = bn0 * cx
+    dot += bn1 * cy
+    dot += bn2 * cz
+    return cx, cy, cz, dot
 
 
 def get_rest_mesh_metrics(positions: np.ndarray, triangles: np.ndarray) -> dict[str, Any]:
@@ -221,7 +252,7 @@ class HeadInstanceField:
 def _resolve(workspace_root: Path, rel: str, slider_id: str) -> Path:
     rkey = (str(workspace_root), str(rel))
     cached_p = _RESOLVED_PATH_CACHE.get(rkey)
-    if cached_p is not None and cached_p.is_file():
+    if cached_p is not None:
         return cached_p
     root = Path(workspace_root).resolve()
     p = (root / rel).resolve()
@@ -237,6 +268,17 @@ def _resolve(workspace_root: Path, rel: str, slider_id: str) -> Path:
         )
     _RESOLVED_PATH_CACHE[rkey] = p
     return p
+
+
+def _stat_mtime_ns(path: Path, workspace_root: Path, rel: str, slider_id: str) -> int:
+    try:
+        return os.stat(path).st_mtime_ns
+    except FileNotFoundError:
+        _RESOLVED_PATH_CACHE.pop((str(workspace_root), str(rel)), None)
+        raise GeometryError(
+            f"slider {slider_id!r}: instance file not found: {rel} "
+            f"(resolved to {path})"
+        ) from None
 
 
 def load_instance(
@@ -258,7 +300,7 @@ def load_instance(
     arrays = instance.get("arrays")
     if arrays is not None and "linear" in arrays:
         pack_path = _resolve(root, arrays["pack"], slider_id)
-        mtime = pack_path.stat().st_mtime_ns
+        mtime = _stat_mtime_ns(pack_path, root, arrays["pack"], slider_id)
         ckey = ("npz", str(pack_path), mtime, slider_id, base_id, n_verts, variant)
         cached = _INSTANCE_CACHE.get(ckey)
         if cached is not None:
@@ -368,7 +410,7 @@ def load_head_instance(
         )
     arrays = instance["arrays"]
     pack_path = _resolve(root, arrays["pack"], slider_id)
-    mtime = pack_path.stat().st_mtime_ns
+    mtime = _stat_mtime_ns(pack_path, root, arrays["pack"], slider_id)
     ckey = (str(pack_path), mtime, slider_id, head_base.id)
     cached = _HEAD_INSTANCE_CACHE.get(ckey)
     if cached is not None:
@@ -541,7 +583,8 @@ def _get_repair_topo(
         edges = np.stack([uniq // nv, uniq % nv], axis=1).astype(np.int32)
 
     if len(edges):
-        e0, e1 = edges[:, 0], edges[:, 1]
+        e0 = np.ascontiguousarray(edges[:, 0], dtype=np.int32)
+        e1 = np.ascontiguousarray(edges[:, 1], dtype=np.int32)
         src = np.concatenate([e0, e1])
         dst = np.concatenate([e1, e0])
         order = np.argsort(src, kind="mergesort")
@@ -550,12 +593,22 @@ def _get_repair_topo(
         v_nbr_off = np.zeros(n_verts + 1, dtype=np.int32)
         np.cumsum(counts, out=v_nbr_off[1:])
         rest_dist = np.linalg.norm(base_positions[e0] - base_positions[e1], axis=1)
+        rest_dist_sq_thresh = (0.55 * rest_dist) ** 2
     else:
+        e0 = np.empty(0, dtype=np.int32)
+        e1 = np.empty(0, dtype=np.int32)
         v_nbr_idx = np.empty(0, dtype=np.int32)
         v_nbr_off = np.zeros(n_verts + 1, dtype=np.int32)
         rest_dist = np.empty(0, dtype=np.float64)
+        rest_dist_sq_thresh = np.empty(0, dtype=np.float64)
 
     if len(active_tris):
+        t0 = np.ascontiguousarray(active_tris[:, 0], dtype=np.int32)
+        t1 = np.ascontiguousarray(active_tris[:, 1], dtype=np.int32)
+        t2 = np.ascontiguousarray(active_tris[:, 2], dtype=np.int32)
+        bn0 = np.ascontiguousarray(base_n[:, 0], dtype=np.float64)
+        bn1 = np.ascontiguousarray(base_n[:, 1], dtype=np.float64)
+        bn2 = np.ascontiguousarray(base_n[:, 2], dtype=np.float64)
         tv = active_tris.ravel()
         ti = np.repeat(np.arange(len(active_tris), dtype=np.int32), 3)
         t_order = np.argsort(tv, kind="mergesort")
@@ -564,15 +617,26 @@ def _get_repair_topo(
         v_tri_off = np.zeros(n_verts + 1, dtype=np.int32)
         np.cumsum(t_counts, out=v_tri_off[1:])
     else:
+        t0 = t1 = t2 = np.empty(0, dtype=np.int32)
+        bn0 = bn1 = bn2 = np.empty(0, dtype=np.float64)
         v_tri_idx = np.empty(0, dtype=np.int32)
         v_tri_off = np.zeros(n_verts + 1, dtype=np.int32)
 
     topo = {
         "n_verts": n_verts,
         "active_tris": active_tris,
+        "t0": t0,
+        "t1": t1,
+        "t2": t2,
         "base_n": base_n,
+        "bn0": bn0,
+        "bn1": bn1,
+        "bn2": bn2,
         "edges": edges,
+        "e0": e0,
+        "e1": e1,
         "rest_dist": rest_dist,
+        "rest_dist_sq_thresh": rest_dist_sq_thresh,
         "v_nbr_off": v_nbr_off,
         "v_nbr_idx": v_nbr_idx,
         "v_tri_off": v_tri_off,
@@ -603,7 +667,7 @@ def _gather_csr(offsets: np.ndarray, indices: np.ndarray, nodes: np.ndarray) -> 
 
 def repair_inc(
     base_positions: np.ndarray,
-    current_delta: np.ndarray,
+    current_delta: np.ndarray | None,
     inc: np.ndarray,
     triangles: np.ndarray,
     *,
@@ -626,13 +690,14 @@ def repair_inc(
     active_tris = topo["active_tris"]
     if len(active_tris) == 0:
         return inc
-    base_n = topo["base_n"]
+    bn0, bn1, bn2 = topo["bn0"], topo["bn1"], topo["bn2"]
+    t0, t1, t2 = topo["t0"], topo["t1"], topo["t2"]
     edges = topo["edges"]
 
-    cand_pos = base_positions + current_delta + inc
-    v0 = cand_pos[active_tris[:, 0]]
-    cand_cross = _cross3(cand_pos[active_tris[:, 1]] - v0, cand_pos[active_tris[:, 2]] - v0)
-    if not np.any(np.einsum("ij,ij->i", base_n, cand_cross) < 0.0):
+    sub_pos = base_positions if current_delta is None else (base_positions + current_delta)
+    cand_pos = sub_pos + inc
+    cx, cy, cz, cross_dot = _tri_cross_dot_soa(cand_pos, t0, t1, t2, bn0, bn1, bn2)
+    if not np.any(cross_dot < 0.0):
         return inc
 
     n_verts = len(base_positions)
@@ -643,17 +708,24 @@ def repair_inc(
     v_tri_idx = topo["v_tri_idx"]
 
     # Slope limiter on steep local steps (KAPPA = 0.55 from build_coupling_validation.py)
+    smoothed = False
     if len(edges):
-        d_edge = work[edges[:, 0]] - work[edges[:, 1]]
-        nbr_step = np.sqrt(np.einsum("ij,ij->i", d_edge, d_edge))
-        bad_edges = nbr_step > 0.55 * topo["rest_dist"]
+        wx = np.ascontiguousarray(work[:, 0])
+        wy = np.ascontiguousarray(work[:, 1])
+        wz = np.ascontiguousarray(work[:, 2])
+        e0_idx, e1_idx = topo["e0"], topo["e1"]
+        dx = wx[e0_idx] - wx[e1_idx]
+        dy = wy[e0_idx] - wy[e1_idx]
+        dz = wz[e0_idx] - wz[e1_idx]
+        bad_edges = (dx * dx + dy * dy + dz * dz) > topo["rest_dist_sq_thresh"]
         if np.any(bad_edges):
+            smoothed = True
             local_v = np.zeros(n_verts, dtype=bool)
             local_v[edges[bad_edges].ravel()] = True
             for _ in range(2):
                 local_v[_gather_csr(v_nbr_off, v_nbr_idx, np.flatnonzero(local_v))] = True
             ring = np.flatnonzero(local_v)
-            sub_edges = edges[local_v[edges[:, 0]] & local_v[edges[:, 1]]]
+            sub_edges = edges[local_v[e0_idx] & local_v[e1_idx]]
             if len(sub_edges) and len(ring) < n_verts:
                 remap = np.empty(n_verts, dtype=np.int32)
                 remap[ring] = np.arange(len(ring), dtype=np.int32)
@@ -665,9 +737,13 @@ def repair_inc(
                 work = lap_smooth_edges(work, sub_edges, local_v, iters=3)
 
     att = np.ones(n_verts, dtype=np.float64)
-    sub_pos = base_positions + current_delta
-    cur_n = face_normals(sub_pos + work, active_tris)
-    cur_dots = np.einsum("ij,ij->i", base_n, cur_n)
+    if smoothed:
+        cx, cy, cz, cur_dot_raw = _tri_cross_dot_soa(sub_pos + work, t0, t1, t2, bn0, bn1, bn2)
+    else:
+        cur_dot_raw = cross_dot
+
+    cur_len = np.sqrt(cx * cx + cy * cy + cz * cz)
+    cur_dots = np.divide(cur_dot_raw, cur_len, out=np.zeros_like(cur_dot_raw), where=cur_len > 0.0)
     bad_f_mask = cur_dots < min_dot
     v_bad = np.zeros(n_verts, dtype=bool)
     v_nbr = np.zeros(n_verts, dtype=bool)
@@ -690,15 +766,16 @@ def repair_inc(
         t_dirty[_gather_csr(v_tri_off, v_tri_idx, changed_verts)] = True
         dirty_tris = np.flatnonzero(t_dirty)
         if len(dirty_tris):
-            dt = active_tris[dirty_tris]
-            i0, i1, i2 = dt[:, 0], dt[:, 1], dt[:, 2]
+            i0 = t0[dirty_tris]
+            i1 = t1[dirty_tris]
+            i2 = t2[dirty_tris]
             p0 = sub_pos[i0] + work[i0] * att[i0, None]
             p1 = sub_pos[i1] + work[i1] * att[i1, None]
             p2 = sub_pos[i2] + work[i2] * att[i2, None]
             cr = _cross3(p1 - p0, p2 - p0)
-            ln = np.sqrt(np.einsum("ij,ij->i", cr, cr))[:, None]
-            dn = np.divide(cr, ln, out=np.zeros_like(cr), where=ln > 0)
-            new_dots = np.einsum("ij,ij->i", base_n[dirty_tris], dn)
+            ln = np.sqrt(cr[:, 0] * cr[:, 0] + cr[:, 1] * cr[:, 1] + cr[:, 2] * cr[:, 2])
+            dot_raw = bn0[dirty_tris] * cr[:, 0] + bn1[dirty_tris] * cr[:, 1] + bn2[dirty_tris] * cr[:, 2]
+            new_dots = np.divide(dot_raw, ln, out=np.zeros_like(dot_raw), where=ln > 0.0)
             cur_dots[dirty_tris] = new_dots
             bad_f_mask[dirty_tris] = new_dots < min_dot
             t_dirty[dirty_tris] = False
@@ -906,24 +983,37 @@ def compose_body_fields(
     chest_mf = float(derived.get("distribution.muscle.chest", 1.0))
 
     for stage in field_order:
-        stage_inc = np.zeros_like(base.positions, dtype=np.float64)
+        stage_inc: np.ndarray | None = None
 
         if stage == "base":
             for sid, val, fld in stage_instances.get("base", ()):
-                stage_inc = stage_inc + fld.at(val) * chest_mf
+                term = fld.at(val) * chest_mf
+                stage_inc = term if stage_inc is None else (stage_inc + term)
 
         elif stage == "muscle_field":
             for sid, val, fld in stage_instances.get("muscle_field", ()):
-                stage_inc = stage_inc + fld.at(val) * mfac[:, None]
+                term = fld.at(val) * mfac[:, None]
+                if stage_inc is None:
+                    stage_inc = term
+                else:
+                    stage_inc += term
             # Activate summary body.muscle substrate when no explicit muscle-core morph is set
             raw_m = float(effective_sliders.get("body.muscle", 0.0))
             if abs(raw_m) >= 1e-12 and not has_explicit_muscle_core and base.muscle_substrate is not None:
-                stage_inc = stage_inc + (raw_m * base.muscle_substrate) * mfac[:, None]
+                term = (raw_m * base.muscle_substrate) * mfac[:, None]
+                if stage_inc is None:
+                    stage_inc = term
+                else:
+                    stage_inc += term
                 applied_set.add("body.muscle")
 
         elif stage == "tissue_field":
             for sid, val, fld in stage_instances.get("tissue_field", ()):
-                stage_inc = stage_inc + fld.at(val) * rfac[:, None]
+                term = fld.at(val) * rfac[:, None]
+                if stage_inc is None:
+                    stage_inc = term
+                else:
+                    stage_inc += term
             # Activate regional tissue substrate when tissue.level > 0 and no explicit whole-body tissue morph overrides it
             if (
                 t_level > 1e-12
@@ -935,12 +1025,15 @@ def compose_body_fields(
                 if "body.belly.protrusion" in applied_set and base.region_weights is not None:
                     belly_w = min(1.0, abs(float(effective_sliders.get("body.belly.protrusion", 0.0))))
                     ab_idx = base.region_names.index("abdomen")
-                    d_sub = d_sub * (1.0 - belly_w * base.region_weights[:, ab_idx])[:, None]
-                stage_inc = stage_inc + d_sub
+                    d_sub *= (1.0 - belly_w * base.region_weights[:, ab_idx])[:, None]
+                if stage_inc is None:
+                    stage_inc = d_sub
+                else:
+                    stage_inc += d_sub
                 for driver_sid in ("body.tissue.level", "body.chubby", "body.tissue.mass_smooth", "body.belly.pot"):
                     if abs(float(effective_sliders.get(driver_sid, 0.0))) >= 1e-12:
                         applied_set.add(driver_sid)
-            if np.any(stage_inc):
+            if stage_inc is not None and np.any(stage_inc):
                 stage_inc = enforce_circumferential_wrap(
                     base, stage_inc, derived, floor_ratio=wrap_floor_ratio
                 )
@@ -969,17 +1062,21 @@ def compose_body_fields(
                             d_core[:, 2] += 0.016 * abs(val) * ab_dome
                         routed = drape_share * d_drape + core_share * d_core
                         if base.posture_tilt is not None and abs(tilt_deg) > 1e-12:
-                            routed = routed + (tilt_deg * abs(val)) * base.posture_tilt
-                        stage_inc = stage_inc + routed * rfac[:, None]
+                            routed += (tilt_deg * abs(val)) * base.posture_tilt
+                        term = routed * rfac[:, None]
                     else:
                         # At muscle == 0 (core_share == 0, tilt_deg == 0) and dist == 0 (rfac == 1),
                         # degenerates bit-for-bit to pure fld.at(val).
                         if np.allclose(rfac, 1.0, atol=1e-12):
-                            stage_inc = stage_inc + d_drape
+                            term = d_drape
                         else:
-                            stage_inc = stage_inc + d_drape * rfac[:, None]
+                            term = d_drape * rfac[:, None]
                 else:
-                    stage_inc = stage_inc + fld.at(val) * rfac[:, None]
+                    term = fld.at(val) * rfac[:, None]
+                if stage_inc is None:
+                    stage_inc = term
+                else:
+                    stage_inc += term
 
             # If power_belly is active via body.belly.pot without body.belly.protrusion,
             # apply the power_belly core lift + posture tilt increment onto the abdomen.
@@ -990,18 +1087,32 @@ def compose_body_fields(
                 and base.posture_tilt is not None
             ):
                 pot_w = float(effective_sliders["body.belly.pot"])
-                stage_inc = stage_inc + (tilt_deg * abs(pot_w)) * base.posture_tilt
+                term = (tilt_deg * abs(pot_w)) * base.posture_tilt
+                if stage_inc is None:
+                    stage_inc = term
+                else:
+                    stage_inc += term
                 applied_set.add("body.belly.pot")
 
-        if np.any(stage_inc):
+        if stage_inc is not None and np.any(stage_inc):
             body_Moved = True
-            stage_inc = repair_inc(
-                base.positions,
-                total_delta,
-                stage_inc,
-                base.triangles,
-            )
-            total_delta = total_delta + stage_inc
+            if base.body_end < base.n_verts and not np.any(stage_inc[base.body_end:]):
+                stage_inc = repair_inc(
+                    base.positions,
+                    total_delta,
+                    stage_inc,
+                    base.triangles,
+                    face_mask=base.body_face_mask,
+                    edges=base.body_edges,
+                )
+            else:
+                stage_inc = repair_inc(
+                    base.positions,
+                    total_delta,
+                    stage_inc,
+                    base.triangles,
+                )
+            total_delta += stage_inc
 
     # Mark body.distribution as applied whenever it steered active body geometry
     dist_val = float(effective_sliders.get("body.distribution", 0.0))
@@ -1276,7 +1387,7 @@ def compose_head_fields(
     th_total_inc = (th_bone_muscle - th_rest) + d_th_tissue
     th_repaired_inc = repair_inc(
         th_rest,
-        np.zeros_like(th_rest),
+        None,
         th_total_inc,
         head_base.meshes["TissueHead"].triangles,
         edges=head_base.meshes["TissueHead"].edges,
@@ -1286,14 +1397,14 @@ def compose_head_fields(
     # Keep Skull & Muscles clean if extreme multi-slider stacking needed repair
     sk_pos = repair_inc(
         sk_rest,
-        np.zeros_like(sk_rest),
+        None,
         d_sk,
         head_base.meshes["Skull"].triangles,
         edges=head_base.meshes["Skull"].edges,
     ) + sk_rest
     mu_pos = repair_inc(
         mu_rest,
-        np.zeros_like(mu_rest),
+        None,
         d_mu_bone + d_mu_own,
         head_base.meshes["Muscles"].triangles,
         edges=head_base.meshes["Muscles"].edges,
@@ -1302,7 +1413,7 @@ def compose_head_fields(
     jw_total_inc = (skm_pos + head_base.layer_maps["mandible_to_jaw_offset"] - jw_rest) + d_jw_bone_res + d_jw_tissue
     jw_repaired_inc = repair_inc(
         jw_rest,
-        np.zeros_like(jw_rest),
+        None,
         jw_total_inc,
         head_base.meshes["Jaw"].triangles,
         edges=head_base.meshes["Jaw"].edges,
@@ -1310,7 +1421,7 @@ def compose_head_fields(
     jw_pos = jw_rest + jw_repaired_inc
     skm_pos = skm_rest + repair_inc(
         skm_rest,
-        np.zeros_like(skm_rest),
+        None,
         d_skm,
         head_base.meshes["SkullMandible"].triangles,
         edges=head_base.meshes["SkullMandible"].edges,
@@ -1321,10 +1432,10 @@ def compose_head_fields(
     cran_shift_l = th_pos[bind["ear_anc_l"]].mean(axis=0) - th_rest[bind["ear_anc_l"]].mean(axis=0)
     cran_shift_r = th_pos[bind["ear_anc_r"]].mean(axis=0) - th_rest[bind["ear_anc_r"]].mean(axis=0)
     el_pos = el_rest + repair_inc(
-        el_rest, np.zeros_like(el_rest), d_el, head_base.meshes["Ear_L"].triangles, edges=head_base.meshes["Ear_L"].edges
+        el_rest, None, d_el, head_base.meshes["Ear_L"].triangles, edges=head_base.meshes["Ear_L"].edges
     ) + cran_shift_l
     er_pos = er_rest + repair_inc(
-        er_rest, np.zeros_like(er_rest), d_er, head_base.meshes["Ear_R"].triangles, edges=head_base.meshes["Ear_R"].edges
+        er_rest, None, d_er, head_base.meshes["Ear_R"].triangles, edges=head_base.meshes["Ear_R"].edges
     ) + cran_shift_r
 
     deformed: dict[str, np.ndarray] = {
@@ -1389,12 +1500,13 @@ def compose_head_fields(
             def_degen_total += rest_m["degen_count"]
             continue
         dpos = deformed[mname]
-        v0 = dpos[mp.triangles[:, 0]]
-        cross = _cross3(dpos[mp.triangles[:, 1]] - v0, dpos[mp.triangles[:, 2]] - v0)
-        mag = np.sqrt(np.einsum("ij,ij->i", cross, cross))
+        topo = _get_repair_topo(mp.positions, mp.triangles, None, mp.edges)
+        cx, cy, cz, dot_raw = _tri_cross_dot_soa(
+            dpos, topo["t0"], topo["t1"], topo["t2"], topo["bn0"], topo["bn1"], topo["bn2"]
+        )
+        mag = np.sqrt(cx * cx + cy * cy + cz * cz)
         d_mask = ~np.isfinite(mag) | (mag <= 1e-12)
-        dnrm = np.divide(cross, mag[:, None], out=np.zeros_like(cross), where=mag[:, None] > 0)
-        dots = np.einsum("ij,ij->i", rest_m["normals"], dnrm)
+        dots = np.divide(dot_raw, mag, out=np.zeros_like(dot_raw), where=mag > 0.0)
         f_cnt = int((dots < 0.0).sum())
         flips_all += f_cnt
         if mp.role == "surface":
