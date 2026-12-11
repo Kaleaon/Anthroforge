@@ -20,13 +20,35 @@
         "combined": "anthroforge-v2/first-proof/body.belly.protrusion_v5.1.target",
         "sag": "anthroforge-v2/first-proof/body.belly.protrusion_sag_v3.target",
         "gamma": 2.0,
+        "segments": [
+          {
+            "from": 1.0,
+            "to": 2.0,
+            "target": "anthroforge-v2/hyper/body.belly.protrusion.hyper2.target"
+          }
+        ],
         "variants": {
           "contact": "anthroforge-v2/first-proof/body.belly.protrusion_contact_v52.target"
-        }
+        },
+        "contact_keys": [
+          {
+            "key_at": 1.0,
+            "target": "anthroforge-v2/first-proof/body.belly.protrusion_contact_v52.target"
+          },
+          {
+            "key_at": 1.5,
+            "target": "anthroforge-v2/hyper/body.belly.protrusion_contact_hyper15.target"
+          },
+          {
+            "key_at": 2.0,
+            "target": "anthroforge-v2/hyper/body.belly.protrusion_contact_hyper2.target"
+          }
+        ]
       },
-      "note": "v5.1 system: shape(w) = base + w*LIN + sign(w)|w|^2.0*SAG with LIN = combined - sag (the engine decomposes at load). The 'contact' variant is the v5.2 thigh-contact combined field (GRAVITY_V5.md v5.2 addendum); selecting it swaps the combined field and keeps the v3 sag decomposition, as that build's own record documents. QA at +1: 0 flipped faces over all 26,756 body faces on both bases; navel +11.27 cm fwd / -6.99 cm down (Blender). Known debit: the -1 pole folds (~184 faces, linear evaluation) — a separately authored decrease target is owed.",
+      "note": "v5.1 + v6.0 hyper segment system: shape(w) = base + min(w,1)*LIN + max(min(w,1),0)^2.0*SAG + clamp(w-1,0,1)*SEG with LIN = combined - sag (the engine decomposes at load). The 'contact' variant evaluates total-field contact keys {1.0: contact_v52, 1.5: contact_hyper15, 2.0: contact_hyper2} piecewise-linearly (HYPER_RANGES.md s.5-6). QA at +1 and across [1.0, 2.0]: 0 flipped faces over all 26,756 body faces; navel +11.27 cm fwd / -6.99 cm down at +1. Negative weights are clamped at 0.0 (source morph is one-sided; a separately authored decrease target is owed).",
       "qa": {
         "flips_at_+1_body_faces": 0,
+        "flips_at_+2_body_faces": 0,
         "body_faces_checked": 26756,
         "navel_at_+1_cm": {
           "forward": 11.27,
@@ -40,9 +62,30 @@
         "linear": "linear",
         "sag": "sag",
         "gamma": 2.0,
+        "segments": [
+          {
+            "from": 1.0,
+            "to": 2.0,
+            "key": "hyper2"
+          }
+        ],
         "variants": {
           "contact": {
-            "linear": "contact_linear"
+            "linear": "contact_linear",
+            "contact_keys": [
+              {
+                "key_at": 1.0,
+                "key": "contact_v52"
+              },
+              {
+                "key_at": 1.5,
+                "key": "contact_hyper15"
+              },
+              {
+                "key_at": 2.0,
+                "key": "contact_hyper2"
+              }
+            ]
           }
         }
       }
@@ -55,18 +98,116 @@
       }
     }
   },
+  "correctives": [
+    {
+      "envelope": {
+        "max": 1.0,
+        "min": 0.0,
+        "slider": "body.belly.protrusion"
+      },
+      "id": "contact_v52",
+      "note": "extrapolating this corrective is the measured Door-2 failure: stack+contact scaled together crosses 34 verts at 2x (B16, reproduced this pass)",
+      "outside_envelope": "superseded",
+      "target": "anthroforge-v2/first-proof/body.belly.protrusion_contact_v52.target"
+    },
+    {
+      "id": "contact_hyper15",
+      "key_at": 1.5,
+      "kind": "segment_key",
+      "semantics": "TOTAL segment-2 contact field at slider 1.5 (replaces the v52 contribution there); evaluator piecewise-interpolates between keys",
+      "target": "anthroforge-v2/hyper/body.belly.protrusion_contact_hyper15.target"
+    },
+    {
+      "id": "contact_hyper2",
+      "key_at": 2.0,
+      "kind": "segment_key",
+      "semantics": "TOTAL segment-2 contact field at slider 2.0; re-solved at the 2x policy composition (belly 2x + v52 clamped at envelope edge left 7 crossings / 0.34 mm gap; the re-solve capped 13 verts to 0 crossings / 5.9 mm gap)",
+      "target": "anthroforge-v2/hyper/body.belly.protrusion_contact_hyper2.target"
+    }
+  ],
+  "hyper_qa": {
+    "fold_onset_base_segment": 1.5,
+    "gated_states": {
+      "1.0": {
+        "crossings": 0,
+        "folds_raw_macro": [
+          0,
+          0
+        ],
+        "min_gap_mm": 7.32
+      },
+      "1.25": {
+        "crossings": 0,
+        "folds_raw_macro": [
+          0,
+          0
+        ],
+        "min_gap_mm": 6.62
+      },
+      "1.5": {
+        "crossings": 0,
+        "folds_raw_macro": [
+          0,
+          0
+        ],
+        "min_gap_mm": 5.91
+      },
+      "1.75": {
+        "crossings": 0,
+        "folds_raw_macro": [
+          0,
+          0
+        ],
+        "min_gap_mm": 5.93
+      },
+      "2.0": {
+        "crossings": 0,
+        "folds_raw_macro": [
+          0,
+          0
+        ],
+        "min_gap_mm": 5.9
+      }
+    },
+    "min_dot_at_max": {
+      "macro": 0.0214,
+      "raw": 0.0215
+    },
+    "penetrations_at_max": 0,
+    "relief_to_mass_at_max": 0.02
+  },
   "label": "Body adiposity (belly-centred)",
   "provenance": {
     "licence": "study-only (internal)",
     "method": "exact delta",
-    "source": "Fat Males + HIMBO Chonky fields transferred to hm08 (first-proof lineage v1-v5.1); see anthroforge-v2/first-proof/GRAVITY_V5.md"
+    "source": "Fat Males + HIMBO Chonky fields transferred to hm08 (first-proof lineage v1-v5.1, hyper segment s.5); see anthroforge-v2/first-proof/GRAVITY_V5.md and anthroforge-v2/hyper/HYPER_RANGES.md"
   },
   "range": {
     "default": 0.0,
-    "endpoint_anchor": "belly core unchanged from v1/v3/v4: max forward displacement at navel 0.1197 m on hm08 (Fat Males anchor scaled by torso-length ratio 0.8325); limb layer calibrated separately (thigh-band match, alpha 0.65) -- see system.limb_distribution",
-    "max": 1.0,
-    "min": -1.0,
-    "safe_max": 1.0,
+    "endpoint_anchor": "segment 1 endpoint unchanged from v5.1 (navel forward 0.1197 m core anchor on hm08; Fat Males anchor scaled by torso-length ratio 0.8325); segment 2 endpoint is its own solved design point, NOT 2x the segment-1 field",
+    "max": 2.0,
+    "max_basis": "fold_onset_measured",
+    "min": 0.0,
+    "safe_max": 2.0,
+    "segments": [
+      {
+        "authored_at": 1.0,
+        "fold_onset": 1.5,
+        "from": 0.0,
+        "note": "shipped v5.1 whole-body system (LIN5 + SAG composed)",
+        "target": "anthroforge-v2/first-proof/body.belly.protrusion_v5.1.target",
+        "to": 1.0
+      },
+      {
+        "authored_at": 2.0,
+        "fold_onset": null,
+        "from": 1.0,
+        "incremental_over": "body.belly.protrusion_v5.1.target",
+        "note": "2x state solved directly (quantised attenuation repair at the design point, both bases, margin floor 0.01); segment delta = solved(2x) - shipped(1x) in quantised dm space, so the shipped files recompose to exactly the gated state",
+        "target": "anthroforge-v2/hyper/body.belly.protrusion.hyper2.target",
+        "to": 2.0
+      }
+    ],
     "units": "normalised"
   },
   "region": {

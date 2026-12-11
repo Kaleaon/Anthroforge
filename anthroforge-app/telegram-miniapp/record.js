@@ -64,6 +64,9 @@
     function getPresets() {
       return opts.presets || global.AFPresets || null;
     }
+    function getSculpt() {
+      return opts.sculpt || global.AFSculpt || null;
+    }
 
     var shareCodeMod = getShareCode();
     var charId = (typeof opts.characterId === 'string' && SAFE_CHAR_ID.test(opts.characterId))
@@ -115,17 +118,20 @@
 
       var sourceName = typeof opts.source === 'function' ? opts.source() : (opts.source || 'web');
       var sc = getShareCode();
-      var packedSculpt = (sc && typeof sc.packHeadSculpt === 'function')
+      var sculptMod = getSculpt();
+      var headSculptPayload = (sc && typeof sc.packHeadSculpt === 'function')
         ? sc.packHeadSculpt(
             state.headSculpt,
             Object.assign({ headPart: state.equipped && state.equipped.head }, sculptOptions || {})
           )
-        : cloneJson(state.headSculpt || {});
+        : ((sculptMod && typeof sculptMod.serializeHeadSculpt === 'function')
+            ? sculptMod.serializeHeadSculpt(state.headSculpt || {})
+            : cloneJson(state.headSculpt || {}));
       var identity = {
         source: sourceName,
         species: activeSpecies,
         head_shape: cloneJson(state.headShape || {}),
-        head_sculpt: packedSculpt
+        head_sculpt: headSculptPayload
       };
       if (storedUnmappedSliders && Object.keys(storedUnmappedSliders).length) {
         identity.unmapped_sliders = cloneJson(storedUnmappedSliders);
@@ -245,11 +251,14 @@
       });
 
       var sc = getShareCode();
+      var sculptMod = getSculpt();
       state.headSculpt = (sc && typeof sc.unpackHeadSculpt === 'function')
         ? sc.unpackHeadSculpt(identity.head_sculpt, state.equipped && state.equipped.head)
-        : ((identity.head_sculpt && typeof identity.head_sculpt === 'object' && !Array.isArray(identity.head_sculpt))
-            ? cloneJson(identity.head_sculpt)
-            : {});
+        : ((sculptMod && typeof sculptMod.deserializeHeadSculpt === 'function')
+            ? sculptMod.deserializeHeadSculpt(identity.head_sculpt)
+            : ((identity.head_sculpt && typeof identity.head_sculpt === 'object' && !Array.isArray(identity.head_sculpt))
+                ? cloneJson(identity.head_sculpt)
+                : {}));
       if (Array.isArray(state.sculptUndo)) {
         state.sculptUndo = [];
       }

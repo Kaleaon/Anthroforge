@@ -53,6 +53,9 @@ class SliderRecord:
     safe_max: float | None = None
     units: str = "normalised"
     endpoint_anchor: str = ""
+    segments: tuple[dict, ...] = ()
+    correctives: tuple[dict, ...] = ()
+    hyper_qa: dict | None = None
     symmetry: str | None = None
     provenance: dict = field(default_factory=dict)
     instances: dict = field(default_factory=dict)
@@ -64,6 +67,9 @@ class SliderRecord:
     def from_dict(cls, data: Any, *, source: str = "<record>") -> SliderRecord:
         def fail(msg: str) -> SliderRecordError:
             return SliderRecordError(f"{source}: {msg}")
+
+        def is_finite_num(val: Any) -> bool:
+            return isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val)
 
         if not isinstance(data, dict):
             raise fail("slider record must be a JSON object")
@@ -103,19 +109,117 @@ class SliderRecord:
                 f"field 'range.safe_min' ({rng['safe_min']}) must not exceed "
                 f"'range.safe_max' ({rng['safe_max']})"
             )
+
+        segments: list[dict] = []
+        raw_segments = rng.get("segments")
+        if raw_segments is not None:
+            if not isinstance(raw_segments, list) or not raw_segments:
+                raise fail("field 'range.segments' must be a non-empty list of segment objects")
+            prev_to: float | None = None
+            for idx, seg in enumerate(raw_segments):
+                if not isinstance(seg, dict):
+                    raise fail(f"field 'range.segments[{idx}]' must be an object")
+                for skey in ("from", "to"):
+                    if skey not in seg or not is_finite_num(seg[skey]):
+                        raise fail(f"field 'range.segments[{idx}].{skey}' must be a finite number")
+                seg_from, seg_to = float(seg["from"]), float(seg["to"])
+                if not seg_to > seg_from:
+                    raise fail(
+                        f"field 'range.segments[{idx}].to' ({seg_to}) must exceed 'from' ({seg_from})"
+                    )
+                if prev_to is not None and seg_from != prev_to:
+                    raise fail(
+                        f"field 'range.segments[{idx}].from' ({seg_from}) must match "
+                        f"previous segment 'to' ({prev_to})"
+                    )
+                if not isinstance(seg.get("target"), str) or not seg["target"]:
+                    raise fail(f"field 'range.segments[{idx}].target' must be a non-empty string")
+                for opt_num in ("authored_at", "fold_onset"):
+                    if opt_num in seg and seg[opt_num] is not None and not is_finite_num(seg[opt_num]):
+                        raise fail(
+                            f"field 'range.segments[{idx}].{opt_num}' must be a finite number or null"
+                        )
+                prev_to = seg_to
+                segments.append(dict(seg))
+            if float(segments[0]["from"]) < float(rng["min"]) or float(segments[-1]["to"]) > float(rng["max"]):
+                raise fail(
+                    "field 'range.segments' span must lie within [range.min, range.max]"
+                )
+
+        correctives: list[dict] = []
+        raw_correctives = data.get("correctives")
+        if raw_correctives is not None:
+            if not isinstance(raw_correctives, list):
+                raise fail("field 'correctives' must be a list of corrective objects")
+            for idx, corr in enumerate(raw_correctives):
+                if not isinstance(corr, dict):
+                    raise fail(f"field 'correctives[{idx}]' must be an object")
+                for ckey in ("id", "target"):
+                    if not isinstance(corr.get(ckey), str) or not corr[ckey]:
+                        raise fail(f"field 'correctives[{idx}].{ckey}' must be a non-empty string")
+                if "key_at" in corr and corr["key_at"] is not None and not is_finite_num(corr["key_at"]):
+                    raise fail(f"field 'correctives[{idx}].key_at' must be a finite number")
+                correctives.append(dict(corr))
+
+        hyper_qa: dict | None = None
+        if "hyper_qa" in data and data["hyper_qa"] is not None:
+            raw_hqa = data["hyper_qa"]
+            if not isinstance(raw_hqa, dict):
+                raise fail("field 'hyper_qa' must be an object")
+            onset = raw_hqa.get("fold_onset_base_segment", raw_hqa.get("fold_onset"))
+            if not is_finite_num(onset):
+                raise fail(
+                    "field 'hyper_qa' must include a finite 'fold_onset_base_segment' or 'fold_onset'"
+                )
+            if "penetrations_at_max" not in raw_hqa or not is_finite_num(raw_hqa["penetrations_at_max"]) \
+                    or float(raw_hqa["penetrations_at_max"]) < 0:
+                raise fail("field 'hyper_qa.penetrations_at_max' must be a non-negative finite number")
+            if "relief_to_mass_at_max" not in raw_hqa or not is_finite_num(raw_hqa["relief_to_mass_at_max"]):
+                raise fail("field 'hyper_qa.relief_to_mass_at_max' must be a finite number")
+            hyper_qa = dict(raw_hqa)
+
+        units = rng.get("units", "normalised")
+        range_min = float(rng["min"])
+        range_max = float(rng["max"])
+        default = float(rng["default"])
+        safe_min = None if rng.get("safe_min") is None else float(rng["safe_min"])
+        safe_max = None if rng.get("safe_max") is None else float(rng["safe_max"])
+
+        # House Rule H8 (HYPER_RANGES.md §1, §6): normalised morph sliders
+        # may not expose hyper ranges (> 1.0) without a validated hyper_qa block.
+        if units == "normalised" and range_max > 1.0 and hyper_qa is None:
+            range_max = 1.0
+            if range_min >= range_max:
+                raise fail(
+                    f"field 'range.min' ({range_min}) must be below capped 'range.max' (1.0 without hyper_qa)"
+                )
+            if default > range_max:
+                raise fail(
+                    f"field 'range.default' ({default}) exceeds capped 'range.max' (1.0 without hyper_qa)"
+                )
+            if safe_max is not None and safe_max > range_max:
+                safe_max = range_max
+            if safe_min is not None and safe_max is not None and safe_min > safe_max:
+                raise fail(
+                    f"field 'range.safe_min' ({safe_min}) exceeds capped 'range.safe_max' ({safe_max})"
+                )
+
         return cls(
             id=data["id"],
             label=data["label"],
             group=data["group"],
             semantics=data.get("semantics", ""),
             region=data.get("region", {}) or {},
-            range_min=float(rng["min"]),
-            range_max=float(rng["max"]),
-            default=float(rng["default"]),
-            safe_min=None if rng.get("safe_min") is None else float(rng["safe_min"]),
-            safe_max=None if rng.get("safe_max") is None else float(rng["safe_max"]),
-            units=rng.get("units", "normalised"),
+            range_min=range_min,
+            range_max=range_max,
+            default=default,
+            safe_min=safe_min,
+            safe_max=safe_max,
+            units=units,
             endpoint_anchor=rng.get("endpoint_anchor", ""),
+            segments=tuple(segments),
+            correctives=tuple(correctives),
+            hyper_qa=hyper_qa,
             symmetry=data.get("symmetry"),
             provenance=data.get("provenance", {}) or {},
             instances=data.get("instances", {}) or {},
@@ -485,7 +589,7 @@ def _apply_power_belly(ctx: _Eval, rec: CouplingRecord) -> None:
         return
     composite = num / den
     muscle = ctx.value(p["muscle_slider"])
-    core_share = muscle * composite
+    core_share = min(1.0, max(0.0, muscle * composite))
     ctx.derived["power_belly.composite"] = composite
     ctx.derived["power_belly.core_share"] = core_share
     ctx.derived["power_belly.drape_share"] = 1.0 - core_share

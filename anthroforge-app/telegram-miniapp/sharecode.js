@@ -133,19 +133,24 @@
     return (typeof v === 'number' && isFinite(v) && v !== 0) ? v : 0;
   }
 
-  function resampleLoftOffsets(offsets, rings, targetSteps, sides) {
+  function resampleLoftOffsets(offsets, rings, targetSteps, sidesOrOpts) {
     if (!offsets || typeof offsets.length !== 'number') return null;
     if (typeof rings !== 'number' || !isFinite(rings) || rings < 1 || Math.floor(rings) !== rings) return null;
     if (typeof targetSteps !== 'number' || !isFinite(targetSteps) || targetSteps < 3 || Math.floor(targetSteps) !== targetSteps) return null;
-    var numSides = (typeof sides === 'number' && isFinite(sides) && sides >= 1 && Math.floor(sides) === sides) ? sides : 1;
+    var opts = (sidesOrOpts && typeof sidesOrOpts === 'object') ? sidesOrOpts : { sides: sidesOrOpts };
+    var numSides = (typeof opts.sides === 'number' && isFinite(opts.sides) && opts.sides >= 1 && Math.floor(opts.sides) === opts.sides) ? opts.sides : 1;
+    var welded = !!opts.welded;
     var sideRingFloats = numSides * rings * 3;
     if (offsets.length % sideRingFloats !== 0) return null;
     var srcStride = offsets.length / sideRingFloats;
     if (srcStride < 2) return null;
-    var srcSteps = srcStride - 1;
-    var dstStride = targetSteps + 1;
+    var srcSteps = welded
+      ? ((srcStride % 2 === 1 && targetSteps % 2 === 0 && srcStride >= 4) ? (srcStride - 1) : srcStride)
+      : (srcStride - 1);
+    if (srcSteps < 2) return null;
+    var dstStride = welded ? targetSteps : (targetSteps + 1);
     var out = new Array(numSides * rings * dstStride * 3);
-    if (srcSteps === targetSteps) {
+    if (srcStride === dstStride && srcSteps === targetSteps) {
       for (var k = 0; k < out.length; k++) out[k] = finiteCoord(offsets[k]);
       return out;
     }
@@ -172,10 +177,12 @@
             out[dstPos + c] = interp === 0 ? 0 : interp;
           }
         }
-        var seamPos = dstRingBase + targetSteps * 3;
-        out[seamPos] = out[dstRingBase];
-        out[seamPos + 1] = out[dstRingBase + 1];
-        out[seamPos + 2] = out[dstRingBase + 2];
+        if (!welded) {
+          var seamPos = dstRingBase + targetSteps * 3;
+          out[seamPos] = out[dstRingBase];
+          out[seamPos + 1] = out[dstRingBase + 1];
+          out[seamPos + 2] = out[dstRingBase + 2];
+        }
       }
     }
     return out;
@@ -183,6 +190,28 @@
 
   function decodePackedSculptEntry(entry) {
     if (!entry || typeof entry !== 'object') return null;
+    if (entry.format === 'sparse_v1' && Array.isArray(entry.indices) && Array.isArray(entry.deltas)) {
+      var vc = entry.vertexCount;
+      var sc = (typeof entry.scale === 'number' && isFinite(entry.scale) && entry.scale > 0) ? entry.scale : 1;
+      if (typeof vc !== 'number' || !isFinite(vc) || vc <= 0 || vc * 3 > MAX_SCULPT_FLOATS || Math.floor(vc) !== vc) return null;
+      var sparseOut = new Array(vc * 3).fill(0);
+      var anySparse = false;
+      for (var si = 0; si < entry.indices.length; si++) {
+        var vi = entry.indices[si];
+        if (typeof vi !== 'number' || !isFinite(vi) || Math.floor(vi) !== vi || vi < 0 || vi >= vc) continue;
+        for (var c0 = 0; c0 < 3; c0++) {
+          var rawD = entry.deltas[si * 3 + c0];
+          if (typeof rawD === 'number' && isFinite(rawD) && rawD !== 0) {
+            var val0 = Number((rawD / sc).toPrecision(12));
+            if (val0 !== 0 && isFinite(val0)) {
+              sparseOut[vi * 3 + c0] = val0;
+              anySparse = true;
+            }
+          }
+        }
+      }
+      return anySparse ? sparseOut : null;
+    }
     var n = entry.n;
     var q = entry.q;
     if (typeof n !== 'number' || !isFinite(n) || n <= 0 || n > MAX_SCULPT_FLOATS || n % 3 !== 0) return null;

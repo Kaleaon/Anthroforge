@@ -5,8 +5,8 @@
 // detection, and the JS vocabulary translation mirroring core/vocabulary.py.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import vm from 'node:vm';
@@ -18,6 +18,7 @@ const AFShareCode = require(path.join(ROOT, 'telegram-miniapp', 'sharecode.js'))
 const AFVocabulary = require(path.join(ROOT, 'telegram-miniapp', 'vocabulary.js'));
 const AFPresets = require(path.join(ROOT, 'telegram-miniapp', 'presets.js'));
 const AFRecord = require(path.join(ROOT, 'telegram-miniapp', 'record.js'));
+const AFSculpt = require(path.join(ROOT, 'telegram-miniapp', 'sculpt.js'));
 
 const record = {
   format: 'anthroforge.character',
@@ -262,6 +263,15 @@ function createMiniAppHarness() {
     constructor(sx = 1, sy = 1, sz = 1, tx = 0, ty = 0, tz = 0) {
       this.sx = sx; this.sy = sy; this.sz = sz; this.tx = tx; this.ty = ty; this.tz = tz;
     }
+    get m() {
+      return new Float32Array([
+        this.sx, 0, 0, 0,
+        0, this.sy, 0, 0,
+        0, 0, this.sz, 0,
+        this.tx, this.ty, this.tz, 1,
+      ]);
+    }
+    getTranslation() { return new Vector3(this.tx, this.ty, this.tz); }
     clone() { return new Matrix(this.sx, this.sy, this.sz, this.tx, this.ty, this.tz); }
     multiply(parent) {
       return new Matrix(
@@ -289,7 +299,7 @@ function createMiniAppHarness() {
     getAbsolutePosition() { const w = this.computeWorldMatrix(); return new Vector3(w.tx, w.ty, w.tz); }
   }
   class MockMesh extends TransformNode {
-    constructor(name, positions, indices) {
+    constructor(name, positions = [], indices = []) {
       super(name);
       this._buffers = { position: Float32Array.from(positions), normal: new Float32Array(positions.length) };
       this._indices = Uint32Array.from(indices);
@@ -300,6 +310,7 @@ function createMiniAppHarness() {
     setVerticesData(kind, data) { this._buffers[kind] = Float32Array.from(data); }
     updateVerticesData(kind, data) { this._buffers[kind] = Float32Array.from(data); }
     getIndices() { return this._indices; }
+    setIndices(indices) { this._indices = Uint32Array.from(indices); }
     getTotalVertices() { return this._buffers.position.length / 3; }
     bakeTransformIntoVertices(m) {
       const p = this._buffers.position;
@@ -310,6 +321,16 @@ function createMiniAppHarness() {
       }
     }
     dispose() { this.disposed = true; }
+  }
+  MockMesh.DOUBLESIDE = 2;
+  class VertexData {
+    applyToMesh(mesh) {
+      if (this.positions) mesh.setVerticesData('position', this.positions);
+      if (this.normals) mesh.setVerticesData('normal', this.normals);
+      if (this.uvs) mesh.setVerticesData('uv', this.uvs);
+      if (this.colors) mesh.setVerticesData('color', this.colors);
+      if (this.indices) mesh.setIndices(this.indices);
+    }
   }
   const computeNormals = (positions, indices, out) => {
     out.length = positions.length;
@@ -322,6 +343,7 @@ function createMiniAppHarness() {
     }
     void indices;
   };
+  VertexData.ComputeNormals = computeNormals;
   const makeDummyPrim = (name, verts = 12) => {
     const pos = new Float32Array(verts * 3);
     const idx = [];
@@ -332,9 +354,9 @@ function createMiniAppHarness() {
     Vector3, Color3, Color4, Matrix, TransformNode,
     Quaternion: { Identity: () => ({}) },
     PointerEventTypes: { POINTERDOWN: 1, POINTERMOVE: 2, POINTERUP: 4 },
-    VertexBuffer: { PositionKind: 'position', NormalKind: 'normal', ColorKind: 'color', MatricesIndicesKind: 'mi', MatricesWeightsKind: 'mw' },
-    Mesh: { DOUBLESIDE: 2 },
-    VertexData: { ComputeNormals: computeNormals },
+    VertexBuffer: { PositionKind: 'position', NormalKind: 'normal', ColorKind: 'color', UVKind: 'uv', MatricesIndicesKind: 'mi', MatricesWeightsKind: 'mw' },
+    Mesh: MockMesh,
+    VertexData,
     Engine: class { runRenderLoop() {} resize() {} setHardwareScalingLevel() {} },
     Scene: class {
       constructor() { this.onPointerObservable = { add() {} }; }
@@ -390,6 +412,7 @@ function createMiniAppHarness() {
     id, value: '', textContent: '', innerHTML: '', checked: true, style: {}, dataset: {},
     classList: { add() {}, remove() {}, toggle() {} },
     addEventListener() {}, appendChild() {}, setAttribute() {}, getAttribute() { return ''; },
+    querySelectorAll() { return []; },
     select() {}, remove() {}, click() {},
   });
   const getEl = (id) => {
@@ -399,9 +422,9 @@ function createMiniAppHarness() {
   getEl('af-char-name').value = 'Harness Fox';
 
   const context = {
-    BABYLON, AFShareCode, AFVocabulary, AFPresets, AFRecord,
+    BABYLON, AFShareCode, AFVocabulary, AFPresets, AFRecord, AFSculpt,
     console, Math, Date, Number, String, Boolean, Object, Array, Set, Map,
-    Float32Array, Uint8Array, Uint16Array, Uint32Array, Int32Array, DataView, ArrayBuffer,
+    Float32Array, Uint8Array, Uint16Array, Uint32Array, Int8Array, Int32Array, DataView, ArrayBuffer,
     TextEncoder, TextDecoder, Blob, Response, CompressionStream, DecompressionStream,
     URL: { createObjectURL: () => 'blob:mock', revokeObjectURL: () => {} },
     performance: { now: () => 0 },
@@ -413,6 +436,7 @@ function createMiniAppHarness() {
       createElement: () => makeEl(),
       addEventListener: (ev, fn) => { if (ev === 'DOMContentLoaded') domListeners.push(fn); },
       documentElement: { style: { setProperty() {} } },
+      head: { appendChild() {} },
       body: { classList: { add() {} }, appendChild() {} },
       execCommand: () => true,
     },
@@ -445,14 +469,14 @@ let fennecHead = getHeadMesh();
 assert.equal(fennecHead.metadata.sculptKey, 'head_fennec:headSnoutLoft');
 assert.equal(fennecHead.metadata.rings, 10);
 assert.equal(fennecHead.metadata.steps, 36);
-assert.equal(fennecHead.getTotalVertices(), 370);
+assert.equal(fennecHead.getTotalVertices(), 360);
 
 const pickPos = fennecHead.getVerticesData('position');
 // Pick vertex 190 on the snout and run a stroke after recording undo.
 const vIdx = 190;
 const pickPt = new app.BABYLON.Vector3(pickPos[vIdx * 3], pickPos[vIdx * 3 + 1], pickPos[vIdx * 3 + 2]);
 __AF.pushSculptUndo(fennecHead);
-assert.equal(__AF.sculptHeadAt({ pickedMesh: fennecHead, pickedPoint: pickPt }), true);
+assert.equal(__AF.sculptHeadAt({ pickedMesh: fennecHead, pickedPoint: pickPt }, { space: 'bind' }), true);
 
 const savedUnitOffsetX = __AF.state.headSculpt['head_fennec:headSnoutLoft'][vIdx * 3];
 assert.ok(savedUnitOffsetX !== 0 && Number.isFinite(savedUnitOffsetX));
@@ -468,12 +492,12 @@ const posAt080 = fennecHead.getVerticesData('position');
 const worldDeltaAt080 = posAt080[vIdx * 3] - fennecHead.metadata.bindPositions[vIdx * 3];
 assert.ok(Math.abs(worldDeltaAt080 - savedUnitOffsetX * 0.80) < 1e-6, 'rebuild must multiply saved offset by morphs.height');
 
-// 11b. SubD preview toggle (HIGH -> BASE -> HIGH) interpolates on read and preserves 370-vert HIGH detail.
+// 11b. SubD preview toggle (HIGH -> BASE -> HIGH) interpolates on read and preserves 360-vert HIGH detail.
 __AF.state.highSubD = false;
 __AF.rebuildAvatarGeometry();
 const baseSubdHead = getHeadMesh();
-assert.equal(baseSubdHead.getTotalVertices(), 250);
-assert.equal(__AF.state.headSculpt['head_fennec:headSnoutLoft'].length, 370 * 3, 'preview toggle must keep HIGH array');
+assert.equal(baseSubdHead.getTotalVertices(), 240);
+assert.equal(__AF.state.headSculpt['head_fennec:headSnoutLoft'].length, 360 * 3, 'preview toggle must keep HIGH array');
 const baseDiff = baseSubdHead.getVerticesData('position').some((v, i) => Math.abs(v - baseSubdHead.metadata.bindPositions[i]) > 1e-5);
 assert.ok(baseDiff, 'BASE preview must interpolate sculpted HIGH offsets onto mesh');
 
@@ -494,8 +518,8 @@ __AF.pushSculptUndo(baseStrokeMesh);
 __AF.sculptHeadAt({
   pickedMesh: baseStrokeMesh,
   pickedPoint: new app.BABYLON.Vector3(basePos[120 * 3], basePos[120 * 3 + 1], basePos[120 * 3 + 2]),
-});
-assert.equal(__AF.state.headSculpt['head_fennec:headSnoutLoft'].length, 250 * 3);
+}, { space: 'bind' });
+assert.equal(__AF.state.headSculpt['head_fennec:headSnoutLoft'].length, 240 * 3);
 assert.ok(__AF.state.headSculpt['head_fennec:headSnoutLoft'].every((v) => Number.isFinite(v)));
 
 // 11d. Switching species isolates 'headSnoutLoft' and preserves undo history across color, slider, SubD, and species changes.
@@ -517,8 +541,8 @@ assert.equal(__AF.state.sculptUndo.length, 2);
 __AF.applySpeciesPreset('fennec');
 __AF.state.highSubD = true;
 __AF.rebuildAvatarGeometry();
-__AF.undoSculptStroke(); // restores 370-vert pre-BASE-stroke offsets
-assert.equal(__AF.state.headSculpt['head_fennec:headSnoutLoft'].length, 370 * 3);
+__AF.undoSculptStroke(); // restores 360-vert pre-BASE-stroke offsets
+assert.equal(__AF.state.headSculpt['head_fennec:headSnoutLoft'].length, 360 * 3);
 __AF.undoSculptStroke(); // restores unsculpted state
 assert.equal(__AF.state.headSculpt['head_fennec:headSnoutLoft'], undefined);
 fennecHead = getHeadMesh();
@@ -550,6 +574,7 @@ const legacyWolfRecord = {
         const a = new Array(370 * 3).fill(0);
         a[0] = 0.025;
         a[1] = Number.NaN;
+        a[18 * 3] = -0.025;
         return a;
       })(),
     },
