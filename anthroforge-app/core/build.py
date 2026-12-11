@@ -22,11 +22,11 @@ Pipeline (the composition doctrine, MUSCLE_TISSUE_MODEL.md & APP_BLUEPRINT.md):
 
 from __future__ import annotations
 
-import json
-import subprocess
-import sys
+import importlib.util
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import ModuleType
 
 import numpy as np
 
@@ -53,6 +53,8 @@ APP_ROOT = Path(__file__).resolve().parent.parent
 WORKSPACE_ROOT = APP_ROOT.parent
 DEFAULT_LIBRARY = APP_ROOT / "library"
 QA_GAUNTLET = WORKSPACE_ROOT / "anthroforge-v2" / "qa-gauntlet" / "validate_glb.py"
+_QA_VALIDATOR_LOCK = threading.Lock()
+_QA_VALIDATOR_CACHE: dict[Path, ModuleType] = {}
 
 # Maps PascalCase species-head-spec.md names in character.species_preset["head_sliders"]
 # to canonical head.* slider IDs when not explicitly overridden in character.sliders.
@@ -170,48 +172,82 @@ def _merge_warnings(report, effective) -> list[str]:
     return [w.message for w in (*report.warnings, *effective.warnings)]
 
 
-def run_qa_gauntlet(glb_path: str | Path, *, role: str = "avatar") -> dict | None:
-    """Run the QA gauntlet on one GLB and return its verdict summary,
-    or None when the gauntlet is not available on this machine."""
-    if not QA_GAUNTLET.is_file():
+def _load_qa_validator(script_path: Path) -> ModuleType | None:
+    """Load and cache the QA gauntlet validator module once per process."""
+    if not script_path.is_file():
         return None
-    import tempfile
+    resolved = script_path.resolve()
+    with _QA_VALIDATOR_LOCK:
+        cached = _QA_VALIDATOR_CACHE.get(resolved)
+        if cached is not None:
+            return cached
+        spec = importlib.util.spec_from_file_location(
+            "_anthroforge_qa_validate_glb", resolved
+        )
+        if spec is None or spec.loader is None:
+            raise ImportError(f"unable to load QA validator from {resolved}")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        if not callable(getattr(module, "validate", None)):
+            raise AttributeError(
+                f"QA validator module {resolved} does not expose a callable validate()"
+            )
+        _QA_VALIDATOR_CACHE[resolved] = module
+        return module
+
+
+def run_qa_gauntlet(glb_path: str | Path, *, role: str = "avatar") -> dict | None:
+    """Run the QA gauntlet on one GLB in process and return its verdict summary,
+    or None when the gauntlet is not available on this machine."""
+    qa_script = Path(QA_GAUNTLET)
+    if not qa_script.is_file():
+        return None
 
     glb_path = Path(glb_path)
-    with tempfile.TemporaryDirectory() as td:
-        out_dir = Path(td) / "results"
-        proc = subprocess.run(
-            [
-                sys.executable,
-                str(QA_GAUNTLET),
-                str(glb_path),
-                "--role",
-                role,
-                "--out",
-                str(out_dir),
-            ],
-            capture_output=True, text=True, timeout=300,
-        )
-        results = sorted(out_dir.glob("*.qa.json")) if out_dir.is_dir() else []
-        if not results:
-            return {"error": (proc.stderr or proc.stdout or "gauntlet produced no result")[-500:],
-                    "blocked": True}
-        data = json.loads(results[0].read_text(encoding="utf-8"))
+    try:
+        validator = _load_qa_validator(qa_script)
+        if validator is None:
+            return None
+        data = validator.validate(str(glb_path), role=role)
+    except Exception as exc:
+        return {
+            "error": f"{type(exc).__name__}: {exc}"[-500:],
+            "blocked": True,
+        }
+
+    if not isinstance(data, dict) or not isinstance(data.get("parses"), bool):
+        return {
+            "error": "gauntlet returned an invalid verdict payload",
+            "blocked": True,
+        }
+
     # Gauntlet report shape: flat fields + a `status` dict whose values
     # are ok / warn / fail per gate (parse, skin, contract, morphs,
     # textures, geometry, winding, scale). The block list (qa-gauntlet
     # REPORT.md): parse failure, NaN/Inf verts, external texture URIs,
     # degenerate tris > 0.1%, or negative-volume closed shells.
-    status = data.get("status", {}) if isinstance(data, dict) else {}
-    textures = data.get("textures", {}) if isinstance(data, dict) else {}
-    neg_vol_comps = int(data.get("negative_volume_components") or 0)
-    blocked = (
-        any(v == "fail" for v in status.values())
-        or data.get("parses") is False
-        or (data.get("nan_vertices") or 0) > 0
-        or (textures.get("external") or 0) > 0
-        or neg_vol_comps > 0
-    )
+    try:
+        status = data.get("status", {})
+        textures = data.get("textures", {})
+        if not isinstance(status, dict) or not isinstance(textures, dict):
+            return {
+                "error": "gauntlet returned malformed status or textures payload",
+                "blocked": True,
+            }
+        neg_vol_comps = int(data.get("negative_volume_components") or 0)
+        blocked = (
+            any(v == "fail" for v in status.values())
+            or data.get("parses") is False
+            or (data.get("nan_vertices") or 0) > 0
+            or (textures.get("external") or 0) > 0
+            or neg_vol_comps > 0
+        )
+    except Exception as exc:
+        return {
+            "error": f"{type(exc).__name__}: {exc}"[-500:],
+            "blocked": True,
+        }
+
     return {
         "file": glb_path.name,
         "role": data.get("role", role),
