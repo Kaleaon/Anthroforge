@@ -14,7 +14,14 @@ def test_catalogue_shape_unchanged():
     tools = server.describe_tools()
     assert len(tools) == 32  # 28 blueprint rows, some rows name several tools
     live = {t["name"] for t in tools if t["status"] == "live"}
-    assert live == {"validate_character", "export_run"}
+    assert live == {
+        "character_load",
+        "character_share_code",
+        "preset_apply",
+        "blend_set",
+        "validate_character",
+        "export_run",
+    }
     assert set(server.MVP_TOOL_NAMES) <= set(server.TOOL_NAMES)
 
 
@@ -95,3 +102,73 @@ def test_stub_tools_still_raise_loudly():
         server.call_tool("parts_search", {})
     with pytest.raises(KeyError, match="unknown MCP tool"):
         server.call_tool("not_a_tool", {})
+
+
+def test_phase1_character_load_and_share_code():
+    loaded = server.call_tool("character_load", {
+        "path": str(APP / "library" / "presets" / "brand.afchar.json"),
+    })
+    assert loaded["ok"] is True
+    assert loaded["summary"]["id"] == "chr_preset_brand"
+    assert loaded["summary"]["name"] == "Brand"
+    assert loaded["summary"]["sliders_count"] == 48
+
+    encoded = server.call_tool("character_share_code", {
+        "character": loaded["character"],
+    })
+    assert encoded["character_id"] == "chr_preset_brand"
+    assert encoded["share_code"].startswith("AF1-")
+    assert encoded["length"] < 4096
+
+    reloaded = server.call_tool("character_load", {
+        "character": encoded["share_code"],
+    })
+    assert reloaded["ok"] is True
+    assert reloaded["summary"]["id"] == "chr_preset_brand"
+    assert reloaded["character"]["sliders"] == loaded["character"]["sliders"]
+
+
+def test_phase1_preset_apply_and_blend_set():
+    base_char = {
+        "format": "anthroforge.character",
+        "version": 1,
+        "name": "Remix Subject",
+        "sliders": {"body.muscle": 0.2, "head.brow.projection": 10.0},
+        "materials": {"colors": {"primary": "#112233"}},
+        "identity": {"pose": {"manualBoneOffsets": {"Chest": {"rx": 15.0, "ry": 0.0, "rz": 0.0}}}},
+    }
+    # Apply only Sen's body layer at weight 0.5 — leaves pose, colors, and head untouched.
+    applied = server.call_tool("preset_apply", {
+        "character": base_char,
+        "preset_id": "sen",
+        "weight": 0.5,
+        "sections": ["body"],
+    })
+    assert applied["ok"] is True
+    assert applied["preset_id"] == "chr_preset_sen"
+    assert applied["character"]["sliders"]["head.brow.projection"] == pytest.approx(10.0)
+    assert applied["character"]["materials"] == {"colors": {"primary": "#112233"}}
+    assert applied["character"]["identity"]["pose"]["manualBoneOffsets"]["Chest"]["rx"] == pytest.approx(15.0)
+    assert applied["character"]["sliders"]["body.muscle"] == pytest.approx(0.425)
+
+    # Body composition triangle blend
+    tri = server.call_tool("blend_set", {
+        "character": base_char,
+        "space": "body_composition",
+        "point": [0.6, 0.2],
+    })
+    assert tri["ok"] is True
+    assert tri["sliders"]["body.muscle"] == pytest.approx(0.6)
+    assert tri["sliders"]["body.chubby"] == pytest.approx(0.2)
+    assert tri["sliders"]["body.himbo.lean"] == pytest.approx(0.0)
+
+    # Species poles blend between Sen and Pyn
+    poles = server.call_tool("blend_set", {
+        "character": base_char,
+        "space": "species_poles",
+        "weights": {"sen": 0.5, "pyn": 0.5},
+    })
+    assert poles["ok"] is True
+    assert "body.muscle" in poles["sliders"]
+    assert poles["character"]["species_preset"]["blend_poles"] == {"sen": 0.5, "pyn": 0.5}
+

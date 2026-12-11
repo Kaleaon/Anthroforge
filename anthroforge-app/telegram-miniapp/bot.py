@@ -28,8 +28,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 TOKEN_FILE = "/home/hatch/workspace/telegram-user/.private/bots/anthroforge.json"
 RECEIVED = os.path.join(HERE, "received")
 OFFSET_FILE = os.path.join(HERE, ".offset")
-APP_ROOT = "/home/hatch/workspace/anthroforge-app"
-sys.path.insert(0, APP_ROOT)
+_DEFAULT_APP_ROOT = "/home/hatch/workspace/anthroforge-app"
+APP_ROOT = _DEFAULT_APP_ROOT if os.path.isdir(_DEFAULT_APP_ROOT) else os.path.dirname(HERE)
+if APP_ROOT not in sys.path:
+    sys.path.insert(0, APP_ROOT)
 
 from core import sharecode  # noqa: E402
 from core.errors import ShareCodeError  # noqa: E402
@@ -40,8 +42,12 @@ def load_token():
         return json.load(f)["token"]
 
 
-TOKEN = load_token()
-API = f"https://api.telegram.org/bot{TOKEN}/"
+try:
+    TOKEN = load_token()
+    API = f"https://api.telegram.org/bot{TOKEN}/"
+except OSError:
+    TOKEN = None
+    API = None
 
 
 def app_url():
@@ -56,6 +62,10 @@ def app_url():
 
 
 def api(method, params=None, timeout=45):
+    global TOKEN, API
+    if API is None:
+        TOKEN = load_token()
+        API = f"https://api.telegram.org/bot{TOKEN}/"
     body = urllib.parse.urlencode({
         k: (json.dumps(v) if isinstance(v, (dict, list)) else v)
         for k, v in (params or {}).items()
@@ -173,8 +183,15 @@ def summarise(code, chat_id):
         lines.append(
             f"Note: {len(report.warnings)} slider value(s) outside their "
             "declared range — clamped when the character is built.")
-    lines.append(f"Stored as {os.path.basename(path)} — send the AF1- code any time to re-open it.")
-    send(chat_id, "\n".join(lines))
+    lines.append(f"Stored as {os.path.basename(path)} — copy the AF1- code below any time to re-open it.")
+    canonical_code = code.strip()
+    code_block = f"Share code:\n`{canonical_code}`"
+    reply = "\n".join(lines)
+    if len(reply) + 2 + len(code_block) <= 4096:
+        send(chat_id, reply + "\n\n" + code_block)
+    else:
+        send(chat_id, reply)
+        send(chat_id, f"`{canonical_code}`" if len(canonical_code) + 2 <= 4096 else canonical_code)
 
 
 def handle_update(upd):

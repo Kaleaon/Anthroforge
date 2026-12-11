@@ -63,7 +63,14 @@ _TOOLS: list[tuple[int, str, bool]] = [
 TOOL_NAMES: list[str] = [name for _, name, _ in _TOOLS]
 MVP_TOOL_NAMES: list[str] = [name for _, name, mvp in _TOOLS if mvp]
 
-_LIVE_TOOLS = frozenset({"validate_character", "export_run"})
+_LIVE_TOOLS = frozenset({
+    "character_load",
+    "character_share_code",
+    "preset_apply",
+    "blend_set",
+    "validate_character",
+    "export_run",
+})
 
 
 def describe_tools() -> list[dict]:
@@ -79,14 +86,154 @@ def describe_tools() -> list[dict]:
 # Live handlers — argument marshalling only; all logic is core.build.
 # ---------------------------------------------------------------------------
 
+def _presets_dir() -> Path:
+    from core.build import DEFAULT_LIBRARY
+    return DEFAULT_LIBRARY / "presets"
+
+
+def _resolve_preset(preset_id: str) -> "Character":
+    from core.character import Character
+
+    if not isinstance(preset_id, str) or not preset_id.strip():
+        raise ValueError("preset_id must be a non-empty string")
+    raw = preset_id.strip()
+    p = Path(raw)
+    if p.is_file():
+        return Character.load(p)
+    presets_dir = _presets_dir()
+    stem = raw.removeprefix("chr_preset_").removesuffix(".afchar.json")
+    candidate = presets_dir / f"{stem}.afchar.json"
+    if candidate.is_file():
+        return Character.load(candidate)
+    raise ValueError(f"unknown preset_id: {preset_id!r}")
+
+
 def _character_from_args(arguments: dict):
+    from core import sharecode
     from core.character import Character
 
     if "character" in arguments:
-        return Character.from_dict(arguments["character"])
+        val = arguments["character"]
+        if isinstance(val, dict):
+            return Character.from_dict(val)
+        if isinstance(val, str):
+            s = val.strip()
+            if s.startswith("AF1-"):
+                return sharecode.decode(s)
+            p = Path(s)
+            if p.is_file():
+                return Character.load(p)
+            return _resolve_preset(s)
+        raise ValueError("'character' must be a character dict, AF1- share code, preset id, or file path")
+    if "share_code" in arguments:
+        return sharecode.decode(arguments["share_code"])
     if "path" in arguments:
         return Character.load(arguments["path"])
-    raise ValueError("tool arguments need a 'character' record or a 'path' to one")
+    if "preset_id" in arguments:
+        return _resolve_preset(arguments["preset_id"])
+    raise ValueError("tool arguments need a 'character' record, 'share_code', 'preset_id', or 'path'")
+
+
+def _character_load(arguments: dict) -> dict:
+    """#2: load/decode a character from path, dict, preset id, or AF1- share code."""
+    from core.build import Library, _merge_warnings, evaluate_character
+
+    character = _character_from_args(arguments)
+    library = Library.load()
+    report, effective = evaluate_character(character, library)
+    species = (character.species_preset or {}).get("preset") \
+        or (character.species_preset or {}).get("preset_id") \
+        or (character.species_preset or {}).get("species") \
+        or character.identity.get("species")
+    return {
+        "ok": report.ok,
+        "character": character.to_dict(),
+        "summary": {
+            "id": character.id,
+            "name": character.name,
+            "base": dict(character.base),
+            "species": species,
+            "sliders_count": len(character.sliders),
+            "parts_count": len(character.parts),
+        },
+        "errors": report.errors,
+        "warnings": _merge_warnings(report, effective),
+    }
+
+
+def _character_share_code(arguments: dict) -> dict:
+    """#4: encode a character record into its portable AF1- share code."""
+    from core import sharecode
+
+    character = _character_from_args(arguments)
+    code = sharecode.encode(character)
+    return {
+        "character_id": character.id,
+        "share_code": code,
+        "length": len(code),
+    }
+
+
+def _preset_apply(arguments: dict) -> dict:
+    """#9: merge a preset into a character with optional weight (0..1) and sections."""
+    from core.build import Library, _merge_warnings, evaluate_character
+
+    character = _character_from_args(arguments)
+    preset_id = arguments.get("preset_id")
+    if not preset_id:
+        raise ValueError("preset_apply needs a 'preset_id'")
+    preset = _resolve_preset(preset_id)
+    weight = arguments.get("weight", 1.0)
+    sections = arguments.get("sections")
+    diff = character.merge_sections(preset, sections=sections, weight=weight)
+    library = Library.load()
+    report, effective = evaluate_character(character, library)
+    return {
+        "ok": report.ok,
+        "preset_id": preset.id,
+        "character": character.to_dict(),
+        "diff": diff,
+        "errors": report.errors,
+        "warnings": _merge_warnings(report, effective),
+    }
+
+
+def _blend_set(arguments: dict) -> dict:
+    """#10: apply body_composition triangle or species_poles blend onto a character."""
+    from core.build import Library, _merge_warnings, evaluate_character
+    from core.character import blend_body_composition, blend_species_poles
+
+    character = _character_from_args(arguments)
+    space = arguments.get("space")
+    if space == "body_composition":
+        result = blend_body_composition(
+            character,
+            point=arguments.get("point"),
+            weights=arguments.get("weights"),
+        )
+    elif space == "species_poles":
+        weights = arguments.get("weights")
+        if not isinstance(weights, dict) or not weights:
+            raise ValueError("species_poles blend needs a non-empty 'weights' mapping")
+        poles = {pid: _resolve_preset(pid) for pid in weights}
+        result = blend_species_poles(character, weights=weights, poles=poles)
+    else:
+        raise ValueError(
+            f"unsupported blend space {space!r} (expected 'body_composition' or 'species_poles')"
+        )
+    library = Library.load()
+    report, effective = evaluate_character(character, library)
+    return {
+        "ok": report.ok,
+        "space": space,
+        "blend": result,
+        "character": character.to_dict(),
+        "sliders": dict(character.sliders),
+        "effective_sliders": effective.sliders,
+        "derived": effective.derived,
+        "errors": report.errors,
+        "warnings": _merge_warnings(report, effective),
+    }
 
 
 def _validate_character(arguments: dict) -> dict:
@@ -143,6 +290,10 @@ def _export_run(arguments: dict) -> dict:
 
 
 _HANDLERS = {
+    "character_load": _character_load,
+    "character_share_code": _character_share_code,
+    "preset_apply": _preset_apply,
+    "blend_set": _blend_set,
     "validate_character": _validate_character,
     "export_run": _export_run,
 }

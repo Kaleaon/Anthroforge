@@ -47,7 +47,8 @@ assert.deepEqual(await AFShareCode.decodeShareCode(code2), record);
 
 // 3. Python-generated preset codes decode in JS (cross-language proof:
 //    these codes were produced by the Python build script in INDEX.json).
-assert.equal(AFPresets.presets.length, 6);
+assert.equal(AFPresets.presets.length, 15);
+assert.ok(AFPresets.presets.some((p) => p.id === 'chr_preset_brand'), 'Brand preset must be synced in presets.js');
 for (const preset of AFPresets.presets) {
   const decoded = await AFShareCode.decodeShareCode(preset.share_code);
   assert.equal(decoded.format, 'anthroforge.character');
@@ -791,5 +792,145 @@ for (const scriptName of ['sharecode.js', 'vocabulary.js', 'presets.js', 'record
 for (const forbidden of ['AF_VOCABULARY', 'function decodeShareCode', 'AF_PRESETS', 'buildAfcharRecord', 'applyAfcharRecord']) {
   assert.ok(!v2Html.includes(forbidden), `v2 HTML must not contain inline ${forbidden}`);
 }
+
+// 16. Lossless round-trip (6 colors, manualBoneOffsets, fur, head_sliders, export_scale),
+//     zero state leak on full import, per-layer remix, diff warnings, and .afchar.json loader.
+const fullStateA = {
+  activeSpecies: 'dragon',
+  baseBody: 'bara',
+  characterName: 'Ember',
+  equipped: { head: 'head_dragon', ears: 'ears_dragon', wings: 'wings_dragon', tail: 'tail_dragon', pelvis: 'pelvis_smooth' },
+  colors: { primary: '#aa2211', secondary: '#ffdd99', accent: '#33ccff', glow: '#ff6600', claws: '#111111', finish: 'glossy' },
+  morphs: { height: 1.22, torso: 1.30, shoulders: 1.25, muzzle: 1.15, ears: 0.90, limbs: 1.10, tail: 1.40, wings: 1.50 },
+  bodyslide: { samson: 75, samuel: 30, samael: 10, glutes: 50, traps: 60, meaner: 45 },
+  sos: { length: 1.20, girth: 1.15, knot: 60, lift: 15, curve: 20, scrot: 1.10 },
+  drivers: { jawOpen: 35, earPerk: 80, wingSpread: 95, tailCurl: 65 },
+  headShape: { width: 1.12, height: 0.94, muzzleWidth: 1.20, muzzleHeight: 1.04, jawWidth: 1.18, cheek: 0.95, brow: 1.25 },
+  headSculpt: {},
+  manualBoneOffsets: {
+    Chest: { rx: 12, ry: -8, rz: 4 },
+    Head: { rx: -5, ry: 15, rz: 0 },
+    Neck: { rx: 0, ry: 0, rz: 0 },
+  },
+  coreSliders: {},
+};
+const cleanDefaults = {
+  activeSpecies: 'fennec',
+  baseBody: 'max',
+  equipped: { head: 'head_fennec', ears: 'ears_fennec', wings: 'none', tail: 'tail_fennec', pelvis: 'pelvis_smooth' },
+  colors: { primary: '#e09f5a', secondary: '#fff3e0', accent: '#22d3ee', glow: '#38bdf8', claws: '#1e293b', finish: 'matte' },
+  morphs: { height: 1.0, torso: 1.0, shoulders: 1.0, muzzle: 1.0, ears: 1.0, limbs: 1.0, tail: 1.0, wings: 1.0 },
+  bodyslide: { samson: 0, samuel: 0, samael: 0, glutes: 0, traps: 0, meaner: 0 },
+  sos: { length: 1.0, girth: 1.0, knot: 0, lift: 0, curve: 0, scrot: 1.0 },
+  drivers: { jawOpen: 0, earPerk: 50, wingSpread: 0, tailCurl: 0 },
+};
+const remixHelper = AFRecord.createRecordHelper({
+  state: fullStateA,
+  defaults: cleanDefaults,
+  source: 'web',
+  speciesPresets: { ...SPECIES_PRESETS, dragon: { label: 'Solar Dragon Preset' } },
+  partCatalog: [
+    { id: 'head_fennec' }, { id: 'head_dragon' }, { id: 'ears_fennec' },
+    { id: 'ears_dragon' }, { id: 'wings_dragon' }, { id: 'tail_dragon' },
+    { id: 'tail_fennec' }, { id: 'pelvis_smooth' },
+  ],
+  getName: () => fullStateA.characterName,
+  setName: (n) => { fullStateA.characterName = n; },
+  exposeGlobal: false,
+});
+
+const dragonRecord = remixHelper.buildRecord();
+assert.deepEqual(dragonRecord.materials.colors, fullStateA.colors);
+assert.deepEqual(dragonRecord.identity.pose.manualBoneOffsets, {
+  Chest: { rx: 12, ry: -8, rz: 4 },
+  Head: { rx: -5, ry: 15, rz: 0 },
+});
+const dragonCode = await remixHelper.buildShareCode();
+assert.ok(dragonCode.startsWith('AF1-') && dragonCode.length < 4096);
+
+// Cross-language proof: v2 share code decodes identically in Python core.sharecode.decode.
+const pyDragonOut = execFileSync(
+  pyBin,
+  [
+    '-c',
+    'import json, sys; from core.sharecode import decode; ch = decode(sys.argv[1]); print(json.dumps(ch.to_dict(include_provenance=False)))',
+    dragonCode,
+  ],
+  { cwd: ROOT, encoding: 'utf8' },
+);
+const pyDragon = JSON.parse(pyDragonOut.trim());
+assert.equal(pyDragon.name, 'Ember');
+assert.deepEqual(pyDragon.materials.colors, fullStateA.colors);
+assert.deepEqual(pyDragon.identity.pose.manualBoneOffsets, {
+  Chest: { rx: 12, ry: -8, rz: 4 },
+  Head: { rx: -5, ry: 15, rz: 0 },
+});
+
+// Full import of Sen after editing Dragon must leave ZERO leaked state.
+const senPreset = AFPresets.presets.find((p) => p.id === 'chr_preset_sen');
+assert.ok(senPreset, 'Sen preset must exist');
+const senRec = await AFShareCode.decodeShareCode(senPreset.share_code);
+remixHelper.applyRecord(senRec);
+assert.equal(fullStateA.characterName, 'Sen');
+assert.equal(fullStateA.baseBody, 'max');
+assert.equal(fullStateA.equipped.wings, 'none');
+assert.deepEqual(fullStateA.colors, cleanDefaults.colors);
+assert.deepEqual(fullStateA.manualBoneOffsets.Chest, { rx: 0, ry: 0, rz: 0 });
+assert.deepEqual(fullStateA.manualBoneOffsets.Head, { rx: 0, ry: 0, rz: 0 });
+assert.equal(fullStateA.morphs.wings, 1.0);
+assert.equal(fullStateA.sos.knot, 0);
+assert.equal(fullStateA.drivers.jawOpen, 0);
+
+// Round-tripping Sen preserves fur, head_sliders, export_scale, and name.
+const senRoundTrip = remixHelper.buildRecord();
+assert.equal(senRoundTrip.name, 'Sen');
+assert.deepEqual(senRoundTrip.fur, { profile: 'species.bear.coat' });
+assert.equal(senRoundTrip.species_preset.export_scale, 1.74);
+assert.deepEqual(senRoundTrip.species_preset.head_sliders, senRec.species_preset.head_sliders);
+
+// Per-layer remix: importing ONLY pose + colors from Dragon onto Sen leaves Sen's body/head/species/parts intact!
+const diffBeforeRemix = remixHelper.computeImportDiff(dragonRecord, ['pose', 'colors']);
+assert.equal(diffBeforeRemix.layers.pose.changed, true);
+assert.equal(diffBeforeRemix.layers.colors.changed, true);
+remixHelper.applyRecord(dragonRecord, { layers: ['pose', 'colors'] });
+assert.equal(fullStateA.characterName, 'Sen'); // name untouched on partial remix
+assert.equal(fullStateA.baseBody, 'max'); // body untouched
+assert.equal(fullStateA.equipped.wings, 'none'); // parts untouched
+assert.deepEqual(fullStateA.colors, dragonRecord.materials.colors); // colors updated
+assert.deepEqual(fullStateA.manualBoneOffsets.Chest, { rx: 12, ry: -8, rz: 4 }); // pose updated
+assert.equal(fullStateA.drivers.jawOpen, 35); // pose drivers updated
+assert.equal(remixHelper.buildRecord().species_preset.export_scale, 1.74); // species untouched
+
+// Explicit warnings for unknown sliders and missing parts.
+const warnRecord = {
+  ...dragonRecord,
+  parts: [{ slot: 'head', part: 'head_missing_xyz' }],
+  identity: { ...dragonRecord.identity, unmapped_sliders: { 'bodyslide.unknown_foo': 42 } },
+};
+const warnList = remixHelper.inspectImportWarnings(warnRecord);
+assert.ok(warnList.some((w) => w.includes('bodyslide.unknown_foo')), 'must warn on unknown slider');
+assert.ok(warnList.some((w) => w.includes('head_missing_xyz')), 'must warn on missing part');
+
+// .afchar.json file loader works cleanly.
+const loadedFromFile = await remixHelper.importJsonFile({
+  name: 'ember.afchar.json',
+  text: async () => JSON.stringify(dragonRecord),
+});
+assert.equal(loadedFromFile.record.name, 'Ember');
+assert.equal(fullStateA.characterName, 'Ember');
+assert.equal(fullStateA.baseBody, 'bara');
+
+// Both studio HTML files expose JSON loader, layer checkboxes, diff preview, and v2 Copy AF1-.
+for (const html of [v2Html, miniHtml]) {
+  for (const id of [
+    'btn-import-json', 'file-import-json', 'af-import-file',
+    'af-layer-species', 'af-layer-body', 'af-layer-head',
+    'af-layer-pose', 'af-layer-parts', 'af-layer-colors',
+    'af-import-diff', 'af-import-warnings',
+  ]) {
+    assert.ok(html.includes(`id="${id}"`), `studio HTML must include #${id}`);
+  }
+}
+assert.ok(v2Html.includes('id="btn-copy-sharecode"'), 'v2 HTML must include Copy AF1- button');
 
 console.log('test_sharecode_js: all checks passed');
