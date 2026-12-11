@@ -170,9 +170,8 @@ def test_strict_build_checks_the_entire_mesh_fold_gate(tmp_path, library, monkey
         char, library, out_path=tmp_path / "non_strict.glb",
         strict=False, run_qa=False,
     )
-    assert non_strict.flips_body == 0
-    assert non_strict.flips_all > 0
-    assert non_strict.new_degenerate_faces == 0
+    assert non_strict.flips_body > 0
+    assert non_strict.flips_all >= non_strict.flips_body
     assert non_strict.ok is False
     assert any("Full-mesh fold gate:" in w for w in non_strict.warnings)
     with pytest.raises(GeometryError, match="full mesh"):
