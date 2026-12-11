@@ -110,8 +110,7 @@ def get_rest_mesh_metrics(positions: np.ndarray, triangles: np.ndarray) -> dict[
     cached = _REST_METRICS_CACHE.get(key)
     if cached is not None and cached["n_verts"] == len(positions) and cached["n_tris"] == len(triangles):
         return cached
-    norms = face_normals(positions, triangles)
-    dmask = degenerate_face_mask(positions, triangles)
+    norms, dmask = face_normals_and_degeneracy(positions, triangles)
     u0 = np.minimum(triangles[:, [0, 1, 2]], triangles[:, [1, 2, 0]]).ravel()
     u1 = np.maximum(triangles[:, [0, 1, 2]], triangles[:, [1, 2, 0]]).ravel()
     valid = u0 != u1
@@ -687,9 +686,30 @@ def _validate_mesh_arrays(
     return pos, tris
 
 
+def face_normals_and_degeneracy(
+    positions: np.ndarray,
+    triangles: np.ndarray,
+    *,
+    area_epsilon: float = 1e-12,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Compute float64 unit face normals and collapsed/non-finite face mask
+    in a single triangle-vertex gather pass."""
+    pos, tris = _validate_mesh_arrays(positions, triangles)
+    pos64 = np.asarray(pos, dtype=np.float64)
+    if len(tris) == 0:
+        return np.empty((0, 3), dtype=np.float64), np.empty((0,), dtype=np.bool_)
+    v0 = pos64[tris[:, 0]]
+    cross = _cross3(pos64[tris[:, 1]] - v0, pos64[tris[:, 2]] - v0)
+    ln = np.sqrt(np.einsum("ij,ij->i", cross, cross))
+    normals = np.divide(cross, ln[:, None], out=np.zeros_like(cross), where=ln[:, None] > 0.0)
+    degen_mask = ~np.isfinite(ln) | (ln <= area_epsilon)
+    return normals, degen_mask
+
+
 def face_normals(positions: np.ndarray, triangles: np.ndarray) -> np.ndarray:
     """Unit face normals; degenerate faces get a zero normal."""
-    return _unit_rows(_triangle_cross(positions, triangles))
+    normals, _ = face_normals_and_degeneracy(positions, triangles)
+    return normals
 
 
 def count_flips(
@@ -697,8 +717,13 @@ def count_flips(
     positions: np.ndarray,
     triangles: np.ndarray,
     face_mask: np.ndarray | None = None,
+    *,
+    dots: np.ndarray | None = None,
 ) -> int:
     """Fold gate: faces whose normal flipped vs the base pose."""
+    if dots is not None:
+        sel = dots[face_mask] if face_mask is not None else dots
+        return int((sel < 0.0).sum())
     nb = get_rest_mesh_metrics(base_positions, triangles)["normals"]
     if face_mask is not None:
         tris = triangles[face_mask]
@@ -707,8 +732,8 @@ def count_flips(
         tris = triangles
     v0 = positions[tris[:, 0]]
     cross = _cross3(positions[tris[:, 1]] - v0, positions[tris[:, 2]] - v0)
-    dots = np.einsum("ij,ij->i", nb, cross)
-    return int((dots < 0.0).sum())
+    d = np.einsum("ij,ij->i", nb, cross)
+    return int((d < 0.0).sum())
 
 
 def degenerate_face_mask(
@@ -718,10 +743,8 @@ def degenerate_face_mask(
     area_epsilon: float = 1e-12,
 ) -> np.ndarray:
     """Return a per-face mask for collapsed or non-finite triangles."""
-    pos, tris = _validate_mesh_arrays(positions, triangles)
-    cross = _triangle_cross(pos, tris)
-    magnitude = np.sqrt(np.einsum("ij,ij->i", cross, cross))
-    return ~np.isfinite(magnitude) | (magnitude <= area_epsilon)
+    _, degen_mask = face_normals_and_degeneracy(positions, triangles, area_epsilon=area_epsilon)
+    return degen_mask
 
 
 def count_degenerate_faces(
@@ -1823,6 +1846,7 @@ def _validate_and_prepare_mesh(
     triangles: np.ndarray,
     *,
     coord_mode: str = "frame1",
+    face_normals: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     source_positions, source_triangles = _validate_mesh_arrays(
         positions,
@@ -1853,10 +1877,28 @@ def _validate_and_prepare_mesh(
         )
     n_v = len(pos)
     i0, i1, i2 = idx[:, 0], idx[:, 1], idx[:, 2]
-    v0 = pos[i0]
-    fn = _cross3(pos[i1] - v0, pos[i2] - v0)
-    if not np.isfinite(fn).all():
-        raise GeometryError(f"write_glb ({name}): computed normals contain non-finite values")
+    if face_normals is not None:
+        fn_src = np.asarray(face_normals, dtype=np.float64)
+        if fn_src.shape != (len(source_triangles), 3):
+            raise GeometryError(
+                f"write_glb ({name}): face_normals must have shape ({len(source_triangles)}, 3), "
+                f"got {fn_src.shape}"
+            )
+        if not np.isfinite(fn_src).all():
+            raise GeometryError(f"write_glb ({name}): face_normals contain non-finite values")
+        if coord_mode == "frame1":
+            # export_positions swaps axes 1 and 2 (det = -1) without reversing triangles,
+            # so outward glTF normals negate the swapped Frame-1 normal: -S(n).
+            fn = -fn_src[:, [0, 2, 1]]
+        elif coord_mode == "blender_zup":
+            fn = np.stack([-fn_src[:, 0], fn_src[:, 2], fn_src[:, 1]], axis=1)
+        else:
+            fn = fn_src
+    else:
+        v0 = pos[i0]
+        fn = _cross3(pos[i1] - v0, pos[i2] - v0)
+        if not np.isfinite(fn).all():
+            raise GeometryError(f"write_glb ({name}): computed normals contain non-finite values")
     vn = np.empty((n_v, 3), dtype=np.float64)
     for c in range(3):
         nc = fn[:, c]
@@ -1874,6 +1916,7 @@ def write_glb(
     positions: np.ndarray,
     triangles: np.ndarray,
     *,
+    face_normals: np.ndarray | None = None,
     head_meshes: dict[str, tuple[np.ndarray, np.ndarray]] | None = None,
     head_mount: dict[str, Any] | None = None,
 ) -> Path:
@@ -1898,10 +1941,17 @@ def write_glb(
     offset = 0
 
     def append_mesh_primitive(
-        name: str, p_arr: np.ndarray, t_arr: np.ndarray, *, coord_mode: str = "frame1",
+        name: str,
+        p_arr: np.ndarray,
+        t_arr: np.ndarray,
+        *,
+        coord_mode: str = "frame1",
+        f_normals: np.ndarray | None = None,
     ) -> int:
         nonlocal offset
-        pos, vn, idx = _validate_and_prepare_mesh(name, p_arr, t_arr, coord_mode=coord_mode)
+        pos, vn, idx = _validate_and_prepare_mesh(
+            name, p_arr, t_arr, coord_mode=coord_mode, face_normals=f_normals
+        )
         bv_indices: list[int] = []
         for arr, target in ((pos, 34962), (vn, 34962), (idx, 34963)):
             bbytes = arr.tobytes()
@@ -1951,7 +2001,9 @@ def write_glb(
         })
         return mesh_idx
 
-    body_mesh_idx = append_mesh_primitive("body", positions, triangles, coord_mode="frame1")
+    body_mesh_idx = append_mesh_primitive(
+        "body", positions, triangles, coord_mode="frame1", f_normals=face_normals
+    )
     nodes.append({"mesh": body_mesh_idx, "name": "body"})
     scene_roots.append(0)
 
