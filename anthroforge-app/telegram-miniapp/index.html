@@ -105,10 +105,14 @@
     }
   </style>
   <style id="af-miniapp">
-    /* AnthroForge Mini App: Telegram theme bridge + mobile-first layout.
-       Desktop (>=1024px) keeps the original three-column studio. Below
-       that, the page becomes a single column: 3D stage on top (sticky),
-       control panels stacked below in one scrolling sheet. */
+    /* AnthroForge Mini App: Telegram theme bridge + responsive docked studio.
+       - Wide desktop (>=1280px): 3-column studio with toggleable side drawers.
+       - Tablet / split-screen (768px..1279.5px): collapsible side drawers so the
+         3D viewport stays unobstructed and resizes cleanly via ResizeObserver.
+       - Phone (<768px): single-column scrolling sheet with a side scroll rail,
+         Orbit/Scroll mode toggle, docked one-row toolbars, and >=44px targets.
+       All new rules live here so Telegram WebViews & headless browsers render
+       identically without any CDN stylesheet script. */
     :root {
       --tg-bg: #070b14;
       --tg-panel: rgba(12, 19, 34, 0.92);
@@ -121,7 +125,163 @@
     }
     body.tg-themed { background-color: var(--tg-bg); color: var(--tg-text); }
     body.tg-themed .glass-panel { background: var(--tg-panel); }
+
+    .af-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 10px;
+      position: relative;
+      z-index: 40;
+      flex-shrink: 0;
+    }
+    .af-brand-wrap {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+    .af-brand-text { min-width: 0; }
+    .af-wide-only { display: none; }
+    @media (min-width: 1280px) {
+      .af-wide-only { display: inline; }
+      p.af-wide-only { display: block; }
+    }
+
+    .af-menu-wrap {
+      position: relative;
+      display: flex;
+      align-items: center;
+    }
+    .af-menu-trigger {
+      display: none;
+      align-items: center;
+      gap: 4px;
+      white-space: nowrap;
+    }
+    .af-menu-popover {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: nowrap;
+    }
+
+    #af-layout {
+      flex: 1 1 0%;
+      display: flex;
+      flex-direction: row;
+      overflow: hidden;
+      position: relative;
+      min-height: 0;
+    }
+    #af-stage {
+      flex: 1 1 0%;
+      min-width: 0;
+      min-height: 0;
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    #af-stage-body {
+      flex: 1 1 0%;
+      min-height: 0;
+      display: flex;
+      flex-direction: row;
+      width: 100%;
+      position: relative;
+    }
+    #canvas-container {
+      flex: 1 1 0%;
+      min-width: 0;
+      min-height: 0;
+      width: 100%;
+      height: 100%;
+      position: relative;
+    }
+    #af-scroll-rail {
+      display: none;
+      touch-action: pan-y;
+    }
+    #af-viewport-top-bar,
+    #af-viewport-bottom-bar {
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 6px 8px;
+      background: rgba(8, 13, 25, 0.95);
+    }
+    #af-viewport-top-bar {
+      border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+      position: relative;
+      z-index: 30;
+    }
+    #af-viewport-bottom-bar {
+      border-top: 1px solid rgba(148, 163, 184, 0.16);
+      position: relative;
+      z-index: 20;
+    }
+    .af-bar-cluster {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+    .af-status-wrap {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+      flex: 1 1 0%;
+    }
+    .af-speed-wrap {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+    .af-speed-range { width: 4.5rem; }
+    #weight-legend-banner {
+      flex-shrink: 0;
+      padding: 6px 12px;
+      border-bottom: 1px solid rgba(244, 63, 94, 0.4);
+      background: rgba(2, 6, 23, 0.95);
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    #weight-legend-banner:not(.hidden) { display: flex; }
+
+    .af-drawer {
+      width: 20rem;
+      flex-shrink: 0;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      z-index: 20;
+      transition: width 0.18s ease;
+    }
+    @media (min-width: 1280px) {
+      .af-drawer { width: 24rem; }
+    }
+    .af-drawer-toggle-active {
+      background-color: rgba(245, 158, 11, 0.24) !important;
+      border-color: rgba(251, 191, 36, 0.7) !important;
+      color: #fde68a !important;
+    }
+    .af-scroll-mode-active {
+      background-color: rgba(6, 182, 212, 0.24) !important;
+      border-color: rgba(34, 211, 238, 0.75) !important;
+      color: #a5f3fc !important;
+    }
+    .af-drawer-close { display: none; }
     .af-mobile-only { display: none; }
+    .af-phone-only { display: none; align-items: center; justify-content: center; gap: 4px; }
+    .af-tablet-up-only { display: inline-flex; align-items: center; justify-content: center; gap: 4px; }
     .af-collapse-btn {
       width: 100%; min-height: 44px; display: flex; align-items: center;
       justify-content: space-between; padding: 10px 12px; font-size: 13px;
@@ -132,51 +292,243 @@
     .af-collapse-btn .af-chev { transition: transform .2s ease; }
     .af-collapsed .af-collapse-btn .af-chev { transform: rotate(-90deg); }
     .af-collapsed > *:not(.af-collapse-btn) { display: none !important; }
+    .drop-slot.af-socket-selected {
+      border-color: #22d3ee !important;
+      background: rgba(6, 182, 212, 0.22) !important;
+      box-shadow: 0 0 0 1px rgba(34, 211, 238, 0.65);
+    }
 
-    @media (max-width: 1023.5px) {
-      html, body { height: auto !important; }
-      body { overflow-y: auto !important; overflow-x: hidden !important; }
+    /* Keep docked viewport top-bar menus single-row up to 1600px */
+    @media (max-width: 1599.5px) {
+      #af-viewport-top-bar .af-menu-trigger { display: inline-flex; }
+      #af-viewport-top-bar .af-menu-popover {
+        display: none;
+        position: absolute;
+        top: calc(100% + 6px);
+        left: 0;
+        z-index: 60;
+        flex-direction: column;
+        align-items: stretch;
+        gap: 6px;
+        min-width: 196px;
+        max-width: min(260px, 85vw);
+        max-height: 70vh;
+        overflow-y: auto;
+        padding: 8px;
+        border-radius: 10px;
+        background: rgba(9, 15, 29, 0.98);
+        border: 1px solid rgba(148, 163, 184, 0.26);
+        box-shadow: 0 16px 36px rgba(0, 0, 0, 0.55);
+      }
+      #af-viewport-top-bar .af-menu-popover.af-menu-right { left: auto; right: 0; }
+      #af-viewport-top-bar .af-menu-wrap.af-menu-open > .af-menu-popover { display: flex; }
+      #af-viewport-top-bar .af-menu-popover > button {
+        width: 100%;
+        justify-content: flex-start;
+        text-align: left;
+      }
+    }
+
+    /* Compact menus & collapsible drawers below wide desktop (1280px) */
+    @media (max-width: 1279.5px) {
+      .af-menu-trigger { display: inline-flex; }
+      .af-menu-popover {
+        display: none;
+        position: absolute;
+        top: calc(100% + 6px);
+        left: 0;
+        z-index: 60;
+        flex-direction: column;
+        align-items: stretch;
+        gap: 6px;
+        min-width: 196px;
+        max-width: min(260px, 85vw);
+        max-height: 70vh;
+        overflow-y: auto;
+        padding: 8px;
+        border-radius: 10px;
+        background: rgba(9, 15, 29, 0.98);
+        border: 1px solid rgba(148, 163, 184, 0.26);
+        box-shadow: 0 16px 36px rgba(0, 0, 0, 0.55);
+      }
+      .af-menu-popover.af-menu-right { left: auto; right: 0; }
+      .af-menu-wrap.af-menu-open > .af-menu-popover { display: flex; }
+      .af-menu-popover > button {
+        width: 100%;
+        justify-content: flex-start;
+        text-align: left;
+      }
+    }
+
+    /* Tablet & desktop collapsible side drawers (>=768px) */
+    @media (min-width: 768px) {
+      .af-drawer.af-drawer-closed { display: none !important; }
+    }
+    @media (min-width: 768px) and (max-width: 1279.5px) {
+      .af-drawer { width: 300px; }
+      .af-drawer-close {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+      }
+    }
+
+    /* Phone single-column scrolling sheet (<768px) */
+    @media (max-width: 767.5px) {
+      html, body { height: auto !important; min-height: 100%; }
+      body { overflow-y: auto !important; overflow-x: hidden !important; padding-bottom: var(--safe-b); }
       .af-mobile-only { display: flex; }
+      .af-phone-only { display: inline-flex; }
+      .af-tablet-up-only { display: none !important; }
       #af-layout {
-        flex-direction: column !important; overflow: visible !important;
-        height: auto !important; flex: none !important;
+        flex-direction: column !important;
+        overflow: visible !important;
+        height: auto !important;
+        flex: none !important;
       }
       #af-stage {
-        order: -1; position: sticky; top: 0; z-index: 30;
-        height: 54vh; height: 54dvh; min-height: 320px; flex: none !important;
+        order: -1;
+        position: relative;
+        height: auto !important;
+        flex: none !important;
         width: 100%;
+        overflow: visible !important;
       }
+      #af-stage-body {
+        height: clamp(320px, 52dvh, 460px);
+        min-height: 310px;
+        flex: none !important;
+      }
+      #canvas-container {
+        height: 100% !important;
+        min-height: 310px;
+      }
+      #af-scroll-rail {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 4px;
+        width: 38px;
+        flex-shrink: 0;
+        background: rgba(15, 23, 42, 0.82);
+        border-left: 1px solid rgba(148, 163, 184, 0.22);
+        color: #94a3b8;
+        font-size: 10px;
+        font-weight: 600;
+        letter-spacing: 0.04em;
+        touch-action: pan-y;
+      }
+      #af-scroll-rail span { writing-mode: vertical-rl; text-orientation: mixed; }
       #af-controls-panel, #af-parts-panel {
-        width: 100% !important; max-height: none !important; flex: none !important;
-        border-left: 0 !important; border-right: 0 !important;
+        width: 100% !important;
+        max-height: none !important;
+        flex: none !important;
+        border-left: 0 !important;
+        border-right: 0 !important;
       }
+      #af-controls-panel { order: 1; }
       #af-parts-panel { order: 2; }
-      /* Big, thumb-friendly controls */
-      input[type="range"] { height: 36px; min-height: 36px; width: 100%; }
+      #parts-grid { max-height: 48vh; }
+      #toast-box { bottom: calc(64px + var(--safe-b)) !important; }
+      select, input[type="text"], textarea { font-size: 16px !important; }
+    }
+
+    @media (max-width: 639.5px) {
+      #socket-dropzones {
+        display: flex !important;
+        overflow-x: auto;
+        gap: 6px;
+        padding-bottom: 2px;
+      }
+      #socket-dropzones .drop-slot {
+        flex: 0 0 auto;
+        min-width: 82px;
+      }
+    }
+
+    /* >=44px touch targets on phone and tablet viewports (<=1024px or coarse pointer) */
+    @media (max-width: 1024px), (pointer: coarse) {
+      button,
+      select,
+      input[type="text"],
+      textarea,
+      .drop-slot,
+      .af-tool-chip,
+      .bone-row {
+        min-height: 44px !important;
+      }
+      input[type="range"] {
+        height: 44px !important;
+        min-height: 44px !important;
+      }
       input[type="range"]::-webkit-slider-thumb {
-        -webkit-appearance: none; width: 28px; height: 28px; border-radius: 9999px;
-        background: #f59e0b; border: 2px solid #0f172a;
-        box-shadow: 0 1px 6px rgba(0,0,0,.5);
+        -webkit-appearance: none;
+        width: 28px;
+        height: 28px;
+        border-radius: 9999px;
+        background: #f59e0b;
+        border: 2px solid #0f172a;
+        box-shadow: 0 1px 6px rgba(0, 0, 0, .5);
       }
       input[type="range"]::-moz-range-thumb {
-        width: 26px; height: 26px; border-radius: 9999px;
-        background: #f59e0b; border: 2px solid #0f172a;
+        width: 26px;
+        height: 26px;
+        border-radius: 9999px;
+        background: #f59e0b;
+        border: 2px solid #0f172a;
       }
-      button, select, input[type="color"] { min-height: 44px; }
-      .species-btn, .cat-tab, .base-body-btn, .rtab-btn { min-height: 44px; padding: 10px 12px !important; font-size: 13px !important; }
-      select, input[type="text"] { font-size: 16px !important; } /* stops iOS zoom-on-focus */
-      #parts-grid { max-height: 46vh; }
-      #toast-box { bottom: calc(64px + var(--safe-b)) !important; }
-      body { padding-bottom: var(--safe-b); }
+      input[type="color"] {
+        width: 44px !important;
+        height: 44px !important;
+        min-width: 44px !important;
+        min-height: 44px !important;
+      }
+      input[type="checkbox"] {
+        -webkit-appearance: none;
+        appearance: none;
+        width: 44px !important;
+        height: 44px !important;
+        min-width: 44px !important;
+        min-height: 44px !important;
+        border-radius: 8px;
+        border: 1px solid rgba(148, 163, 184, 0.45);
+        background: rgba(15, 23, 42, 0.95);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+        flex-shrink: 0;
+      }
+      input[type="checkbox"]:checked {
+        background: rgba(245, 158, 11, 0.22);
+        border-color: #f59e0b;
+      }
+      input[type="checkbox"]:checked::after {
+        content: '✓';
+        color: #fbbf24;
+        font-size: 18px;
+        font-weight: 700;
+        line-height: 1;
+      }
+      .species-btn,
+      .cat-tab,
+      .base-body-btn,
+      .rtab-btn,
+      .anim-btn {
+        min-height: 44px !important;
+        padding-left: 10px !important;
+        padding-right: 10px !important;
+      }
     }
   </style>
 </head>
 <body class="h-screen w-screen flex flex-col bg-[#070b14] text-slate-100 overflow-hidden">
 
   <!-- Top Navigation & Species Preset Bar -->
-  <header class="glass-panel border-b border-amber-500/20 px-3 py-2 flex flex-wrap items-center justify-between gap-2 z-20 shrink-0">
-    <div class="flex items-center gap-2.5">
-      <div class="w-8 h-8 rounded-lg bg-gradient-to-br from-amber-400 via-amber-500 to-cyan-500 p-[1px] shadow-lg shadow-amber-500/20">
+  <header class="af-header glass-panel border-b border-amber-500/20">
+    <div class="af-brand-wrap">
+      <div class="w-8 h-8 rounded-lg bg-gradient-to-br from-amber-400 via-amber-500 to-cyan-500 p-[1px] shadow-lg shadow-amber-500/20 shrink-0">
         <div class="w-full h-full bg-[#090f1d] rounded-[7px] flex items-center justify-center">
           <svg class="w-5 h-5 text-amber-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <polygon points="12 2 22 8.5 22 15.5 12 22 2 15.5 2 8.5 12 2"></polygon>
@@ -187,55 +539,68 @@
           </svg>
         </div>
       </div>
-      <div>
+      <div class="af-brand-text">
         <div class="flex items-center gap-2">
-          <h1 class="text-sm font-bold tracking-wider uppercase bg-gradient-to-r from-amber-300 via-amber-400 to-cyan-300 bg-clip-text text-transparent">AnthroForge 3D Pro <span class="text-cyan-300">v2</span></h1>
-          <span class="text-[10px] font-mono-code px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">LBS WEIGHTS + SOS/SAM v4.0</span>
+          <h1 class="text-sm font-bold tracking-wider uppercase bg-gradient-to-r from-amber-300 via-amber-400 to-cyan-300 bg-clip-text text-transparent truncate">AnthroForge <span class="text-cyan-300">v2</span></h1>
+          <span class="af-wide-only text-[10px] font-mono-code px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">LBS WEIGHTS + SOS/SAM v4.0</span>
         </div>
-        <p class="text-[11px] text-slate-400 hidden sm:block">4-Bone Linear Blend Skinning • BodySlide OSD Morphs • XPMSE/SoS 32-Bone Chain</p>
+        <p class="af-wide-only text-[11px] text-slate-400">4-Bone Linear Blend Skinning • BodySlide OSD Morphs • XPMSE/SoS 32-Bone Chain</p>
       </div>
     </div>
 
-    <!-- Species Quick-Load Presets -->
-    <div class="flex items-center gap-1.5 flex-wrap">
-      <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-400 mr-1 hidden md:inline">Species DNA:</span>
-      <button id="preset-fennec" data-species="fennec" class="species-btn px-2.5 py-1 rounded-md text-xs font-medium bg-amber-500/20 text-amber-300 border border-amber-400/50 hover:bg-amber-500/30 transition">Fennec Fox</button>
-      <button id="preset-wolf" data-species="wolf" class="species-btn px-2.5 py-1 rounded-md text-xs font-medium bg-slate-800/80 text-slate-300 border border-slate-700 hover:border-amber-400/40 transition">Arctic Wolf</button>
-      <button id="preset-protogen" data-species="protogen" class="species-btn px-2.5 py-1 rounded-md text-xs font-medium bg-slate-800/80 text-slate-300 border border-slate-700 hover:border-amber-400/40 transition">Cyber-Protogen</button>
-      <button id="preset-dragon" data-species="dragon" class="species-btn px-2.5 py-1 rounded-md text-xs font-medium bg-slate-800/80 text-slate-300 border border-slate-700 hover:border-amber-400/40 transition">Solar Dragon</button>
-      <button id="preset-gryphon" data-species="gryphon" class="species-btn px-2.5 py-1 rounded-md text-xs font-medium bg-slate-800/80 text-slate-300 border border-slate-700 hover:border-amber-400/40 transition">Avian Gryphon</button>
-      <button id="preset-leopard" data-species="leopard" class="species-btn px-2.5 py-1 rounded-md text-xs font-medium bg-slate-800/80 text-slate-300 border border-slate-700 hover:border-amber-400/40 transition">Snow Leopard</button>
+    <!-- Species Quick-Load Presets (Inline on wide desktop, compact menu below 1280px) -->
+    <div class="af-menu-wrap" id="menu-species">
+      <button type="button" data-menu-toggle="menu-species" class="af-menu-trigger px-2.5 py-1 rounded-md text-xs font-medium bg-amber-500/15 text-amber-300 border border-amber-400/40 hover:bg-amber-500/25 transition">
+        <span>🧬 Species</span><span>▾</span>
+      </button>
+      <div class="af-menu-popover">
+        <span class="af-wide-only text-[11px] font-semibold uppercase tracking-wider text-slate-400 mr-1">Species DNA:</span>
+        <button id="preset-fennec" data-species="fennec" class="species-btn px-2.5 py-1 rounded-md text-xs font-medium bg-amber-500/20 text-amber-300 border border-amber-400/50 hover:bg-amber-500/30 transition">Fennec Fox</button>
+        <button id="preset-wolf" data-species="wolf" class="species-btn px-2.5 py-1 rounded-md text-xs font-medium bg-slate-800/80 text-slate-300 border border-slate-700 hover:border-amber-400/40 transition">Arctic Wolf</button>
+        <button id="preset-protogen" data-species="protogen" class="species-btn px-2.5 py-1 rounded-md text-xs font-medium bg-slate-800/80 text-slate-300 border border-slate-700 hover:border-amber-400/40 transition">Cyber-Protogen</button>
+        <button id="preset-dragon" data-species="dragon" class="species-btn px-2.5 py-1 rounded-md text-xs font-medium bg-slate-800/80 text-slate-300 border border-slate-700 hover:border-amber-400/40 transition">Solar Dragon</button>
+        <button id="preset-gryphon" data-species="gryphon" class="species-btn px-2.5 py-1 rounded-md text-xs font-medium bg-slate-800/80 text-slate-300 border border-slate-700 hover:border-amber-400/40 transition">Avian Gryphon</button>
+        <button id="preset-leopard" data-species="leopard" class="species-btn px-2.5 py-1 rounded-md text-xs font-medium bg-slate-800/80 text-slate-300 border border-slate-700 hover:border-amber-400/40 transition">Snow Leopard</button>
+      </div>
     </div>
 
-    <!-- Action Toolbar -->
-    <div class="flex items-center gap-1.5">
+    <!-- Action Toolbar (Inline on wide desktop, compact menu below 1280px) -->
+    <div class="af-menu-wrap" id="menu-actions">
       <input type="file" id="file-import-glb" accept=".glb,.gltf,.obj" class="hidden" />
-      <button id="btn-import-glb" class="px-2.5 py-1 rounded-md text-xs font-medium bg-emerald-500/15 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-500/25 transition flex items-center gap-1" title="Import external .GLB/.GLTF mesh (e.g. true_furry_rig_version.glb or furry.glb)">
-        <span>📂 Load .GLB</span>
+      <button type="button" data-menu-toggle="menu-actions" class="af-menu-trigger px-2.5 py-1 rounded-md text-xs font-medium bg-slate-800 text-slate-200 border border-slate-700 hover:border-amber-400/50 transition">
+        <span>⚙️ Actions</span><span>▾</span>
       </button>
-      <button id="btn-randomize" class="px-2.5 py-1 rounded-md text-xs font-medium bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 hover:bg-cyan-500/25 transition flex items-center gap-1" title="Randomize Hybrid Species">
-        <span>🎲 Hybridize</span>
-      </button>
-      <button id="btn-export-glb" class="px-2.5 py-1 rounded-md text-xs font-semibold bg-gradient-to-r from-amber-500 to-amber-600 text-slate-950 hover:from-amber-400 hover:to-amber-500 transition shadow-md shadow-amber-500/10">
-        Export .GLB
-      </button>
-      <button id="btn-export-json" class="px-2.5 py-1 rounded-md text-xs font-medium bg-slate-800 text-slate-200 border border-slate-700 hover:border-amber-400/50 transition">
-        Save .afchar.json
-      </button>
+      <div class="af-menu-popover af-menu-right">
+        <button id="btn-import-glb" class="px-2.5 py-1 rounded-md text-xs font-medium bg-emerald-500/15 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-500/25 transition flex items-center gap-1" title="Import external .GLB/.GLTF mesh (e.g. true_furry_rig_version.glb or furry.glb)">
+          <span>📂 Load .GLB</span>
+        </button>
+        <button id="btn-randomize" class="px-2.5 py-1 rounded-md text-xs font-medium bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 hover:bg-cyan-500/25 transition flex items-center gap-1" title="Randomize Hybrid Species">
+          <span>🎲 Hybridize</span>
+        </button>
+        <button id="btn-export-glb" class="px-2.5 py-1 rounded-md text-xs font-semibold bg-gradient-to-r from-amber-500 to-amber-600 text-slate-950 hover:from-amber-400 hover:to-amber-500 transition shadow-md shadow-amber-500/10">
+          Export .GLB
+        </button>
+        <button id="btn-export-json" class="px-2.5 py-1 rounded-md text-xs font-medium bg-slate-800 text-slate-200 border border-slate-700 hover:border-amber-400/50 transition">
+          Save .afchar.json
+        </button>
+      </div>
     </div>
   </header>
 
   <!-- Main Workspace Container -->
-  <div id="af-layout" class="flex-1 flex flex-col lg:flex-row overflow-hidden relative">
+  <div id="af-layout">
 
-    <!-- LEFT PANEL: Drag-and-Drop Modular Part Library & Anatomical Sockets -->
-    <aside id="af-parts-panel" class="w-full lg:w-80 xl:w-96 glass-panel border-b lg:border-b-0 lg:border-r border-slate-800/80 flex flex-col z-10 max-h-[38vh] lg:max-h-none shrink-0">
+    <!-- LEFT PANEL / DRAWER: Modular Part Library & Anatomical Sockets -->
+    <aside id="af-parts-panel" class="af-drawer glass-panel border-b lg:border-b-0 lg:border-r border-slate-800/80">
       <button type="button" class="af-collapse-btn af-mobile-only" data-collapse="af-parts-panel">🧩 Parts &amp; Body <span class="af-chev">▾</span></button>
       <!-- Base Body Architecture Selector (RuthAndRoth Max / Bara / Custom GLB) -->
-      <div class="p-2.5 border-b border-slate-800/80 bg-slate-900/60 space-y-2">
-        <div class="flex items-center justify-between">
-          <span class="text-[11px] font-bold uppercase tracking-wider text-cyan-400">Base Body Topology (RuthAndRoth Max)</span>
-          <span id="lbl-mesh-mode" class="text-[10px] font-mono-code text-emerald-300">Real Skeleton • 4-Bone LBS</span>
+      <div class="p-2.5 border-b border-slate-800/80 bg-slate-900/60 space-y-2 shrink-0">
+        <div class="flex items-center justify-between gap-2">
+          <div>
+            <span class="text-[11px] font-bold uppercase tracking-wider text-cyan-400 block">Base Body Topology</span>
+            <span id="lbl-mesh-mode" class="text-[10px] font-mono-code text-emerald-300">Real Skeleton • 4-Bone LBS</span>
+          </div>
+          <button type="button" data-close-drawer="af-parts-panel" class="af-drawer-close px-2.5 py-1 rounded-md text-xs font-semibold bg-slate-800 text-slate-200 border border-slate-700 hover:border-amber-400/50" aria-label="Close Parts Drawer">✕</button>
         </div>
         <div class="grid grid-cols-4 gap-1" id="base-body-tabs">
           <button type="button" data-base="max" class="base-body-btn py-1 px-1.5 rounded text-[11px] font-medium bg-slate-800 text-slate-300 border border-slate-700 hover:border-cyan-400/40 transition" title="RuthAndRoth Max Neutral Shared Topology">Max Neutral</button>
@@ -246,14 +611,14 @@
       </div>
 
       <!-- Panel Header -->
-      <div class="p-2.5 border-b border-slate-800/80 flex items-center justify-between">
+      <div class="p-2.5 border-b border-slate-800/80 flex items-center justify-between gap-2 shrink-0">
         <div>
           <h2 class="text-xs font-bold uppercase tracking-wider text-amber-400">Sculpted Modular Parts</h2>
-          <p class="text-[11px] text-slate-400">Drag onto 3D Avatar or Socket Slots below</p>
+          <p id="parts-helper-copy" class="text-[11px] text-slate-400">Drag onto 3D Avatar or Socket Slots below, or click to equip</p>
         </div>
-        <label class="flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer bg-slate-900/90 px-2 py-1 rounded border border-slate-700/80" title="When enabled, equipping an arm or leg mirrors to both Left and Right sides">
+        <label class="flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer bg-slate-900/90 px-2 py-1 rounded border border-slate-700/80 shrink-0" title="When enabled, equipping an arm or leg mirrors to both Left and Right sides">
           <input type="checkbox" id="chk-symmetry" checked class="rounded text-amber-500 focus:ring-0" />
-          <span>L/R Symmetry</span>
+          <span>L/R Sym</span>
         </label>
       </div>
 
@@ -270,109 +635,137 @@
         <button data-cat="pelvis" class="cat-tab px-2.5 py-1 rounded text-xs font-medium bg-slate-800/90 text-slate-300 hover:text-white shrink-0">Pelvic / SoS</button>
       </div>
 
-      <!-- Draggable Part Cards Grid -->
+      <!-- Draggable / Tappable Part Cards Grid -->
       <div id="parts-grid" class="flex-1 overflow-y-auto custom-scroll p-2.5 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-2 gap-2 content-start">
         <!-- Populated dynamically by JS -->
       </div>
 
-      <!-- Active Equipped Socket Drop-Zones -->
-      <div class="p-2.5 border-t border-slate-800/90 bg-[#060a12]/90 shrink-0 hidden sm:block">
-        <div class="flex items-center justify-between mb-1.5">
-          <span class="text-[10px] font-mono-code uppercase tracking-wider text-cyan-400">Active Rig Sockets (Drop Target)</span>
-          <span id="poly-counter" class="text-[10px] font-mono-code text-emerald-400">36 Bones • 19.8k Verts</span>
+      <!-- Active Equipped Socket Bar (Always visible across all screen widths) -->
+      <div id="af-socket-bar" class="p-2 border-t border-slate-800/90 bg-[#060a12]/90 shrink-0">
+        <div class="flex items-center justify-between gap-2 mb-1.5">
+          <span id="sockets-helper-label" class="text-[10px] font-mono-code uppercase tracking-wider text-cyan-400 truncate">Active Rig Sockets (Drop / Click)</span>
+          <span id="poly-counter" class="text-[10px] font-mono-code text-emerald-400 shrink-0">36 Bones • 19.8k Verts</span>
         </div>
-        <div id="socket-dropzones" class="grid grid-cols-5 gap-1 text-[10px]">
+        <div id="socket-dropzones" class="grid grid-cols-5 gap-1 text-[10px] custom-scroll">
           <!-- Populated dynamically by JS -->
         </div>
       </div>
     </aside>
 
-    <!-- CENTER PANEL: Interactive 3D Babylon.js Viewport -->
-    <main id="af-stage" class="flex-1 relative bg-gradient-to-b from-[#0b1325] via-[#080d1a] to-[#050811] flex flex-col overflow-hidden">
-      <!-- Top Viewport HUD Overlay -->
-      <div class="absolute top-3 left-3 right-3 flex flex-wrap items-center justify-between gap-2 pointer-events-none z-10">
-        <!-- Rig & Animation Bar -->
-        <div class="glass-panel px-2.5 py-1.5 rounded-lg flex flex-wrap items-center gap-1.5 pointer-events-auto shadow-lg">
-          <span class="text-[10px] font-mono-code uppercase text-amber-400 mr-1">Anim State:</span>
-          <button data-anim="idle" class="anim-btn px-2 py-1 rounded text-xs font-medium bg-amber-500 text-slate-950 transition">Idle Breathe</button>
-          <button data-anim="walk" class="anim-btn px-2 py-1 rounded text-xs font-medium bg-slate-800/90 text-slate-300 hover:bg-slate-700 transition">Prolific Walk</button>
-          <button data-anim="hover" class="anim-btn px-2 py-1 rounded text-xs font-medium bg-slate-800/90 text-slate-300 hover:bg-slate-700 transition">Wing Hover</button>
-          <button data-anim="tailwag" class="anim-btn px-2 py-1 rounded text-xs font-medium bg-slate-800/90 text-slate-300 hover:bg-slate-700 transition">Happy Wag</button>
-          <button data-anim="combat" class="anim-btn px-2 py-1 rounded text-xs font-medium bg-slate-800/90 text-slate-300 hover:bg-slate-700 transition">Claw Stance</button>
-          <button data-anim="tpose" class="anim-btn px-2 py-1 rounded text-xs font-medium bg-slate-800/90 text-slate-300 hover:bg-slate-700 transition">Bind T-Pose</button>
+    <!-- CENTER PANEL: Interactive 3D Babylon.js Viewport with Docked Toolbars -->
+    <main id="af-stage" class="bg-gradient-to-b from-[#0b1325] via-[#080d1a] to-[#050811]">
+      <!-- Docked Top Viewport Toolbar (Outside 3D Canvas — Zero Occlusion) -->
+      <div id="af-viewport-top-bar">
+        <div class="af-bar-cluster">
+          <button id="btn-toggle-parts-drawer" type="button" class="af-tablet-up-only px-2.5 py-1 rounded-md text-xs font-semibold bg-slate-800/90 text-slate-200 border border-slate-700 hover:border-amber-400/50 transition shrink-0" aria-expanded="false" aria-controls="af-parts-panel">
+            🧩 Parts
+          </button>
+          <!-- Rig & Animation Bar (Inline on wide desktop, compact menu below 1280px) -->
+          <div class="af-menu-wrap" id="menu-anim">
+            <button type="button" id="btn-menu-anim" data-menu-toggle="menu-anim" class="af-menu-trigger px-2.5 py-1 rounded-md text-xs font-medium bg-amber-500/20 text-amber-300 border border-amber-400/50 transition">
+              <span id="lbl-active-anim">▶ Idle</span><span>▾</span>
+            </button>
+            <div class="af-menu-popover">
+              <span class="af-wide-only text-[10px] font-mono-code uppercase text-amber-400 mr-1">Anim:</span>
+              <button data-anim="idle" class="anim-btn px-2 py-1 rounded text-xs font-medium bg-amber-500 text-slate-950 transition">Idle Breathe</button>
+              <button data-anim="walk" class="anim-btn px-2 py-1 rounded text-xs font-medium bg-slate-800/90 text-slate-300 hover:bg-slate-700 transition">Prolific Walk</button>
+              <button data-anim="hover" class="anim-btn px-2 py-1 rounded text-xs font-medium bg-slate-800/90 text-slate-300 hover:bg-slate-700 transition">Wing Hover</button>
+              <button data-anim="tailwag" class="anim-btn px-2 py-1 rounded text-xs font-medium bg-slate-800/90 text-slate-300 hover:bg-slate-700 transition">Happy Wag</button>
+              <button data-anim="combat" class="anim-btn px-2 py-1 rounded text-xs font-medium bg-slate-800/90 text-slate-300 hover:bg-slate-700 transition">Claw Stance</button>
+              <button data-anim="tpose" class="anim-btn px-2 py-1 rounded text-xs font-medium bg-slate-800/90 text-slate-300 hover:bg-slate-700 transition">Bind T-Pose</button>
+            </div>
+          </div>
+          <!-- Explicit Orbit vs Page Scroll toggle for mobile touch screens -->
+          <button id="btn-touch-mode" type="button" class="af-phone-only px-2.5 py-1 rounded-md text-xs font-semibold bg-slate-800/90 text-slate-200 border border-slate-700 transition shrink-0" aria-pressed="false" title="Toggle between 3D Camera Orbit and Page Scroll on touch screens">
+            🧭 Orbit
+          </button>
         </div>
 
-        <!-- Viewport Visual Toggles -->
-        <div class="glass-panel px-2.5 py-1.5 rounded-lg flex items-center gap-1.5 pointer-events-auto shadow-lg">
-          <button id="btn-toggle-weights" class="px-2 py-1 rounded text-xs font-medium bg-rose-500/20 text-rose-300 border border-rose-500/40 hover:bg-rose-500/30 transition" title="Visualize 4-Bone Linear Blend Skinning Weights (MatricesWeightsKind) for the Selected Bone">
-            🔥 Skin Weights: OFF
+        <div class="af-bar-cluster shrink-0">
+          <!-- Viewport Visual Toggles (Inline on wide desktop, compact menu below 1280px) -->
+          <div class="af-menu-wrap" id="menu-view">
+            <button type="button" data-menu-toggle="menu-view" class="af-menu-trigger px-2.5 py-1 rounded-md text-xs font-medium bg-slate-800/90 text-slate-200 border border-slate-700 hover:border-cyan-400/50 transition">
+              <span>👁 View</span><span>▾</span>
+            </button>
+            <div class="af-menu-popover af-menu-right">
+              <button id="btn-toggle-weights" class="px-2 py-1 rounded text-xs font-medium bg-rose-500/20 text-rose-300 border border-rose-500/40 hover:bg-rose-500/30 transition" title="Visualize 4-Bone Linear Blend Skinning Weights (MatricesWeightsKind) for the Selected Bone">
+                🔥 Skin Weights: OFF
+              </button>
+              <button id="btn-toggle-smoothing" class="px-2 py-1 rounded text-xs font-medium bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-500/30 transition" title="Toggle between High-Density Laplacian Loft and SubD Level">
+                ✨ SubD Loft: HIGH
+              </button>
+              <button id="btn-toggle-skeleton" class="px-2 py-1 rounded text-xs font-medium bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 hover:bg-cyan-500/30 transition" title="Show/Hide 3D Bento Bone Octahedrons">
+                🦴 Skeleton: ON
+              </button>
+              <button id="btn-toggle-wireframe" class="px-2 py-1 rounded text-xs font-medium bg-slate-800 text-slate-300 border border-slate-700 hover:border-amber-400/40 transition">
+                🕸️ Wireframe
+              </button>
+            </div>
+          </div>
+          <button id="btn-reset-cam" class="px-2 py-1 rounded-md text-xs font-medium bg-slate-800 text-slate-300 border border-slate-700 hover:border-amber-400/40 transition shrink-0" title="Reset Camera">
+            🎥<span class="hidden sm:inline"> Reset</span>
           </button>
-          <button id="btn-toggle-smoothing" class="px-2 py-1 rounded text-xs font-medium bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-500/30 transition" title="Toggle between High-Density Laplacian Loft and SubD Level">
-            ✨ SubD Loft: HIGH
-          </button>
-          <button id="btn-toggle-skeleton" class="px-2 py-1 rounded text-xs font-medium bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 hover:bg-cyan-500/30 transition" title="Show/Hide 3D Bento Bone Octahedrons">
-            🦴 Skeleton Overlay: ON
-          </button>
-          <button id="btn-toggle-wireframe" class="px-2 py-1 rounded text-xs font-medium bg-slate-800 text-slate-300 border border-slate-700 hover:border-amber-400/40 transition">
-            🕸️ Wireframe
-          </button>
-          <button id="btn-reset-cam" class="px-2 py-1 rounded text-xs font-medium bg-slate-800 text-slate-300 border border-slate-700 hover:border-amber-400/40 transition">
-            🎥 Reset Cam
+          <button id="btn-toggle-inspector-drawer" type="button" class="af-tablet-up-only px-2.5 py-1 rounded-md text-xs font-semibold bg-slate-800/90 text-slate-200 border border-slate-700 hover:border-amber-400/50 transition shrink-0" aria-expanded="false" aria-controls="af-controls-panel">
+            🎛️ Inspector
           </button>
         </div>
       </div>
 
-      <!-- Skin Weight Heatmap Legend Banner (Shown when Skin Weights mode is ON) -->
-      <div id="weight-legend-banner" class="hidden absolute top-16 left-3 glass-panel px-3 py-2 rounded-lg border border-rose-500/40 z-10 pointer-events-auto space-y-1">
-        <div class="flex items-center justify-between gap-4 text-[11px]">
+      <!-- Docked Skin Weight Heatmap Legend Strip (Outside canvas when Skin Weights mode is ON) -->
+      <div id="weight-legend-banner" class="hidden">
+        <div class="flex items-center gap-3 text-[11px]">
           <span class="font-bold text-rose-300 uppercase tracking-wider">LBS Weight Map: <strong id="lbl-weight-bone" class="text-amber-300 font-mono-code">Head</strong></span>
-          <span class="text-[10px] font-mono-code text-slate-400">4-Bone MatricesWeightsKind</span>
+          <span class="text-[10px] font-mono-code text-slate-400 hidden sm:inline">4-Bone MatricesWeightsKind</span>
         </div>
-        <div class="w-56 h-2 rounded-full heatmap-gradient"></div>
-        <div class="flex justify-between text-[9px] font-mono-code text-slate-400">
-          <span>0.00 (Unbound)</span>
-          <span>0.25</span>
-          <span>0.50 (Shared)</span>
-          <span>0.75</span>
-          <span>1.00 (Rigid)</span>
+        <div class="flex items-center gap-2">
+          <span class="text-[9px] font-mono-code text-slate-400">0.0</span>
+          <div class="w-56 h-2 rounded-full heatmap-gradient"></div>
+          <span class="text-[9px] font-mono-code text-slate-400">1.0</span>
         </div>
       </div>
 
-      <!-- Drag-and-Drop 3D Canvas Target Indicator -->
-      <div id="canvas-drop-banner" class="hidden absolute inset-4 border-2 border-dashed border-cyan-400 rounded-2xl bg-cyan-500/10 pointer-events-none z-20 flex items-center justify-center">
-        <div class="glass-panel px-5 py-3 rounded-xl border border-cyan-400/60 text-center shadow-2xl">
-          <p id="canvas-drop-label" class="text-sm font-bold text-cyan-300">Drop Part or .GLB File to Snap &amp; Bind to Skeleton Rig</p>
-          <p class="text-xs text-slate-300 mt-0.5">Auto-computes 4-Bone Linear Blend Skinning weights (MatricesIndices &amp; MatricesWeights)</p>
+      <!-- 3D Stage Row: Unobstructed Babylon.js Canvas + Mobile Side Scroll Rail -->
+      <div id="af-stage-body">
+        <div id="canvas-container">
+          <canvas id="renderCanvas"></canvas>
+          <!-- Drag-and-Drop 3D Canvas Target Indicator (Transient drag-only overlay) -->
+          <div id="canvas-drop-banner" class="hidden absolute inset-4 border-2 border-dashed border-cyan-400 rounded-2xl bg-cyan-500/10 pointer-events-none z-20 flex items-center justify-center">
+            <div class="glass-panel px-5 py-3 rounded-xl border border-cyan-400/60 text-center shadow-2xl">
+              <p id="canvas-drop-label" class="text-sm font-bold text-cyan-300">Drop Part or .GLB File to Snap &amp; Bind to Skeleton Rig</p>
+              <p class="text-xs text-slate-300 mt-0.5">Auto-computes 4-Bone Linear Blend Skinning weights (MatricesIndices &amp; MatricesWeights)</p>
+            </div>
+          </div>
+        </div>
+        <!-- Mobile Vertical Scroll Margin (Scrolls page smoothly without rotating 3D camera) -->
+        <div id="af-scroll-rail" aria-label="Scroll page area" title="Swipe vertically here to scroll page">
+          <span>⇅ SCROLL</span>
         </div>
       </div>
 
-      <!-- Babylon.js 3D Canvas -->
-      <div id="canvas-container" class="flex-1 w-full h-full relative">
-        <canvas id="renderCanvas"></canvas>
-      </div>
-
-      <!-- Bottom Viewport Status & Selected Joint Bar -->
-      <div class="absolute bottom-3 left-3 right-3 flex flex-wrap items-center justify-between gap-2 pointer-events-none z-10">
-        <div class="glass-panel px-3 py-1.5 rounded-lg pointer-events-auto flex items-center gap-3 text-xs">
-          <span class="flex items-center gap-1.5 text-slate-300">
-            <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
-            <strong id="status-text" class="font-medium text-amber-300">32-Bone LBS Rig Ready — Fennec Fox Preset</strong>
-          </span>
-          <span class="text-slate-500 hidden sm:inline">|</span>
-          <span class="text-slate-400 hidden sm:inline">Toggle 🔥 Skin Weights &amp; click any bone to inspect vertex weights</span>
+      <!-- Docked Bottom Viewport Status & Anim Speed Bar (Outside 3D Canvas — Zero Occlusion) -->
+      <div id="af-viewport-bottom-bar" class="text-xs">
+        <div class="af-status-wrap">
+          <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0"></span>
+          <strong id="status-text" class="font-medium text-amber-300 truncate">32-Bone LBS Rig Ready — Fennec Fox Preset</strong>
+          <span class="af-wide-only text-slate-500 shrink-0">|</span>
+          <span class="af-wide-only text-slate-400 truncate">Toggle 🔥 Skin Weights &amp; click any bone to inspect vertex weights</span>
         </div>
 
-        <div class="glass-panel px-3 py-1.5 rounded-lg pointer-events-auto flex items-center gap-2 text-xs">
-          <span class="text-slate-400">Anim Speed:</span>
-          <input id="rng-anim-speed" type="range" min="0" max="2.5" step="0.05" value="1.0" class="w-20" />
+        <div class="af-speed-wrap">
+          <span class="text-slate-400 hidden sm:inline">Speed:</span>
+          <input id="rng-anim-speed" type="range" min="0" max="2.5" step="0.05" value="1.0" class="af-speed-range" aria-label="Animation Speed" />
           <span id="lbl-anim-speed" class="font-mono-code text-amber-300 w-8">1.0x</span>
         </div>
       </div>
     </main>
 
-    <!-- RIGHT PANEL: Rig Hierarchy Posing, BodySlide/SoS Sliders & Fur/Cyber Materials -->
-    <aside id="af-controls-panel" class="w-full lg:w-80 xl:w-96 glass-panel border-t lg:border-t-0 lg:border-l border-slate-800/80 flex flex-col z-10 max-h-[38vh] lg:max-h-none shrink-0">
+    <!-- RIGHT PANEL / DRAWER: Rig Hierarchy Posing, BodySlide/SoS Sliders & Fur/Cyber Materials -->
+    <aside id="af-controls-panel" class="af-drawer glass-panel border-t lg:border-t-0 lg:border-l border-slate-800/80">
       <button type="button" class="af-collapse-btn af-mobile-only" data-collapse="af-controls-panel">🎛️ Sculpt &amp; Sliders <span class="af-chev">▾</span></button>
+      <div class="af-drawer-close px-2.5 py-1.5 border-b border-slate-800/80 bg-[#060a12]/80 items-center justify-between shrink-0" style="width:100%;">
+        <span class="text-xs font-bold uppercase tracking-wider text-amber-400">Inspector</span>
+        <button type="button" data-close-drawer="af-controls-panel" class="px-2.5 py-1 rounded text-xs font-semibold bg-slate-800 text-slate-200 border border-slate-700 hover:border-amber-400/50" aria-label="Close Inspector Drawer">✕</button>
+      </div>
       <!-- Character save card (Mini App bridge) -->
       <div class="p-3 border-b border-slate-800/80 bg-[#060a12]/60 space-y-2 shrink-0">
         <label for="af-char-name" class="text-[11px] font-bold uppercase tracking-wider text-cyan-400 block">Character name</label>
@@ -1181,9 +1574,32 @@
         scene.render();
       });
 
-      window.addEventListener('resize', () => {
-        engine.resize();
-      });
+      let resizeRafId = null;
+      function scheduleEngineResize(immediate) {
+        if (immediate) {
+          if (resizeRafId !== null && typeof cancelAnimationFrame === 'function') {
+            cancelAnimationFrame(resizeRafId);
+            resizeRafId = null;
+          }
+          if (engine) engine.resize();
+          return;
+        }
+        if (resizeRafId !== null) return;
+        const schedule = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (fn) => setTimeout(fn, 16);
+        resizeRafId = schedule(() => {
+          resizeRafId = null;
+          if (engine) engine.resize();
+        });
+      }
+      window.__afScheduleResize = scheduleEngineResize;
+
+      window.addEventListener('resize', scheduleEngineResize);
+      window.addEventListener('orientationchange', scheduleEngineResize);
+      const canvasHost = document.getElementById('canvas-container');
+      if (typeof ResizeObserver !== 'undefined' && canvasHost) {
+        const ro = new ResizeObserver(() => scheduleEngineResize());
+        ro.observe(canvasHost);
+      }
 
       // v2 verification handle (console / automated checks)
       window.__AF = { state, rigNodes, BONE_HIERARCHY, sculpt: sculptController, AFSculpt,
@@ -1191,6 +1607,7 @@
         get skeleton() { return avatarSkeleton; },
         get bones() { return avatarBones; },
         get meshes() { return avatarMeshGroup; },
+        get camera() { return camera; },
         get scene() { return scene; } };
     }
 
@@ -2915,16 +3332,49 @@
       }
     }
 
+    function isTouchLayout() {
+      return (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) || window.innerWidth < 640;
+    }
+
+    const SOCKET_TO_CATEGORY = {
+      head: 'head', ears: 'ears', torso: 'torso', armL: 'arms', armR: 'arms',
+      legL: 'legs', legR: 'legs', wings: 'wings', tail: 'tail', pelvis: 'pelvis'
+    };
+
+    function socketMatchesPart(slotKey, partSlot) {
+      if (!slotKey) return false;
+      if (partSlot === 'arm') return slotKey === 'armL' || slotKey === 'armR';
+      if (partSlot === 'leg') return slotKey === 'legL' || slotKey === 'legR';
+      return slotKey === partSlot;
+    }
+
+    function updateInteractionCopy() {
+      const touch = isTouchLayout();
+      const helper = document.getElementById('parts-helper-copy');
+      if (helper) {
+        helper.textContent = touch
+          ? 'Tap a part to equip, or tap a socket below to target L/R slots'
+          : 'Drag onto 3D Avatar or Socket Slots below, or click to equip';
+      }
+      const sockLabel = document.getElementById('sockets-helper-label');
+      if (sockLabel) {
+        sockLabel.textContent = touch
+          ? 'Active Rig Sockets (Tap to Target)'
+          : 'Active Rig Sockets (Drop / Click)';
+      }
+    }
+
     function renderPartsGrid() {
       const grid = document.getElementById('parts-grid');
       grid.innerHTML = '';
+      const touch = isTouchLayout();
 
       const filtered = PART_CATALOG.filter(p => state.activeCategory === 'all' || p.category === state.activeCategory);
       filtered.forEach(part => {
         const equipped = isPartEquipped(part);
         const card = document.createElement('div');
         card.className = `part-card rounded-lg p-2.5 bg-slate-900/90 border border-slate-800 flex flex-col justify-between ${equipped ? 'equipped' : ''}`;
-        card.setAttribute('draggable', 'true');
+        if (!touch) card.setAttribute('draggable', 'true');
         card.dataset.partId = part.id;
 
         card.innerHTML = `
@@ -2938,11 +3388,14 @@
           </div>
           <div class="mt-2 pt-1.5 border-t border-slate-800/80 flex items-center justify-between text-[10px]">
             <span class="text-cyan-400 font-mono-code uppercase">${part.slot}</span>
-            <span class="${equipped ? 'text-amber-400 font-semibold' : 'text-slate-400'}">${equipped ? '● Equipped' : 'Drag / Click'}</span>
+            <span class="${equipped ? 'text-amber-400 font-semibold' : 'text-slate-400'}">${equipped ? '● Equipped' : (touch ? 'Tap to Equip' : 'Drag / Click')}</span>
           </div>
         `;
 
-        card.addEventListener('click', () => equipPart(part.id));
+        card.addEventListener('click', () => {
+          const targetSlot = socketMatchesPart(state.selectedSocketKey, part.slot) ? state.selectedSocketKey : null;
+          equipPart(part.id, targetSlot);
+        });
         card.addEventListener('dragstart', (e) => {
           state.draggedPartId = part.id;
           e.dataTransfer.setData('text/plain', part.id);
@@ -2964,14 +3417,31 @@
       SOCKET_LABELS.forEach(sock => {
         const equippedId = state.equipped[sock.key];
         const part = PART_CATALOG.find(p => p.id === equippedId);
-        const slotEl = document.createElement('div');
-        slotEl.className = 'drop-slot rounded bg-slate-900/95 border border-slate-800 p-1.5 flex flex-col justify-between cursor-pointer hover:border-amber-400/50';
+        const isSelected = state.selectedSocketKey === sock.key;
+        const slotEl = document.createElement('button');
+        slotEl.type = 'button';
+        slotEl.className = `drop-slot rounded bg-slate-900/95 border border-slate-800 p-1.5 flex flex-col justify-between text-left cursor-pointer hover:border-amber-400/50 ${isSelected ? 'af-socket-selected' : ''}`;
         slotEl.dataset.slotKey = sock.key;
+        slotEl.setAttribute('aria-pressed', isSelected ? 'true' : 'false');
         slotEl.innerHTML = `
           <span class="text-[9px] text-slate-400 uppercase font-mono-code truncate">${sock.label}</span>
           <span class="text-[10px] text-amber-300 font-medium truncate mt-0.5">${part ? part.icon + ' ' + part.species : 'None'}</span>
         `;
 
+        slotEl.addEventListener('click', () => {
+          state.selectedSocketKey = state.selectedSocketKey === sock.key ? null : sock.key;
+          const cat = SOCKET_TO_CATEGORY[sock.key];
+          if (state.selectedSocketKey && cat) {
+            state.activeCategory = cat;
+            document.querySelectorAll('.cat-tab').forEach(t => {
+              t.className = t.dataset.cat === state.activeCategory
+                ? 'cat-tab px-2.5 py-1 rounded text-xs font-medium bg-amber-500 text-slate-950 shrink-0'
+                : 'cat-tab px-2.5 py-1 rounded text-xs font-medium bg-slate-800/90 text-slate-300 hover:text-white shrink-0';
+            });
+            renderPartsGrid();
+          }
+          renderSocketDropzones();
+        });
         slotEl.addEventListener('dragover', (e) => {
           e.preventDefault();
           slotEl.classList.add('drag-over');
@@ -3192,6 +3662,8 @@
               ? 'anim-btn px-2 py-1 rounded text-xs font-medium bg-amber-500 text-slate-950 transition'
               : 'anim-btn px-2 py-1 rounded text-xs font-medium bg-slate-800/90 text-slate-300 hover:bg-slate-700 transition';
           });
+          const lbl = document.getElementById('lbl-active-anim');
+          if (lbl) lbl.textContent = '▶ ' + btn.textContent.trim().split(' ')[0];
         });
       });
 
@@ -3560,7 +4032,146 @@
       });
     }
 
+    function initResponsiveDrawersMenusAndScroll() {
+      const partsDrawer = document.getElementById('af-parts-panel');
+      const inspectorDrawer = document.getElementById('af-controls-panel');
+      const partsBtn = document.getElementById('btn-toggle-parts-drawer');
+      const inspectorBtn = document.getElementById('btn-toggle-inspector-drawer');
+
+      let partsOpen = window.innerWidth >= 1280;
+      let inspectorOpen = window.innerWidth >= 1280;
+
+      function toggleClass(el, cls, flag) {
+        if (!el || !el.classList) return;
+        if (typeof el.classList.toggle === 'function') el.classList.toggle(cls, !!flag);
+        else if (flag && typeof el.classList.add === 'function') el.classList.add(cls);
+        else if (!flag && typeof el.classList.remove === 'function') el.classList.remove(cls);
+      }
+      function setAttr(el, k, v) {
+        if (el && typeof el.setAttribute === 'function') el.setAttribute(k, v);
+      }
+
+      function syncDrawerButtons() {
+        toggleClass(partsDrawer, 'af-drawer-closed', !partsOpen);
+        toggleClass(inspectorDrawer, 'af-drawer-closed', !inspectorOpen);
+        setAttr(partsBtn, 'aria-expanded', partsOpen ? 'true' : 'false');
+        toggleClass(partsBtn, 'af-drawer-toggle-active', partsOpen);
+        setAttr(inspectorBtn, 'aria-expanded', inspectorOpen ? 'true' : 'false');
+        toggleClass(inspectorBtn, 'af-drawer-toggle-active', inspectorOpen);
+      }
+
+      function setDrawerOpen(which, open) {
+        const isNarrow = window.innerWidth < 1280;
+        if (which === 'parts') {
+          partsOpen = !!open;
+          if (partsOpen && isNarrow) inspectorOpen = false;
+        } else if (which === 'inspector') {
+          inspectorOpen = !!open;
+          if (inspectorOpen && isNarrow) partsOpen = false;
+        }
+        syncDrawerButtons();
+        if (window.__afScheduleResize) window.__afScheduleResize(true);
+      }
+
+      syncDrawerButtons();
+
+      if (partsBtn && typeof partsBtn.addEventListener === 'function') {
+        partsBtn.addEventListener('click', () => setDrawerOpen('parts', !partsOpen));
+      }
+      if (inspectorBtn && typeof inspectorBtn.addEventListener === 'function') {
+        inspectorBtn.addEventListener('click', () => setDrawerOpen('inspector', !inspectorOpen));
+      }
+      document.querySelectorAll('[data-close-drawer]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const id = btn.getAttribute('data-close-drawer');
+          if (id === 'af-parts-panel') setDrawerOpen('parts', false);
+          else if (id === 'af-controls-panel') setDrawerOpen('inspector', false);
+        });
+      });
+
+      [partsDrawer, inspectorDrawer].forEach(d => {
+        if (d && typeof d.addEventListener === 'function') {
+          d.addEventListener('transitionend', () => {
+            if (window.__afScheduleResize) window.__afScheduleResize();
+          });
+        }
+      });
+
+      // Explicit mobile Orbit vs Page Scroll toggle
+      const touchModeBtn = document.getElementById('btn-touch-mode');
+      state.touchScrollMode = false;
+      function applyTouchScrollMode(scrollEnabled) {
+        state.touchScrollMode = !!scrollEnabled;
+        const cv = document.getElementById('renderCanvas');
+        const host = document.getElementById('canvas-container');
+        if (cv && cv.style) {
+          cv.style.touchAction = state.touchScrollMode ? 'pan-y' : 'none';
+          cv.style.pointerEvents = state.touchScrollMode ? 'none' : 'auto';
+        }
+        if (host && host.style) {
+          host.style.touchAction = state.touchScrollMode ? 'pan-y' : 'none';
+        }
+        if (typeof camera !== 'undefined' && camera && cv) {
+          if (state.touchScrollMode) {
+            camera.detachControl();
+          } else {
+            camera.attachControl(cv, true);
+          }
+        }
+        if (touchModeBtn) {
+          touchModeBtn.textContent = state.touchScrollMode ? '↕ Scroll' : '🧭 Orbit';
+          setAttr(touchModeBtn, 'aria-pressed', state.touchScrollMode ? 'true' : 'false');
+          toggleClass(touchModeBtn, 'af-scroll-mode-active', state.touchScrollMode);
+        }
+      }
+      if (touchModeBtn && typeof touchModeBtn.addEventListener === 'function') {
+        touchModeBtn.addEventListener('click', () => applyTouchScrollMode(!state.touchScrollMode));
+      }
+
+      // Popover menus for narrow screens
+      function closeAllMenus(exceptId) {
+        document.querySelectorAll('.af-menu-wrap.af-menu-open').forEach(w => {
+          if (!exceptId || w.id !== exceptId) toggleClass(w, 'af-menu-open', false);
+        });
+      }
+      document.querySelectorAll('[data-menu-toggle]').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+          if (e && e.stopPropagation) e.stopPropagation();
+          const wrap = document.getElementById(btn.getAttribute('data-menu-toggle'));
+          if (!wrap) return;
+          const isOpen = wrap.classList && typeof wrap.classList.contains === 'function' && wrap.classList.contains('af-menu-open');
+          closeAllMenus(wrap.id);
+          toggleClass(wrap, 'af-menu-open', !isOpen);
+        });
+      });
+      document.querySelectorAll('.af-menu-popover button').forEach(item => {
+        item.addEventListener('click', () => {
+          if (window.innerWidth < 1280) closeAllMenus();
+        });
+      });
+      if (typeof document.addEventListener === 'function') {
+        document.addEventListener('click', (e) => {
+          if (!e.target || typeof e.target.closest !== 'function' || !e.target.closest('.af-menu-wrap')) closeAllMenus();
+        });
+        document.addEventListener('keydown', (e) => {
+          if (e.key === 'Escape') closeAllMenus();
+        });
+      }
+
+      let lastTouch = isTouchLayout();
+      updateInteractionCopy();
+      window.addEventListener('resize', () => {
+        const nowTouch = isTouchLayout();
+        if (nowTouch !== lastTouch) {
+          lastTouch = nowTouch;
+          updateInteractionCopy();
+          renderPartsGrid();
+        }
+      });
+    }
+
     window.addEventListener('DOMContentLoaded', () => {
+      initResponsiveDrawersMenusAndScroll();
       initBabylon();
       initBoneInspectorUI();
       updateBaseBodyButtons();
@@ -3568,6 +4179,7 @@
       renderSocketDropzones();
       syncControlsFromState();
       bindUIEvents();
+      if (window.__afScheduleResize) window.__afScheduleResize();
     });
   </script>
   <script src="sharecode.js"></script>
@@ -3704,7 +4316,10 @@
             if (hint) hint.textContent = 'View-only launch: to save, open the studio from the bot\u2019s keyboard button, or copy the share code below and paste it to the bot.';
           }
           if (tg.onEvent) tg.onEvent('viewportChanged', function () {
-            try { if (typeof engine !== 'undefined' && engine) engine.resize(); } catch {}
+            try {
+              if (window.__afScheduleResize) window.__afScheduleResize();
+              else if (typeof engine !== 'undefined' && engine) engine.resize();
+            } catch {}
           });
         }
 
