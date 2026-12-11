@@ -47,6 +47,7 @@ from .geometry import (
     signed_volume,
     write_glb,
 )
+from .rig import CONTRACT_BONES, RIG_PARENTS, reseat_joints
 from .sliders import CouplingRegistry, SliderRegistry
 
 APP_ROOT = Path(__file__).resolve().parent.parent
@@ -141,6 +142,7 @@ class BuildReport:
     new_degenerate_faces: int | None = None
     body_volume_m3: float | None = None
     nonfinite_vertices: int = 0
+    export_scale: float = 1.0
     glb_path: str | None = None
     qa: dict | None = None                              # qa-gauntlet verdicts
 
@@ -170,7 +172,12 @@ def _merge_warnings(report, effective) -> list[str]:
     return [w.message for w in (*report.warnings, *effective.warnings)]
 
 
-def run_qa_gauntlet(glb_path: str | Path, *, role: str = "avatar") -> dict | None:
+def run_qa_gauntlet(
+    glb_path: str | Path,
+    *,
+    role: str = "avatar",
+    strict_character: bool = False,
+) -> dict | None:
     """Run the QA gauntlet on one GLB and return its verdict summary,
     or None when the gauntlet is not available on this machine."""
     if not QA_GAUNTLET.is_file():
@@ -180,18 +187,18 @@ def run_qa_gauntlet(glb_path: str | Path, *, role: str = "avatar") -> dict | Non
     glb_path = Path(glb_path)
     with tempfile.TemporaryDirectory() as td:
         out_dir = Path(td) / "results"
-        proc = subprocess.run(
-            [
-                sys.executable,
-                str(QA_GAUNTLET),
-                str(glb_path),
-                "--role",
-                role,
-                "--out",
-                str(out_dir),
-            ],
-            capture_output=True, text=True, timeout=300,
-        )
+        cmd = [
+            sys.executable,
+            str(QA_GAUNTLET),
+            str(glb_path),
+            "--role",
+            role,
+            "--out",
+            str(out_dir),
+        ]
+        if strict_character:
+            cmd.append("--strict-character")
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
         results = sorted(out_dir.glob("*.qa.json")) if out_dir.is_dir() else []
         if not results:
             return {"error": (proc.stderr or proc.stdout or "gauntlet produced no result")[-500:],
@@ -260,6 +267,24 @@ def _resolve_head_sliders(
     return head_vals, preset_warnings
 
 
+def _resolve_export_scale(character: Character) -> float:
+    """Extract validated uniform export scale from ``character.species_preset``."""
+    sp = character.species_preset
+    if isinstance(sp, dict) and sp.get("export_scale") is not None:
+        try:
+            scale = float(sp["export_scale"])
+        except (TypeError, ValueError) as exc:
+            raise GeometryError(
+                f"character {character.id!r}: invalid export_scale {sp['export_scale']!r}"
+            ) from exc
+        if not np.isfinite(scale) or scale <= 0.0:
+            raise GeometryError(
+                f"character {character.id!r}: export_scale must be finite and > 0, got {scale!r}"
+            )
+        return scale
+    return 1.0
+
+
 def build_character(
     character: Character,
     library: Library,
@@ -269,6 +294,7 @@ def build_character(
     strict: bool = False,
     run_qa: bool = True,
     include_anatomy_layers: bool = True,
+    include_morph_targets: bool = False,
 ) -> BuildReport:
     """Evaluate a character onto its body and head bases and export a GLB."""
     report, effective = evaluate_character(character, library)
@@ -378,7 +404,9 @@ def build_character(
             f"body signed volume {body_volume_m3!r} m^3"
         )
 
-    # 4. Multi-Node GLB Export
+    # 4. Multi-Node Skinned Y-Up GLB Export (with export_scale & optional morph targets)
+    export_scale = _resolve_export_scale(character)
+
     head_glb_meshes: dict[str, tuple[np.ndarray, np.ndarray]] | None = None
     head_mount = None
     if head_res is not None and head_base is not None:
@@ -389,14 +417,59 @@ def build_character(
             head_glb_meshes[mname] = (head_res.meshes[mname], mp.triangles)
         head_mount = head_base.neck_mount
 
+    joint_positions = None
+    has_rig = (
+        base.skin_joints is not None
+        and base.skin_weights is not None
+        and base.joint_landmark_indices is not None
+        and base.joint_landmark_offsets is not None
+    )
+    if has_rig:
+        joint_positions = reseat_joints(
+            positions,
+            base.joint_landmark_indices,
+            base.joint_landmark_offsets,
+        )
+
+    morph_targets: dict[str, np.ndarray] | None = None
+    if include_morph_targets:
+        morph_targets = {}
+        for sid in sorted(effective.sliders):
+            if sid.startswith("head.") or abs(float(effective.sliders[sid])) < 1e-12:
+                continue
+            rec = library.sliders.find(sid)
+            inst = (rec.instances or {}).get(base.id) if rec else None
+            if inst is None:
+                continue
+            variant = belly_variant if sid == "body.belly.protrusion" else None
+            fld = load_instance(
+                sid,
+                inst,
+                base.id,
+                base.n_verts,
+                WORKSPACE_ROOT,
+                variant=variant,
+                source_verts=base.source_n_verts,
+            )
+            morph_targets[sid] = fld.at(1.0)
+
     glb = write_glb(
         out_path,
         positions,
         base.triangles,
         head_meshes=head_glb_meshes,
         head_mount=head_mount,
+        uvs=base.uvs,
+        skin_joints=base.skin_joints if has_rig else None,
+        skin_weights=base.skin_weights if has_rig else None,
+        joint_positions=joint_positions,
+        joint_names=CONTRACT_BONES if has_rig else None,
+        joint_parents=RIG_PARENTS if has_rig else None,
+        morph_targets=morph_targets or None,
+        export_scale=export_scale,
+        ground=True,
     )
-    qa = run_qa_gauntlet(glb) if run_qa else None
+    qa = run_qa_gauntlet(glb, strict_character=True) if run_qa else None
     warnings = _merge_warnings(report, effective) + instance_warnings + preset_head_warnings
     if unapplied:
         warnings.append(
@@ -432,6 +505,7 @@ def build_character(
         new_degenerate_faces=new_degenerate_faces,
         body_volume_m3=body_volume_m3,
         nonfinite_vertices=nonfinite_vertices,
+        export_scale=export_scale,
         glb_path=str(glb),
         qa=qa,
     )

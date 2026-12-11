@@ -28,6 +28,65 @@ REQUIRED_HUMANOID = (
     "RightUpperArm", "RightLowerArm", "RightHand", "LeftUpperLeg", "LeftLowerLeg",
     "LeftFoot", "RightUpperLeg", "RightLowerLeg", "RightFoot",
 )
+PROFILE_EXPORT_FLAGS = {
+    "vrchat": {
+        "apply_unit_scale": True,
+        "apply_scale_options": "FBX_SCALE_ALL",
+        "axis_forward": "-Z",
+        "axis_up": "Y",
+        "use_space_transform": True,
+        "bake_space_transform": False,
+        "use_mesh_modifiers": True,
+        "mesh_smooth_type": "FACE",
+        "use_tspace": True,
+        "add_leaf_bones": False,
+        "primary_bone_axis": "Y",
+        "secondary_bone_axis": "X",
+        "use_armature_deform_only": True,
+        "armature_nodetype": "NULL",
+        "bake_anim": False,
+        "path_mode": "COPY",
+        "embed_textures": True,
+    },
+    "unity": {
+        "apply_unit_scale": True,
+        "apply_scale_options": "FBX_SCALE_UNITS",
+        "axis_forward": "-Z",
+        "axis_up": "Y",
+        "use_space_transform": True,
+        "bake_space_transform": False,
+        "use_mesh_modifiers": True,
+        "mesh_smooth_type": "FACE",
+        "use_tspace": True,
+        "add_leaf_bones": False,
+        "primary_bone_axis": "Y",
+        "secondary_bone_axis": "X",
+        "use_armature_deform_only": True,
+        "armature_nodetype": "NULL",
+        "bake_anim": False,
+        "path_mode": "AUTO",
+        "embed_textures": False,
+    },
+    "unreal": {
+        "apply_unit_scale": True,
+        "apply_scale_options": "FBX_SCALE_NONE",
+        "axis_forward": "-Y",
+        "axis_up": "Z",
+        "use_space_transform": True,
+        "bake_space_transform": False,
+        "use_mesh_modifiers": True,
+        "mesh_smooth_type": "EDGE",
+        "use_tspace": False,
+        "add_leaf_bones": False,
+        "primary_bone_axis": "X",
+        "secondary_bone_axis": "Y",
+        "use_armature_deform_only": True,
+        "armature_nodetype": "ROOT",
+        "bake_anim": False,
+        "path_mode": "AUTO",
+        "embed_textures": False,
+    },
+}
 
 def parse_args():
     argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
@@ -82,19 +141,17 @@ def main():
     for obj in [armature, *meshes]:
         obj.select_set(True)
     bpy.context.view_layer.objects.active = armature
+    export_flags = dict(PROFILE_EXPORT_FLAGS[args.profile])
     bpy.ops.export_scene.fbx(
-        filepath=str(output), use_selection=True, object_types={"ARMATURE", "MESH"},
-        apply_unit_scale=True, apply_scale_options="FBX_SCALE_ALL",
-        axis_forward="-Z", axis_up="Y", use_space_transform=True,
-        bake_space_transform=False, use_mesh_modifiers=True,
-        mesh_smooth_type="FACE", use_tspace=True, add_leaf_bones=False,
-        primary_bone_axis="Y", secondary_bone_axis="X",
-        use_armature_deform_only=True, armature_nodetype="NULL",
-        bake_anim=False, path_mode="COPY", embed_textures=True,
+        filepath=str(output),
+        use_selection=True,
+        object_types={"ARMATURE", "MESH"},
+        **export_flags,
     )
     report = {
         "schema": "anthroforge.avatar-export/v1", "profile": args.profile,
         "source": str(source), "output": str(output), "format": "FBX",
+        "export_flags": export_flags,
         "mesh_objects": len(meshes), "armature": armature.name,
         "bone_count": len(final_names), "required_humanoid_bones": list(REQUIRED_HUMANOID),
         "missing_humanoid_bones": missing_humanoid, "mapped_bones": BONE_RENAME,

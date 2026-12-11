@@ -348,13 +348,18 @@ def _is_recognized_part_bone(name):
 
 
 # ------------------------------------------------------------------ checks
-def validate(path, role="avatar"):
+CHARACTER_MIN_HEIGHT_M = 0.5
+CHARACTER_MAX_HEIGHT_M = 5.0
+
+
+def validate(path, role="avatar", strict_character=False):
     if role not in VALID_ROLES:
         raise ValueError(f"unknown QA role {role!r}; expected one of {VALID_ROLES}")
     rep = {
         "file": os.path.basename(path),
         "path": os.path.abspath(path),
         "role": role,
+        "strict_character": bool(strict_character),
         "size_bytes": os.path.getsize(path),
         "parses": False,
         "error": None,
@@ -580,7 +585,10 @@ def validate(path, role="avatar"):
     st = {}
     st["parse"] = "ok" if rep["parses"] else "fail"
     if not skins:
-        st["skin"] = "n/a" if role == "part" else "warn"
+        if strict_character:
+            st["skin"] = "fail"
+        else:
+            st["skin"] = "n/a" if role == "part" else "warn"
     elif not skin_rep.get("has_inverse_bind_matrices"):
         st["skin"] = "fail"
     elif prims_with_joints == 0 or prims_with_weights == 0:
@@ -589,7 +597,9 @@ def validate(path, role="avatar"):
         st["skin"] = "ok"
 
     if not skins:
-        st["contract"] = "n/a"
+        st["contract"] = "fail" if strict_character else "n/a"
+    elif strict_character:
+        st["contract"] = "ok" if skin_rep.get("contract_full_match") else "fail"
     elif role == "part":
         if skin_rep.get("joint_count", 0) == 0:
             st["contract"] = "fail"
@@ -623,8 +633,22 @@ def validate(path, role="avatar"):
     else:
         st["winding"] = "ok"
 
-    upright_ok = True if role != "avatar" else bool(rep.get("upright_y"))
-    st["scale"] = "ok" if (rep["scale_flag"] is None and upright_ok) else "warn"
+    upright_ok = True if (role != "avatar" and not strict_character) else bool(rep.get("upright_y"))
+    if strict_character:
+        y_height = rep["bbox_dims_m"][1] if rep.get("bbox_dims_m") else None
+        height_ok = (
+            y_height is not None
+            and CHARACTER_MIN_HEIGHT_M <= y_height <= CHARACTER_MAX_HEIGHT_M
+        )
+        scale_ok = (
+            rep["scale_flag"] is None
+            and upright_ok
+            and rep.get("up_axis") == "Y"
+            and height_ok
+        )
+        st["scale"] = "ok" if scale_ok else "fail"
+    else:
+        st["scale"] = "ok" if (rep["scale_flag"] is None and upright_ok) else "warn"
     rep["status"] = st
     return rep
 
@@ -656,6 +680,8 @@ def main():
     ap.add_argument("--max", type=int, default=0, help="cap files (0 = all)")
     ap.add_argument("--role", choices=VALID_ROLES, default="avatar",
                     help="QA role: avatar (default), part (modular socket), or import (external rig)")
+    ap.add_argument("--strict-character", action="store_true",
+                    help="Character QA mode: fail on missing skin, incomplete 36-bone contract, or invalid Y-up height bounds")
     args = ap.parse_args()
 
     base = None
@@ -675,7 +701,7 @@ def main():
     os.makedirs(args.out, exist_ok=True)
     reports = []
     for f in files:
-        rep = validate(f, role=args.role)
+        rep = validate(f, role=args.role, strict_character=args.strict_character)
         reports.append(rep)
         if base:
             slug = os.path.relpath(f, base).replace(os.sep, "__")

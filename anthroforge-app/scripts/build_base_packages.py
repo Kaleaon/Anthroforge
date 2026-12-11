@@ -34,6 +34,11 @@ sys.path.insert(0, str(APP))
 
 from core.bases import BaseRegistry  # noqa: E402
 from core.geometry import export_positions, signed_volume  # noqa: E402
+from core.rig import (  # noqa: E402
+    CONTRACT_BONES,
+    compute_hm08_rig_and_weights,
+    compute_hm08_uvs,
+)
 OUT = APP / "library" / "bases"
 MPFB_ZIP = Path.home() / "workspace" / "stick-figure-avatar" / "photoreal" / "tools" / "mpfb2.zip"
 FP_WORK = WS / "anthroforge-v2" / "first-proof" / "work"
@@ -823,6 +828,20 @@ def main() -> None:
         posture_per_deg = (v4["d_posture_canonical_m"][:BODY_END].astype(np.float64) / 3.0).copy()
 
     fem_weights = compute_body_weights(fem_body, tris, mh_crotch, mh_neck, BODY_END)
+    fem_uvs = compute_hm08_uvs(
+        fem_body,
+        fem_weights["torso_h"],
+        fem_weights["torso_theta"],
+        fem_weights["torso_mask"],
+    )
+    fem_rig = compute_hm08_rig_and_weights(
+        fem_body,
+        fem_weights["body_edges"],
+        mh_crotch,
+        mh_neck,
+        region_weights=fem_weights["region_weights"],
+        region_names=REGION_NAMES,
+    )
     np.savez_compressed(
         OUT / "makehuman_hm08.npz",
         positions=fem_body,
@@ -833,9 +852,11 @@ def main() -> None:
         tissue_lin=tissue_lin_hm08,
         tissue_sag=tissue_sag_hm08,
         posture_tilt=posture_per_deg,
+        uvs=fem_uvs,
         **fem_weights,
+        **fem_rig,
     )
-    print("makehuman_hm08 written with smooth macro_weights & region_weights")
+    print("makehuman_hm08 written with smooth macro_weights, region_weights, UVs & 36-bone rig")
 
     # ---- masculine (gender 1.0) ------------------------------------------
     with np.load(MASC / "work" / "correspondence_masc.npz") as corrm:
@@ -853,6 +874,20 @@ def main() -> None:
     assert masc_tris.shape == (BODY_TRIS, 3), masc_tris.shape
     verify_body_shell_volume("makehuman_hm08_masculine", masc_body, masc_tris)
     masc_weights = compute_body_weights(masc_body, masc_tris, masc_crotch, masc_neck, BODY_END)
+    masc_uvs = compute_hm08_uvs(
+        masc_body,
+        masc_weights["torso_h"],
+        masc_weights["torso_theta"],
+        masc_weights["torso_mask"],
+    )
+    masc_rig = compute_hm08_rig_and_weights(
+        masc_body,
+        masc_weights["body_edges"],
+        masc_crotch,
+        masc_neck,
+        region_weights=masc_weights["region_weights"],
+        region_names=REGION_NAMES,
+    )
     masc_belly = parse_target_delta(MASC / "body.belly.protrusion.target", BODY_END)
     # Decompose masculine belly/tissue using smooth limb supplement + sag share
     masc_sag = tissue_sag_hm08.copy()
@@ -871,9 +906,11 @@ def main() -> None:
         tissue_lin=masc_lin.astype(np.float64),
         tissue_sag=masc_sag.astype(np.float64),
         posture_tilt=posture_per_deg,
+        uvs=masc_uvs,
         **masc_weights,
+        **masc_rig,
     )
-    print("makehuman_hm08_masculine written with smooth macro_weights & region_weights")
+    print("makehuman_hm08_masculine written with smooth macro_weights, region_weights, UVs & 36-bone rig")
 
     def body_record(base_id: str, label: str, package: str, macro_note: str,
                     source: str, extra: dict) -> dict:
@@ -895,6 +932,15 @@ def main() -> None:
                          "as written by the proof builders (pos = [obj.x, obj.z, obj.y])",
                 "macro_regions": list(MACRO_NAMES),
                 "tissue_regions": list(REGION_NAMES),
+                "has_uvs": True,
+                "has_skin_weights": True,
+                "has_joint_landmarks": True,
+            },
+            "rig": {
+                "contract": "anthroforge-36",
+                "joint_count": len(CONTRACT_BONES),
+                "max_influences_per_vertex": 4,
+                "joints": list(CONTRACT_BONES),
             },
             "macro": macro_note,
             "provenance": {"source": source, "licence": "CC0 (MakeHuman system assets via MPFB2)"},
