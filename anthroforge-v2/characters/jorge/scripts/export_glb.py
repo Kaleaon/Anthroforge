@@ -21,12 +21,11 @@ from pathlib import Path
 
 import numpy as np
 
-HERE = Path(__file__).resolve().parent
-OUT = HERE.parent
-V2 = OUT.parent.parent
+V2 = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(V2 / "hyper/scripts"))
 from hyper_common import BODY_END, load_base, load_macro, load_target
 
+OUT = Path(__file__).resolve().parents[1]
 TG = OUT / "targets"
 SCALE = 1.39
 
