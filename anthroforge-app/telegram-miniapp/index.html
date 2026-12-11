@@ -1187,6 +1187,7 @@
 
       // v2 verification handle (console / automated checks)
       window.__AF = { state, rigNodes, BONE_HIERARCHY, sculpt: sculptController, AFSculpt,
+        sculptHeadAt, pushSculptUndo, undoSculptStroke, rebuildAvatarGeometry, applySpeciesPreset,
         get skeleton() { return avatarSkeleton; },
         get bones() { return avatarBones; },
         get meshes() { return avatarMeshGroup; },
@@ -1644,7 +1645,6 @@
     function rebuildAvatarGeometry() {
       avatarMeshGroup.forEach(m => m.dispose());
       avatarMeshGroup = [];
-      // A rebuild changes mesh instances/topology; stale vertex snapshots must not be undoable.
       sculptController.beginHeadRebuild();
 
       // === v2: geometry is baked in TRUE bind pose. Zero every rig rotation and
@@ -3623,10 +3623,17 @@
       });
 
       async function buildCode() {
+        var coarseSteps = [2e-4, 5e-4, 1e-3, 2e-3, 5e-3, 1e-2, 2e-2, 5e-2, 1e-1];
         var code = await AFShareCode.encodeShareCode(recordHelper.buildRecord());
+        for (var i = 0; code.length > 4096 && i < coarseSteps.length; i++) {
+          code = await AFShareCode.encodeShareCode(recordHelper.buildRecord({ step: coarseSteps[i] }));
+        }
         if (code.length > 4096) throw new Error('share code exceeds Telegram sendData limit');
         return code;
       }
+
+      window.AFApplyRecord = recordHelper.applyRecord;
+      window.AFBuildCode = buildCode;
 
       function applyTheme() {
         if (!tg) return;
