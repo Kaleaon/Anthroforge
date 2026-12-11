@@ -128,7 +128,6 @@ def enforce_cage_halfspace():
     set_world(tis, TWx, TMx)
     set_world(jaw, JWx, JMx)
 
-
 report["margin_crossings_base"] = margin_crossings()
 
 # ---- tissue: full stack + whisker pads

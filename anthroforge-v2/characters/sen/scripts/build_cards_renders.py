@@ -10,7 +10,6 @@ import json, math, random
 from pathlib import Path
 import numpy as np
 import bpy
-from mathutils import Vector
 
 SEN = Path.home() / "workspace/anthroforge-v2/characters/sen"
 bpy.ops.wm.open_mainfile(filepath=str(SEN / "sen_build.blend"))
@@ -36,7 +35,6 @@ bm2.free()
 vg = cur.vertex_groups.new(name="all")
 vg.add(list(range(len(cur.data.vertices))), 1.0, "REPLACE")
 mat_clear = bpy.data.materials.new("Clear")
-mat_clear.use_nodes = True
 mat_clear.node_tree.nodes.remove(
     mat_clear.node_tree.nodes["Principled BSDF"])
 tr = mat_clear.node_tree.nodes.new("ShaderNodeBsdfTransparent")
@@ -125,10 +123,9 @@ def build_cards(chosen, path):
         s = np.concatenate([[0], np.cumsum(seg)])
         if s[-1] < 1e-6:
             return
-        q = np.array([np.interp(u, s, pts[:, k]) for k in range(3)]).T \
-            if False else np.stack(
-                [np.interp(np.linspace(0, s[-1], 5), s, pts[:, k])
-                 for k in range(3)], axis=1)
+        q = np.stack(
+            [np.interp(np.linspace(0, s[-1], 5), s, pts[:, k])
+             for k in range(3)], axis=1)
         w0 = WIDTHS[region]
         side = np.array([1.0, 0.0, 0.0])
         tw = rng.uniform(-0.6, 0.6)
@@ -163,7 +160,6 @@ def build_cards(chosen, path):
     ob = bpy.data.objects.new("FurCards", me)
     bpy.context.scene.collection.objects.link(ob)
     m = bpy.data.materials.new("CardMat")
-    m.use_nodes = True
     nt = m.node_tree
     bsdf = nt.nodes["Principled BSDF"]
     tex = nt.nodes.new("ShaderNodeTexImage")
@@ -202,7 +198,6 @@ scene.render.film_transparent = False
 world = bpy.data.worlds.new("W") if not bpy.data.worlds \
     else bpy.data.worlds[0]
 scene.world = world
-world.use_nodes = True
 world.node_tree.nodes["Background"].inputs[0].default_value = \
     (0.12, 0.12, 0.13, 1)
 cam_d2 = bpy.data.cameras.new("Cam")

@@ -34,7 +34,6 @@ scene.render.resolution_x = 950
 scene.render.resolution_y = 950
 
 world = bpy.data.worlds.new("W")
-world.use_nodes = True
 scene.world = world
 bg = world.node_tree.nodes["Background"]
 bg.inputs["Color"].default_value = (0.16, 0.16, 0.17, 1.0)
@@ -55,19 +54,16 @@ sun("FillSun", (math.radians(70), math.radians(-15), math.radians(-120)), 1.1, (
 sun("BackSun", (math.radians(100), math.radians(20), math.radians(160)), 1.6, (1.0, 0.98, 0.92))
 
 clay = bpy.data.materials.new("Clay")
-clay.use_nodes = True
 bsdf = clay.node_tree.nodes["Principled BSDF"]
 bsdf.inputs["Base Color"].default_value = (0.72, 0.70, 0.68, 1.0)
 bsdf.inputs["Roughness"].default_value = 0.58
 
 clay_dark = bpy.data.materials.new("ClayFeature")
-clay_dark.use_nodes = True
 bsdf_d = clay_dark.node_tree.nodes["Principled BSDF"]
 bsdf_d.inputs["Base Color"].default_value = (0.50, 0.48, 0.47, 1.0)
 bsdf_d.inputs["Roughness"].default_value = 0.45
 
 clay_eye = bpy.data.materials.new("ClayEye")
-clay_eye.use_nodes = True
 bsdf_e = clay_eye.node_tree.nodes["Principled BSDF"]
 bsdf_e.inputs["Base Color"].default_value = (0.86, 0.85, 0.83, 1.0)
 bsdf_e.inputs["Roughness"].default_value = 0.25

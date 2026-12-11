@@ -366,7 +366,6 @@ def submesh(o, vert_idx):
                 tris.append((idx[0], idx[k], idx[k + 1]))
     return W, tris
 
-
 tcage = np.where(group_weights(tis, "LipCage") > 0)[0]
 jcage = np.where(group_weights(jaw, "LipCage") > 0)[0]
 

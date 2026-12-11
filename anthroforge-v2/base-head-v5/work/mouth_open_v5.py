@@ -226,6 +226,7 @@ OUT["jaw_rigid_pose_check"] = {
     "max_normal_drift_deg": round(float(np.degrees(np.arccos(np.clip(np.einsum("ij,ij->i", n0, n1_back), -1, 1))).max()), 6),
 }
 
+# ---- synthetic lip-part field test
 cols = np.arange(81)
 fall = np.cos(np.clip((np.abs(cols - cen_col)) / 20.0, 0, 1) * math.pi / 2) ** 2
 trav = rot(jaw_edge, -20) - jaw_edge
