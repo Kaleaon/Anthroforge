@@ -915,6 +915,42 @@ const summary = {};
   h.dispose();
 }
 
+// ============================================================================
+// 7. 5x36 CLOSED WELDED LOFT VERTEX/TRIANGLE COUNT & BABYLON NORMAL AGREEMENT
+// ============================================================================
+{
+  const engine = new BABYLON.NullEngine();
+  const scene = new BABYLON.Scene(engine);
+  const cylRings = [];
+  for (let r = 0; r < 5; r++) {
+    const ring = [];
+    for (let i = 0; i < 36; i++) {
+      const t = (i / 36) * Math.PI * 2;
+      ring.push(new BABYLON.Vector3(Math.cos(t) * 0.1, r * 0.1, Math.sin(t) * 0.1));
+    }
+    cylRings.push(ring);
+  }
+  const cyl = AFSculpt.createWeldedLoftMesh(BABYLON, scene, 'cyl5x36', cylRings, {});
+  const pos = cyl.getVerticesData(BABYLON.VertexBuffer.PositionKind);
+  const nrm = cyl.getVerticesData(BABYLON.VertexBuffer.NormalKind);
+  const idx = cyl.getIndices();
+  assert.equal(cyl.getTotalVertices(), 180, '5x36 welded loft must build 180 vertices (<= 185, half of 370 DOUBLESIDE)');
+  assert.equal(idx.length / 3, 288, '5x36 welded loft must build 288 triangles (half of 576 DOUBLESIDE)');
+
+  const bjsNrm = [];
+  BABYLON.VertexData.ComputeNormals(pos, idx, bjsNrm);
+  let radialDot = 0;
+  let agreeDot = 0;
+  for (let v = 0; v < 180; v++) {
+    radialDot += nrm[v * 3] * pos[v * 3] + nrm[v * 3 + 2] * pos[v * 3 + 2];
+    agreeDot += nrm[v * 3] * bjsNrm[v * 3] + nrm[v * 3 + 1] * bjsNrm[v * 3 + 1] + nrm[v * 3 + 2] * bjsNrm[v * 3 + 2];
+  }
+  assert.ok(radialDot > 0, `5x36 welded loft must have positive outward radial normals (got ${radialDot})`);
+  assert.ok(agreeDot / 180 > 0.9999, `Stored normals must agree with BABYLON.VertexData.ComputeNormals (got ${agreeDot / 180})`);
+  scene.dispose();
+  engine.dispose();
+}
+
 if (process.argv.includes('--json')) {
   console.log(JSON.stringify(summary));
 } else {

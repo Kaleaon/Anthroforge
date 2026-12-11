@@ -792,4 +792,65 @@ for (const forbidden of ['AF_VOCABULARY', 'function decodeShareCode', 'AF_PRESET
   assert.ok(!v2Html.includes(forbidden), `v2 HTML must not contain inline ${forbidden}`);
 }
 
+// 16. Legacy 2-sided DOUBLESIDE loft arrays (740-vert HIGH, 500-vert BASE, 210-vert mandible)
+//     resample accurately onto welded single-shell lofts without ring/shell scrambling.
+{
+  const legacy740 = new Array(2 * 10 * 37 * 3).fill(0);
+  // 1 cm +Y bump at ring 2, step 9 on both front and back shells
+  legacy740[(2 * 37 + 9) * 3 + 1] = 0.01;
+  legacy740[(370 + 2 * 37 + 9) * 3 + 1] = 0.01;
+  const welded360 = AFShareCode.resampleLoftOffsets(legacy740, 10, 36, { welded: true });
+  assert.equal(welded360.length, 360 * 3);
+  assert.equal(welded360[(2 * 36 + 9) * 3 + 1], 0.01);
+  // Every other vertex must stay 0 (no ring scrambling)
+  for (let v = 0; v < 360; v++) {
+    if (v === 2 * 36 + 9) continue;
+    assert.equal(welded360[v * 3], 0);
+    assert.equal(welded360[v * 3 + 1], 0);
+    assert.equal(welded360[v * 3 + 2], 0);
+  }
+
+  // Legacy 500-vert BASE DOUBLESIDE -> 240-vert welded BASE
+  const legacy500 = new Array(2 * 10 * 25 * 3).fill(0);
+  legacy500[(4 * 25 + 6) * 3] = -0.015;
+  const welded240 = AFShareCode.resampleLoftOffsets(legacy500, 10, 24, { welded: true });
+  assert.equal(welded240.length, 240 * 3);
+  assert.equal(welded240[(4 * 24 + 6) * 3], -0.015);
+
+  // Legacy 210-vert mandible DOUBLESIDE -> 100-vert welded mandible (back-shell fallback when front is zero)
+  const legacyMandible = new Array(2 * 5 * 21 * 3).fill(0);
+  legacyMandible[(105 + 1 * 21 + 5) * 3 + 2] = 0.008;
+  const weldedMandible = AFShareCode.resampleLoftOffsets(legacyMandible, 5, 20, { welded: true });
+  assert.equal(weldedMandible.length, 100 * 3);
+  assert.equal(weldedMandible[(1 * 20 + 5) * 3 + 2], 0.008);
+}
+
+// 17. Per-axis sculpt offsets clamp cleanly to signed Int16 [-3.2768 m, +3.2767 m] without throwing
+//     and without degrading 0.1 mm quantization precision on normal vertices.
+{
+  const extreme = new Array(360 * 3).fill(0);
+  extreme[0] = 10.0;       // clamps to +3.2767 m
+  extreme[1] = -10.0;      // clamps to -3.2768 m
+  extreme[2] = 1e308;      // clamps to +3.2767 m (must not overflow qStep to Infinity)
+  extreme[3] = -1e308;     // clamps to -3.2768 m
+  extreme[4] = 0.01234;    // normal vertex retains 0.1 mm precision -> 0.0123
+  extreme[5] = -0.00567;   // normal vertex retains 0.1 mm precision -> -0.0057
+
+  const packedExtreme = AFShareCode.packHeadSculpt({ 'head_wolf:headSnoutLoft': extreme }, 'head_wolf');
+  assert.equal(packedExtreme['head_wolf:headSnoutLoft'].q, 1e-4);
+  const extremeCode = await AFShareCode.encodeShareCode({
+    ...sculptedRecord,
+    identity: { ...sculptedRecord.identity, head_sculpt: packedExtreme },
+  });
+  assert.ok(extremeCode.length < 4096);
+  const decodedExtreme = await AFShareCode.decodeShareCode(extremeCode);
+  const unpackedExtreme = AFShareCode.unpackHeadSculpt(decodedExtreme.identity.head_sculpt, 'head_wolf')['head_wolf:headSnoutLoft'];
+  assert.equal(unpackedExtreme[0], 3.2767);
+  assert.equal(unpackedExtreme[1], -3.2768);
+  assert.equal(unpackedExtreme[2], 3.2767);
+  assert.equal(unpackedExtreme[3], -3.2768);
+  assert.ok(Math.abs(unpackedExtreme[4] - 0.01234) <= 5e-5);
+  assert.ok(Math.abs(unpackedExtreme[5] - (-0.00567)) <= 5e-5);
+}
+
 console.log('test_sharecode_js: all checks passed');
