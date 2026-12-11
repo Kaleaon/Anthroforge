@@ -28,13 +28,92 @@ REQUIRED_HUMANOID = (
     "RightUpperArm", "RightLowerArm", "RightHand", "LeftUpperLeg", "LeftLowerLeg",
     "LeftFoot", "RightUpperLeg", "RightLowerLeg", "RightFoot",
 )
+GENITAL_BONES = ("GenBase", "GenScrot", "Gen01", "Gen02", "Gen03", "Gen04")
 
-def parse_args():
-    argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
+
+def strip_genital_weights_on_mesh(
+    obj,
+    genital_names: tuple[str, ...] = GENITAL_BONES,
+    fallback_group_name: str = "Pelvis",
+) -> list[str]:
+    """Transfer any genital vertex weights to Pelvis, remove genital groups, and normalize."""
+    genital_set = set(genital_names)
+    genital_groups = [vg for vg in list(obj.vertex_groups) if vg.name in genital_set]
+    if not genital_groups:
+        return []
+
+    genital_indices = {vg.index for vg in genital_groups}
+    fallback_group = obj.vertex_groups.get(fallback_group_name)
+    if fallback_group is None:
+        fallback_group = obj.vertex_groups.new(name=fallback_group_name)
+
+    mesh_data = obj.data
+    for vertex in mesh_data.vertices:
+        transfer = 0.0
+        for elem in vertex.groups:
+            if elem.group in genital_indices:
+                transfer += float(elem.weight)
+        if transfer > 0.0:
+            fallback_group.add([vertex.index], transfer, "ADD")
+
+    removed_names = sorted(vg.name for vg in genital_groups)
+    for vg in genital_groups:
+        obj.vertex_groups.remove(vg)
+
+    # Normalize remaining weights so smooth pelvis deformation stays unit-summed.
+    for vertex in mesh_data.vertices:
+        total = sum(float(elem.weight) for elem in vertex.groups)
+        if total > 0.0:
+            for elem in vertex.groups:
+                elem.weight = float(elem.weight) / total
+    return removed_names
+
+
+def strip_genital_bones_from_armature(
+    armature,
+    meshes,
+    *,
+    bpy_mod=None,
+    genital_names: tuple[str, ...] = GENITAL_BONES,
+) -> list[str]:
+    """Strip residual genital bones and vertex groups from SFW imports."""
+    bpy_ref = bpy_mod if bpy_mod is not None else bpy
+    genital_set = set(genital_names)
+    for obj in meshes:
+        strip_genital_weights_on_mesh(obj, genital_names=genital_names)
+
+    present = sorted(b.name for b in armature.data.bones if b.name in genital_set)
+    if not present:
+        return []
+
+    bpy_ref.ops.object.select_all(action="DESELECT")
+    armature.select_set(True)
+    bpy_ref.context.view_layer.objects.active = armature
+    bpy_ref.ops.object.mode_set(mode="EDIT")
+    try:
+        edit_bones = armature.data.edit_bones
+        for name in present:
+            eb = edit_bones.get(name)
+            if eb is not None:
+                edit_bones.remove(eb)
+    finally:
+        bpy_ref.ops.object.mode_set(mode="OBJECT")
+    return present
+
+
+def parse_args(argv: list[str] | None = None):
+    if argv is None:
+        argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--input", required=True, type=Path)
     p.add_argument("--output", required=True, type=Path)
     p.add_argument("--profile", choices=("vrchat", "unity", "unreal"), default="vrchat")
+    p.add_argument(
+        "--adult-content",
+        action="store_true",
+        default=False,
+        help="Retain optional adult genital bones (default strips them for SFW exports).",
+    )
     return p.parse_args(argv)
 
 def main():
@@ -56,6 +135,9 @@ def main():
     if not meshes:
         raise RuntimeError("GLB contains no mesh objects.")
     armature = armatures[0]
+    stripped_genital_bones: list[str] = []
+    if not args.adult_content:
+        stripped_genital_bones = strip_genital_bones_from_armature(armature, meshes, bpy_mod=bpy)
     source_names = {b.name for b in armature.data.bones}
     missing = sorted(set(BONE_RENAME) - source_names)
     if missing:
@@ -75,6 +157,9 @@ def main():
         if bone:
             bone.name = new
     final_names = {b.name for b in armature.data.bones}
+    genital_present = sorted(final_names & set(GENITAL_BONES))
+    if not args.adult_content and genital_present:
+        raise RuntimeError("SFW FBX export retained genital bones: " + ", ".join(genital_present))
     missing_humanoid = sorted(set(REQUIRED_HUMANOID) - final_names)
     if missing_humanoid:
         raise RuntimeError("Unity Humanoid mapping incomplete: " + ", ".join(missing_humanoid))
@@ -98,6 +183,9 @@ def main():
         "mesh_objects": len(meshes), "armature": armature.name,
         "bone_count": len(final_names), "required_humanoid_bones": list(REQUIRED_HUMANOID),
         "missing_humanoid_bones": missing_humanoid, "mapped_bones": BONE_RENAME,
+        "adult_content_enabled": bool(args.adult_content),
+        "stripped_genital_bones": stripped_genital_bones,
+        "genital_bones_present": genital_present,
         "status": "fbx_written_unity_import_validation_required",
         "not_provided": ([
             "eye-look bones and constraints", "viseme blendshapes and expression menu",

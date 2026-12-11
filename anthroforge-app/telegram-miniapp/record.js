@@ -19,6 +19,17 @@
   };
   var VALID_BASE_BODIES = ['max', 'maxine', 'maxwell', 'bara'];
   var SAFE_CHAR_ID = /^[A-Za-z0-9_-]+$/;
+  var SFW_PELVIS_PART = 'pelvis_smooth';
+
+  function isAdultPelvisPart(partId) {
+    return typeof partId === 'string' && partId.length > 0 && partId !== SFW_PELVIS_PART;
+  }
+
+  function isAdultPartEntry(entry) {
+    if (!entry || typeof entry !== 'object') return false;
+    if (entry.slot === 'pelvis.genital') return true;
+    return entry.slot === 'pelvis' && isAdultPelvisPart(entry.part);
+  }
 
   function cloneJson(value) {
     if (value === null || typeof value !== 'object') return value;
@@ -79,8 +90,13 @@
     var storedSpeciesKey = null;
     var storedFur = {};
     var storedUnmappedSliders = null;
+    var lastAdultBlockNotice = null;
 
     function buildRecord(sculptOptions) {
+      var adultEnabled = !!(state.adultContentEnabled);
+      var equippedPelvis = state.equipped ? state.equipped.pelvis : null;
+      var hasAdultPelvis = adultEnabled && isAdultPelvisPart(equippedPelvis);
+
       var sliders = {};
       // Canonical sliders imported from a preset/code go in first:
       // a bodyslide key below overwrites its canonical twin, because
@@ -88,11 +104,17 @@
       Object.keys(state.coreSliders || {}).forEach(function (k) { sliders[k] = state.coreSliders[k]; });
       Object.keys(state.morphs || {}).forEach(function (k) { sliders['morph.' + k] = state.morphs[k]; });
       Object.keys(state.bodyslide || {}).forEach(function (k) { sliders['bodyslide.' + k] = state.bodyslide[k]; });
-      Object.keys(state.sos || {}).forEach(function (k) { sliders['sos.' + k] = state.sos[k]; });
+      if (hasAdultPelvis) {
+        Object.keys(state.sos || {}).forEach(function (k) { sliders['sos.' + k] = state.sos[k]; });
+      }
       Object.keys(state.drivers || {}).forEach(function (k) { sliders['driver.' + k] = state.drivers[k]; });
 
       var parts = Object.keys(state.equipped || {}).map(function (slot) {
-        return { slot: slot, part: state.equipped[slot] };
+        var partId = state.equipped[slot];
+        if (!adultEnabled && slot === 'pelvis' && isAdultPelvisPart(partId)) {
+          partId = SFW_PELVIS_PART;
+        }
+        return { slot: slot, part: partId };
       });
 
       var rawName = typeof opts.getName === 'function' ? opts.getName() : storedName;
@@ -153,7 +175,7 @@
 
       var vocab = getVocabulary();
       if (vocab && typeof vocab.translateRecord === 'function') {
-        var translated = vocab.translateRecord(raw);
+        var translated = vocab.translateRecord(raw, { adultContentEnabled: hasAdultPelvis });
         translated.warnings.forEach(function (w) { console.warn('[vocabulary]', w); });
         return translated.record;
       }
@@ -164,6 +186,9 @@
       if (!record || record.format !== 'anthroforge.character') {
         throw new Error('not an AnthroForge character record');
       }
+      var adultEnabled = !!(state.adultContentEnabled);
+      var blockedAdultParts = [];
+      lastAdultBlockNotice = null;
       if (typeof record.id === 'string' && SAFE_CHAR_ID.test(record.id)) {
         charId = record.id;
       }
@@ -200,7 +225,11 @@
       }
       resetAndApplyHeadShape(state.headShape, identity.head_shape);
 
-      [['morphs', state.morphs], ['sos', state.sos], ['drivers', state.drivers]].forEach(function (pair) {
+      var identityPairs = [['morphs', state.morphs], ['drivers', state.drivers]];
+      if (adultEnabled) {
+        identityPairs.push(['sos', state.sos]);
+      }
+      identityPairs.forEach(function (pair) {
         var vals = identity[pair[0]];
         var target = pair[1];
         if (vals && typeof vals === 'object' && target && typeof target === 'object') {
@@ -245,10 +274,25 @@
       }
 
       (record.parts || []).forEach(function (entry) {
-        if (entry && entry.slot && entry.part && state.equipped && entry.slot in state.equipped) {
+        if (!entry || !entry.slot || !entry.part) return;
+        if (!adultEnabled && isAdultPartEntry(entry)) {
+          blockedAdultParts.push(entry.part);
+          if (state.equipped && 'pelvis' in state.equipped) {
+            state.equipped.pelvis = SFW_PELVIS_PART;
+          }
+          return;
+        }
+        if (state.equipped && entry.slot in state.equipped) {
           state.equipped[entry.slot] = entry.part;
         }
       });
+      if (!adultEnabled && state.equipped && 'pelvis' in state.equipped && isAdultPelvisPart(state.equipped.pelvis)) {
+        state.equipped.pelvis = SFW_PELVIS_PART;
+      }
+      if (blockedAdultParts.length > 0) {
+        lastAdultBlockNotice = '🛡️ SFW mode blocked adult anatomy (' + blockedAdultParts.join(', ') +
+          '); smooth pelvis equipped. Enable Adult Anatomy preference to view.';
+      }
 
       var sc = getShareCode();
       var sculptMod = getSculpt();
@@ -265,6 +309,13 @@
 
       if (typeof opts.onAfterApply === 'function') {
         opts.onAfterApply(record);
+      }
+      if (blockedAdultParts.length > 0) {
+        if (typeof opts.onAdultPartBlocked === 'function') {
+          opts.onAdultPartBlocked(blockedAdultParts, lastAdultBlockNotice);
+        } else if (typeof opts.toast === 'function') {
+          opts.toast(lastAdultBlockNotice);
+        }
       }
       return record;
     }
@@ -306,10 +357,13 @@
           applyRecord(record);
           var label = record.name || 'character';
           if (importStatus) {
-            importStatus.textContent = '✅ Imported ' + label +
-              ' — ' + Object.keys(record.sliders || {}).length + ' sliders.';
+            importStatus.textContent = lastAdultBlockNotice
+              ? '✅ Imported ' + label + ' — ' + lastAdultBlockNotice
+              : '✅ Imported ' + label + ' — ' + Object.keys(record.sliders || {}).length + ' sliders.';
           }
-          if (typeof toastFn === 'function') toastFn('✅ Imported ' + label);
+          if (typeof toastFn === 'function') {
+            toastFn(lastAdultBlockNotice || ('✅ Imported ' + label));
+          }
           if (importModal && importModal.classList) {
             setTimeout(function () { importModal.classList.add('hidden'); }, 900);
           }
@@ -343,12 +397,15 @@
       buildRecord: buildRecord,
       applyRecord: applyRecord,
       bindImportModal: bindImportModal,
-      getCharacterId: function () { return charId; }
+      getCharacterId: function () { return charId; },
+      getLastAdultBlockNotice: function () { return lastAdultBlockNotice; }
     };
   }
 
   var api = {
     DEFAULT_HEAD_SHAPE: DEFAULT_HEAD_SHAPE,
+    SFW_PELVIS_PART: SFW_PELVIS_PART,
+    isAdultPelvisPart: isAdultPelvisPart,
     createRecordHelper: createRecordHelper
   };
   global.AFRecord = api;
