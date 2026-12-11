@@ -80,7 +80,7 @@
     var storedFur = {};
     var storedUnmappedSliders = null;
 
-    function buildRecord() {
+    function buildRecord(sculptOptions) {
       var sliders = {};
       // Canonical sliders imported from a preset/code go in first:
       // a bodyslide key below overwrites its canonical twin, because
@@ -117,10 +117,16 @@
       }
 
       var sourceName = typeof opts.source === 'function' ? opts.source() : (opts.source || 'web');
+      var sc = getShareCode();
       var sculptMod = getSculpt();
-      var headSculptPayload = (sculptMod && typeof sculptMod.serializeHeadSculpt === 'function')
-        ? sculptMod.serializeHeadSculpt(state.headSculpt || {})
-        : cloneJson(state.headSculpt || {});
+      var headSculptPayload = (sc && typeof sc.packHeadSculpt === 'function')
+        ? sc.packHeadSculpt(
+            state.headSculpt,
+            Object.assign({ headPart: state.equipped && state.equipped.head }, sculptOptions || {})
+          )
+        : ((sculptMod && typeof sculptMod.serializeHeadSculpt === 'function')
+            ? sculptMod.serializeHeadSculpt(state.headSculpt || {})
+            : cloneJson(state.headSculpt || {}));
       var identity = {
         source: sourceName,
         species: activeSpecies,
@@ -189,12 +195,6 @@
         ? cloneJson(identity.unmapped_sliders)
         : null;
 
-      var sculptMod = getSculpt();
-      state.headSculpt = (sculptMod && typeof sculptMod.deserializeHeadSculpt === 'function')
-        ? sculptMod.deserializeHeadSculpt(identity.head_sculpt)
-        : ((identity.head_sculpt && typeof identity.head_sculpt === 'object' && !Array.isArray(identity.head_sculpt))
-            ? cloneJson(identity.head_sculpt)
-            : {});
       if (!state.headShape || typeof state.headShape !== 'object' || Array.isArray(state.headShape)) {
         state.headShape = {};
       }
@@ -249,6 +249,19 @@
           state.equipped[entry.slot] = entry.part;
         }
       });
+
+      var sc = getShareCode();
+      var sculptMod = getSculpt();
+      state.headSculpt = (sc && typeof sc.unpackHeadSculpt === 'function')
+        ? sc.unpackHeadSculpt(identity.head_sculpt, state.equipped && state.equipped.head)
+        : ((sculptMod && typeof sculptMod.deserializeHeadSculpt === 'function')
+            ? sculptMod.deserializeHeadSculpt(identity.head_sculpt)
+            : ((identity.head_sculpt && typeof identity.head_sculpt === 'object' && !Array.isArray(identity.head_sculpt))
+                ? cloneJson(identity.head_sculpt)
+                : {}));
+      if (Array.isArray(state.sculptUndo)) {
+        state.sculptUndo = [];
+      }
 
       if (typeof opts.onAfterApply === 'function') {
         opts.onAfterApply(record);

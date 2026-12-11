@@ -20,7 +20,7 @@ if str(CHARS) not in sys.path:
 
 from common.verify_head import glb_meshes, rulers  # noqa: E402
 
-DEFAULT_BASE = V2 / "base-head-v5" / "neutral_base_head_v5.glb"
+DEFAULT_BASE = V2 / "base-head-v6" / "neutral_base_head_v6.glb"
 DEFAULT_BUILT = CHAR / "kaleaon_head.glb"
 DEFAULT_OUT = CHAR / "work" / "verify_addendum.json"
 
