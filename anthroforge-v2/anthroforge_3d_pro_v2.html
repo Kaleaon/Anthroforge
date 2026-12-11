@@ -13,6 +13,7 @@
   <script src="https://cdn.jsdelivr.net/npm/babylonjs-loaders@7.31.2/babylonjs.loaders.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/babylonjs-serializers@7.31.2/babylonjs.serializers.min.js"></script>
   <script src="lib/sculpt.js"></script>
+  <script src="lib/print_stl.js"></script>
   <!-- Shared AnthroForge codec, vocabulary, presets & record helper (serve HTTP from repo root; file:// also works) -->
   <script src="../anthroforge-app/telegram-miniapp/sharecode.js"></script>
   <script src="../anthroforge-app/telegram-miniapp/vocabulary.js"></script>
@@ -151,6 +152,9 @@
       </button>
       <button id="btn-export-glb" class="px-2.5 py-1 rounded-md text-xs font-semibold bg-gradient-to-r from-amber-500 to-amber-600 text-slate-950 hover:from-amber-400 hover:to-amber-500 transition shadow-md shadow-amber-500/10">
         Export .GLB
+      </button>
+      <button id="btn-export-stl" class="px-2.5 py-1 rounded-md text-xs font-semibold bg-emerald-500/20 text-emerald-300 border border-emerald-500/50 hover:bg-emerald-500/30 transition" title="Fuse posed avatar into a watertight millimetre .STL with Manifold CSG">
+        Export .STL
       </button>
       <button id="btn-export-json" class="px-2.5 py-1 rounded-md text-xs font-medium bg-slate-800 text-slate-200 border border-slate-700 hover:border-amber-400/50 transition">
         Save .afchar.json
@@ -2235,7 +2239,7 @@
         ));
       });
       createOrganicLoftMesh('upperArmLoft_' + sideKey, upperArmRings, 'Shoulder_' + sideKey, {
-        material: armMat, smoothPasses: 1
+        material: armMat, smoothPasses: 1, capEnds: true
       });
 
       const forearmRings = [];
@@ -2264,7 +2268,8 @@
       createOrganicLoftMesh('forearmLoft_' + sideKey, forearmRings, 'Elbow_' + sideKey, {
         tipAccentStart: 0.55,
         material: armMat,
-        smoothPasses: 1
+        smoothPasses: 1,
+        capEnds: true
       });
 
       if (isCyber) {
@@ -2284,7 +2289,8 @@
         new BABYLON.Vector3(s * 0.02, sl.y, 0.015), sl.rx, sl.rz, 18
       ));
       createOrganicLoftMesh('handPalmLoft_' + sideKey, palmRings, 'Wrist_' + sideKey, {
-        material: armId === 'arm_gryphon' ? materials.claws : materials.accent
+        material: armId === 'arm_gryphon' ? materials.claws : materials.accent,
+        capEnds: true
       });
 
       for (let d = 0; d < 4; d++) {
@@ -2356,7 +2362,8 @@
         maxZ: 0.14,
         ventralWidth: 0.12,
         material: legMat,
-        smoothPasses: 1
+        smoothPasses: 1,
+        capEnds: true
       });
 
       const calfRings = [];
@@ -2384,7 +2391,8 @@
       createOrganicLoftMesh('calfLoft_' + sideKey, calfRings, 'Knee_' + sideKey, {
         tipAccentStart: isDigi ? 0.70 : 0.55,
         material: legMat,
-        smoothPasses: 1
+        smoothPasses: 1,
+        capEnds: true
       });
 
       const hockRings = [];
@@ -2401,7 +2409,8 @@
       });
       createOrganicLoftMesh('tarsusLoft_' + sideKey, hockRings, 'Ankle_' + sideKey, {
         material: legId === 'leg_gryphon' ? materials.claws : materials.accent,
-        smoothPasses: 1
+        smoothPasses: 1,
+        capEnds: true
       });
 
       const footBase = BABYLON.MeshBuilder.CreateSphere('footCushion_' + sideKey, {
@@ -2582,7 +2591,8 @@
           tipAccentStart: segIdx === 2 ? 0.15 : 1.1,
           tipUseSecondary: isFennec,
           material: isCyber ? (segIdx === 2 ? materials.glow : materials.accent) : materials.organicSkin,
-          smoothPasses: 1
+          smoothPasses: 1,
+          capEnds: true
         });
       });
     }
@@ -3438,6 +3448,116 @@
         URL.revokeObjectURL(url);
         showToast('💾 Downloaded canonical .afchar.json (Core format)!');
       });
+
+      // Print-ready Manifold CSG .STL export dialog & handler
+      const stlBtn = document.getElementById('btn-export-stl');
+      if (stlBtn && typeof AFPrintSTL !== 'undefined') {
+        const stlModal = document.createElement('div');
+        stlModal.id = 'stl-export-modal';
+        stlModal.style.cssText = 'display:none;position:fixed;inset:0;z-index:60;background:rgba(2,6,23,0.78);align-items:center;justify-content:center;padding:16px;';
+        stlModal.innerHTML = `
+          <div style="width:100%;max-width:460px;background:#0b1325;border:1px solid rgba(16,185,129,0.4);border-radius:12px;padding:16px;color:#e2e8f0;box-shadow:0 24px 60px rgba(0,0,0,0.6);">
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;">
+              <h2 style="font-size:14px;font-weight:700;color:#6ee7b7;margin:0;">Print-Ready .STL Export (Manifold CSG)</h2>
+              <button id="stl-modal-close" type="button" style="background:none;border:none;color:#94a3b8;font-size:16px;cursor:pointer;">✕</button>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:10px;font-size:12px;">
+              <label style="display:flex;flex-direction:column;gap:4px;">
+                <span style="color:#94a3b8;font-weight:600;">Scale Preset (millimetres)</span>
+                <select id="stl-profile-select" style="background:#0f172a;border:1px solid #334155;border-radius:6px;padding:6px 8px;color:#e2e8f0;">
+                  <option value="miniature_30mm">30 mm Miniature (Tabletop)</option>
+                  <option value="miniature_34mm">34 mm Miniature (Heroic)</option>
+                  <option value="wearable">Life-Size / Wearable (mm)</option>
+                </select>
+              </label>
+              <label style="display:flex;flex-direction:column;gap:4px;">
+                <span style="color:#94a3b8;font-weight:600;">Pedestal Base (25.4 mm / 1 in)</span>
+                <select id="stl-base-select" style="background:#0f172a;border:1px solid #334155;border-radius:6px;padding:6px 8px;color:#e2e8f0;">
+                  <option value="fused">Fused 25.4 mm Base (Single Solid)</option>
+                  <option value="separate">Separate 25.4 mm Base (2 Watertight STLs)</option>
+                  <option value="none">No Base (Character Only)</option>
+                </select>
+              </label>
+              <label style="display:flex;align-items:center;gap:8px;cursor:pointer;padding:6px 8px;background:#0f172a;border:1px solid #334155;border-radius:6px;">
+                <input id="stl-strength-toggle" type="checkbox" />
+                <span><strong>Strength Pass</strong> (explicitly thicken thin walls &amp; log modified regions)</span>
+              </label>
+              <div id="stl-qa-output" style="background:#060a12;border:1px solid #1e293b;border-radius:8px;padding:10px;font-family:'JetBrains Mono',monospace;font-size:11px;line-height:1.45;white-space:pre-wrap;max-height:185px;overflow-y:auto;color:#cbd5e1;">
+                Ready — click <strong>Fuse &amp; Download .STL</strong> to cap ribbons, run Manifold CSG union, and inspect print QA.
+              </div>
+              <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:4px;">
+                <button id="stl-btn-check" type="button" style="padding:7px 12px;border-radius:6px;font-size:12px;font-weight:600;background:#1e293b;color:#e2e8f0;border:1px solid #475569;cursor:pointer;">Run Print QA</button>
+                <button id="stl-btn-download" type="button" style="padding:7px 14px;border-radius:6px;font-size:12px;font-weight:700;background:#10b981;color:#020617;border:none;cursor:pointer;">Fuse &amp; Download .STL</button>
+              </div>
+            </div>
+          </div>`;
+        document.body.appendChild(stlModal);
+
+        const profileSel = document.getElementById('stl-profile-select');
+        const baseSel = document.getElementById('stl-base-select');
+        const strengthCb = document.getElementById('stl-strength-toggle');
+        const qaOut = document.getElementById('stl-qa-output');
+
+        profileSel.addEventListener('change', () => {
+          baseSel.value = profileSel.value === 'wearable' ? 'none' : 'fused';
+        });
+        stlBtn.addEventListener('click', () => { stlModal.style.display = 'flex'; });
+        document.getElementById('stl-modal-close').addEventListener('click', () => { stlModal.style.display = 'none'; });
+
+        async function runStlExport(shouldDownload) {
+          if (typeof BABYLON.STLExport === 'undefined') {
+            qaOut.textContent = '⚠️ BABYLON.STLExport serializer is still loading; please retry.';
+            return null;
+          }
+          qaOut.textContent = '⏳ Capping 22+ ribbon meshes, fusing Manifold CSG solid, and running print QA...';
+          try {
+            const allMeshes = [...avatarMeshGroup, ...(state.importedGlbMeshes || [])];
+            const res = await AFPrintSTL.buildAvatarSTL(BABYLON, scene, allMeshes, {
+              profile: profileSel.value,
+              baseMode: baseSel.value,
+              strengthPass: strengthCb.checked,
+              manifoldUrl: './lib/manifold.js',
+              fileName: `anthroforge_${(state.activeSpecies || 'avatar').replace(/[^a-z0-9_-]/gi, '_')}_${profileSel.value}`
+            });
+            window.__lastStlExportReport = res.qa;
+            const q = res.qa;
+            const lines = [
+              `${q.manifold ? '✅ MANIFOLD SOLID' : '⛔ NON-MANIFOLD'} • ${q.components} solid(s) • ${q.triangleCount.toLocaleString()}/${q.triangleCap.toLocaleString()} tris`,
+              `Edges: ${q.openBoundaryEdges} open • ${q.nonManifoldEdges} non-manifold • Vol: ${q.volumeMm3.toFixed(1)} mm³`,
+              `Size: ${q.dimensionsMm.map(v => v.toFixed(1)).join(' × ')} mm (char H: ${q.characterHeightMm.toFixed(2)} mm)`,
+              `Fused ${q.fusedPartCount} parts (${q.cappedMeshCount} ribbons capped) • ${(q.bytes / 1024).toFixed(0)} KB`,
+              `Strength pass: ${q.strengthPassApplied ? 'ON (' + q.strengthPassLog.length + ' regions logged)' : 'OFF (no silent edits)'}`
+            ];
+            if (q.baseQa) {
+              lines.push(`Separate Base STL: ${q.baseQa.manifold ? '✅' : '⛔'} ${q.baseQa.dimensionsMm.map(v => v.toFixed(1)).join(' × ')} mm`);
+            }
+            if (q.strengthPassLog.length) {
+              lines.push('Modified regions: ' + q.strengthPassLog.map(r => `${r.region}(+${r.addedThicknessMm}mm)`).join(', '));
+            }
+            if (q.thinWallWarnings.length) {
+              lines.push('⚠️ Thin-wall warnings: ' + q.thinWallWarnings.map(w => `${w.region} ${w.minThicknessMm}mm`).join(', '));
+            }
+            qaOut.textContent = lines.join('\n');
+            const statusEl = document.getElementById('status-text');
+            if (shouldDownload && !q.blocked) {
+              res.download();
+              if (statusEl) statusEl.textContent = `✅ Exported fused .STL (${q.profile}): ${q.triangleCount.toLocaleString()} tris • ${q.components} manifold solid`;
+              showToast(`✅ Downloaded watertight ${res.fileName}${res.baseFileName ? ' + ' + res.baseFileName : ''}`);
+            } else if (q.blocked) {
+              if (statusEl) statusEl.textContent = `⛔ STL blocked by print QA: ${q.errors.join('; ')}`;
+              showToast('⛔ STL export blocked — see print QA');
+            }
+            return res;
+          } catch (err) {
+            qaOut.textContent = `⛔ STL export error: ${err.message || err}`;
+            showToast('⛔ STL export error');
+            return null;
+          }
+        }
+
+        document.getElementById('stl-btn-check').addEventListener('click', () => runStlExport(false));
+        document.getElementById('stl-btn-download').addEventListener('click', () => runStlExport(true));
+      }
     }
 
     const recordHelper = AFRecord.createRecordHelper({
