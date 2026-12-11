@@ -63,7 +63,17 @@ _TOOLS: list[tuple[int, str, bool]] = [
 TOOL_NAMES: list[str] = [name for _, name, _ in _TOOLS]
 MVP_TOOL_NAMES: list[str] = [name for _, name, mvp in _TOOLS if mvp]
 
-_LIVE_TOOLS = frozenset({"validate_character", "export_run"})
+_LIVE_TOOLS = frozenset({"validate_character", "export_run", "sliders_set"})
+_SESSIONS: dict[str, object] = {}
+_DEFAULT_LIBRARY = None
+
+
+def _get_library():
+    global _DEFAULT_LIBRARY
+    if _DEFAULT_LIBRARY is None:
+        from core.build import Library
+        _DEFAULT_LIBRARY = Library.load()
+    return _DEFAULT_LIBRARY
 
 
 def describe_tools() -> list[dict]:
@@ -116,7 +126,7 @@ def _export_run(arguments: dict) -> dict:
     out = arguments.get("out")
     if not out:
         raise ValueError("export_run needs an 'out' GLB path")
-    library = Library.load()
+    library = _get_library()
     report = build_character(
         character, library,
         out_path=Path(out),
@@ -124,6 +134,7 @@ def _export_run(arguments: dict) -> dict:
         strict=bool(arguments.get("strict", False)),
         run_qa=bool(arguments.get("run_qa", True)),
         include_anatomy_layers=bool(arguments.get("include_anatomy_layers", True)),
+        include_morphs=bool(arguments.get("include_morphs", False)),
     )
     return {
         "ok": report.ok,
@@ -142,9 +153,56 @@ def _export_run(arguments: dict) -> dict:
     }
 
 
+def _sliders_set(arguments: dict) -> dict:
+    """#8: incrementally update sliders in a stateful CharacterSession and
+    return updated effective sliders, warnings, and regional fold counts."""
+    from core.build import CharacterSession
+
+    updates = arguments.get("sliders")
+    if not isinstance(updates, dict):
+        raise ValueError("sliders_set needs a 'sliders' mapping of slider_id -> float")
+
+    session_id = arguments.get("session_id")
+    session = _SESSIONS.get(session_id) if session_id else None
+    if session is None:
+        character = _character_from_args(arguments)
+        session = CharacterSession(
+            character,
+            _get_library(),
+            belly_variant=arguments.get("belly_variant"),
+            include_anatomy_layers=bool(arguments.get("include_anatomy_layers", True)),
+        )
+        session_id = session_id or character.id
+        _SESSIONS[session_id] = session
+
+    res = session.set_sliders(
+        updates,
+        check_folds=bool(arguments.get("check_folds", True)),
+    )
+    return {
+        "ok": res.ok,
+        "session_id": session_id,
+        "character_id": res.character_id,
+        "base_id": res.base_id,
+        "effective_sliders": res.effective_sliders,
+        "derived": res.derived,
+        "applied": res.applied,
+        "unapplied": res.unapplied,
+        "warnings": res.warnings,
+        "flips_body": res.flips_body,
+        "flips_all": res.flips_all,
+        "min_body_dot": res.min_body_dot,
+        "elapsed_ms": res.elapsed_ms,
+        "incremental": res.incremental,
+        "affected_faces": res.affected_faces,
+        "provenance": res.provenance,
+    }
+
+
 _HANDLERS = {
     "validate_character": _validate_character,
     "export_run": _export_run,
+    "sliders_set": _sliders_set,
 }
 
 
