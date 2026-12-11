@@ -22,7 +22,7 @@ import json as _json
 import struct
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 import numpy as np
 
@@ -159,7 +159,7 @@ class InstanceField:
     slider_id: str
     base_id: str
     linear: np.ndarray                       # (n_verts, 3) metres
-    sag: Optional[np.ndarray] = None         # gravity component, if coupled
+    sag: np.ndarray | None = None            # gravity component, if coupled
     gamma: float = 2.0
 
     def __post_init__(self) -> None:
@@ -246,7 +246,7 @@ def load_instance(
     n_verts: int,
     workspace_root: str | Path,
     *,
-    variant: Optional[str] = None,
+    variant: str | None = None,
 ) -> InstanceField:
     """Load one single-mesh record instance entry as an :class:`InstanceField`."""
     root = Path(workspace_root)
@@ -427,7 +427,7 @@ def count_flips(
     base_positions: np.ndarray,
     positions: np.ndarray,
     triangles: np.ndarray,
-    face_mask: Optional[np.ndarray] = None,
+    face_mask: np.ndarray | None = None,
 ) -> int:
     """Fold gate: faces whose normal flipped vs the base pose."""
     nb = get_rest_mesh_metrics(base_positions, triangles)["normals"]
@@ -474,7 +474,7 @@ def count_degenerate_faces(
 def lap_smooth_edges(
     arr: np.ndarray,
     edges: np.ndarray,
-    mask: Optional[np.ndarray] = None,
+    mask: np.ndarray | None = None,
     iters: int = 3,
 ) -> np.ndarray:
     """Vectorised graph Laplacian smoothing over ``edges``."""
@@ -507,8 +507,8 @@ def lap_smooth_edges(
 def _get_repair_topo(
     base_positions: np.ndarray,
     triangles: np.ndarray,
-    face_mask: Optional[np.ndarray],
-    edges: Optional[np.ndarray],
+    face_mask: np.ndarray | None,
+    edges: np.ndarray | None,
 ) -> dict[str, Any]:
     """Cache CSR vertex->neighbor and vertex->triangle adjacency for sub-ms local fold repair."""
     key = (
@@ -607,8 +607,8 @@ def repair_inc(
     inc: np.ndarray,
     triangles: np.ndarray,
     *,
-    face_mask: Optional[np.ndarray] = None,
-    edges: Optional[np.ndarray] = None,
+    face_mask: np.ndarray | None = None,
+    edges: np.ndarray | None = None,
     min_dot: float = 0.0015,
     max_iters: int = 60,
 ) -> np.ndarray:
@@ -821,9 +821,9 @@ def compose_body_fields(
     workspace_root: str | Path,
     *,
     field_order: tuple[str, ...] | list[str] = DEFAULT_FIELD_ORDER,
-    tissue_profile: Optional[dict[str, float]] = None,
+    tissue_profile: dict[str, float] | None = None,
     wrap_floor_ratio: float = 0.40,
-    belly_variant: Optional[str] = None,
+    belly_variant: str | None = None,
 ) -> BodyCompositionResult:
     """Evaluate body morphs and coupling substrates in staged ``field_order``:
     ``base -> muscle_field -> tissue_field -> gravity_drape``."""
@@ -1472,8 +1472,8 @@ def write_glb(
     positions: np.ndarray,
     triangles: np.ndarray,
     *,
-    head_meshes: Optional[dict[str, tuple[np.ndarray, np.ndarray]]] = None,
-    head_mount: Optional[dict[str, Any]] = None,
+    head_meshes: dict[str, tuple[np.ndarray, np.ndarray]] | None = None,
+    head_mount: dict[str, Any] | None = None,
 ) -> Path:
     """Write a valid glTF 2.0 binary ``.glb``.
 
