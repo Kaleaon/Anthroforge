@@ -33,7 +33,12 @@ WS = APP.parent
 sys.path.insert(0, str(APP))
 
 from core.bases import BaseRegistry  # noqa: E402
-from core.geometry import export_positions, signed_volume  # noqa: E402
+from core.geometry import (  # noqa: E402
+    export_head_positions,
+    export_positions,
+    generate_cylindrical_uvs,
+    signed_volume,
+)
 OUT = APP / "library" / "bases"
 MPFB_ZIP = Path.home() / "workspace" / "stick-figure-avatar" / "photoreal" / "tools" / "mpfb2.zip"
 FP_WORK = WS / "anthroforge-v2" / "first-proof" / "work"
@@ -95,6 +100,107 @@ def verify_existing_packages() -> dict[str, float]:
             continue
         vols[bid] = verify_body_shell_volume(bid, base.positions, base.triangles, base.body_end)
     return vols
+
+
+def extract_obj_uvs_and_seams(
+    lines: list[str],
+    n_verts: int,
+    fallback_positions: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Extract per-vertex ``vt`` UVs and UV-seam pairs from a Wavefront OBJ.
+
+    For vertices referenced by multiple ``vt`` indices across a UV seam, stores
+    the primary UV in ``uvs[vid]`` and records ``(vid, vt_idx)`` pairs in
+    ``seam_map``. Falls back to normalized cylindrical UVs if the OBJ carries
+    no ``vt`` lines.
+    """
+    vts: list[tuple[float, float]] = []
+    for ln in lines:
+        if ln.startswith("vt "):
+            parts = ln.split()
+            if len(parts) >= 3:
+                vts.append((float(parts[1]), 1.0 - float(parts[2])))
+    if not vts:
+        uvs = generate_cylindrical_uvs(export_positions(fallback_positions[:n_verts]))
+        return uvs, np.zeros((0, 2), dtype=np.int32)
+
+    uv_arr = np.full((n_verts, 2), np.nan, dtype=np.float32)
+    seen_vt: dict[int, int] = {}
+    seam_pairs: set[tuple[int, int]] = set()
+    for ln in lines:
+        if not ln.startswith("f "):
+            continue
+        for tok in ln.split()[1:]:
+            segs = tok.split("/")
+            if len(segs) < 2 or not segs[1]:
+                continue
+            v_idx = int(segs[0]) - 1
+            vt_idx = int(segs[1]) - 1
+            if not (0 <= v_idx < n_verts and 0 <= vt_idx < len(vts)):
+                continue
+            if v_idx not in seen_vt:
+                seen_vt[v_idx] = vt_idx
+                uv_arr[v_idx] = vts[vt_idx]
+            elif seen_vt[v_idx] != vt_idx:
+                seam_pairs.add((v_idx, vt_idx))
+
+    missing = ~np.isfinite(uv_arr).all(axis=1)
+    if missing.any():
+        fb = generate_cylindrical_uvs(export_positions(fallback_positions[:n_verts]))
+        uv_arr[missing] = fb[missing]
+    seam_map = (
+        np.array(sorted(seam_pairs), dtype=np.int32)
+        if seam_pairs
+        else np.zeros((0, 2), dtype=np.int32)
+    )
+    return np.ascontiguousarray(uv_arr, dtype=np.float32), seam_map
+
+
+def load_base_uvs(fallback_positions: np.ndarray, n_verts: int = BODY_END) -> tuple[np.ndarray, np.ndarray]:
+    """Load per-vertex UVs and seam map from MPFB2 base.obj when available,
+    falling back to deterministic cylindrical UVs."""
+    if MPFB_ZIP.is_file():
+        with zipfile.ZipFile(MPFB_ZIP) as z:
+            lines = z.read("mpfb/data/3dobjs/base.obj").decode().splitlines()
+        return extract_obj_uvs_and_seams(lines, n_verts, fallback_positions)
+    uvs = generate_cylindrical_uvs(export_positions(fallback_positions[:n_verts]))
+    return uvs, np.zeros((0, 2), dtype=np.int32)
+
+
+def update_existing_package_uvs() -> None:
+    """Populate ``uvs`` (and ``uv_seam_map`` / per-mesh head UVs) in the
+    shipped ``library/bases/*.npz`` packages without altering positions,
+    triangles, or weights."""
+    for name in ("makehuman_hm08.npz", "makehuman_hm08_masculine.npz"):
+        pkg_path = OUT / name
+        if not pkg_path.is_file():
+            continue
+        with np.load(pkg_path) as data:
+            arrays = {k: data[k].copy() for k in data.files}
+        pos = arrays["positions"].astype(np.float64)
+        uvs, seam_map = load_base_uvs(pos, len(pos))
+        arrays["uvs"] = uvs
+        arrays["uv_seam_map"] = seam_map
+        np.savez_compressed(pkg_path, **arrays)
+        print(f"{name}: updated uvs {uvs.shape}, seams {len(seam_map)}")
+
+    head_path = OUT / "base-head-v5.npz"
+    if head_path.is_file():
+        with np.load(head_path) as data:
+            arrays = {k: data[k].copy() for k in data.files}
+        mesh_names = [
+            k[len("mesh__"):-len("__positions")]
+            for k in arrays
+            if k.startswith("mesh__") and k.endswith("__positions")
+        ]
+        for mname in mesh_names:
+            mpos = arrays[f"mesh__{mname}__positions"].astype(np.float64)
+            muvs = generate_cylindrical_uvs(export_head_positions(mpos))
+            arrays[f"mesh__{mname}__uvs"] = muvs
+        if "mesh__TissueHead__uvs" in arrays:
+            arrays["uvs"] = arrays["mesh__TissueHead__uvs"]
+        np.savez(head_path, **arrays)
+        print(f"base-head-v5.npz: updated UVs across {len(mesh_names)} meshes")
 
 
 def load_base_obj() -> tuple[np.ndarray, np.ndarray]:
@@ -715,6 +821,7 @@ def build_head_v5_package() -> None:
         npz_arrays[f"mesh__{mname}__positions"] = pos_world
         npz_arrays[f"mesh__{mname}__triangles"] = tris
         npz_arrays[f"mesh__{mname}__edges"] = edges
+        npz_arrays[f"mesh__{mname}__uvs"] = generate_cylindrical_uvs(export_head_positions(pos_world))
         mesh_records.append({
             "name": mname,
             "role": role,
@@ -727,6 +834,7 @@ def build_head_v5_package() -> None:
     th_tris = npz_arrays["mesh__TissueHead__triangles"]
     npz_arrays["positions"] = th_pos
     npz_arrays["triangles"] = th_tris
+    npz_arrays["uvs"] = npz_arrays["mesh__TissueHead__uvs"]
     npz_arrays["navel"] = np.int64(-1)
     npz_arrays["body_end"] = np.int64(len(th_pos))
 
@@ -784,8 +892,14 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--verify-existing", action="store_true",
                     help="verify shipped library/bases/*.npz packages without rewriting")
+    ap.add_argument("--update-uvs", action="store_true",
+                    help="populate uvs into shipped library/bases/*.npz packages")
     args = ap.parse_args()
     if args.verify_existing:
+        verify_existing_packages()
+        return
+    if args.update_uvs:
+        update_existing_package_uvs()
         verify_existing_packages()
         return
 
@@ -823,12 +937,15 @@ def main() -> None:
         posture_per_deg = (v4["d_posture_canonical_m"][:BODY_END].astype(np.float64) / 3.0).copy()
 
     fem_weights = compute_body_weights(fem_body, tris, mh_crotch, mh_neck, BODY_END)
+    fem_uvs, fem_seam_map = load_base_uvs(fem_body, BODY_END)
     np.savez_compressed(
         OUT / "makehuman_hm08.npz",
         positions=fem_body,
         triangles=tris,
         navel=np.int64(navel_fem),
         body_end=np.int64(BODY_END),
+        uvs=fem_uvs,
+        uv_seam_map=fem_seam_map,
         muscle_substrate=muscle_sub_hm08,
         tissue_lin=tissue_lin_hm08,
         tissue_sag=tissue_sag_hm08,
@@ -861,12 +978,15 @@ def main() -> None:
         masc_belly - masc_sag,
         tissue_lin_hm08,
     )
+    masc_uvs, masc_seam_map = load_base_uvs(masc_body, BODY_END)
     np.savez_compressed(
         OUT / "makehuman_hm08_masculine.npz",
         positions=masc_body,
         triangles=masc_tris,
         navel=np.int64(navel_masc),
         body_end=np.int64(BODY_END),
+        uvs=masc_uvs,
+        uv_seam_map=masc_seam_map,
         muscle_substrate=muscle_sub_hm08,
         tissue_lin=masc_lin.astype(np.float64),
         tissue_sag=masc_sag.astype(np.float64),

@@ -1152,7 +1152,7 @@
       materials.organicSkin = new BABYLON.StandardMaterial('matOrganicSkin', scene);
       materials.organicSkin.diffuseColor = new BABYLON.Color3(1, 1, 1);
       materials.organicSkin.useVertexColors = true;
-      materials.organicSkin.backFaceCulling = false;
+      materials.organicSkin.backFaceCulling = true;
 
       materials.organicSkin.emissiveFresnelParameters = new BABYLON.FresnelParameters();
       materials.organicSkin.emissiveFresnelParameters.bias = 0.15;
@@ -1165,7 +1165,7 @@
       materials.weightHeatmap.diffuseColor = new BABYLON.Color3(1, 1, 1);
       materials.weightHeatmap.emissiveColor = new BABYLON.Color3(0.35, 0.35, 0.35);
       materials.weightHeatmap.useVertexColors = true;
-      materials.weightHeatmap.backFaceCulling = false;
+      materials.weightHeatmap.backFaceCulling = true;
       materials.weightHeatmap.specularColor = new BABYLON.Color3(0.05, 0.05, 0.05);
 
       materials.primary = new BABYLON.StandardMaterial('matPrimary', scene);
@@ -1483,6 +1483,29 @@
       sculptController.undoStroke();
     }
 
+    function stripDegenerateTriangles(mesh) {
+      const pos = mesh.getVerticesData(BABYLON.VertexBuffer.PositionKind);
+      const idx = mesh.getIndices();
+      if (!pos || !idx || idx.length < 3) return;
+      const clean = [];
+      for (let t = 0; t + 2 < idx.length; t += 3) {
+        const i0 = idx[t], i1 = idx[t + 1], i2 = idx[t + 2];
+        if (i0 === i1 || i1 === i2 || i2 === i0) continue;
+        const p0 = i0 * 3, p1 = i1 * 3, p2 = i2 * 3;
+        const e1x = pos[p1] - pos[p0], e1y = pos[p1 + 1] - pos[p0 + 1], e1z = pos[p1 + 2] - pos[p0 + 2];
+        const e2x = pos[p2] - pos[p0], e2y = pos[p2 + 1] - pos[p0 + 1], e2z = pos[p2 + 2] - pos[p0 + 2];
+        const cx = e1y * e2z - e1z * e2y;
+        const cy = e1z * e2x - e1x * e2z;
+        const cz = e1x * e2y - e1y * e2x;
+        const area2 = cx * cx + cy * cy + cz * cz;
+        if (!Number.isFinite(area2) || area2 <= 1e-24) continue;
+        clean.push(i0, i1, i2);
+      }
+      if (clean.length !== idx.length && clean.length >= 3) {
+        mesh.setIndices(clean);
+      }
+    }
+
     function attachPartMesh(mesh, boneName, mat) {
       // === v2: bake the bind-pose world transform into the vertices, unparent,
       // and bind the mesh to the real Skeleton (below, after weights are computed).
@@ -1494,6 +1517,7 @@
         : null;
       mesh.parent = null;
       mesh.bakeTransformIntoVertices(bindWorld);
+      stripDegenerateTriangles(mesh);
       mesh.position.setAll(0);
       mesh.rotation.setAll(0);
       mesh.scaling.setAll(1);
@@ -1560,6 +1584,28 @@
           yOff += (m.addY ?? 0);
         }
         ring.push(new BABYLON.Vector3(center.x + x, center.y + yOff, center.z + z));
+      }
+      return ring;
+    }
+
+    function makeAnatomicalRingXY(center, rx, ry, steps, modFn) {
+      const ring = [];
+      for (let i = 0; i < steps; i++) {
+        const theta = (i / steps) * Math.PI * 2;
+        const cosT = Math.cos(theta);
+        const sinT = Math.sin(theta);
+        let x = cosT * rx;
+        let y = sinT * ry;
+        let zOff = 0;
+        if (modFn) {
+          const m = modFn(theta, cosT, sinT);
+          x *= (m.scaleX ?? 1);
+          y *= (m.scaleY ?? 1);
+          x += (m.addX ?? 0);
+          y += (m.addY ?? 0);
+          zOff += (m.addZ ?? 0);
+        }
+        ring.push(new BABYLON.Vector3(center.x + x, center.y + y, center.z + zOff));
       }
       return ring;
     }
@@ -1866,9 +1912,9 @@
 
       // Outer Dermal Sheath Base weighted to GenBase
       const sheathRings = [
-        makeAnatomicalRing(new BABYLON.Vector3(0, 0, -0.01), 0.048 * girth, 0.048 * girth, 18),
-        makeAnatomicalRing(new BABYLON.Vector3(0, 0.005, 0.035), 0.042 * girth, 0.042 * girth, 18),
-        makeAnatomicalRing(new BABYLON.Vector3(0, 0.005, 0.055), 0.032 * girth, 0.032 * girth, 18)
+        makeAnatomicalRingXY(new BABYLON.Vector3(0, 0, -0.01), 0.048 * girth, 0.048 * girth, 18),
+        makeAnatomicalRingXY(new BABYLON.Vector3(0, 0.005, 0.035), 0.042 * girth, 0.042 * girth, 18),
+        makeAnatomicalRingXY(new BABYLON.Vector3(0, 0.005, 0.055), 0.032 * girth, 0.032 * girth, 18)
       ];
       createOrganicLoftMesh('sosSheathLoft', sheathRings, 'GenBase', {
         material: materials.organicSkin, smoothPasses: 1
@@ -1906,7 +1952,7 @@
 
           const r = Math.max(0.004, rProfile);
           const cz = uLocal * 0.055 * len;
-          segRings.push(makeAnatomicalRing(
+          segRings.push(makeAnatomicalRingXY(
             new BABYLON.Vector3(0, 0, cz),
             r,
             r * 1.05,
@@ -2486,7 +2532,7 @@
             attachPartMesh(fingerTube, b2, materials.claws);
           });
           const patagium = BABYLON.MeshBuilder.CreateRibbon('patagium_' + sideKey, {
-            pathArray: webPaths, sideOrientation: BABYLON.Mesh.DOUBLESIDE
+            pathArray: webPaths, sideOrientation: BABYLON.Mesh.FRONTSIDE
           }, scene);
           attachPartMesh(patagium, b2, materials.wingMembrane);
         } else {
@@ -2560,7 +2606,7 @@
           const cz = -uLocal * 0.33 * tScale;
           const cy = Math.sin(uGlobal * Math.PI * 1.5) * 0.02;
 
-          rings.push(makeAnatomicalRing(
+          rings.push(makeAnatomicalRingXY(
             new BABYLON.Vector3(0, cy, cz),
             r,
             r,
@@ -3379,11 +3425,12 @@
         try {
           showToast('📦 Compiling skinned .GLB (36-joint skin)...');
           const glb = await BABYLON.GLTF2Export.GLBAsync(scene, 'anthroforge_avatar', {
+            exportUnusedUVs: true,
             shouldExportNode: (node) => !node.name.startsWith('joint_') && !node.name.startsWith('dropRing_') && !HELPER_NAMES.has(node.name)
           });
           // --- Validate the actual binary before downloading: parse the GLB JSON
-          // chunk and prove a skin, its joints, inverse bind matrices, and
-          // JOINTS_0 / WEIGHTS_0 attributes on every avatar primitive survived.
+          // and BIN chunks to verify skin, joints, inverse bind matrices,
+          // JOINTS_0 / WEIGHTS_0, non-zero TEXCOORD_0, and <= 0.1% degenerates.
           const files = glb.glTFFiles || {};
           const key = Object.keys(files).find(k => k.toLowerCase().endsWith('.glb'));
           if (!key) throw new Error('serializer produced no .glb file');
@@ -3392,22 +3439,87 @@
           if (dv.getUint32(0, true) !== 0x46546C67) throw new Error('bad GLB magic');
           const jsonLen = dv.getUint32(12, true);
           const gj = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 20, jsonLen)));
+          const binChunkOff = 20 + jsonLen;
+          const binLen = (binChunkOff + 8 <= buf.byteLength) ? dv.getUint32(binChunkOff, true) : 0;
+          const binData = (binLen > 0) ? new DataView(buf, binChunkOff + 8, binLen) : null;
+          const readAcc = (accIdx) => {
+            if (!binData || accIdx === undefined) return null;
+            const acc = (gj.accessors || [])[accIdx];
+            if (!acc || acc.bufferView === undefined) return null;
+            const bv = (gj.bufferViews || [])[acc.bufferView];
+            if (!bv) return null;
+            const ncomp = ({ SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4 })[acc.type] || 1;
+            const bpc = acc.componentType === 5126 || acc.componentType === 5125 ? 4 : (acc.componentType === 5123 || acc.componentType === 5122 ? 2 : 1);
+            const stride = bv.byteStride || (ncomp * bpc);
+            const base = (bv.byteOffset || 0) + (acc.byteOffset || 0);
+            const out = new Float64Array(acc.count * ncomp);
+            for (let i = 0; i < acc.count; i++) {
+              const off = base + i * stride;
+              for (let c = 0; c < ncomp; c++) {
+                const p = off + c * bpc;
+                if (acc.componentType === 5126) out[i * ncomp + c] = binData.getFloat32(p, true);
+                else if (acc.componentType === 5125) out[i * ncomp + c] = binData.getUint32(p, true);
+                else if (acc.componentType === 5123) out[i * ncomp + c] = binData.getUint16(p, true);
+                else out[i * ncomp + c] = binData.getUint8(p);
+              }
+            }
+            return out;
+          };
           const checks = [];
           const skins = gj.skins || [];
           checks.push({ name: 'skin present', ok: skins.length >= 1 });
           checks.push({ name: `skin joints == ${BONE_HIERARCHY.length}`, ok: skins.length >= 1 && (skins[0].joints || []).length === BONE_HIERARCHY.length, detail: skins.length ? String((skins[0].joints || []).length) : '0' });
           checks.push({ name: 'inverseBindMatrices present', ok: skins.length >= 1 && typeof skins[0].inverseBindMatrices === 'number' });
-          let prims = 0, skinnedPrims = 0;
+          let prims = 0, skinnedPrims = 0, uvPrims = 0, totalTris = 0, degenTris = 0, avatarDegenTris = 0;
           (gj.meshes || []).forEach(m => (m.primitives || []).forEach(pr => {
             prims++;
-            if (pr.attributes && pr.attributes.JOINTS_0 !== undefined && pr.attributes.WEIGHTS_0 !== undefined) skinnedPrims++;
+            const attrs = pr.attributes || {};
+            const isSkinned = attrs.JOINTS_0 !== undefined && attrs.WEIGHTS_0 !== undefined;
+            if (isSkinned) skinnedPrims++;
+            if (attrs.TEXCOORD_0 !== undefined) {
+              const uv = readAcc(attrs.TEXCOORD_0);
+              if (uv && uv.length >= 2) {
+                let finite = true, minU = Infinity, maxU = -Infinity, minV = Infinity, maxV = -Infinity;
+                for (let i = 0; i + 1 < uv.length; i += 2) {
+                  const u = uv[i], v = uv[i + 1];
+                  if (!Number.isFinite(u) || !Number.isFinite(v)) { finite = false; break; }
+                  if (u < minU) minU = u; if (u > maxU) maxU = u;
+                  if (v < minV) minV = v; if (v > maxV) maxV = v;
+                }
+                if (finite && Math.max(maxU - minU, maxV - minV) > 1e-6) uvPrims++;
+              }
+            }
+            if (attrs.POSITION !== undefined && (pr.mode === undefined || pr.mode === 4)) {
+              const pos = readAcc(attrs.POSITION);
+              const idx = pr.indices !== undefined ? readAcc(pr.indices) : null;
+              const nTri = idx ? Math.floor(idx.length / 3) : (pos ? Math.floor(pos.length / 9) : 0);
+              totalTris += nTri;
+              for (let t = 0; t < nTri; t++) {
+                const i0 = idx ? idx[t * 3] : t * 3;
+                const i1 = idx ? idx[t * 3 + 1] : t * 3 + 1;
+                const i2 = idx ? idx[t * 3 + 2] : t * 3 + 2;
+                const e1x = pos[i1 * 3] - pos[i0 * 3], e1y = pos[i1 * 3 + 1] - pos[i0 * 3 + 1], e1z = pos[i1 * 3 + 2] - pos[i0 * 3 + 2];
+                const e2x = pos[i2 * 3] - pos[i0 * 3], e2y = pos[i2 * 3 + 1] - pos[i0 * 3 + 1], e2z = pos[i2 * 3 + 2] - pos[i0 * 3 + 2];
+                const cx = e1y * e2z - e1z * e2y, cy = e1z * e2x - e1x * e2z, cz = e1x * e2y - e1y * e2x;
+                const area2 = cx * cx + cy * cy + cz * cz;
+                if (!Number.isFinite(area2) || area2 <= 1e-24) {
+                  degenTris++;
+                  if (isSkinned) avatarDegenTris++;
+                }
+              }
+            }
           }));
+          const degenRatio = totalTris > 0 ? (degenTris / totalTris) : 0;
           // Imported external meshes legitimately stay unskinned; avatar prims must all be skinned.
           checks.push({ name: 'all avatar prims carry JOINTS_0+WEIGHTS_0', ok: skinnedPrims >= avatarMeshGroup.length, detail: `${skinnedPrims}/${prims} prims skinned, ${avatarMeshGroup.length} avatar meshes` });
+          checks.push({ name: 'all avatar prims carry non-zero TEXCOORD_0', ok: uvPrims >= avatarMeshGroup.length, detail: `${uvPrims}/${prims} prims with non-zero TEXCOORD_0` });
+          checks.push({ name: 'degenerate triangles <= 0.1%', ok: degenRatio <= 0.001 && avatarDegenTris === 0, detail: `${degenTris}/${totalTris} (${(degenRatio * 100).toFixed(4)}%, avatar=${avatarDegenTris})` });
           const failed = checks.filter(c => !c.ok);
           const report = {
             file: key, bytes: buf.byteLength, generatedBy: 'AnthroForge 3D Pro v2',
             joints: skins.length ? (skins[0].joints || []).length : 0,
+            triangles: totalTris, degenerateTriangles: degenTris, degenerateRatio: degenRatio,
+            texcoord0Prims: uvPrims, totalPrims: prims,
             checks, pass: failed.length === 0, exportedAtPose: 'current rig pose (bind pose is stored in the skin)'
           };
           window.__lastExportReport = report;

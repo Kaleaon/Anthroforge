@@ -96,7 +96,7 @@ def test_both_studios_wire_shared_sculpt_module_and_drop_doubleside_lofts(
     assert "serializeHeadSculpt(" in record_js
     assert "deserializeHeadSculpt(" in record_js
     # Ensure createOrganicLoftMesh delegates to single-manifold AFSculpt.createWeldedLoftMesh
-    # and never builds a DOUBLESIDE Ribbon shell (only thin wing patagium membranes may use DOUBLESIDE)
+    # and no mesh uses DOUBLESIDE (wing patagium uses FRONTSIDE + wingMembrane.backFaceCulling = false)
     loft_start = html.index("function createOrganicLoftMesh(")
     loft_block = html[loft_start : loft_start + 900]
     assert "AFSculpt.createWeldedLoftMesh(" in loft_block
@@ -104,8 +104,8 @@ def test_both_studios_wire_shared_sculpt_module_and_drop_doubleside_lofts(
     assert "DOUBLESIDE" not in loft_block, (
         f"{html_path.name} createOrganicLoftMesh still contains DOUBLESIDE double-shell ribbon geometry"
     )
-    assert html.count("BABYLON.Mesh.DOUBLESIDE") == 1, (
-        f"{html_path.name} has unexpected DOUBLESIDE usage outside dragon wing patagium"
+    assert html.count("BABYLON.Mesh.DOUBLESIDE") == 0, (
+        f"{html_path.name} still contains BABYLON.Mesh.DOUBLESIDE geometry duplication"
     )
     assert "(point.x - before[k])" not in html, (
         f"{html_path.name} still contains legacy radial-collapse grab loop"

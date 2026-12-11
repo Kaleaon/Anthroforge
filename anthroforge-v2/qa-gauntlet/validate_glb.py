@@ -348,7 +348,7 @@ def _is_recognized_part_bone(name):
 
 
 # ------------------------------------------------------------------ checks
-def validate(path, role="avatar"):
+def validate(path, role="avatar", require_uvs=False):
     if role not in VALID_ROLES:
         raise ValueError(f"unknown QA role {role!r}; expected one of {VALID_ROLES}")
     rep = {
@@ -386,6 +386,10 @@ def validate(path, role="avatar"):
     morph_max = 0
     prims_with_joints = 0
     prims_with_weights = 0
+    prims_with_texcoord0 = 0
+    prims_with_nonzero_texcoord0 = 0
+    nan_uvs = 0
+    geom_prim_count = 0
     bbox_min = np.array([np.inf] * 3)
     bbox_max = np.array([-np.inf] * 3)
     draco = "KHR_draco_mesh_compression" in rep["extensions_used"]
@@ -417,6 +421,20 @@ def validate(path, role="avatar"):
                 prims_with_weights += 1
             if "POSITION" not in attrs:
                 continue
+            geom_prim_count += 1
+            if "TEXCOORD_0" in attrs:
+                prims_with_texcoord0 += 1
+                try:
+                    uvs = read_accessor(gltf, binbuf, attrs["TEXCOORD_0"]).astype(np.float64)
+                    uv_finite = np.isfinite(uvs).all()
+                    if not uv_finite:
+                        nan_uvs += int((~np.isfinite(uvs).all(axis=1)).sum())
+                    elif len(uvs) > 0 and (np.max(np.abs(uvs)) > 1e-6):
+                        uv_span = np.ptp(uvs, axis=0)
+                        if float(uv_span.max()) > 1e-6:
+                            prims_with_nonzero_texcoord0 += 1
+                except GLBError as e:
+                    accessor_errors.append(str(e))
             try:
                 pos = read_accessor(gltf, binbuf, attrs["POSITION"]).astype(np.float64)
             except GLBError as e:
@@ -575,6 +593,11 @@ def validate(path, role="avatar"):
     rep["skin"] = skin_rep
     rep["primitives_with_joints"] = prims_with_joints
     rep["primitives_with_weights"] = prims_with_weights
+    rep["primitives_with_texcoord0"] = prims_with_texcoord0
+    rep["primitives_with_nonzero_texcoord0"] = prims_with_nonzero_texcoord0
+    rep["nan_uvs"] = int(nan_uvs)
+    rep["texcoord0_present"] = bool(geom_prim_count > 0 and prims_with_texcoord0 == geom_prim_count)
+    rep["texcoord0_nonzero"] = bool(geom_prim_count > 0 and prims_with_nonzero_texcoord0 == geom_prim_count)
 
     # ---- status classification
     st = {}
@@ -609,6 +632,16 @@ def validate(path, role="avatar"):
 
     st["morphs"] = "ok" if morph_total > 0 else "warn"
     st["textures"] = "fail" if ext > 0 else "ok"
+    if nan_uvs > 0:
+        st["uvs"] = "fail"
+    elif geom_prim_count == 0:
+        st["uvs"] = "n/a"
+    elif prims_with_nonzero_texcoord0 == geom_prim_count:
+        st["uvs"] = "ok"
+    elif require_uvs and role != "import":
+        st["uvs"] = "fail"
+    else:
+        st["uvs"] = "warn"
     if nan_verts > 0 or accessor_errors or degen_ratio > DEGEN_FAIL_RATIO:
         st["geometry"] = "fail"
     elif degen > 0:
@@ -656,6 +689,8 @@ def main():
     ap.add_argument("--max", type=int, default=0, help="cap files (0 = all)")
     ap.add_argument("--role", choices=VALID_ROLES, default="avatar",
                     help="QA role: avatar (default), part (modular socket), or import (external rig)")
+    ap.add_argument("--require-uvs", action="store_true",
+                    help="fail the uvs gate if any non-import primitive lacks non-zero TEXCOORD_0")
     args = ap.parse_args()
 
     base = None
@@ -675,7 +710,7 @@ def main():
     os.makedirs(args.out, exist_ok=True)
     reports = []
     for f in files:
-        rep = validate(f, role=args.role)
+        rep = validate(f, role=args.role, require_uvs=args.require_uvs)
         reports.append(rep)
         if base:
             slug = os.path.relpath(f, base).replace(os.sep, "__")

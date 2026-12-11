@@ -436,3 +436,90 @@ def test_degenerate_face_mask_accepts_empty_triangles_and_validates_shapes():
     with pytest.raises(GeometryError, match=r"^triangle index is outside"):
         degenerate_face_mask(positions, np.array([[0, 1, 3]]))
 
+
+def test_base_packages_carry_finite_nonzero_uvs(bases):
+    for bid in ("makehuman_hm08", "makehuman_hm08_masculine"):
+        pkg = bases.load(bid)
+        assert pkg.uvs is not None
+        assert pkg.uvs.shape == (pkg.n_verts, 2)
+        assert pkg.uvs.dtype == np.float32
+        assert np.isfinite(pkg.uvs).all()
+        assert float(np.ptp(pkg.uvs, axis=0).max()) > 0.5
+
+    head = bases.load("base-head-v5")
+    assert head.uvs is not None
+    assert head.uvs.shape == (head.n_verts, 2)
+    for mp in head.meshes.values():
+        assert mp.uvs is not None
+        assert mp.uvs.shape == (mp.n_verts, 2)
+        assert np.isfinite(mp.uvs).all()
+
+
+def test_write_glb_emits_texcoord0_explicit_and_cylindrical_fallback(tmp_path, bases):
+    import sys
+
+    sys.path.insert(0, str(WS / "anthroforge-v2" / "qa-gauntlet"))
+    import validate_glb as v1
+
+    base = bases.load("makehuman_hm08")
+    # 1. Legacy caller with uvs=None gets cylindrical fallback TEXCOORD_0
+    out_fb = write_glb(tmp_path / "fallback_uv.glb", base.positions, base.triangles)
+    rep_fb = v1.validate(str(out_fb), role="avatar", require_uvs=True)
+    assert rep_fb["texcoord0_present"] is True
+    assert rep_fb["texcoord0_nonzero"] is True
+    assert rep_fb["status"]["uvs"] == "ok"
+    assert rep_fb["degenerate_triangles"] == 0
+
+    gltf_fb, bin_fb = v1.parse_glb(str(out_fb))
+    prim_fb = gltf_fb["meshes"][0]["primitives"][0]
+    assert "TEXCOORD_0" in prim_fb["attributes"]
+    uv_fb = v1.read_accessor(gltf_fb, bin_fb, prim_fb["attributes"]["TEXCOORD_0"])
+    assert uv_fb.shape == (base.n_verts, 2)
+    assert np.isfinite(uv_fb).all()
+    assert float(uv_fb.min()) >= -1e-6 and float(uv_fb.max()) <= 1.0 + 1e-6
+
+    # 2. Explicit custom UVs survive bit-exact in float32
+    custom_uvs = np.stack([
+        np.linspace(0.05, 0.95, base.n_verts, dtype=np.float32),
+        np.linspace(0.10, 0.90, base.n_verts, dtype=np.float32),
+    ], axis=1)
+    out_exp = write_glb(tmp_path / "explicit_uv.glb", base.positions, base.triangles, uvs=custom_uvs)
+    gltf_exp, bin_exp = v1.parse_glb(str(out_exp))
+    uv_exp = v1.read_accessor(
+        gltf_exp, bin_exp, gltf_exp["meshes"][0]["primitives"][0]["attributes"]["TEXCOORD_0"]
+    )
+    assert np.allclose(uv_exp, custom_uvs, atol=1e-6)
+
+    # 3. Invalid UV shape or non-finite values raise GeometryError
+    with pytest.raises(GeometryError, match="uvs must have shape"):
+        write_glb(tmp_path / "bad_uv_shape.glb", base.positions, base.triangles, uvs=np.zeros((10, 2)))
+    bad_uv = custom_uvs.copy()
+    bad_uv[0, 0] = np.nan
+    with pytest.raises(GeometryError, match="non-finite"):
+        write_glb(tmp_path / "bad_uv_nan.glb", base.positions, base.triangles, uvs=bad_uv)
+
+
+def test_validate_glb_enforces_uv_gate_with_require_uvs(tmp_path):
+    import sys
+
+    sys.path.insert(0, str(WS / "anthroforge-v2" / "qa-gauntlet"))
+    import validate_glb as v1
+
+    # Zero-UV mesh warns by default, fails under require_uvs=True for avatar, warns for import
+    pos = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=np.float64)
+    tris = np.array([[0, 1, 2]], dtype=np.int64)
+    zero_uv = np.zeros((3, 2), dtype=np.float32)
+    out = write_glb(tmp_path / "zero_uv.glb", pos, tris, uvs=zero_uv)
+
+    rep_default = v1.validate(str(out), role="avatar")
+    assert rep_default["texcoord0_present"] is True
+    assert rep_default["texcoord0_nonzero"] is False
+    assert rep_default["status"]["uvs"] == "warn"
+
+    rep_strict = v1.validate(str(out), role="avatar", require_uvs=True)
+    assert rep_strict["status"]["uvs"] == "fail"
+
+    rep_import = v1.validate(str(out), role="import", require_uvs=True)
+    assert rep_import["status"]["uvs"] == "warn"
+
+
