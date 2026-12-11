@@ -630,3 +630,25 @@ def test_uncapped_neck_over_full_muscle_still_fails_throat_fold_gate(tmp_path, l
     assert rep_ok.flips_body == 0
     assert rep_ok.flips_all == 0
     assert rep_ok.ok is True
+
+
+def test_build_character_deduplicates_safe_and_range_warnings(tmp_path, library):
+    # head.brow.projection=-48.0 emits the same safe-band warning in both
+    # Character.validate() and effective_sliders(); build_character must keep
+    # each warning once in order.
+    char = Character(
+        name="Safe band dedup",
+        sliders={
+            "head.brow.projection": -48.0,
+            "body.belly.protrusion": -0.5,
+        },
+    )
+    rep = build_character(
+        char, library, out_path=tmp_path / "dedup.glb", run_qa=False
+    )
+    safe_warns = [w for w in rep.warnings if "outside the safe range" in w]
+    range_warns = [w for w in rep.warnings if "below range min 0.0; clamped to 0.0" in w]
+    assert len(safe_warns) == 1
+    assert len(range_warns) == 1
+    assert len(rep.warnings) == len(set(rep.warnings))
+

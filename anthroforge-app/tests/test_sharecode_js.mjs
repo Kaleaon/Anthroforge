@@ -408,13 +408,42 @@ function createMiniAppHarness() {
 
   const elements = new Map();
   const domListeners = [];
-  const makeEl = (id = '') => ({
-    id, value: '', textContent: '', innerHTML: '', checked: true, style: {}, dataset: {},
-    classList: { add() {}, remove() {}, toggle() {} },
-    addEventListener() {}, appendChild() {}, setAttribute() {}, getAttribute() { return ''; },
-    querySelectorAll() { return []; },
-    select() {}, remove() {}, click() {},
-  });
+  const makeEl = (id = '') => {
+    const classes = new Set();
+    const listeners = {};
+    return {
+      id, value: '', textContent: '', innerHTML: '', title: '', checked: true, style: {}, dataset: {},
+      _listeners: listeners,
+      _classes: classes,
+      classList: {
+        add(c) { classes.add(c); },
+        remove(c) { classes.delete(c); },
+        toggle(c, force) {
+          if (force === undefined) {
+            if (classes.has(c)) classes.delete(c);
+            else classes.add(c);
+          } else if (force) {
+            classes.add(c);
+          } else {
+            classes.delete(c);
+          }
+        },
+        contains(c) { return classes.has(c); },
+      },
+      addEventListener(type, fn) {
+        if (!listeners[type]) listeners[type] = [];
+        listeners[type].push(fn);
+      },
+      dispatch(type, event = {}) {
+        const fns = listeners[type] || [];
+        const ev = { target: this, currentTarget: this, ...event };
+        for (const fn of fns) fn(ev);
+      },
+      appendChild() {}, setAttribute() {}, getAttribute() { return ''; },
+      querySelectorAll() { return []; },
+      select() {}, remove() {}, click() { this.dispatch('click'); },
+    };
+  };
   const getEl = (id) => {
     if (!elements.has(id)) elements.set(id, makeEl(id));
     return elements.get(id);
@@ -791,5 +820,80 @@ for (const scriptName of ['sharecode.js', 'vocabulary.js', 'presets.js', 'record
 for (const forbidden of ['AF_VOCABULARY', 'function decodeShareCode', 'AF_PRESETS', 'buildAfcharRecord', 'applyAfcharRecord']) {
   assert.ok(!v2Html.includes(forbidden), `v2 HTML must not contain inline ${forbidden}`);
 }
+
+// 16. Vocabulary slider_bounds & safe-band checks + negative/200% AFRecord round-trip.
+assert.equal(typeof AFVocabulary.getSliderBounds, 'function');
+assert.equal(typeof AFVocabulary.isOutsideSafeBounds, 'function');
+assert.deepEqual(AFVocabulary.getSliderBounds('bodyslide.samuel'), {
+  min: -100, max: 200, safe_min: 0, safe_max: 200,
+  canonical_min: 0, canonical_max: 2, canonical_safe_min: 0, canonical_safe_max: 2,
+});
+assert.equal(AFVocabulary.isOutsideSafeBounds('bodyslide.samuel', -10), true);
+assert.equal(AFVocabulary.isOutsideSafeBounds('bodyslide.samuel', 0), false);
+assert.equal(AFVocabulary.isOutsideSafeBounds('bodyslide.samuel', 200), false);
+assert.equal(AFVocabulary.isOutsideSafeBounds('bodyslide.meaner', -31), true);
+assert.equal(AFVocabulary.isOutsideSafeBounds('bodyslide.meaner', -30), false);
+assert.equal(AFVocabulary.isOutsideSafeBounds('bodyslide.samael', -100), false);
+
+const senJson = JSON.parse(readFileSync(path.join(ROOT, 'library', 'presets', 'sen.afchar.json'), 'utf8'));
+const negState = makeMockState();
+const negHelper = AFRecord.createRecordHelper({ state: negState, source: 'web', speciesPresets: SPECIES_PRESETS });
+negHelper.applyRecord(senJson);
+assert.equal(negState.bodyslide.samael, -100);
+assert.ok(Math.abs(negState.bodyslide.meaner - (-20 / 1.5)) < 1e-9);
+negState.bodyslide.samuel = 200;
+const negExport = negHelper.buildRecord();
+assert.equal(negExport.sliders['body.himbo.lean'], -1);
+assert.ok(Math.abs(negExport.sliders['head.brow.projection'] - (-20)) < 1e-9);
+assert.equal(negExport.sliders['body.belly.protrusion'], 2);
+
+// 17. Both web studios expose text-selectable inputs, unclamped BodySlide ranges,
+//     paired number inputs, scoped resets, and fold-risk badges.
+for (const [label, htmlText] of [['v2', v2Html], ['miniapp', miniHtml]]) {
+  assert.match(htmlText, /user-select:\s*text/, `${label} must allow text selection on inputs`);
+  assert.match(htmlText, /id="rng-bsd-samuel"[^>]*min="-100"[^>]*max="200"/, `${label} samuel must span -100..200`);
+  assert.match(htmlText, /id="rng-bsd-samael"[^>]*min="-100"[^>]*max="100"/, `${label} samael must span -100..100`);
+  assert.match(htmlText, /id="rng-bsd-meaner"[^>]*min="-33\.34"[^>]*max="100"[^>]*step="0\.01"/, `${label} meaner must span -33.34..100 step 0.01`);
+  assert.match(htmlText, /id="num-bsd-samuel"[^>]*type="number"/, `${label} must pair samuel with number input`);
+  assert.match(htmlText, /id="num-morph-height"[^>]*type="number"/, `${label} must pair morph height with number input`);
+  assert.match(htmlText, /id="num-sos-length"[^>]*type="number"/, `${label} must pair sos length with number input`);
+  assert.match(htmlText, /id="warn-bsd-samuel"/, `${label} must render samuel fold-risk badge`);
+  assert.match(htmlText, /id="warn-bsd-meaner"/, `${label} must render meaner fold-risk badge`);
+  assert.match(htmlText, /id="btn-reset-bodyslide"/, `${label} must include scoped BodySlide reset button`);
+  assert.match(htmlText, /id="btn-reset-sos"/, `${label} must include scoped SoS reset button`);
+  assert.match(htmlText, /id="reset-bsd-samuel"/, `${label} must include per-slider reset buttons`);
+}
+
+// 18. Mini App harness: scoped resets do not clobber sibling cards, number inputs clamp on blur
+//     while ignoring transient empty/NaN text, and fold-risk badges toggle outside safe bounds.
+__AF.applySpeciesPreset('wolf');
+__AF.state.morphs.height = 1.22;
+__AF.state.bodyslide.samuel = 175;
+__AF.state.sos.length = 1.6;
+app.document.getElementById('btn-reset-morphs').click();
+assert.equal(__AF.state.morphs.height, 1.05, '#btn-reset-morphs must reset to active species preset');
+assert.equal(__AF.state.bodyslide.samuel, 175, '#btn-reset-morphs must not clobber bodyslide');
+assert.equal(__AF.state.sos.length, 1.6, '#btn-reset-morphs must not clobber sos');
+
+app.document.getElementById('btn-reset-bodyslide').click();
+assert.equal(__AF.state.bodyslide.samuel, 0);
+assert.equal(__AF.state.sos.length, 1.6, '#btn-reset-bodyslide must not clobber sos');
+
+app.document.getElementById('btn-reset-sos').click();
+assert.equal(__AF.state.sos.length, 1.0);
+
+const numSamuel = app.document.getElementById('num-bsd-samuel');
+const warnSamuel = app.document.getElementById('warn-bsd-samuel');
+numSamuel.value = '';
+numSamuel.dispatch('input');
+assert.equal(__AF.state.bodyslide.samuel, 0, 'empty transient text must be ignored');
+numSamuel.value = '-25';
+numSamuel.dispatch('input');
+assert.equal(__AF.state.bodyslide.samuel, -25);
+assert.equal(warnSamuel.classList.contains('hidden'), false, 'negative samuel must show fold-risk badge');
+numSamuel.value = '250';
+numSamuel.dispatch('blur');
+assert.equal(__AF.state.bodyslide.samuel, 200, 'out-of-range value must clamp on blur');
+assert.equal(warnSamuel.classList.contains('hidden'), true, 'samuel=200 sits inside safe band [0, 200]');
 
 console.log('test_sharecode_js: all checks passed');
