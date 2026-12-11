@@ -18,6 +18,7 @@
   <script src="https://cdn.jsdelivr.net/npm/babylonjs@7.31.2/babylon.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/babylonjs-loaders@7.31.2/babylonjs.loaders.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/babylonjs-serializers@7.31.2/babylonjs.serializers.min.js"></script>
+  <script src="sculpt.js"></script>
   <style>
     :root {
       --bg-deep: #070b14;
@@ -611,28 +612,7 @@
           </div>
         </div>
 
-        <div class="bg-slate-900/80 border border-cyan-500/30 rounded-lg p-2.5 space-y-2">
-          <div class="flex items-center justify-between">
-            <h3 class="text-xs font-bold uppercase tracking-wider text-cyan-300">Direct Head Sculpt</h3>
-            <button id="btn-sculpt-undo" class="text-[11px] px-2 py-0.5 rounded bg-slate-800 text-slate-200 border border-slate-700">Undo stroke</button>
-          </div>
-          <div class="grid grid-cols-2 gap-1">
-            <button id="btn-sculpt-toggle" class="text-xs rounded px-2 py-1.5 bg-slate-800 border border-cyan-500/50 text-cyan-200">Enable brush</button>
-            <select id="sel-sculpt-tool" class="text-xs rounded bg-slate-800 border border-slate-700 px-2 py-1">
-              <option value="inflate">Inflate</option>
-              <option value="deflate">Deflate</option>
-              <option value="grab">Grab / push</option>
-              <option value="smooth">Smooth</option>
-            </select>
-          </div>
-          <label class="block text-[11px] text-slate-300">Brush radius <span id="val-sculpt-radius" class="text-cyan-300">0.10</span>
-            <input id="rng-sculpt-radius" type="range" min="0.025" max="0.28" step="0.005" value="0.10" class="w-full"/>
-          </label>
-          <label class="block text-[11px] text-slate-300">Strength <span id="val-sculpt-strength" class="text-cyan-300">0.35</span>
-            <input id="rng-sculpt-strength" type="range" min="0.02" max="1.0" step="0.01" value="0.35" class="w-full"/>
-          </label>
-          <p id="lbl-sculpt-status" class="text-[10px] text-slate-400">Brush edits head surface only. X symmetry follows the symmetry toggle.</p>
-        </div>
+        <div id="sculpt-toolbar-root" class="bg-slate-900/80 border border-cyan-500/30 rounded-lg p-2.5 space-y-2"></div>
 
         <!-- Section B: BodySlide (.OSD) & SAM (Samson / Samuel / Samael) Differential Morphs -->
         <div class="bg-slate-900/80 border border-cyan-500/30 rounded-lg p-2.5 space-y-2">
@@ -1023,9 +1003,10 @@
       headShape: { width: 1.0, height: 1.0, muzzleWidth: 1.0, muzzleHeight: 1.0, jawWidth: 1.0, cheek: 1.0, brow: 1.0 },
       headSculpt: {},
       sculptEnabled: false,
-      sculptTool: 'inflate',
+      sculptTool: 'clay_strips',
       sculptRadius: 0.10,
       sculptStrength: 0.35,
+      sculptMaskErase: false,
       sculptUndo: [],
       bodyslide: {
         samson: 0,    // Muscular hypertrophy (.osd differential morph)
@@ -1135,6 +1116,19 @@
 
     const materials = {};
 
+    const sculptController = AFSculpt.createStudioController({
+      BABYLON,
+      state,
+      getScene: () => scene,
+      getCamera: () => camera,
+      getCanvas: () => document.getElementById('renderCanvas'),
+      getMeshes: () => avatarMeshGroup,
+      getRigNodes: () => rigNodes,
+      boneHierarchy: BONE_HIERARCHY,
+      onSelectBone: (boneName) => selectBoneInUI(boneName),
+      onToast: (msg) => showToast(msg)
+    });
+
     function initBabylon() {
       const canvas = document.getElementById('renderCanvas');
       engine = new BABYLON.Engine(canvas, true, { preserveDrawingBuffer: true, stencil: true });
@@ -1143,7 +1137,8 @@
 
       camera = new BABYLON.ArcRotateCamera('cam', Math.PI / 2.22, Math.PI / 2.25, 3.65, new BABYLON.Vector3(0, 1.15, 0), scene);
       camera.attachControl(canvas, true);
-      camera.lowerRadiusLimit = 1.0;
+      camera.minZ = 0.05;
+      camera.lowerRadiusLimit = 0.45;
       camera.upperRadiusLimit = 8.5;
       camera.wheelPrecision = 42;
       camera.panningSensibility = 900;
@@ -1174,28 +1169,7 @@
       createSocketHighlightRings();
       rebuildAvatarGeometry();
 
-      let sculptStrokeOpen = false;
-      scene.onPointerObservable.add((pointerInfo) => {
-        const pick = pointerInfo.pickInfo;
-        if (pointerInfo.type === BABYLON.PointerEventTypes.POINTERDOWN) {
-          if (state.sculptEnabled && pick && pick.hit && pick.pickedMesh && pick.pickedMesh.metadata && pick.pickedMesh.metadata.sculptable) {
-            pushSculptUndo(pick.pickedMesh);
-            camera.detachControl();
-            sculptStrokeOpen = true;
-            sculptHeadAt(pick);
-            document.getElementById('lbl-sculpt-status').textContent = 'Sculpting ' + pick.pickedMesh.name;
-            return;
-          }
-          if (pick && pick.hit && pick.pickedMesh && pick.pickedMesh.metadata && pick.pickedMesh.metadata.boneName) {
-            selectBoneInUI(pick.pickedMesh.metadata.boneName);
-          }
-        } else if (pointerInfo.type === BABYLON.PointerEventTypes.POINTERMOVE && sculptStrokeOpen) {
-          if (pick && pick.hit) sculptHeadAt(pick);
-        } else if (pointerInfo.type === BABYLON.PointerEventTypes.POINTERUP) {
-          if (sculptStrokeOpen) camera.attachControl(canvas, true);
-          sculptStrokeOpen = false;
-        }
-      });
+      sculptController.bindPointerHandlers();
 
       let startTime = performance.now();
       scene.registerBeforeRender(() => {
@@ -1212,7 +1186,7 @@
       });
 
       // v2 verification handle (console / automated checks)
-      window.__AF = { state, rigNodes, BONE_HIERARCHY,
+      window.__AF = { state, rigNodes, BONE_HIERARCHY, sculpt: sculptController, AFSculpt,
         get skeleton() { return avatarSkeleton; },
         get bones() { return avatarBones; },
         get meshes() { return avatarMeshGroup; },
@@ -1527,8 +1501,8 @@
       avatarMeshGroup.forEach(mesh => {
         if (!mesh.metadata || !mesh.metadata.coatColors) return;
         if (!state.showWeightHeatmap) {
-          mesh.setVerticesData(BABYLON.VertexBuffer.ColorKind, mesh.metadata.coatColors, true);
           mesh.material = mesh.metadata.defaultMaterial || materials.organicSkin;
+          sculptController.refreshMeshMaskColors(mesh);
           return;
         }
 
@@ -1572,113 +1546,28 @@
     }
 
     function pushSculptUndo(mesh) {
-      const p = mesh.getVerticesData(BABYLON.VertexBuffer.PositionKind);
-      state.sculptUndo.push({ name: mesh.name, positions: Array.from(p),
-        offsets: (state.headSculpt[mesh.name] || []).slice() });
-      if (state.sculptUndo.length > 30) state.sculptUndo.shift();
+      sculptController.pushUndo(mesh);
     }
 
-    function sculptHeadAt(pick) {
-      const mesh = pick && pick.pickedMesh;
-      if (!mesh || !mesh.metadata || !mesh.metadata.sculptable || !pick.pickedPoint) return false;
-      const positions = mesh.getVerticesData(BABYLON.VertexBuffer.PositionKind);
-      const indices = mesh.getIndices();
-      const normals = mesh.getVerticesData(BABYLON.VertexBuffer.NormalKind);
-      if (!positions || !indices || !normals) return false;
-      const point = pick.pickedPoint;
-      const radius = state.sculptRadius;
-      const strength = state.sculptStrength * 0.012;
-      const offsets = state.headSculpt[mesh.name] || (state.headSculpt[mesh.name] = new Array(positions.length).fill(0));
-      const before = positions.slice();
-      const adjacency = state.sculptTool === 'smooth' ? Array.from({ length: positions.length / 3 }, () => []) : null;
-      if (adjacency) {
-        for (let q = 0; q < indices.length; q += 3) {
-          const a = indices[q], b = indices[q + 1], d = indices[q + 2];
-          adjacency[a].push(b, d); adjacency[b].push(a, d); adjacency[d].push(a, b);
-        }
-      }
-      const centers = [point];
-      if (state.symmetry && Math.abs(point.x) > 0.003) centers.push(new BABYLON.Vector3(-point.x, point.y, point.z));
-      for (let v = 0; v < positions.length / 3; v++) {
-        const x = positions[v * 3], y = positions[v * 3 + 1], z = positions[v * 3 + 2];
-        let best = Infinity;
-        for (let c = 0; c < centers.length; c++) {
-          const dx = x - centers[c].x, dy = y - centers[c].y, dz = z - centers[c].z;
-          const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
-          if (d < best) best = d;
-        }
-        if (best >= radius) continue;
-        const t = 1 - best / radius;
-        const falloff = t * t * (3 - 2 * t);
-        const k = v * 3;
-        if (state.sculptTool === 'inflate' || state.sculptTool === 'deflate') {
-          const direction = state.sculptTool === 'deflate' ? -1 : 1;
-          positions[k] += normals[k] * strength * falloff * direction;
-          positions[k + 1] += normals[k + 1] * strength * falloff * direction;
-          positions[k + 2] += normals[k + 2] * strength * falloff * direction;
-        } else if (state.sculptTool === 'grab') {
-          positions[k] += (point.x - before[k]) * strength * 15 * falloff;
-          positions[k + 1] += (point.y - before[k + 1]) * strength * 15 * falloff;
-          positions[k + 2] += (point.z - before[k + 2]) * strength * 15 * falloff;
-        } else {
-          // Laplacian smoothing from one-ring neighbours, computed from indexed triangles.
-          let sx = 0, sy = 0, sz = 0, count = 0;
-          for (const n of adjacency[v]) {
-            const nk = n * 3;
-            sx += before[nk]; sy += before[nk + 1]; sz += before[nk + 2]; count++;
-          }
-          if (count) {
-            positions[k] += (sx / count - before[k]) * 0.22 * falloff;
-            positions[k + 1] += (sy / count - before[k + 1]) * 0.22 * falloff;
-            positions[k + 2] += (sz / count - before[k + 2]) * 0.22 * falloff;
-          }
-        }
-      }
-      for (let i = 0; i < positions.length; i++) offsets[i] = positions[i] - (before[i] - offsets[i]);
-      mesh.updateVerticesData(BABYLON.VertexBuffer.PositionKind, positions, true);
-      const nextNormals = [];
-      BABYLON.VertexData.ComputeNormals(positions, indices, nextNormals);
-      mesh.updateVerticesData(BABYLON.VertexBuffer.NormalKind, nextNormals, true);
-      return true;
+    function sculptHeadAt(pick, extraOptions) {
+      return sculptController.applyBrushTick(pick, extraOptions);
     }
 
     function undoSculptStroke() {
-      const item = state.sculptUndo.pop();
-      if (!item) return;
-      const mesh = avatarMeshGroup.find(m => m.name === item.name);
-      state.headSculpt[item.name] = item.offsets;
-      if (mesh) {
-        mesh.updateVerticesData(BABYLON.VertexBuffer.PositionKind, new Float32Array(item.positions), true);
-        const normals = [];
-        BABYLON.VertexData.ComputeNormals(item.positions, mesh.getIndices(), normals);
-        mesh.updateVerticesData(BABYLON.VertexBuffer.NormalKind, normals, true);
-      }
-      document.getElementById('lbl-sculpt-status').textContent = 'Last sculpt stroke undone.';
+      sculptController.undoStroke();
     }
 
     function attachPartMesh(mesh, boneName, mat) {
       // === v2: bake the bind-pose world transform into the vertices, unparent,
       // and bind the mesh to the real Skeleton (below, after weights are computed).
-      // In v1 the mesh stayed rigidly parented to one node and the computed
-      // skin weights were never used by any skeleton.
       mesh.parent = rigNodes[boneName];
       mesh.computeWorldMatrix(true);
       const bindWorld = mesh.getWorldMatrix().clone();
+      const preBakeInfo = (mesh.metadata && mesh.metadata.eyeSpec)
+        ? { ...mesh.metadata.eyeSpec, worldCenter: bindWorld.getTranslation().clone() }
+        : null;
       mesh.parent = null;
       mesh.bakeTransformIntoVertices(bindWorld);
-      mesh.metadata = mesh.metadata || {};
-      mesh.metadata.sculptable = boneName === 'Head' && /head|snout|muzzle|jaw|visor|cowl|cheek/i.test(mesh.name);
-      if (mesh.metadata.sculptable) {
-        const saved = state.headSculpt && state.headSculpt[mesh.name];
-        const basePositions = mesh.getVerticesData(BABYLON.VertexBuffer.PositionKind);
-        if (saved && saved.length === basePositions.length) {
-          for (let i = 0; i < basePositions.length; i++) basePositions[i] += saved[i];
-          mesh.updateVerticesData(BABYLON.VertexBuffer.PositionKind, basePositions, true);
-          const normals = [];
-          BABYLON.VertexData.ComputeNormals(basePositions, mesh.getIndices(), normals);
-          mesh.updateVerticesData(BABYLON.VertexBuffer.NormalKind, normals, true);
-        }
-      }
       mesh.position.setAll(0);
       mesh.rotation.setAll(0);
       mesh.scaling.setAll(1);
@@ -1687,8 +1576,9 @@
       mesh.metadata = mesh.metadata || {};
       mesh.metadata.boneName = boneName;
       mesh.metadata.defaultMaterial = chosenMat;
+      sculptController.registerPartOnAttach(mesh, boneName, preBakeInfo);
 
-      // Ensure every mesh has a Coat Color buffer so Heatmap Mode can toggle cleanly
+      // Ensure every mesh has a Coat Color buffer so Heatmap Mode & Mask Preview toggle cleanly
       if (!mesh.metadata.coatColors) {
         const pos = mesh.getVerticesData(BABYLON.VertexBuffer.PositionKind);
         if (pos) {
@@ -1715,88 +1605,14 @@
     }
 
     // ============================================================================
-    // 5. ORGANIC CROSS-SECTION RIBBON LOFT ENGINE & TAUBIN/LAPLACIAN SMOOTHER
+    // 5. ORGANIC CROSS-SECTION WELDED LOFT ENGINE (SINGLE-MANIFOLD SHELL)
     // ============================================================================
     function createOrganicLoftMesh(name, rings, boneName, options = {}) {
-      const ringLen = rings[0].length;
       const smoothPasses = state.highSubD ? (options.smoothPasses ?? 2) : 0;
-      let workRings = rings.map(r => r.map(v => v.clone()));
-
-      for (let pass = 0; pass < smoothPasses; pass++) {
-        const nextRings = workRings.map(r => r.map(v => v.clone()));
-        for (let i = 1; i < workRings.length - 1; i++) {
-          for (let j = 0; j < ringLen; j++) {
-            const jPrev = (j - 1 + ringLen) % ringLen;
-            const jNext = (j + 1) % ringLen;
-            const avg = workRings[i - 1][j]
-              .add(workRings[i + 1][j])
-              .add(workRings[i][jPrev])
-              .add(workRings[i][jNext])
-              .scale(0.25);
-            nextRings[i][j] = BABYLON.Vector3.Lerp(workRings[i][j], avg, 0.28);
-          }
-        }
-        workRings = nextRings;
-      }
-
-      const mesh = BABYLON.MeshBuilder.CreateRibbon(name, {
-        pathArray: workRings,
-        closePath: true,
-        closeArray: false,
-        sideOrientation: BABYLON.Mesh.DOUBLESIDE,
-        updatable: true
-      }, scene);
-
-      const positions = mesh.getVerticesData(BABYLON.VertexBuffer.PositionKind);
-      const indices = mesh.getIndices();
-      const normals = [];
-      BABYLON.VertexData.ComputeNormals(positions, indices, normals);
-      mesh.setVerticesData(BABYLON.VertexBuffer.NormalKind, normals);
-
-      const cPrimary = BABYLON.Color3.FromHexString(state.colors.primary);
-      const cSecondary = BABYLON.Color3.FromHexString(state.colors.secondary);
-      const cAccent = BABYLON.Color3.FromHexString(state.colors.accent);
-      const colors = new Float32Array((positions.length / 3) * 4);
-
-      const totalVerts = positions.length / 3;
-      const vertsPerRing = ringLen + 1;
-      const numRings = Math.max(1, Math.round(totalVerts / vertsPerRing));
-
-      for (let v = 0; v < totalVerts; v++) {
-        const px = positions[v * 3];
-        const py = positions[v * 3 + 1];
-        const pz = positions[v * 3 + 2];
-        const ringIdx = Math.floor(v / vertsPerRing);
-        const vNorm = ringIdx / Math.max(1, numRings - 1);
-
-        let col = cPrimary.clone();
-
-        if (options.ventralCountershade) {
-          const frontFactor = Math.max(0, Math.min(1, (pz / (options.maxZ || 0.16) - 0.15) * 1.35));
-          const centerFactor = Math.max(0, 1 - Math.abs(px) / (options.ventralWidth || 0.15));
-          const bellyBlend = frontFactor * centerFactor * (options.ventralStrength ?? 0.88);
-          col = BABYLON.Color3.Lerp(col, cSecondary, bellyBlend);
-        }
-
-        if (options.undersideCountershade) {
-          const underFactor = Math.max(0, Math.min(1, (-py / 0.10 + 0.2) * 0.85));
-          col = BABYLON.Color3.Lerp(col, cSecondary, underFactor * 0.75);
-        }
-
-        if (options.tipAccentStart !== undefined) {
-          const tipT = Math.max(0, Math.min(1, (vNorm - options.tipAccentStart) / (1 - options.tipAccentStart)));
-          const tipCol = options.tipUseSecondary ? cSecondary : cAccent;
-          col = BABYLON.Color3.Lerp(col, tipCol, tipT * (options.tipStrength ?? 0.9));
-        }
-
-        colors[v * 4] = col.r;
-        colors[v * 4 + 1] = col.g;
-        colors[v * 4 + 2] = col.b;
-        colors[v * 4 + 3] = 1.0;
-      }
-
-      mesh.setVerticesData(BABYLON.VertexBuffer.ColorKind, colors, true);
-      mesh.metadata = { coatColors: colors };
+      const mesh = AFSculpt.createWeldedLoftMesh(BABYLON, scene, name, rings, state.colors, {
+        ...options,
+        smoothPasses
+      });
       return attachPartMesh(mesh, boneName, options.material || materials.organicSkin);
     }
 
@@ -1829,7 +1645,7 @@
       avatarMeshGroup.forEach(m => m.dispose());
       avatarMeshGroup = [];
       // A rebuild changes mesh instances/topology; stale vertex snapshots must not be undoable.
-      state.sculptUndo = [];
+      sculptController.beginHeadRebuild();
 
       // === v2: geometry is baked in TRUE bind pose. Zero every rig rotation and
       // reset scaling first (the render loop reapplies animation + manual offsets
@@ -1914,6 +1730,7 @@
         bone.updateMatrix(local);
         bone.setRestMatrix(local);
       });
+      sculptController.captureBindPoseMatrices();
     }
 
     function updatePolyCounter() {
@@ -2233,6 +2050,7 @@
           ledEye.position.set(side * 0.095, 0.088, 0.22 * mScale);
           ledEye.rotation.y = side * 0.36;
           ledEye.rotation.z = -side * 0.16;
+          ledEye.metadata = { eyeSpec: { rx: 0.0375, ry: 0.018, rz: 0.0125, rotY: side * 0.36 } };
           attachPartMesh(ledEye, 'Head', materials.glow);
         });
 
@@ -2245,6 +2063,7 @@
         ];
         const ledMouth = BABYLON.MeshBuilder.CreateTube('protoMouthTube', { path: mouthPts, radius: 0.007, tessellation: 10 }, scene);
         attachPartMesh(ledMouth, 'Jaw', materials.glow);
+        sculptController.finalizeHeadGeometry();
         return;
       }
 
@@ -2348,6 +2167,7 @@
         }, scene);
         eyeBall.position.set(side * 0.078 * ((state.headShape && state.headShape.width) || 1.0), 0.092 * ((state.headShape && state.headShape.height) || 1.0), 0.105);
         eyeBall.rotation.y = side * 0.25;
+        eyeBall.metadata = { eyeSpec: { rx: 0.032, ry: 0.034, rz: 0.026, rotY: side * 0.25 } };
         attachPartMesh(eyeBall, 'Head', materials.glow);
 
         const pupil = BABYLON.MeshBuilder.CreateSphere('eyePupil_' + side, {
@@ -2392,6 +2212,7 @@
           attachPartMesh(fang, 'Jaw', materials.claws);
         });
       }
+      sculptController.finalizeHeadGeometry();
     }
 
     function buildEarsGeometry(earsId) {
@@ -3295,6 +3116,7 @@
       document.getElementById('val-sos-curve').textContent = `${state.sos.curve}°`;
       document.getElementById('rng-sos-scrot').value = state.sos.scrot;
       document.getElementById('val-sos-scrot').textContent = state.sos.scrot.toFixed(2) + 'x';
+      sculptController.syncToolbarUI();
     }
 
     function bindUIEvents() {
@@ -3339,23 +3161,7 @@
         state.symmetry = e.target.checked;
       });
 
-      document.getElementById('btn-sculpt-toggle').addEventListener('click', (e) => {
-        state.sculptEnabled = !state.sculptEnabled;
-        e.currentTarget.textContent = state.sculptEnabled ? 'Disable brush' : 'Enable brush';
-        e.currentTarget.classList.toggle('bg-cyan-500/20', state.sculptEnabled);
-        document.getElementById('lbl-sculpt-status').textContent = state.sculptEnabled
-          ? 'Brush active — drag on the head mesh to sculpt.' : 'Brush disabled — normal viewport selection restored.';
-      });
-      document.getElementById('sel-sculpt-tool').addEventListener('change', e => { state.sculptTool = e.target.value; });
-      document.getElementById('rng-sculpt-radius').addEventListener('input', e => {
-        state.sculptRadius = parseFloat(e.target.value);
-        document.getElementById('val-sculpt-radius').textContent = state.sculptRadius.toFixed(3);
-      });
-      document.getElementById('rng-sculpt-strength').addEventListener('input', e => {
-        state.sculptStrength = parseFloat(e.target.value);
-        document.getElementById('val-sculpt-strength').textContent = state.sculptStrength.toFixed(2);
-      });
-      document.getElementById('btn-sculpt-undo').addEventListener('click', undoSculptStroke);
+      sculptController.mountToolbar(document.getElementById('sculpt-toolbar-root'));
 
       const canvasContainer = document.getElementById('canvas-container');
       const banner = document.getElementById('canvas-drop-banner');

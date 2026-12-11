@@ -50,6 +50,21 @@ CONTRACT_BONES = [
 ]
 assert len(CONTRACT_BONES) == 36
 
+VALID_ROLES = ("avatar", "part", "import")
+DEGEN_FAIL_RATIO = 0.001  # > 0.1% degenerate triangles = fail; <= 0.1% = warn
+
+# Recognised socket anchor & module bone prefixes for modular parts (PARTS_STANDARD.md).
+PART_BONE_PREFIXES = (
+    "Root", "Pelvis", "Spine", "Chest", "Neck", "Head", "Jaw",
+    "Ear", "Horn", "Antler", "Snout", "Muzzle", "Tongue", "Eye",
+    "Shoulder", "Arm", "Elbow", "Forearm", "Wrist", "Hand",
+    "Thumb", "Index", "Middle", "Ring", "Pinky",
+    "Hip", "Thigh", "Knee", "Shin", "Ankle", "Hock", "Metatarsus",
+    "Foot", "Toe", "Dewclaw", "Claw",
+    "Wing", "Tail", "Shaft", "Sac", "Teat", "Gen", "Sheath", "Pouch",
+    "Udder", "Breast", "Fin", "Tentacle", "Crest", "Mane", "CC_Base_",
+)
+
 # ---------------------------------------------------------------- glTF maps
 COMP = {  # componentType -> (numpy dtype, size bytes)
     5120: (np.int8, 1), 5121: (np.uint8, 1),
@@ -172,7 +187,7 @@ def world_matrices(gltf):
     world = {}
 
     def walk(idx, parent):
-        if idx in world:
+        if idx in world or not (0 <= idx < len(nodes)):
             return
         m = parent @ node_local_matrix(nodes[idx])
         world[idx] = m
@@ -182,7 +197,9 @@ def world_matrices(gltf):
     scenes = gltf.get("scenes", [])
     roots = []
     if scenes:
-        roots = scenes[gltf.get("scene", 0)].get("nodes", [])
+        sc_idx = gltf.get("scene", 0)
+        if 0 <= sc_idx < len(scenes):
+            roots = scenes[sc_idx].get("nodes", [])
     for r in roots:
         walk(r, np.eye(4))
     # Any node unreachable from the scene still gets its local matrix.
@@ -227,7 +244,16 @@ def _get_hm08_reference():
         nn0 = np.cross(p0[f0[:, 1]] - p0[f0[:, 0]], p0[f0[:, 2]] - p0[f0[:, 0]])
         ln0 = np.linalg.norm(nn0, axis=1, keepdims=True)
         nn0 = np.divide(nn0, ln0, out=np.zeros_like(nn0), where=ln0 > 1e-12)
-        _HM08_REF_CACHE = (body_end, f0, f0[:, [0, 2, 1]], nn0)
+        p0_yup = p0[:, [0, 2, 1]]
+        nn0_yup = np.cross(
+            p0_yup[f0[:, 1]] - p0_yup[f0[:, 0]],
+            p0_yup[f0[:, 2]] - p0_yup[f0[:, 0]],
+        )
+        ln0_yup = np.linalg.norm(nn0_yup, axis=1, keepdims=True)
+        nn0_yup = np.divide(
+            nn0_yup, ln0_yup, out=np.zeros_like(nn0_yup), where=ln0_yup > 1e-12
+        )
+        _HM08_REF_CACHE = (body_end, f0, f0[:, [0, 2, 1]], nn0, nn0_yup)
     except Exception:
         _HM08_REF_CACHE = False
     return _HM08_REF_CACHE
@@ -341,7 +367,7 @@ def _audit_welded_mesh(pos, tris_idx, label=None, tol=1e-5):
 
     hm08_ref = _get_hm08_reference()
     if hm08_ref:
-        body_end, f0_id, f0_yz, nn0 = hm08_ref
+        body_end, f0_id, f0_yz, nn0, nn0_yup = hm08_ref
         n_f0 = len(f0_id)
         if n_raw >= body_end and len(tris_idx) >= n_f0:
             head_tris = tris_idx[:n_f0]
@@ -351,14 +377,20 @@ def _audit_welded_mesh(pos, tris_idx, label=None, tol=1e-5):
             elif np.array_equal(head_tris, f0_yz):
                 hm_mode = "yz_swap"
             if hm_mode is not None:
-                p_body = pos[:body_end] if hm_mode == "id" else pos[:body_end, [0, 2, 1]]
+                if hm_mode == "id":
+                    p_body = pos[:body_end]
+                    span = p_body.max(axis=0) - p_body.min(axis=0)
+                    ref_nn = nn0_yup if span[1] > span[2] else nn0
+                else:
+                    p_body = pos[:body_end, [0, 2, 1]]
+                    ref_nn = nn0
                 nn_b = np.cross(
                     p_body[f0_id[:, 1]] - p_body[f0_id[:, 0]],
                     p_body[f0_id[:, 2]] - p_body[f0_id[:, 0]],
                 )
                 ln_b = np.linalg.norm(nn_b, axis=1, keepdims=True)
                 nn_b = np.divide(nn_b, ln_b, out=np.zeros_like(nn_b), where=ln_b > 1e-12)
-                f_dots = np.einsum("ij,ij->i", nn0, nn_b)
+                f_dots = np.einsum("ij,ij->i", ref_nn, nn_b)
                 fw_b = inv[head_tris]
                 ef_b = defaultdict(int)
                 for u0, u1, u2 in fw_b:
@@ -415,11 +447,151 @@ def _audit_welded_mesh(pos, tris_idx, label=None, tol=1e-5):
     }
 
 
+def scene_mesh_instances(gltf, world=None):
+    """Return mesh_index -> list of (node_index, 4x4 world matrix) for EVERY
+    scene node referencing each mesh (falls back to unreachable nodes or
+    identity when unreferenced)."""
+    if world is None:
+        world = world_matrices(gltf)
+    nodes = gltf.get("nodes", [])
+    scenes = gltf.get("scenes", [])
+    reachable = set()
+    if scenes:
+        sc_idx = gltf.get("scene", 0)
+        if 0 <= sc_idx < len(scenes):
+            stack = list(scenes[sc_idx].get("nodes", []))
+            while stack:
+                ni = stack.pop()
+                if ni in reachable or not (0 <= ni < len(nodes)):
+                    continue
+                reachable.add(ni)
+                stack.extend(nodes[ni].get("children", []))
+    by_mesh = {mi: [] for mi in range(len(gltf.get("meshes", [])))}
+    for ni, n in enumerate(nodes):
+        mi = n.get("mesh")
+        if mi is not None and mi in by_mesh:
+            if not reachable or ni in reachable:
+                by_mesh[mi].append((ni, world.get(ni, np.eye(4))))
+    for ni, n in enumerate(nodes):
+        mi = n.get("mesh")
+        if mi is not None and mi in by_mesh and not by_mesh[mi]:
+            by_mesh[mi].append((ni, world.get(ni, np.eye(4))))
+    for mi in by_mesh:
+        if not by_mesh[mi]:
+            by_mesh[mi].append((None, np.eye(4)))
+    return by_mesh
+
+
+def analyze_primitive_components(wpos, tris, weld_tol=1e-6, vol_eps=1e-12):
+    """Split a triangle primitive into position-welded, edge-connected
+    components and compute per-component manifoldness and centroid-shifted
+    signed world volume.
+
+    Welding by spatial position (1e-6 m) joins UV/normal seam splits and
+    flat-shaded quads into true geometric shells, while splitting combined
+    body + open-helper primitives so a closed inside-out shell cannot hide
+    behind open helper cards in the same primitive.
+    """
+    empty = {
+        "components": 0,
+        "closed_components": 0,
+        "negative_volume_components": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0,
+        "winding_conflicts": 0,
+        "signed_volume_m3": 0.0,
+    }
+    if len(wpos) == 0 or len(tris) == 0 or not np.isfinite(wpos).all():
+        return empty
+
+    q = np.ascontiguousarray(np.round(wpos / weld_tol).astype(np.int64))
+    row_view = q.view(np.dtype((np.void, q.dtype.itemsize * 3))).ravel()
+    _, rep_idx, weld_id = np.unique(row_view, return_index=True, return_inverse=True)
+    pw = wpos[rep_idx]
+    nw = len(pw)
+
+    tw = weld_id[tris]
+    nondeg = (tw[:, 0] != tw[:, 1]) & (tw[:, 1] != tw[:, 2]) & (tw[:, 2] != tw[:, 0])
+    tw = tw[nondeg]
+    if len(tw) == 0:
+        return empty
+
+    # Shiloach-Vishkin parallel connected components on welded vertices (O(log N) passes)
+    parent = np.arange(nw, dtype=np.int64)
+    u = np.concatenate([tw[:, 0], tw[:, 1], tw[:, 2]])
+    v = np.concatenate([tw[:, 1], tw[:, 2], tw[:, 0]])
+    for _ in range(nw.bit_length() + 4):
+        ru = parent[u]
+        rv = parent[v]
+        diff = ru != rv
+        if not np.any(diff):
+            break
+        hi = np.maximum(ru[diff], rv[diff])
+        lo = np.minimum(ru[diff], rv[diff])
+        np.minimum.at(parent, hi, lo)
+        while True:
+            nxt = parent[parent]
+            if np.array_equal(nxt, parent):
+                break
+            parent = nxt
+
+    _, comp_id = np.unique(parent[tw[:, 0]], return_inverse=True)
+    n_comp = int(comp_id.max()) + 1
+    tri_counts = np.bincount(comp_id, minlength=n_comp)
+
+    src = u
+    dst = v
+    e_comp = np.tile(comp_id, 3)
+    ukey = np.minimum(src, dst) * nw + np.maximum(src, dst)
+    _, u_first, ucounts = np.unique(ukey, return_index=True, return_counts=True)
+    u_comp = e_comp[u_first]
+    comp_bnd = np.bincount(u_comp, weights=(ucounts == 1), minlength=n_comp)
+    comp_nm = np.bincount(u_comp, weights=(ucounts > 2), minlength=n_comp)
+
+    dkey = src * nw + dst
+    _, d_first, dcounts = np.unique(dkey, return_index=True, return_counts=True)
+    comp_wconf = np.bincount(e_comp[d_first], weights=(dcounts >= 2), minlength=n_comp)
+
+    # Centroid-shifted signed volume per component (avoids float cancellation)
+    cent = np.stack([
+        np.bincount(comp_id, weights=pw[tw[:, 0], k], minlength=n_comp) / np.maximum(tri_counts, 1)
+        for k in range(3)
+    ], axis=1)
+    c0 = cent[comp_id]
+    a = pw[tw[:, 0]] - c0
+    b = pw[tw[:, 1]] - c0
+    c = pw[tw[:, 2]] - c0
+    tri_vol6 = np.einsum("ij,ij->i", a, np.cross(b, c))
+    comp_vol = np.bincount(comp_id, weights=tri_vol6, minlength=n_comp) / 6.0
+
+    closed = (tri_counts >= 4) & (comp_bnd == 0) & (comp_nm == 0)
+    neg_closed = closed & (comp_vol < -vol_eps)
+    closed_vol_sum = float(comp_vol[closed].sum()) if np.any(closed) else 0.0
+    return {
+        "components": n_comp,
+        "closed_components": int(closed.sum()),
+        "negative_volume_components": int(neg_closed.sum()),
+        "boundary_edges": int(comp_bnd.sum()),
+        "nonmanifold_edges": int(comp_nm.sum()),
+        "winding_conflicts": int(comp_wconf.sum()),
+        "signed_volume_m3": closed_vol_sum,
+    }
+
+
+def _is_recognized_part_bone(name):
+    if not name:
+        return False
+    if name in CONTRACT_BONES:
+        return True
+    return any(name.startswith(pref) for pref in PART_BONE_PREFIXES)
 # ------------------------------------------------------------------ checks
-def validate(path):
+def validate(path, role="avatar"):
+    if role not in VALID_ROLES:
+        raise ValueError(f"unknown QA role {role!r}; expected one of {VALID_ROLES}")
     rep = {
         "file": os.path.basename(path),
         "path": os.path.abspath(path),
+        "role": role,
         "size_bytes": os.path.getsize(path),
         "parses": False,
         "error": None,
@@ -441,7 +613,7 @@ def validate(path):
     meshes = gltf.get("meshes", [])
     skins = gltf.get("skins", [])
 
-    # ---- geometry totals, degenerate tris, NaN, world bbox
+    # ---- geometry totals, degenerate tris, NaN, world bbox, component winding
     total_verts = 0
     total_tris = 0
     degen = 0
@@ -456,12 +628,20 @@ def validate(path):
     draco = "KHR_draco_mesh_compression" in rep["extensions_used"]
     accessor_errors = []
 
+    components_total = 0
+    closed_components = 0
+    neg_vol_components = 0
+    signed_volume_m3 = 0.0
+    winding_conflicts = 0
+    normal_checked = 0
+    normal_inverted = 0
+
     world = world_matrices(gltf)
-    node_mesh = {}  # mesh index -> first node world matrix using it
+    mesh_instances = scene_mesh_instances(gltf, world)
+    total_instances = sum(len(v) for v in mesh_instances.values())
     mesh_node_name = {}  # mesh index -> first node name using it
     for ni, n in enumerate(nodes):
-        if "mesh" in n and n["mesh"] not in node_mesh:
-            node_mesh[n["mesh"]] = world.get(ni, np.eye(4))
+        if "mesh" in n and n["mesh"] not in mesh_node_name:
             mesh_node_name[n["mesh"]] = n.get("name")
 
     total_welded_verts = 0
@@ -472,7 +652,7 @@ def validate(path):
     welded_mesh_reports = {}
 
     for mi, mesh in enumerate(meshes):
-        mat = node_mesh.get(mi, np.eye(4))
+        instances = mesh_instances.get(mi, [(None, np.eye(4))])
         label = mesh_node_name.get(mi) or mesh.get("name") or f"mesh_{mi}"
         mesh_pos_parts = []
         mesh_tri_parts = []
@@ -496,12 +676,19 @@ def validate(path):
             total_verts += len(pos)
             finite = np.isfinite(pos).all(axis=1)
             nan_verts += int((~finite).sum())
-            if len(pos):
-                wp = pos @ mat[:3, :3].T + mat[:3, 3]
-                bbox_min = np.minimum(bbox_min, np.nanmin(wp, axis=0))
-                bbox_max = np.maximum(bbox_max, np.nanmax(wp, axis=0))
+            if len(pos) and finite.any():
+                fpos = pos[finite]
+                for _ni, mat in instances:
+                    wp = fpos @ mat[:3, :3].T + mat[:3, 3]
+                    bbox_min = np.minimum(bbox_min, wp.min(axis=0))
+                    bbox_max = np.maximum(bbox_max, wp.max(axis=0))
             base_v = sum(len(p) for p in mesh_pos_parts)
-            # triangles
+
+            # triangles (mode 4 = TRIANGLES default)
+            mode = prim.get("mode", 4)
+            if mode != 4:
+                continue
+            tris = None
             if "indices" in prim:
                 try:
                     idx = read_accessor(gltf, binbuf, prim["indices"]).reshape(-1).astype(np.int64)
@@ -512,23 +699,49 @@ def validate(path):
                 total_tris += n_tri
                 if n_tri:
                     tris = idx[:n_tri * 3].reshape(-1, 3)
-                    a, b, c = pos[tris[:, 0]], pos[tris[:, 1]], pos[tris[:, 2]]
-                    cross = np.cross(b - a, c - a)
-                    area2 = np.einsum("ij,ij->i", cross, cross)
-                    degen += int((area2 == 0).sum())
-                    mesh_tri_parts.append(tris + base_v)
+                    if tris.min() < 0 or tris.max() >= len(pos):
+                        accessor_errors.append("triangle index out of range")
+                        continue
             else:
                 n_tri = len(pos) // 3
                 total_tris += n_tri
                 if n_tri:
-                    tris_p = pos[:n_tri * 3].reshape(-1, 3)
-                    cross = np.cross(tris_p[:, 1] - tris_p[:, 0],
-                                     tris_p[:, 2] - tris_p[:, 0])
-                    area2 = np.einsum("ij,ij->i", cross, cross)
-                    degen += int((area2 == 0).sum())
-                    mesh_tri_parts.append(
-                        np.arange(n_tri * 3, dtype=np.int64).reshape(-1, 3) + base_v
-                    )
+                    tris = np.arange(n_tri * 3, dtype=np.int64).reshape(-1, 3)
+
+            if tris is not None and len(tris):
+                a, b, c = pos[tris[:, 0]], pos[tris[:, 1]], pos[tris[:, 2]]
+                cross = np.cross(b - a, c - a)
+                area2 = np.einsum("ij,ij->i", cross, cross)
+                degen += int((~np.isfinite(area2) | (area2 <= 1e-24)).sum())
+                mesh_tri_parts.append(tris + base_v)
+
+                # Local vertex-normal vs face-normal check
+                if "NORMAL" in attrs:
+                    try:
+                        nrm = read_accessor(gltf, binbuf, attrs["NORMAL"]).astype(np.float64)
+                        step = max(1, len(tris) // 20000)
+                        ts = tris[::step]
+                        fn = np.cross(pos[ts[:, 1]] - pos[ts[:, 0]],
+                                      pos[ts[:, 2]] - pos[ts[:, 0]])
+                        vn = nrm[ts].mean(axis=1)
+                        ok = (np.linalg.norm(fn, axis=1) > 0) & (np.linalg.norm(vn, axis=1) > 0)
+                        if ok.any():
+                            dots = np.einsum("ij,ij->i", fn[ok], vn[ok])
+                            normal_checked += int(ok.sum())
+                            normal_inverted += int((dots < 0).sum())
+                    except GLBError as e:
+                        accessor_errors.append(str(e))
+
+                # Evaluate connected welded components under EVERY scene node transform
+                if finite.all():
+                    for _ni, mat in instances:
+                        wp = pos @ mat[:3, :3].T + mat[:3, 3]
+                        cs = analyze_primitive_components(wp, tris)
+                        components_total += cs["components"]
+                        closed_components += cs["closed_components"]
+                        neg_vol_components += cs["negative_volume_components"]
+                        signed_volume_m3 += cs["signed_volume_m3"]
+                        winding_conflicts += cs["winding_conflicts"]
             mesh_pos_parts.append(pos)
 
         if mesh_pos_parts:
@@ -573,8 +786,11 @@ def validate(path):
         (total_verts > 0 and bloat_ratio >= BLOAT_RATIO_LIMIT)
         or primary_mesh_bloat
     )
+    degen_ratio = (degen / total_tris) if total_tris > 0 else 0.0
+    inv_nrm_frac = (normal_inverted / normal_checked) if normal_checked > 0 else 0.0
 
     rep["meshes"] = len(meshes)
+    rep["mesh_instances"] = int(total_instances)
     rep["primitives"] = prim_count
     rep["vertices"] = int(total_verts)
     rep["welded_vertices"] = int(total_welded_verts)
@@ -582,6 +798,7 @@ def validate(path):
     rep["vertex_bloat_flag"] = bloat_flag
     rep["triangles"] = int(total_tris)
     rep["degenerate_triangles"] = int(degen)
+    rep["degenerate_triangle_ratio"] = round(float(degen_ratio), 6)
     rep["nan_vertices"] = int(nan_verts)
     rep["welded_exterior_folds"] = int(welded_exterior_folds)
     rep["welded_non_manifold_edges"] = int(welded_non_manifold_edges)
@@ -590,6 +807,12 @@ def validate(path):
     )
     if welded_mesh_reports:
         rep["welded_fold_audit"] = welded_mesh_reports
+    rep["components"] = int(components_total)
+    rep["closed_components"] = int(closed_components)
+    rep["negative_volume_components"] = int(neg_vol_components)
+    rep["signed_volume_m3"] = round(float(signed_volume_m3), 6)
+    rep["winding_conflicts"] = int(winding_conflicts)
+    rep["inverted_normal_fraction"] = round(float(inv_nrm_frac), 4)
     rep["morph_targets_total"] = int(morph_total)
     rep["morph_targets_max_per_primitive"] = int(morph_max)
     if accessor_errors:
@@ -597,17 +820,22 @@ def validate(path):
     if draco:
         rep["draco"] = True
 
+    min_extent = 0.005 if role == "part" else 0.1
     if np.isfinite(bbox_min).all():
         dims = (bbox_max - bbox_min).tolist()
         rep["bbox_min"] = [round(v, 4) for v in bbox_min.tolist()]
         rep["bbox_max"] = [round(v, 4) for v in bbox_max.tolist()]
         rep["bbox_dims_m"] = [round(v, 4) for v in dims]
         rep["max_extent_m"] = round(float(max(dims)), 4)
-        rep["scale_flag"] = ("too_small" if max(dims) < 0.1 else
+        rep["up_axis"] = ("X", "Y", "Z")[int(np.argmax(dims))]
+        rep["upright_y"] = bool(dims[1] >= dims[2])
+        rep["scale_flag"] = ("too_small" if max(dims) < min_extent else
                              "too_large" if max(dims) > 10 else None)
     else:
         rep["bbox_dims_m"] = None
         rep["max_extent_m"] = None
+        rep["up_axis"] = None
+        rep["upright_y"] = None
         rep["scale_flag"] = "no_geometry"
 
     # ---- textures
@@ -630,6 +858,7 @@ def validate(path):
     for si, sk in enumerate(skins):
         joints = sk.get("joints", [])
         jnames = [node_names[j] if j < len(node_names) else None for j in joints]
+        part_rec = [n for n in jnames if _is_recognized_part_bone(n)]
         entry = {
             "index": si,
             "joint_count": len(joints),
@@ -640,7 +869,10 @@ def validate(path):
         entry["contract_matched"] = len(matches)
         entry["contract_missing"] = [n for n in CONTRACT_BONES if n not in jnames]
         entry["contract_extra"] = [n for n in jnames if n not in CONTRACT_BONES]
-        if best is None or len(matches) > best["contract_matched"]:
+        entry["part_recognized_joints"] = len(part_rec)
+        if best is None or (len(matches), len(part_rec)) > (
+            best["contract_matched"], best["part_recognized_joints"]
+        ):
             best = entry
     if best is not None:
         skin_rep.update(best)
@@ -654,30 +886,57 @@ def validate(path):
     st = {}
     st["parse"] = "ok" if rep["parses"] else "fail"
     if not skins:
-        st["skin"] = "warn"  # static assets legitimately have no skin
+        st["skin"] = "n/a" if role == "part" else "warn"
     elif not skin_rep.get("has_inverse_bind_matrices"):
         st["skin"] = "fail"
     elif prims_with_joints == 0 or prims_with_weights == 0:
         st["skin"] = "fail"  # skin declared but geometry carries no weights
     else:
         st["skin"] = "ok"
+
     if not skins:
         st["contract"] = "n/a"
-    elif skin_rep.get("contract_full_match"):
-        st["contract"] = "ok"
-    elif skin_rep.get("contract_matched", 0) >= 30:
-        st["contract"] = "warn"
-    else:
-        st["contract"] = "fail"
+    elif role == "part":
+        if skin_rep.get("joint_count", 0) == 0:
+            st["contract"] = "fail"
+        elif skin_rep.get("part_recognized_joints", 0) > 0:
+            st["contract"] = "ok"
+        else:
+            st["contract"] = "warn"
+    elif role == "import":
+        st["contract"] = "ok" if skin_rep.get("contract_full_match") else "warn"
+    else:  # avatar
+        if skin_rep.get("contract_full_match"):
+            st["contract"] = "ok"
+        elif skin_rep.get("contract_matched", 0) >= 30:
+            st["contract"] = "warn"
+        else:
+            st["contract"] = "fail"
+
     st["morphs"] = "ok" if morph_total > 0 else "warn"
     st["textures"] = "fail" if ext > 0 else "ok"
-    st["geometry"] = (
-        "fail"
-        if (degen > 0 or nan_verts > 0 or welded_exterior_folds > 0
-            or welded_non_manifold_edges > 0 or bloat_flag)
-        else "ok"
+    avatar_fold_bloat_fail = (
+        role == "avatar"
+        and (welded_exterior_folds > 0 or welded_non_manifold_edges > 0
+             or bloat_flag)
     )
-    st["scale"] = "ok" if rep["scale_flag"] is None else "warn"
+    if (nan_verts > 0 or accessor_errors or degen_ratio > DEGEN_FAIL_RATIO
+            or avatar_fold_bloat_fail):
+        st["geometry"] = "fail"
+    elif degen > 0:
+        st["geometry"] = "warn"
+    else:
+        st["geometry"] = "ok"
+
+    if neg_vol_components > 0 or (role != "import" and inv_nrm_frac > 0.05):
+        st["winding"] = "fail"
+    elif winding_conflicts > 0 or inv_nrm_frac > 0.005:
+        st["winding"] = "warn"
+    else:
+        st["winding"] = "ok"
+
+    upright_ok = True if role != "avatar" else bool(rep.get("upright_y"))
+    st["scale"] = "ok" if (rep["scale_flag"] is None and upright_ok) else "warn"
     rep["status"] = st
     return rep
 
@@ -691,23 +950,26 @@ def summary_line(rep):
                   f"contract {sk.get('contract_matched', 0)}/36")
     else:
         skin_s = "no skin"
-    return (f"{rep['file']}: {rep['meshes']} meshes, "
+    return (f"{rep['file']} [{rep.get('role', 'avatar')}]: {rep['meshes']} meshes, "
             f"{rep['vertices']:,} v / {rep['triangles']:,} t, {skin_s}, "
             f"morphs {rep['morph_targets_total']}, "
             f"tex {rep['textures']['embedded']}emb/{rep['textures']['external']}ext, "
             f"degen {rep['degenerate_triangles']}, NaN {rep['nan_vertices']}, "
             f"folds {rep.get('welded_exterior_folds', 0)}, "
             f"bloat {rep.get('vertex_bloat_ratio', 1.0):.2f}x, "
+            f"negVol {rep.get('negative_volume_components', 0)}/{rep.get('closed_components', 0)}, "
             f"extent {rep['max_extent_m']} m"
             + (f" [{rep['scale_flag']}]" if rep.get("scale_flag") else ""))
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("target", help="GLB file or directory")
+    ap.add_argument("target", help="GLB/VRM file or directory")
     ap.add_argument("--out", default=os.path.join(os.path.dirname(
         os.path.abspath(__file__)), "results"))
     ap.add_argument("--max", type=int, default=0, help="cap files (0 = all)")
+    ap.add_argument("--role", choices=VALID_ROLES, default="avatar",
+                    help="QA role: avatar (default), part (modular socket), or import (external rig)")
     args = ap.parse_args()
 
     base = None
@@ -716,7 +978,7 @@ def main():
         files = []
         for root, _dirs, names in os.walk(args.target):
             for n in sorted(names):
-                if n.lower().endswith(".glb"):
+                if n.lower().endswith((".glb", ".vrm")):
                     files.append(os.path.join(root, n))
         files.sort()
     else:
@@ -727,7 +989,7 @@ def main():
     os.makedirs(args.out, exist_ok=True)
     reports = []
     for f in files:
-        rep = validate(f)
+        rep = validate(f, role=args.role)
         reports.append(rep)
         if base:
             slug = os.path.relpath(f, base).replace(os.sep, "__")
