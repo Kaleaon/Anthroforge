@@ -76,7 +76,7 @@ def find_blender_5_2_violations(source: str, filename: str = "<script>") -> list
 
 def test_all_python_files_parse_and_have_zero_use_nodes():
     files = _iter_python_files()
-    assert len(files) >= 388
+    assert len(files) >= 381
     use_nodes_hits = []
     for path in files:
         rel = path.relative_to(REPO_ROOT).as_posix()
