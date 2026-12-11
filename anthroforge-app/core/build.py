@@ -36,8 +36,6 @@ from .fur import FurLibrary
 from .geometry import (
     build_gltf_material_spec,
     compute_vertex_normals,
-    count_degenerate_faces,
-    count_flips,
     degenerate_face_mask,
     face_normals,
     load_instance,
@@ -129,6 +127,11 @@ def evaluate_character(character: Character, library: Library):
     return report, effective
 
 
+def _merge_warnings(report, effective) -> list[str]:
+    """Merge validation and coupling clamp/advisory warning messages."""
+    return [w.message for w in (*report.warnings, *effective.warnings)]
+
+
 def run_qa_gauntlet(glb_path: str | Path) -> dict | None:
     """Run the QA gauntlet on one GLB and return its verdict summary,
     or None when the gauntlet is not available on this machine."""
@@ -181,7 +184,7 @@ def run_qa_gauntlet(glb_path: str | Path) -> dict | None:
 
 def _needs_outward_winding_flip(base: BasePackage) -> bool:
     """Return True if canonical triangle winding points inward (e.g. frame-1 Y/Z axis swap)."""
-    fmask = base.body_face_mask if np.any(base.body_face_mask) else np.ones(base.n_faces, dtype=bool)
+    fmask = base.body_face_mask if np.any(base.body_face_mask) else np.ones(len(base.triangles), dtype=bool)
     tri_pos = base.positions[base.triangles[fmask]]
     fn = np.cross(tri_pos[:, 1] - tri_pos[:, 0], tri_pos[:, 2] - tri_pos[:, 0])
     tri_centers = tri_pos.mean(axis=1)
@@ -460,22 +463,19 @@ def build_character(
             f"build of character {character.id!r} on base {base.id!r}: "
             f"{nonfinite_vertices} vertices contain NaN or infinity"
         )
-    flips_body = count_flips(base.positions, positions, base.triangles,
-                             base.body_face_mask)
-    flips_all = count_flips(base.positions, positions, base.triangles)
-    base_degenerate_faces = count_degenerate_faces(base.positions, base.triangles)
-    degenerate_faces = count_degenerate_faces(positions, base.triangles)
-
-    dots = np.einsum(
-        "ij,ij->i",
-        face_normals(base.positions, base.triangles),
-        face_normals(positions, base.triangles),
-    )
-    min_body_dot = (float(dots[base.body_face_mask].min())
-                    if np.any(base.body_face_mask) else None)
+    base_normals = face_normals(base.positions, base.triangles)
+    mesh_normals = face_normals(positions, base.triangles)
+    base_degenerate = degenerate_face_mask(base.positions, base.triangles)
+    mesh_degenerate = degenerate_face_mask(positions, base.triangles)
+    dots = np.einsum("ij,ij->i", base_normals, mesh_normals)
+    body_dots = dots[base.body_face_mask]
+    flips_body = int((body_dots < 0).sum())
+    flips_all = int((dots < 0).sum())
+    min_body_dot = float(body_dots.min()) if len(body_dots) else None
     min_all_dot = float(dots.min()) if len(dots) else None
-    new_degenerate_faces = int((degenerate_face_mask(positions, base.triangles) &
-                                ~degenerate_face_mask(base.positions, base.triangles)).sum())
+    base_degenerate_faces = int(base_degenerate.sum())
+    degenerate_faces = int(mesh_degenerate.sum())
+    new_degenerate_faces = int((mesh_degenerate & ~base_degenerate).sum())
     if strict and (flips_all or new_degenerate_faces):
         raise GeometryError(
             f"build of character {character.id!r} on base {base.id!r}: "
@@ -527,8 +527,7 @@ def build_character(
         glb = write_glb(out_path, positions, export_tris)
 
     qa = run_qa_gauntlet(glb) if run_qa else None
-    warnings = [w.message for w in report.warnings] + \
-               [w.message for w in effective.warnings]
+    warnings = _merge_warnings(report, effective)
     if unapplied:
         warnings.append(
             f"{len(unapplied)} active slider(s) have no geometry instance on "
