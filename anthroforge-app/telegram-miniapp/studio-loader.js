@@ -1405,6 +1405,11 @@
     // Align rig nodes & skeleton bind pose cleanly to canonical 36-bone positions
     alignCanonicalRig();
     state.sculptUndo = [];
+    if (typeof ctx.onBeginHeadRebuild === 'function') {
+      ctx.onBeginHeadRebuild();
+    } else if (ctx.sculptController && typeof ctx.sculptController.beginHeadRebuild === 'function') {
+      ctx.sculptController.beginHeadRebuild();
+    }
 
     var eq = state.equipped || {};
     var acc = state.accessories || {};
@@ -1578,6 +1583,11 @@
 
     // Apply live coupled morphs, materials, heatmap & HUD counters
     applyLiveSliders();
+    if (typeof ctx.onFinalizeHeadGeometry === 'function') {
+      ctx.onFinalizeHeadGeometry();
+    } else if (ctx.sculptController && typeof ctx.sculptController.finalizeHeadGeometry === 'function') {
+      ctx.sculptController.finalizeHeadGeometry();
+    }
     if (typeof ctx.updateMaterialsFromState === 'function') ctx.updateMaterialsFromState();
     if (typeof ctx.refreshSkinWeightHeatmapView === 'function') ctx.refreshSkinWeightHeatmapView();
     if (typeof ctx.updateBoneOverlayVisibility === 'function') ctx.updateBoneOverlayVisibility();

@@ -65,10 +65,14 @@ def _read_glb_accessor(gltf: dict, blob: bytes, acc_idx: int) -> np.ndarray:
     return arr.reshape((count, ncomp)) if ncomp > 1 else arr
 
 
-def _run_qa_gauntlet(target: Path, out_dir: Path) -> list[dict]:
+def _run_qa_gauntlet(target: Path, out_dir: Path, *, role: str | None = None) -> list[dict]:
     out_dir.mkdir(parents=True, exist_ok=True)
+    cmd = [sys.executable, str(QA_GAUNTLET), str(target)]
+    if role is not None:
+        cmd.extend(["--role", role])
+    cmd.extend(["--out", str(out_dir)])
     proc = subprocess.run(
-        [sys.executable, str(QA_GAUNTLET), str(target), "--out", str(out_dir)],
+        cmd,
         capture_output=True,
         text=True,
         check=False,
@@ -403,10 +407,13 @@ def test_static_web_packs_bundle_qa_gauntlet_and_seam_weights(tmp_path):
     assert len(geom_sliders) >= 12
     assert len(vocab_only_sliders) >= 20
 
-    # Verify all 16 generated GLBs exist and pass qa-gauntlet/validate_glb.py
+    # Verify all 16 generated GLBs exist and pass role-aware qa-gauntlet/validate_glb.py
     glb_files = sorted(PACKS_DIR.rglob("*.glb"))
     assert len(glb_files) >= 16
-    qa_reports = _run_qa_gauntlet(PACKS_DIR, tmp_path / "packs_qa")
+    qa_reports = []
+    for idx, glb_path in enumerate(glb_files):
+        role = "avatar" if glb_path.name.endswith("_body.glb") else "part"
+        qa_reports.extend(_run_qa_gauntlet(glb_path, tmp_path / "packs_qa" / f"r_{idx}", role=role))
     assert len(qa_reports) == len(glb_files)
     for rep in qa_reports:
         for check_key in ("parse", "skin", "contract", "geometry", "scale"):

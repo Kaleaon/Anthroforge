@@ -5,8 +5,8 @@
   "bones": 5,
   "morphs": 0,
   "points": 6,
-  "tris": 1616,
-  "verts": 897
+  "tris": 1544,
+  "verts": 807
  },
  "files": {
   "blend": "legs_digitigrade.blend",
@@ -60,8 +60,8 @@
  },
  "qa_gauntlet": {
   "contract": "4/36 core joints (Hip_R, Knee_R, Ankle_R, Foot_R) + 1 module joint (Hock_R, the digitigrade hock module of socket leg.digi.R) \u2014 module parts are exempt from the full-character contract gate",
-  "degenerate_tris": 104,
-  "degenerate_tris_note": "all 104 are UV-sphere pole fans in the paw pads (main pad 24, toe pads 80) \u2014 zero-area pole triangles, render-harmless, fail the gauntlet geometry gate; fix is collapsing each pole ring to one vertex",
+  "degenerate_tris": 0,
+  "degenerate_tris_note": "UV-sphere pole rings collapsed to single pole vertices and claw cones capped outward (0 degenerate tris, 0 negative-volume components)",
   "extent_m": 0.898,
   "file": "legs_digitigrade.R.glb",
   "nan_verts": 0,
@@ -88,7 +88,7 @@
   "max_influences": 2,
   "mode": "own-weights"
  },
- "socket_note": "Scope divergence flagged in DIGITIGRADE.md s.5: PARTS_STANDARD socket 16 scopes leg.digi as a lower-leg/paw module (~0.28 m, anchored at Ankle_R + hock module, plantigrade thigh kept). This part is a FULL leg from the hip (0.898 m extent, own Hip_R root, pelvis skirt) \u2014 it implements the digitigrade chain end-to-end rather than swapping below a plantigrade thigh. Either the socket grows a full-leg variant or the thigh section is reference geometry for a future lower-leg-only cut.",
+ "socket_note": "Scope divergence flagged in DIGITIGRADE.md s.5: PARTS_STANDARD socket 16 scopes leg.digi as a lower-leg/paw module (~0.28 m, anchored at Ankle_L + hock module, plantigrade thigh kept). This part is a FULL leg from the hip (0.898 m extent, own Hip_L root, pelvis skirt) \u2014 it implements the digitigrade chain end-to-end rather than swapping below a plantigrade thigh. Either the socket grows a full-leg variant or the thigh section is reference geometry for a future lower-leg-only cut.",
  "sockets": [
   "leg.digi.R"
  ],

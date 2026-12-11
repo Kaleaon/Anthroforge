@@ -665,11 +665,11 @@
       "label": "Body adiposity (belly-centred)",
       "group": "body/torso",
       "range": {
-        "min": -1.0,
-        "max": 1.0,
+        "min": 0.0,
+        "max": 2.0,
         "default": 0.0,
         "safe_min": null,
-        "safe_max": 1.0
+        "safe_max": 2.0
       },
       "units": "normalised",
       "licence_tier": "study-only (internal)",
@@ -4905,8 +4905,8 @@
         "bones": 5,
         "morphs": 0,
         "points": 6,
-        "tris": 1616,
-        "verts": 897
+        "tris": 1544,
+        "verts": 807
       },
       "conflicts": [],
       "plan_fit": {
@@ -4958,8 +4958,8 @@
         "bones": 5,
         "morphs": 0,
         "points": 6,
-        "tris": 1616,
-        "verts": 897
+        "tris": 1544,
+        "verts": 807
       },
       "conflicts": [],
       "plan_fit": {

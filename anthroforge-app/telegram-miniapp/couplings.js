@@ -221,7 +221,7 @@
     if (!den) return;
     var composite = num / den;
     var muscle = ctx.value(p.muscle_slider);
-    var coreShare = muscle * composite;
+    var coreShare = Math.min(1.0, Math.max(0.0, muscle * composite));
     ctx.derived['power_belly.composite'] = composite;
     ctx.derived['power_belly.core_share'] = coreShare;
     ctx.derived['power_belly.drape_share'] = 1.0 - coreShare;

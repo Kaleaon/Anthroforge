@@ -172,7 +172,10 @@ def _build_body_web_pack(
         inst = (rec.instances or {}).get(base_id)
         if inst is None:
             continue
-        fld = load_instance(sid, inst, base_id, base.n_verts, WORKSPACE_ROOT)
+        fld = load_instance(
+            sid, inst, base_id, base.n_verts, WORKSPACE_ROOT,
+            source_verts=base.source_n_verts,
+        )
         instanced_sliders.append(sid)
 
         lin_sub = frame1_delta_to_gltf_yup(fld.linear[used_verts]).astype(np.float32)
@@ -187,7 +190,10 @@ def _build_body_web_pack(
             comps_cfg = inst.get("components") or {}
             variant_keys = sorted((arrays_cfg.get("variants") or comps_cfg.get("variants") or {}).keys())
             for vkey in variant_keys:
-                vfld = load_instance(sid, inst, base_id, base.n_verts, WORKSPACE_ROOT, variant=vkey)
+                vfld = load_instance(
+                    sid, inst, base_id, base.n_verts, WORKSPACE_ROOT,
+                    variant=vkey, source_verts=base.source_n_verts,
+                )
                 vlin_sub = frame1_delta_to_gltf_yup(vfld.linear[used_verts]).astype(np.float32)
                 vtarget_name = f"{sid}__{vkey}__LIN"
                 morph_targets.append({"name": vtarget_name, "positions": vlin_sub, "weight": 0.0})
@@ -218,6 +224,7 @@ def _build_body_web_pack(
         morph_targets=morph_targets,
         morph_weights=[0.0] * len(morph_targets),
         mesh_name=f"{base_id}__body",
+        convert_frame1=False,
     )
 
     neck_loop_idx = _extract_ordered_boundary_loop(sub_pos, sub_tris, min_y=1.38)
@@ -346,6 +353,7 @@ def _write_single_or_multi_prim_glb(
         colors=first.get("colors"),
         extra_primitives=prims[1:],
         mesh_name=first["name"],
+        convert_frame1=False,
     )
 
 
@@ -355,19 +363,24 @@ def _validate_all_glbs(out_dir: Path, expected_count: int) -> dict[str, Any]:
         return {"ran": False}
     import tempfile
 
+    glb_files = sorted(out_dir.rglob("*.glb"))
     with tempfile.TemporaryDirectory() as td:
-        proc = subprocess.run(
-            [sys.executable, str(QA_GAUNTLET), str(out_dir), "--out", td],
-            capture_output=True,
-            text=True,
-            timeout=300,
-        )
-        if proc.returncode != 0:
-            raise RuntimeError(f"validate_glb.py failed:\n{proc.stderr or proc.stdout}")
-        reports = [
-            json.loads(p.read_text(encoding="utf-8"))
-            for p in sorted(Path(td).glob("*.qa.json"))
-        ]
+        reports = []
+        for idx, glb_path in enumerate(glb_files):
+            role = "avatar" if glb_path.name.endswith("_body.glb") else "part"
+            sub_out = Path(td) / f"r_{idx}"
+            proc = subprocess.run(
+                [sys.executable, str(QA_GAUNTLET), str(glb_path), "--role", role, "--out", str(sub_out)],
+                capture_output=True,
+                text=True,
+                timeout=300,
+            )
+            if proc.returncode != 0:
+                raise RuntimeError(
+                    f"validate_glb.py failed on {glb_path.name} (role={role}):\n{proc.stderr or proc.stdout}"
+                )
+            for p in sorted(sub_out.glob("*.qa.json")):
+                reports.append(json.loads(p.read_text(encoding="utf-8")))
 
     if len(reports) < expected_count:
         raise RuntimeError(
