@@ -39,10 +39,8 @@ from .geometry import (
     compose_body_fields,
     compose_head_fields,
     count_flips,
-    degenerate_face_mask,
     export_positions,
-    face_normals,
-    get_rest_mesh_metrics,
+    face_normals_and_degeneracy,
     load_instance,
     signed_volume,
     write_glb,
@@ -337,31 +335,27 @@ def build_character(
             f"build of character {character.id!r} on base {base.id!r}: "
             f"{nonfinite_vertices} vertices contain NaN or infinity"
         )
-    body_rest_m = get_rest_mesh_metrics(base.positions, base.triangles)
-    body_def_dmask = degenerate_face_mask(positions, base.triangles)
-    base_degenerate_faces = body_rest_m["degen_count"]
+    deformed_normals, body_def_dmask = face_normals_and_degeneracy(positions, base.triangles)
+    base_degenerate_faces = base.degenerate_faces
     degenerate_faces = int(body_def_dmask.sum())
-    new_degenerate_faces = int((body_def_dmask & ~body_rest_m["degen_mask"]).sum())
+    new_degenerate_faces = int((body_def_dmask & ~base.degenerate_face_mask).sum())
     if head_res is not None:
         base_degenerate_faces += head_res.base_degenerate_faces
         degenerate_faces += head_res.degenerate_faces
         new_degenerate_faces += head_res.new_degenerate_faces
 
-    dots = np.einsum(
-        "ij,ij->i",
-        body_rest_m["normals"],
-        face_normals(positions, base.triangles),
-    )
-    body_dots = dots[base.body_face_mask]
-    flips_body = int((body_dots < 0).sum())
-    flips_body_all = int((dots < 0).sum())
+    dots = np.einsum("ij,ij->i", base.face_normals, deformed_normals)
+    body_mask = base.body_face_mask
+    body_dots = dots[body_mask]
+    flips_body = count_flips(base.positions, positions, base.triangles, body_mask, dots=dots)
+    flips_body_all = count_flips(base.positions, positions, base.triangles, dots=dots)
     flips_head = head_res.flips_surface if head_res is not None else 0
     flips_all = flips_body_all + (head_res.flips_all if head_res is not None else 0)
     min_body_dot = float(body_dots.min()) if len(body_dots) else None
     min_all_dot = float(dots.min()) if len(dots) else None
     if head_res is not None and min_all_dot is not None:
         min_all_dot = min(min_all_dot, head_res.min_surface_dot)
-    body_tris = base.triangles[base.body_face_mask]
+    body_tris = base.triangles[body_mask]
     body_volume_m3 = (
         signed_volume(export_positions(positions), body_tris)
         if len(body_tris) else None
@@ -393,6 +387,7 @@ def build_character(
         out_path,
         positions,
         base.triangles,
+        face_normals=deformed_normals,
         head_meshes=head_glb_meshes,
         head_mount=head_mount,
     )

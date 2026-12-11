@@ -630,3 +630,100 @@ def test_uncapped_neck_over_full_muscle_still_fails_throat_fold_gate(tmp_path, l
     assert rep_ok.flips_body == 0
     assert rep_ok.flips_all == 0
     assert rep_ok.ok is True
+
+
+@pytest.mark.parametrize(
+    "base_id,variant,expected_margin",
+    [
+        ("makehuman_hm08", None, 0.00176862),
+        ("makehuman_hm08", "contact", 0.0000311),
+        ("makehuman_hm08_masculine", None, None),
+    ],
+)
+def test_build_character_preserves_bit_exact_float64_belly_margins(
+    tmp_path, library, base_id, variant, expected_margin
+):
+    from core.geometry import load_instance
+
+    base = library.bases.load(base_id)
+    rec = library.sliders.get("body.belly.protrusion")
+    fld = load_instance(
+        rec.id, rec.instances[base.id], base.id, base.n_verts, APP.parent, variant=variant
+    )
+    deformed = base.positions + fld.at(1.0)
+
+    def _ref_normals(pos: np.ndarray, tris: np.ndarray) -> np.ndarray:
+        v0 = pos[tris[:, 0]]
+        cross = np.cross(pos[tris[:, 1]] - v0, pos[tris[:, 2]] - v0)
+        ln = np.sqrt(np.einsum("ij,ij->i", cross, cross))[:, None]
+        return np.divide(cross, ln, out=np.zeros_like(cross), where=ln > 0.0)
+
+    ref_dots = np.einsum("ij,ij->i", _ref_normals(base.positions, base.triangles), _ref_normals(deformed, base.triangles))
+    ref_min_body = float(ref_dots[base.body_face_mask].min())
+    ref_min_all = float(ref_dots.min())
+
+    char = Character(
+        name=f"Margin {base_id} {variant}",
+        base={"body": base_id, "head": ""},
+        sliders={"body.belly.protrusion": 1.0},
+    )
+    rep = build_character(
+        char,
+        library,
+        out_path=tmp_path / f"margin_{base_id}_{variant}.glb",
+        belly_variant=variant,
+        run_qa=False,
+    )
+    assert rep.flips_body == 0 and rep.flips_all == 0
+    assert rep.min_body_dot == ref_min_body
+    assert rep.min_all_dot == ref_min_all
+    if expected_margin is not None:
+        assert rep.min_body_dot == pytest.approx(expected_margin, abs=1e-6)
+
+
+def test_build_character_executes_single_fused_normal_pass_and_preserves_count_flips_hook(
+    tmp_path, library, monkeypatch
+):
+    import core.build as build
+    import core.geometry as geom
+
+    base = library.bases.load("makehuman_hm08")
+    # Warm cached immutable base invariants before measuring the build pass count.
+    _ = base.face_normals
+    _ = base.body_face_mask
+
+    fused_calls = 0
+    cross_calls = 0
+    orig_fused = build.face_normals_and_degeneracy
+    orig_cross = geom._cross3
+
+    def _spy_fused(*args, **kwargs):
+        nonlocal fused_calls
+        fused_calls += 1
+        return orig_fused(*args, **kwargs)
+
+    def _spy_cross(*args, **kwargs):
+        nonlocal cross_calls
+        cross_calls += 1
+        return orig_cross(*args, **kwargs)
+
+    monkeypatch.setattr(build, "face_normals_and_degeneracy", _spy_fused)
+    monkeypatch.setattr(geom, "_cross3", _spy_cross)
+
+    char = Character(
+        name="Single pass",
+        base={"body": "makehuman_hm08", "head": ""},
+        sliders={"body.belly.protrusion": 1.0},
+    )
+    rep = build_character(char, library, out_path=tmp_path / "single_pass.glb", run_qa=False)
+    assert rep.ok is True
+    assert fused_calls == 1
+    assert cross_calls == 1
+
+    # Verify the count_flips monkeypatch hook in core.build remains active.
+    monkeypatch.setattr(build, "count_flips", lambda *args, **kwargs: 7)
+    rep_hook = build_character(char, library, out_path=tmp_path / "hook.glb", run_qa=False)
+    assert rep_hook.flips_body == 7
+    assert rep_hook.flips_all == 7
+    assert rep_hook.ok is False
+

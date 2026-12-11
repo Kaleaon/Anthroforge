@@ -19,6 +19,7 @@ from core.geometry import (
     count_flips,
     degenerate_face_mask,
     face_normals,
+    face_normals_and_degeneracy,
     fmt,
     load_instance,
     parse_target,
@@ -435,4 +436,89 @@ def test_degenerate_face_mask_accepts_empty_triangles_and_validates_shapes():
         degenerate_face_mask(positions, np.zeros((1, 2), dtype=int))
     with pytest.raises(GeometryError, match=r"^triangle index is outside"):
         degenerate_face_mask(positions, np.array([[0, 1, 3]]))
+
+
+def test_base_package_invariants_are_cached_and_read_only(bases):
+    for bid in ("makehuman_hm08", "makehuman_hm08_masculine"):
+        base = bases.load(bid)
+        assert base.positions.flags.writeable is False
+        assert base.triangles.flags.writeable is False
+        with pytest.raises(ValueError):
+            base.positions[0, 0] = 0.0
+        with pytest.raises(ValueError):
+            base.triangles[0, 0] = 0
+
+        mask1 = base.body_face_mask
+        mask2 = base.body_face_mask
+        assert mask1 is mask2 and mask1.flags.writeable is False
+
+        n1 = base.face_normals
+        n2 = base.face_normals
+        assert n1 is n2 and n1.flags.writeable is False and n1.dtype == np.float64
+
+        d1 = base.degenerate_face_mask
+        d2 = base.degenerate_face_mask
+        assert d1 is d2 and d1.flags.writeable is False and d1.dtype == np.bool_
+        assert base.degenerate_faces == int(d1.sum())
+
+
+def test_face_normals_and_degeneracy_matches_helpers_and_count_flips_dots(bases):
+    for bid in ("makehuman_hm08", "makehuman_hm08_masculine"):
+        base = bases.load(bid)
+        normals, dmask = face_normals_and_degeneracy(base.positions, base.triangles)
+        assert normals.dtype == np.float64
+        assert np.array_equal(normals, face_normals(base.positions, base.triangles))
+        assert np.array_equal(dmask, degenerate_face_mask(base.positions, base.triangles))
+        assert np.array_equal(normals, base.face_normals)
+        assert np.array_equal(dmask, base.degenerate_face_mask)
+
+    # Verify count_flips with precomputed dots matches direct evaluation.
+    pos = np.array([
+        [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0],
+        [0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [0.0, 1.0, 1.0],
+    ])
+    tris = np.array([[0, 1, 2], [3, 4, 5]])
+    flipped = pos.copy()
+    flipped[3:], = (pos[[3, 5, 4]],)
+    base_n, _ = face_normals_and_degeneracy(pos, tris)
+    def_n, _ = face_normals_and_degeneracy(flipped, tris)
+    dots = np.einsum("ij,ij->i", base_n, def_n)
+    mask = np.array([True, False])
+    assert count_flips(pos, flipped, tris, dots=dots) == count_flips(pos, flipped, tris) == 1
+    assert count_flips(pos, flipped, tris, mask, dots=dots) == count_flips(pos, flipped, tris, mask) == 0
+
+
+def test_write_glb_reuses_face_normals_and_validates_inputs(tmp_path, bases, monkeypatch):
+    import sys
+    import core.geometry as geom
+
+    sys.path.insert(0, str(WS / "anthroforge-v2" / "qa-gauntlet"))
+    import validate_glb as v1
+
+    base = bases.load("makehuman_hm08")
+    precomputed = base.face_normals
+
+    def _fail_cross3(*_args, **_kwargs):
+        raise AssertionError("_cross3 should not be called when face_normals are provided")
+
+    monkeypatch.setattr(geom, "_cross3", _fail_cross3)
+    out = write_glb(tmp_path / "reused.glb", base.positions, base.triangles, face_normals=precomputed)
+    gltf, binbuf = v1.parse_glb(str(out))
+    nrm = v1.read_accessor(gltf, binbuf, 1)
+    assert float(nrm[base.navel, 2]) > 0.99
+
+    # Non-finite positions are still rejected even when face_normals are passed.
+    bad_pos = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [np.nan, 1.0, 0.0]])
+    tri = np.array([[0, 1, 2]])
+    valid_fn = np.array([[0.0, 0.0, 1.0]])
+    with pytest.raises(GeometryError, match="non-finite"):
+        write_glb(tmp_path / "bad_pos.glb", bad_pos, tri, face_normals=valid_fn)
+
+    # Invalid shape or non-finite face_normals are rejected.
+    good_pos = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
+    with pytest.raises(GeometryError, match="face_normals must have shape"):
+        write_glb(tmp_path / "bad_fn_shape.glb", good_pos, tri, face_normals=np.zeros((2, 3)))
+    with pytest.raises(GeometryError, match="face_normals contain non-finite"):
+        write_glb(tmp_path / "bad_fn_nan.glb", good_pos, tri, face_normals=np.array([[0.0, np.inf, 1.0]]))
+
 
