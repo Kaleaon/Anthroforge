@@ -1,1 +1,48 @@
-{"group":"head/eyes","id":"head.eye.forwardness","instances":{},"label":"Eye forwardness","provenance":{"licence":"build (own derivation from published craniometry)","method":"procedural landmark (bone layer)","source":"species-head-spec.md section 3.1 #24 (anchor ratios sections 2/3.2, preset formula section 3.0)"},"range":{"default":0.0,"endpoint_anchor":"convergence index: 0.35 = 0 (neutral base); span 0.50 -> -100 = -0.15, +100 = 0.85 (preset value = 100 x (species ratio - 0.35) / 0.50)","max":100.0,"min":-100.0,"safe_max":100.0,"safe_min":-100.0,"units":"index points"},"region":{"landmarks":["orbit_centre_l","orbit_centre_r"],"mask_rule":"orbit band, convergence rotation of the seats; bone layer of the layered head stack"},"semantics":"Orbit convergence: - = lateral-facing, + = forward-facing (cat +70, panther +55, lion +50; wolf -10). A bone-layer slider in the layered head stack (blueprint section 7.4).","symmetry":"bilateral_x"}
+{
+  "group": "head/eyes",
+  "id": "head.eye.forwardness",
+  "instances": {
+    "base-head-v5": {
+      "layer": "bone",
+      "unit_scale": 100.0,
+      "arrays": {
+        "pack": "anthroforge-app/library/instances/head.eye.forwardness__base-head-v5.npz",
+        "meshes": [
+          "Muscles",
+          "Skull",
+          "TissueHead"
+        ]
+      },
+      "qa": {
+        "flips_at_+100": 0,
+        "flips_at_-100": 0,
+        "disp_max_m": 0.013916,
+        "disp_at_+25_m": 0.003479
+      }
+    }
+  },
+  "label": "Eye forwardness",
+  "provenance": {
+    "licence": "build (own derivation from published craniometry)",
+    "method": "procedural landmark (bone layer)",
+    "source": "species-head-spec.md section 3.1 #24 (anchor ratios sections 2/3.2, preset formula section 3.0)"
+  },
+  "range": {
+    "default": 0.0,
+    "endpoint_anchor": "convergence index: 0.35 = 0 (neutral base); span 0.50 -> -100 = -0.15, +100 = 0.85 (preset value = 100 x (species ratio - 0.35) / 0.50)",
+    "max": 100.0,
+    "min": -100.0,
+    "safe_max": 100.0,
+    "safe_min": -100.0,
+    "units": "index points"
+  },
+  "region": {
+    "landmarks": [
+      "orbit_centre_l",
+      "orbit_centre_r"
+    ],
+    "mask_rule": "orbit band, convergence rotation of the seats; bone layer of the layered head stack"
+  },
+  "semantics": "Orbit convergence: - = lateral-facing, + = forward-facing (cat +70, panther +55, lion +50; wolf -10). A bone-layer slider in the layered head stack (blueprint section 7.4).",
+  "symmetry": "bilateral_x"
+}

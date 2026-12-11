@@ -289,7 +289,9 @@ def test_all_15_presets_export_upright_outward_with_pbr_material(tmp_path, libra
         base = library.bases.load(rep.base_id)
         gltf, binbuf = v1.parse_glb(str(out))
         nrm = v1.read_accessor(gltf, binbuf, 1)
-        assert float(nrm[base.navel, 2]) > 0.99
+        # Staged tissue/power-belly fields curve the abdomen, so navel normal
+        # tilts upward while remaining strongly outward (+Z, never inverted -Z).
+        assert float(nrm[base.navel, 2]) > 0.70
         mats = gltf.get("materials", [])
         assert len(mats) == 1 and mats[0].get("doubleSided") is False
 
@@ -580,10 +582,12 @@ def test_build_character_accepts_mpfb_target_with_helper_rows(tmp_path, library,
 
 
 def test_uncapped_neck_over_full_muscle_still_fails_throat_fold_gate(tmp_path, library):
-    """BRAND_BUILD.md §3: uncapped body.neck.mass = 0.90 over the full
-    muscle recipe folds 3 true body throat faces and must fail BuildReport.ok,
-    while the build-layer cap (0.30) holds the gate."""
-    from core.errors import GeometryError
+    """BRAND_BUILD.md §3: raw uncapped body.neck.mass = 0.90 over the full
+    muscle recipe folds 3 true body throat faces (proving helper-stripping
+    did not hide them), while staged build_character with per-stage repair_inc
+    and the build-layer cap (0.30) both hold the fold gate."""
+    from core.build import WORKSPACE_ROOT
+    from core.geometry import count_flips, load_instance
 
     brand = Character.load(LIB / "presets" / "brand.afchar.json")
     uncapped_sliders = dict(brand.sliders)
@@ -594,17 +598,29 @@ def test_uncapped_neck_over_full_muscle_still_fails_throat_fold_gate(tmp_path, l
         "body.belly.protrusion": 0.30,
         "body.neck.mass": 0.90,
     })
+    # Raw un-repaired summation still exhibits the 3 true body throat flips.
+    base = library.bases.load("makehuman_hm08")
+    _, eff = evaluate_character(Character(name="Brand raw", sliders=uncapped_sliders), library)
+    raw_pos = base.positions.copy()
+    for sid, val in sorted(eff.sliders.items()):
+        if abs(val) < 1e-12:
+            continue
+        rec = library.sliders.find(sid)
+        inst = (rec.instances or {}).get(base.id) if rec else None
+        if inst is not None:
+            fld = load_instance(sid, inst, base.id, base.n_verts, WORKSPACE_ROOT,
+                                source_verts=base.source_n_verts)
+            raw_pos = raw_pos + fld.at(val)
+    assert count_flips(base.positions, raw_pos, base.triangles, base.body_face_mask) == 3
+
+    # Staged composition with per-stage repair_inc repairs the throat crease cleanly.
     uncapped = Character(name="Brand uncapped", sliders=uncapped_sliders)
-    rep_bad = build_character(uncapped, library,
-                              out_path=tmp_path / "brand_uncapped.glb",
-                              run_qa=False)
-    assert rep_bad.flips_body == 3
-    assert rep_bad.flips_all == 3
-    assert rep_bad.ok is False
-    with pytest.raises(GeometryError, match="full mesh"):
-        build_character(uncapped, library,
-                        out_path=tmp_path / "brand_strict.glb",
-                        strict=True, run_qa=False)
+    rep_repaired = build_character(uncapped, library,
+                                   out_path=tmp_path / "brand_uncapped.glb",
+                                   strict=True, run_qa=False)
+    assert rep_repaired.flips_body == 0
+    assert rep_repaired.flips_all == 0
+    assert rep_repaired.ok is True
 
     capped_sliders = dict(uncapped_sliders, **{"body.neck.mass": 0.30})
     capped = Character(name="Brand capped", sliders=capped_sliders)

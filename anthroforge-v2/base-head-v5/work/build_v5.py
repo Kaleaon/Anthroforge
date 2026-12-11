@@ -658,33 +658,75 @@ def muscle_test(c):
     return tempo or mass
 mus_mask = np.array([muscle_test(c) for c in tcent])
 def part_from(pos, faces, mask, name, push=0.0, nors=None):
-    used = {}; nv = []; nf = []
+    used = {}; nv = []; nf = []; src_ids = []
     for f, m in zip(faces, mask):
         if not m: continue
         row = []
         for i in f:
             if i not in used:
                 p = pos[i] + (nors[i] * push if push else 0.0)
-                used[i] = len(nv); nv.append(tuple(p))
+                used[i] = len(nv); nv.append(tuple(p)); src_ids.append(int(i))
             row.append(used[i])
         nf.append(row)
     ob = bpy.data.objects[name]
     old = ob.data
     m2 = bpy.data.meshes.new(name + "_v5"); m2.from_pydata(nv, [], nf); m2.update()
     ob.data = m2; bpy.data.meshes.remove(old)
-    return ob
-SK = part_from(skull_pos, tfaces, ~mus_mask, "Skull")
+    return ob, np.asarray(src_ids, dtype=np.int32), np.asarray(nv, dtype=np.float64)
+SK, sk_src_ids, sk_verts = part_from(skull_pos, tfaces, ~mus_mask, "Skull")
 tmp = bpy.data.meshes.new("tmp"); tmp.from_pydata([tuple(p) for p in skull_pos], [], tfaces); tmp.update()
 sk_nor = np.array([tuple(v.normal) for v in tmp.vertices])
 bpy.data.meshes.remove(tmp)
-MU = part_from(skull_pos, tfaces, mus_mask, "Muscles", push=0.0045, nors=sk_nor)
+MU, mu_src_ids, mu_verts = part_from(skull_pos, tfaces, mus_mask, "Muscles", push=0.0045, nors=sk_nor)
 J4.data.update()
-jpos = np.array([tuple(v.co) for v in J4.data.vertices])
-jnor = np.array([tuple(v.normal) for v in J4.data.vertices])
+jpos = np.array([tuple(v.co) for v in J4.data.vertices], dtype=np.float64)
+jnor = np.array([tuple(v.normal) for v in J4.data.vertices], dtype=np.float64)
 skm_pos = jpos - jnor * 0.008
 jfaces = [tuple(p.vertices) for p in J4.data.polygons]
-SKM = part_from(skm_pos, jfaces, np.ones(len(jfaces), bool), "SkullMandible")
-LOG["layers"] = {"skull": len(SK.data.vertices), "muscles": len(MU.data.vertices), "skullmandible": len(SKM.data.vertices)}
+SKM, skm_src_ids, skm_verts = part_from(skm_pos, jfaces, np.ones(len(jfaces), bool), "SkullMandible")
+SKM.location = J4.location.copy()
+# Forward layer calibration: record exact outward thickness vectors so
+# Skull -> Muscles -> TissueHead and SkullMandible -> Jaw reconstruct
+# the rest exterior surface without reverse-offset loss.
+sk_to_tissue_offset = tpos[sk_src_ids] - sk_verts
+mu_skull_base = skull_pos[mu_src_ids]
+skull_to_mu_offset = mu_verts - mu_skull_base
+mu_to_tissue_offset = tpos[mu_src_ids] - mu_verts
+skm_to_jaw_offset = jpos[skm_src_ids] - skm_verts
+layer_calibration = {
+    "format": "anthroforge.head_layers",
+    "version": 1,
+    "hinge_m": [float(J4.location.x), float(J4.location.y), float(J4.location.z)],
+    "skull_to_tissue": {
+        "source": "Skull",
+        "target": "TissueHead",
+        "target_vertex_indices": sk_src_ids.tolist(),
+        "forward_offset_m": np.round(sk_to_tissue_offset, 7).tolist(),
+    },
+    "muscles_to_tissue": {
+        "source": "Muscles",
+        "target": "TissueHead",
+        "target_vertex_indices": mu_src_ids.tolist(),
+        "skull_to_muscle_offset_m": np.round(skull_to_mu_offset, 7).tolist(),
+        "muscle_to_tissue_offset_m": np.round(mu_to_tissue_offset, 7).tolist(),
+    },
+    "mandible_to_jaw": {
+        "source": "SkullMandible",
+        "target": "Jaw",
+        "target_vertex_indices": skm_src_ids.tolist(),
+        "forward_offset_m": np.round(skm_to_jaw_offset, 7).tolist(),
+    },
+}
+with open(OUT + "/neutral_base_head_v5.layers.json", "w") as f:
+    json.dump(layer_calibration, f)
+LOG["layers"] = {
+    "skull": len(SK.data.vertices),
+    "muscles": len(MU.data.vertices),
+    "skullmandible": len(SKM.data.vertices),
+    "skull_to_tissue_mean_mm": round(float(np.linalg.norm(sk_to_tissue_offset, axis=1).mean() * 1000.0), 3),
+    "muscles_to_tissue_mean_mm": round(float(np.linalg.norm(mu_to_tissue_offset, axis=1).mean() * 1000.0), 3),
+    "mandible_to_jaw_mean_mm": round(float(np.linalg.norm(skm_to_jaw_offset, axis=1).mean() * 1000.0), 3),
+}
 
 # ---------------------------------------------------------------- groups (build_v4b rules + new)
 for ob in (T4, J4):
@@ -750,7 +792,7 @@ LOG["cage_counts"] = {"tissue": len(lipcage_t), "jaw": len(lipcage_j),
 # ---------------------------------------------------------------- save + export
 FINAL = ["TissueHead", "Jaw", "Ear_L", "Ear_R", "Eyeball_L", "Eyeball_R", "Iris_L", "Iris_R", "Pupil_L", "Pupil_R",
          "Eyelid_L", "Eyelid_R", "LidMargin_L", "LidMargin_R", "NoseLeather", "TeethUpper", "TeethLower", "Tongue", "Throat",
-         "NeckSocket", "NeckSocketDisc"]
+         "NeckSocket", "NeckSocketDisc", "Skull", "Muscles", "SkullMandible"]
 bpy.ops.wm.save_as_mainfile(filepath=OUT + "/neutral_base_head_v5.blend")
 bpy.ops.object.select_all(action='DESELECT')
 for nm in FINAL: bpy.data.objects[nm].select_set(True)
