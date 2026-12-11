@@ -74,28 +74,33 @@ class BasePackage:
     triangles: np.ndarray      # (n_tris, 3) int64
     navel: int
     body_end: int
+    source_n_verts: int = 0
+
+    def __post_init__(self) -> None:
+        if not self.source_n_verts:
+            self.source_n_verts = len(self.positions)
 
     # Smooth per-vertex weights & staged substrates on body bases
     macro_names: tuple[str, ...] = MACRO_NAMES
     region_names: tuple[str, ...] = REGION_NAMES
-    macro_weights: Optional[np.ndarray] = None       # (n_verts, 4) float64
-    region_weights: Optional[np.ndarray] = None      # (n_verts, 12) float64
-    torso_h: Optional[np.ndarray] = None             # (n_verts,) float64
-    torso_theta: Optional[np.ndarray] = None         # (n_verts,) float64
-    torso_axis_xy: Optional[np.ndarray] = None       # (n_verts, 2) float64
-    torso_mask: Optional[np.ndarray] = None          # (n_verts,) bool
-    body_edges: Optional[np.ndarray] = None          # (n_edges, 2) int32
-    muscle_substrate: Optional[np.ndarray] = None    # (n_verts, 3) float64
-    tissue_lin: Optional[np.ndarray] = None          # (n_verts, 3) float64
-    tissue_sag: Optional[np.ndarray] = None          # (n_verts, 3) float64
-    posture_tilt: Optional[np.ndarray] = None        # (n_verts, 3) float64
+    macro_weights: np.ndarray | None = None          # (n_verts, 4) float64
+    region_weights: np.ndarray | None = None         # (n_verts, 12) float64
+    torso_h: np.ndarray | None = None                # (n_verts,) float64
+    torso_theta: np.ndarray | None = None            # (n_verts,) float64
+    torso_axis_xy: np.ndarray | None = None          # (n_verts, 2) float64
+    torso_mask: np.ndarray | None = None             # (n_verts,) bool
+    body_edges: np.ndarray | None = None             # (n_edges, 2) int32
+    muscle_substrate: np.ndarray | None = None       # (n_verts, 3) float64
+    tissue_lin: np.ndarray | None = None             # (n_verts, 3) float64
+    tissue_sag: np.ndarray | None = None             # (n_verts, 3) float64
+    posture_tilt: np.ndarray | None = None           # (n_verts, 3) float64
 
     # Multi-mesh head fields (populated for base-head-v5)
     kind: str = "body"                               # "body" | "head"
     meshes: dict[str, MeshPart] = field(default_factory=dict)
     vertex_groups: dict[str, dict[str, np.ndarray]] = field(default_factory=dict)
     layer_maps: dict[str, np.ndarray] = field(default_factory=dict)
-    neck_mount: Optional[dict] = None
+    neck_mount: dict | None = None
 
     @property
     def n_verts(self) -> int:
@@ -105,7 +110,7 @@ class BasePackage:
     def is_multi_mesh(self) -> bool:
         return bool(self.meshes)
 
-    _body_face_mask_cache: Optional[np.ndarray] = field(default=None, init=False, repr=False)
+    _body_face_mask_cache: np.ndarray | None = field(default=None, init=False, repr=False)
 
     @property
     def body_face_mask(self) -> np.ndarray:
@@ -181,7 +186,7 @@ class BaseRegistry:
                 navel = int(data["navel"])
                 body_end = int(data["body_end"])
 
-                def opt_arr(key: str, dtype) -> Optional[np.ndarray]:
+                def opt_arr(key: str, dtype) -> np.ndarray | None:
                     return data[key].astype(dtype) if key in files else None
 
                 macro_weights = opt_arr("macro_weights", np.float64)
@@ -230,6 +235,17 @@ class BaseRegistry:
                 f"base {rid!r}: package holds {len(positions)} verts, record "
                 f"declares {topo['verts']} — package and record disagree"
             )
+        if "triangles" in topo and len(triangles) != topo["triangles"]:
+            raise BaseRecordError(
+                f"base {rid!r}: package holds {len(triangles)} triangles, record "
+                f"declares {topo['triangles']} — package and record disagree"
+            )
+        source_n_verts = int(topo.get("source_verts", len(positions)))
+        if source_n_verts < len(positions):
+            raise BaseRecordError(
+                f"base {rid!r}: source_verts ({source_n_verts}) cannot be smaller "
+                f"than package vertex count ({len(positions)})"
+            )
 
         vertex_groups: dict[str, dict[str, np.ndarray]] = {}
         raw_groups = rec.get("vertex_groups", {})
@@ -248,6 +264,7 @@ class BaseRegistry:
             triangles=triangles,
             navel=navel,
             body_end=body_end,
+            source_n_verts=source_n_verts,
             macro_weights=macro_weights,
             region_weights=region_weights,
             torso_h=torso_h,

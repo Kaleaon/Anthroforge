@@ -3,8 +3,9 @@
 
 Outputs:
 - ``makehuman_hm08.npz`` & ``makehuman_hm08.json`` (default-macro hm08 body base,
-  smooth per-vertex macro-region and 12-region tissue weights, torso parameters,
-  body edges, and staged surface-field substrates).
+  13,380 body verts with helper islands stripped, smooth per-vertex macro-region
+  and 12-region tissue weights, torso parameters, body edges, and staged
+  surface-field substrates).
 - ``makehuman_hm08_masculine.npz`` & ``makehuman_hm08_masculine.json`` (gender-1.0
   hm08 body base with smooth per-vertex macro/regional weights and re-derived
   staged substrates).
@@ -18,8 +19,10 @@ Outputs:
 
 from __future__ import annotations
 
+import argparse
 import json
 import struct
+import sys
 import zipfile
 from pathlib import Path
 
@@ -27,6 +30,10 @@ import numpy as np
 
 APP = Path(__file__).resolve().parent.parent
 WS = APP.parent
+sys.path.insert(0, str(APP))
+
+from core.bases import BaseRegistry  # noqa: E402
+from core.geometry import export_positions, signed_volume  # noqa: E402
 OUT = APP / "library" / "bases"
 MPFB_ZIP = Path.home() / "workspace" / "stick-figure-avatar" / "photoreal" / "tools" / "mpfb2.zip"
 FP_WORK = WS / "anthroforge-v2" / "first-proof" / "work"
@@ -35,6 +42,8 @@ MASC = WS / "anthroforge-v2" / "masculine-base"
 HEAD_V5_DIR = WS / "anthroforge-v2" / "base-head-v5"
 
 BODY_END = 13380
+SOURCE_VERTS = 19158
+BODY_TRIS = 26756
 DM_M = 0.1
 
 MACRO_NAMES = ("chest", "waist", "hips_glutes", "thighs")
@@ -61,6 +70,65 @@ HEAD_PART_MESHES = (
     "NoseLeather", "TeethUpper", "TeethLower", "Tongue", "Throat",
     "NeckSocket", "NeckSocketDisc",
 )
+
+
+def verify_body_shell_volume(name: str, positions: np.ndarray, triangles: np.ndarray,
+                             body_end: int = BODY_END) -> float:
+    """Verify that the exported closed body shell has positive signed volume."""
+    body_tris = triangles[np.all(triangles < body_end, axis=1)]
+    vol = signed_volume(export_positions(positions), body_tris)
+    print(f"{name}: exported closed body volume = {vol:.6f} m^3")
+    if vol <= 0.0:
+        raise RuntimeError(
+            f"base package {name!r} has non-positive exported body volume ({vol:.6f} m^3) "
+            "— base mesh shell is inverted"
+        )
+    return vol
+
+
+def verify_existing_packages() -> dict[str, float]:
+    reg = BaseRegistry(OUT)
+    vols: dict[str, float] = {}
+    for bid in reg.ids():
+        base = reg.load(bid)
+        if base.kind != "body":
+            continue
+        vols[bid] = verify_body_shell_volume(bid, base.positions, base.triangles, base.body_end)
+    return vols
+
+
+def load_base_obj() -> tuple[np.ndarray, np.ndarray]:
+    if MPFB_ZIP.is_file():
+        with zipfile.ZipFile(MPFB_ZIP) as z:
+            lines = z.read("mpfb/data/3dobjs/base.obj").decode().splitlines()
+        obj = np.array(
+            [[float(x) for x in ln.split()[1:4]] for ln in lines if ln.startswith("v ")],
+            dtype=np.float64,
+        )
+        # frame 1: (x, z_obj, y_obj) * 0.1 m — the builders' canonical frame
+        pos = np.stack([obj[:, 0], obj[:, 2], obj[:, 1]], axis=1) * DM_M
+        return pos, obj
+    with np.load(MASC / "work" / "correspondence_masc.npz") as data:
+        pos = data["pos_raw_baseobj_m"].astype(np.float64)
+    obj = np.stack([pos[:, 0], pos[:, 2], pos[:, 1]], axis=1) / DM_M
+    return pos, obj
+
+
+def align_grounded(grounded: np.ndarray, raw: np.ndarray) -> tuple[np.ndarray, list[float], dict]:
+    body_raw = raw[:len(grounded)]
+    off_xy = np.median(grounded - body_raw, axis=0)[:2]
+    off_z = grounded[:, 2].min() - body_raw[:, 2].min()
+    offset = np.array([off_xy[0], off_xy[1], off_z])
+    aligned_body = grounded - offset
+    resid = np.linalg.norm(aligned_body - body_raw, axis=1)
+    full = raw.copy()
+    full[:len(grounded)] = aligned_body
+    stats = {
+        "p50_cm": float(np.percentile(resid, 50) * 100),
+        "p95_cm": float(np.percentile(resid, 95) * 100),
+        "max_cm": float(resid.max() * 100),
+    }
+    return full, [float(x) for x in offset], stats
 
 
 # ---------------------------------------------------------------------------
@@ -333,6 +401,8 @@ def parse_target_delta(path: Path, n_verts: int) -> np.ndarray:
             continue
         parts = line.split()
         vid = int(parts[0])
+        if vid >= n_verts:
+            continue
         dx, dy, dz = float(parts[1]), float(parts[2]), float(parts[3])
         out[vid, 0] = dx * DM_M
         out[vid, 1] = dz * DM_M
@@ -711,32 +781,53 @@ def build_head_v5_package() -> None:
 
 
 def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--verify-existing", action="store_true",
+                    help="verify shipped library/bases/*.npz packages without rewriting")
+    args = ap.parse_args()
+    if args.verify_existing:
+        verify_existing_packages()
+        return
+
     OUT.mkdir(parents=True, exist_ok=True)
-    fem, fem_off, fem_res = load_or_extract_fem_pos()
-    corr = np.load(FP_WORK / "correspondence.npz")
-    tris = corr["mh_tris"].astype(np.int32)
-    mh_crotch, mh_neck = [float(x) for x in corr["mh_landmarks"]]
-    assert fem.shape == (19158, 3), fem.shape
-    assert tris.shape == (36972, 3), tris.shape
+    raw_pos, _ = load_base_obj()
+    with np.load(FP_WORK / "correspondence.npz") as corr:
+        tris_all = corr["mh_tris"].astype(np.int32)
+        navel_fem = int(corr["navel_mh"])
+        mh_crotch, mh_neck = [float(x) for x in corr["mh_landmarks"]]
+    assert raw_pos.shape == (SOURCE_VERTS, 3), raw_pos.shape
+    assert tris_all.shape == (36972, 3), tris_all.shape
+    tris = tris_all[(tris_all < BODY_END).all(axis=1)]
+    assert tris.shape == (BODY_TRIS, 3), tris.shape
 
-    bara = np.load(BARA_WORK / "bara_fields.npz")
-    v51 = np.load(FP_WORK / "belly_v51.npz", allow_pickle=True)
-    v4 = np.load(FP_WORK / "belly_v4.npz", allow_pickle=True)
+    # ---- default macro (gender 0.5) -------------------------------------
+    with np.load(FP_WORK / "mh_macro_base.npz") as macro_npz:
+        macro = macro_npz["pos_canonical_m"].astype(np.float64)
+    assert len(macro) == BODY_END
+    fem, fem_off, fem_res = align_grounded(macro, raw_pos)
+    fem_body = fem[:BODY_END].astype(np.float64)
+    assert fem_body.shape == (BODY_END, 3), fem_body.shape
+    print("feminine alignment offset (m):", fem_off, "residual:", fem_res)
+    # Documented cross-check: p50 ~3.2 cm, max ~6.2 cm (MASCULINE_BASE.md).
+    assert abs(fem_res["p50_cm"] - 3.2) < 1.0, fem_res
+    assert abs(fem_res["max_cm"] - 6.2) < 1.5, fem_res
+    verify_body_shell_volume("makehuman_hm08", fem_body, tris)
 
-    muscle_sub_hm08 = bara["muscle_core_canonical_m"].astype(np.float64).copy()
-    tissue_lin_hm08 = v51["lin_v51_canonical_m"].astype(np.float64).copy()
-    tissue_sag_hm08 = v51["sag_v5_canonical_m"].astype(np.float64).copy()
-    # d_posture_canonical_m in belly_v4 was authored at the 3.0 deg anchor
-    posture_per_deg = (v4["d_posture_canonical_m"].astype(np.float64) / 3.0).copy()
-    for sub_arr in (muscle_sub_hm08, tissue_lin_hm08, tissue_sag_hm08, posture_per_deg):
-        sub_arr[BODY_END:] = 0.0
+    with np.load(BARA_WORK / "bara_fields.npz") as bara:
+        muscle_sub_hm08 = bara["muscle_core_canonical_m"][:BODY_END].astype(np.float64).copy()
+    with np.load(FP_WORK / "belly_v51.npz", allow_pickle=True) as v51:
+        tissue_lin_hm08 = v51["lin_v51_canonical_m"][:BODY_END].astype(np.float64).copy()
+        tissue_sag_hm08 = v51["sag_v5_canonical_m"][:BODY_END].astype(np.float64).copy()
+    with np.load(FP_WORK / "belly_v4.npz", allow_pickle=True) as v4:
+        # d_posture_canonical_m in belly_v4 was authored at the 3.0 deg anchor
+        posture_per_deg = (v4["d_posture_canonical_m"][:BODY_END].astype(np.float64) / 3.0).copy()
 
-    fem_weights = compute_body_weights(fem, tris, mh_crotch, mh_neck, BODY_END)
-    np.savez(
+    fem_weights = compute_body_weights(fem_body, tris, mh_crotch, mh_neck, BODY_END)
+    np.savez_compressed(
         OUT / "makehuman_hm08.npz",
-        positions=fem.astype(np.float64),
+        positions=fem_body,
         triangles=tris,
-        navel=np.int64(int(corr["navel_mh"])),
+        navel=np.int64(navel_fem),
         body_end=np.int64(BODY_END),
         muscle_substrate=muscle_sub_hm08,
         tissue_lin=tissue_lin_hm08,
@@ -746,17 +837,23 @@ def main() -> None:
     )
     print("makehuman_hm08 written with smooth macro_weights & region_weights")
 
-    # Masculine (gender 1.0)
-    corrm = np.load(MASC / "work" / "correspondence_masc.npz")
-    masc_pos = corrm["pos_neutral_canonical_m"].astype(np.float64)
-    masc_tris = corrm["mh_tris"].astype(np.int32)
-    masc_crotch, masc_neck = (
-        [float(x) for x in corrm["mh_landmarks"]]
-        if "mh_landmarks" in corrm.files
-        else [mh_crotch, mh_neck]
-    )
-    masc_weights = compute_body_weights(masc_pos, masc_tris, masc_crotch, masc_neck, BODY_END)
-    masc_belly = parse_target_delta(MASC / "body.belly.protrusion.target", len(masc_pos))
+    # ---- masculine (gender 1.0) ------------------------------------------
+    with np.load(MASC / "work" / "correspondence_masc.npz") as corrm:
+        masc_pos = corrm["pos_neutral_canonical_m"].astype(np.float64)
+        masc_tris_all = corrm["mh_tris"].astype(np.int32)
+        navel_masc = int(corrm["navel_mh"])
+        masc_crotch, masc_neck = (
+            [float(x) for x in corrm["mh_landmarks"]]
+            if "mh_landmarks" in corrm.files
+            else [mh_crotch, mh_neck]
+        )
+    assert masc_pos.shape == (SOURCE_VERTS, 3), masc_pos.shape
+    masc_body = masc_pos[:BODY_END].astype(np.float64)
+    masc_tris = masc_tris_all[(masc_tris_all < BODY_END).all(axis=1)]
+    assert masc_tris.shape == (BODY_TRIS, 3), masc_tris.shape
+    verify_body_shell_volume("makehuman_hm08_masculine", masc_body, masc_tris)
+    masc_weights = compute_body_weights(masc_body, masc_tris, masc_crotch, masc_neck, BODY_END)
+    masc_belly = parse_target_delta(MASC / "body.belly.protrusion.target", BODY_END)
     # Decompose masculine belly/tissue using smooth limb supplement + sag share
     masc_sag = tissue_sag_hm08.copy()
     masc_lin = np.where(
@@ -764,11 +861,11 @@ def main() -> None:
         masc_belly - masc_sag,
         tissue_lin_hm08,
     )
-    np.savez(
+    np.savez_compressed(
         OUT / "makehuman_hm08_masculine.npz",
-        positions=masc_pos,
+        positions=masc_body,
         triangles=masc_tris,
-        navel=np.int64(int(corrm["navel_mh"])),
+        navel=np.int64(navel_masc),
         body_end=np.int64(BODY_END),
         muscle_substrate=muscle_sub_hm08,
         tissue_lin=masc_lin.astype(np.float64),
@@ -788,9 +885,10 @@ def main() -> None:
             "label": label,
             "package": package,
             "topology": {
-                "verts": 19158,
+                "verts": BODY_END,
                 "body_verts": BODY_END,
-                "triangles": 36972,
+                "source_verts": SOURCE_VERTS,
+                "triangles": BODY_TRIS,
                 "vertex_order": "MPFB base.obj order; .target instances index this order",
                 "frame": "frame 1 (base.obj canonical): (x, z_obj, y_obj) x 0.1 m, "
                          "metres, up = +axis2 in stored array order [width, depth, height] "

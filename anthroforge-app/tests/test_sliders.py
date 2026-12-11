@@ -99,9 +99,20 @@ def test_chest_broadness_is_a_two_pole_frame_record(registry):
 
 def test_belly_record_carries_learned_qa(registry):
     rec = registry.get("body.belly.protrusion")
-    # safe_max refreshed 0.85 -> 1.0 by the v5.1 record (the fold gate
-    # is clean at +1 on both bases; GRAVITY_V5.md v5.1 addendum).
-    assert rec.range_max == 1.0 and rec.safe_max == 1.0
+    # Negative weights clamped at 0.0; hyper segment extends range + safe_max
+    # to 2.0 with H8 hyper_qa (HYPER_RANGES.md §5-6).
+    assert rec.range_min == 0.0 and rec.range_max == 2.0 and rec.safe_max == 2.0
+    assert len(rec.segments) == 2
+    assert rec.segments[0]["from"] == 0.0 and rec.segments[0]["to"] == 1.0
+    assert rec.segments[1]["from"] == 1.0 and rec.segments[1]["to"] == 2.0
+    assert rec.segments[1]["target"].endswith("body.belly.protrusion.hyper2.target")
+    assert [c["id"] for c in rec.correctives] == [
+        "contact_v52", "contact_hyper15", "contact_hyper2",
+    ]
+    assert rec.hyper_qa is not None
+    assert rec.hyper_qa["fold_onset_base_segment"] == pytest.approx(1.5)
+    assert rec.hyper_qa["penetrations_at_max"] == 0
+    assert rec.hyper_qa["relief_to_mass_at_max"] == pytest.approx(0.02)
     qa = rec.instances["skyrim_fatmales"]["qa"]
     assert qa["disp_max_m"] == pytest.approx(0.156057)
     assert rec.licence_tier == "study-only (internal)"
@@ -120,17 +131,64 @@ def test_belly_record_carries_learned_qa(registry):
 
 
 def test_range_clamp_above_max_warns_and_clamps(registry):
-    applied, warnings = registry.clamp_value("body.belly.protrusion", 1.7)
-    assert applied == 1.0
+    # 1.7 sits inside the gated [1.0, 2.0] hyper segment; values > 2.0 clamp.
+    in_hyper, hyper_warnings = registry.clamp_value("body.belly.protrusion", 1.7)
+    assert in_hyper == 1.7 and hyper_warnings == []
+    applied, warnings = registry.clamp_value("body.belly.protrusion", 2.5)
+    assert applied == 2.0
     assert len(warnings) == 1
     assert warnings[0].kind == "range"
-    assert warnings[0].requested == 1.7 and warnings[0].applied == 1.0
+    assert warnings[0].requested == 2.5 and warnings[0].applied == 2.0
 
 
 def test_range_clamp_below_min_warns_and_clamps(registry):
-    applied, warnings = registry.clamp_value("body.belly.protrusion", -2.5)
-    assert applied == -1.0
-    assert warnings[0].kind == "range"
+    for neg in (-0.5, -2.5):
+        applied, warnings = registry.clamp_value("body.belly.protrusion", neg)
+        assert applied == 0.0
+        assert len(warnings) == 1 and warnings[0].kind == "range"
+        assert warnings[0].requested == neg and warnings[0].applied == 0.0
+
+
+def test_hyper_range_without_hyper_qa_caps_at_one():
+    from core.sliders import SliderRecord
+
+    rec = SliderRecord.from_dict({
+        "id": "test.unproven_hyper", "label": "Unproven hyper", "group": "body/torso",
+        "range": {
+            "min": 0.0, "max": 2.0, "default": 0.0, "safe_max": 2.0,
+            "segments": [
+                {"from": 0.0, "to": 1.0, "target": "seg1.target"},
+                {"from": 1.0, "to": 2.0, "target": "seg2.target"},
+            ],
+        },
+    })
+    assert rec.range_max == 1.0 and rec.safe_max == 1.0
+    applied, warnings = rec.clamp(1.6)
+    assert applied == 1.0 and len(warnings) == 1 and warnings[0].kind == "range"
+
+
+@pytest.mark.parametrize("bad_record,match", [
+    ({
+        "id": "test.bad_seg", "label": "Bad seg", "group": "body/torso",
+        "range": {
+            "min": 0.0, "max": 2.0, "default": 0.0,
+            "segments": [
+                {"from": 0.0, "to": 1.0, "target": "s1.target"},
+                {"from": 1.2, "to": 2.0, "target": "s2.target"},
+            ],
+        },
+    }, "previous segment"),
+    ({
+        "id": "test.bad_hqa", "label": "Bad hyper QA", "group": "body/torso",
+        "range": {"min": 0.0, "max": 2.0, "default": 0.0},
+        "hyper_qa": {"fold_onset": 1.5, "penetrations_at_max": 0},
+    }, "relief_to_mass_at_max"),
+])
+def test_invalid_segments_or_hyper_qa_rejected(bad_record, match):
+    from core.sliders import SliderRecord
+
+    with pytest.raises(SliderRecordError, match=match):
+        SliderRecord.from_dict(bad_record)
 
 
 def test_safe_range_excursion_warns_but_keeps_value():

@@ -80,19 +80,24 @@ def ring_points(centre, tangent, width, depth, n=16, front_bias=0.0):
         d = lat[0] * t[0] + lat[1] * t[1] + lat[2] * t[2]
         lat = (lat[0] - d * t[0], lat[1] - d * t[1], lat[2] - d * t[2])
     lat = vnorm(lat)
-    # front axis = tangent x lateral  (right-handed: lat x front = ? ) use cross
+    # front axis: orient so (lat x fr) . t < 0 in canonical space; cb() has
+    # det = -1 on right leg (and left leg flips faces), producing outward GLB shells.
     fr = (t[1] * lat[2] - t[2] * lat[1],
           t[2] * lat[0] - t[0] * lat[2],
           t[0] * lat[1] - t[1] * lat[0])
-    if fr[1] < 0:  # ensure front axis points +y (character front)
+    triple = ((lat[1] * fr[2] - lat[2] * fr[1]) * t[0]
+              + (lat[2] * fr[0] - lat[0] * fr[2]) * t[1]
+              + (lat[0] * fr[1] - lat[1] * fr[0]) * t[2])
+    if triple > 0:
         fr = (-fr[0], -fr[1], -fr[2])
+    bias_sign = 1.0 if fr[1] >= 0 else -1.0
     pts = []
     for i in range(n):
         th = 2 * math.pi * i / n
         c, s = math.cos(th), math.sin(th)
         rw = width / 2.0
         rd = depth / 2.0
-        if s > 0:
+        if s * bias_sign > 0:
             rd *= (1.0 + front_bias)
         else:
             rd *= (1.0 - front_bias)
@@ -388,25 +393,41 @@ def make_mesh(side, arm, bone_names):
 
 
 def uv_sphere(centre, radii, nu=12, nv=8):
+    """Closed UV sphere with single pole vertices (avoids zero-area pole triangles)
+    and inward canonical winding so cb()'s reflection yields outward GLB shells."""
     verts, faces = [], []
-    for j in range(nv + 1):
+    verts.append((centre[0], centre[1], centre[2] + radii[2]))  # +z pole (index 0)
+    for j in range(1, nv):
         phi = math.pi * j / nv
         for i in range(nu):
             th = 2 * math.pi * i / nu
             verts.append((centre[0] + radii[0] * math.sin(phi) * math.cos(th),
                           centre[1] + radii[1] * math.sin(phi) * math.sin(th),
                           centre[2] + radii[2] * math.cos(phi)))
-    for j in range(nv):
+    bot = len(verts)
+    verts.append((centre[0], centre[1], centre[2] - radii[2]))  # -z pole
+
+    def ring_start(j):
+        return 1 + (j - 1) * nu
+
+    for i in range(nu):
+        faces.append((0, ring_start(1) + (i + 1) % nu, ring_start(1) + i))
+    for j in range(1, nv - 1):
         for i in range(nu):
-            a = j * nu + i
-            b = j * nu + (i + 1) % nu
-            c2 = (j + 1) * nu + (i + 1) % nu
-            d2 = (j + 1) * nu + i
+            a = ring_start(j) + i
+            b = ring_start(j) + (i + 1) % nu
+            c2 = ring_start(j + 1) + (i + 1) % nu
+            d2 = ring_start(j + 1) + i
             faces.append((a, b, c2, d2))
+    last = ring_start(nv - 1)
+    for i in range(nu):
+        faces.append((bot, last + i, last + (i + 1) % nu))
     return verts, faces
 
 
 def cone(tip_base, direction, length, radius, n=8):
+    """Closed claw cone with inward canonical winding so cb()'s reflection
+    produces an outward closed shell with positive volume."""
     d = vnorm(direction)
     # ring at base, apex at tip_base + d*length ; base centre at tip_base
     lat = (1.0, 0.0, 0.0)
@@ -422,8 +443,10 @@ def cone(tip_base, direction, length, radius, n=8):
                       tip_base[2] + (lat[2] * math.cos(th) + fr[2] * math.sin(th)) * radius))
     apex = (tip_base[0] + d[0] * length, tip_base[1] + d[1] * length,
             tip_base[2] + d[2] * length)
-    verts.append(apex)
-    faces = [(i, (i + 1) % n, n) for i in range(n)]
+    verts.append(apex)       # index n
+    verts.append(tip_base)   # index n + 1 (base cap centre)
+    faces = [(i, n, (i + 1) % n) for i in range(n)]
+    faces.extend((n + 1, i, (i + 1) % n) for i in range(n))
     return verts, faces
 
 
@@ -445,13 +468,19 @@ def make_pelvis_stub():
     return obj
 
 
-def setup_render(objs):
+def attach_leg_material(objs):
+    mat = bpy.data.materials.new("leg_mat")
+    mat.use_backface_culling = True
+    bsdf = mat.node_tree.nodes["Principled BSDF"]
+    bsdf.inputs["Base Color"].default_value = (0.55, 0.47, 0.42, 1)
+    bsdf.inputs["Roughness"].default_value = 0.85
     for o in objs:
-        mat = bpy.data.materials.new("leg_mat")
-        bsdf = mat.node_tree.nodes["Principled BSDF"]
-        bsdf.inputs["Base Color"].default_value = (0.55, 0.47, 0.42, 1)
-        bsdf.inputs["Roughness"].default_value = 0.85
-        o.data.materials.append(mat)
+        if not o.data.materials:
+            o.data.materials.append(mat)
+
+
+def setup_render(objs):
+    attach_leg_material(objs)
     # ground
     bpy.ops.mesh.primitive_plane_add(size=6, location=(0, 0, 0))
     gnd = bpy.context.active_object
@@ -528,6 +557,7 @@ def main():
     arm_l, bones_l = make_armature(-1)
     obj_r, info_r = make_mesh(1, arm_r, bones_r)
     obj_l, info_l = make_mesh(-1, arm_l, bones_l)
+    attach_leg_material([obj_r, obj_l])
     print("LEG INFO R:", json.dumps(info_r))
     print("LEG INFO L:", json.dumps(info_l))
     bpy.ops.wm.save_as_mainfile(filepath=os.path.join(PARTS, "legs_digitigrade.blend"))
@@ -553,19 +583,20 @@ def main():
                           export_selected_objects=True, apply_modifiers=False)
 
     # --- renders ---
-    make_pelvis_stub()
-    setup_render([obj_r, obj_l])
-    render((1.35, -1.5, 0.75), (0, 0, 0.45),
-           os.path.join(RENDERS, "standing_threequarter.png"))
-    render((1.7, -0.25, 0.55), (0, 0, 0.45),
-           os.path.join(RENDERS, "standing_side.png"))
-    pose_stride(arm_l, arm_r)
-    render((1.7, -0.25, 0.55), (0, 0.02, 0.45),
-           os.path.join(RENDERS, "stride_side.png"))
-    render((1.35, -1.5, 0.75), (0, 0.02, 0.45),
-           os.path.join(RENDERS, "stride_threequarter.png"))
-    reset_pose(arm_l)
-    reset_pose(arm_r)
+    if "--no-render" not in sys.argv:
+        make_pelvis_stub()
+        setup_render([obj_r, obj_l])
+        render((1.35, -1.5, 0.75), (0, 0, 0.45),
+               os.path.join(RENDERS, "standing_threequarter.png"))
+        render((1.7, -0.25, 0.55), (0, 0, 0.45),
+               os.path.join(RENDERS, "standing_side.png"))
+        pose_stride(arm_l, arm_r)
+        render((1.7, -0.25, 0.55), (0, 0.02, 0.45),
+               os.path.join(RENDERS, "stride_side.png"))
+        render((1.35, -1.5, 0.75), (0, 0.02, 0.45),
+               os.path.join(RENDERS, "stride_threequarter.png"))
+        reset_pose(arm_l)
+        reset_pose(arm_r)
     info = {"R": info_r, "L": info_l,
             "joints": {k: list(v) for k, v in JOINTS.items()}}
     with open(os.path.join(WORK, "build_info.json"), "w") as f:

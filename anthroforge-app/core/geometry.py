@@ -132,13 +132,31 @@ def get_rest_mesh_metrics(positions: np.ndarray, triangles: np.ndarray) -> dict[
     return entry
 
 
-def parse_target(path: str | Path, n_verts: int) -> np.ndarray:
+def parse_target(
+    path: str | Path,
+    n_verts: int,
+    source_verts: int | None = None,
+) -> np.ndarray:
     """Parse a MakeHuman .target file into a dense (n_verts, 3) field
     in stored base axes, metres. Raises GeometryError naming the file
-    on any malformed line or out-of-range vertex index."""
+    on any malformed line or out-of-range vertex index.
+
+    When ``source_verts`` is given (e.g. 19,158 for MPFB hm08 targets
+    applied to the 13,380-vert body-only base package), vertex indices
+    in ``[n_verts, source_verts)`` are validated for syntax, finiteness
+    and uniqueness and then ignored, while indices ``< 0`` or
+    ``>= source_verts`` still raise GeometryError."""
     path = Path(path)
     if not isinstance(n_verts, int) or isinstance(n_verts, bool) or n_verts <= 0:
         raise GeometryError(f"target instance {path}: n_verts must be a positive integer")
+    if source_verts is None:
+        bound = n_verts
+    else:
+        if not isinstance(source_verts, int) or isinstance(source_verts, bool) or source_verts < n_verts:
+            raise GeometryError(
+                f"target instance {path}: source_verts must be an integer >= n_verts ({n_verts})"
+            )
+        bound = source_verts
     try:
         text = path.read_text(encoding="utf-8")
     except OSError as exc:
@@ -166,18 +184,19 @@ def parse_target(path: str | Path, n_verts: int) -> np.ndarray:
             raise GeometryError(
                 f"target instance {path}:{lineno}: vertex deltas must be finite numbers"
             )
-        if not (0 <= idx < n_verts):
+        if not (0 <= idx < bound):
             raise GeometryError(
                 f"target instance {path}:{lineno}: vertex index {idx} outside "
-                f"[0, {n_verts}) — instance does not belong to this base"
+                f"[0, {bound}) — instance does not belong to this base"
             )
         if idx in seen:
             raise GeometryError(
                 f"target instance {path}:{lineno}: duplicate vertex index {idx}"
             )
         seen.add(idx)
-        # file (dx, dy, dz) dm -> stored (dx, dz, dy) metres
-        out[idx] = (dx * DM_M, dz * DM_M, dy * DM_M)
+        if idx < n_verts:
+            # file (dx, dy, dz) dm -> stored (dx, dz, dy) metres
+            out[idx] = (dx * DM_M, dz * DM_M, dy * DM_M)
     if not seen:
         raise GeometryError(f"target instance {path}: no vertex deltas found")
     return out
@@ -242,6 +261,9 @@ class InstanceField:
     linear: np.ndarray                       # (n_verts, 3) metres
     sag: np.ndarray | None = None            # gravity component, if coupled
     gamma: float = 2.0
+    segments: tuple[tuple[float, float, np.ndarray], ...] = ()
+    contact_keys: tuple[tuple[float, np.ndarray], ...] = ()
+    max_value: float | None = None
 
     def __post_init__(self) -> None:
         self.linear = np.asarray(self.linear, dtype=np.float64)
@@ -268,17 +290,97 @@ class InstanceField:
         if not np.isfinite(self.gamma) or self.gamma <= 0:
             raise GeometryError(f"slider {self.slider_id!r}: gamma must be a finite positive number")
 
-    def at(self, value: float) -> np.ndarray:
-        """The displacement field at slider value ``value``."""
+        norm_segments: list[tuple[float, float, np.ndarray]] = []
+        prev_to: float | None = None
+        for seg_from, seg_to, seg_delta in self.segments:
+            s0, s1 = float(seg_from), float(seg_to)
+            if not (np.isfinite(s0) and np.isfinite(s1)) or s1 <= s0:
+                raise GeometryError(
+                    f"slider {self.slider_id!r}: invalid segment span [{seg_from}, {seg_to}]"
+                )
+            if prev_to is not None and s0 != prev_to:
+                raise GeometryError(
+                    f"slider {self.slider_id!r}: non-contiguous segment start {s0} after {prev_to}"
+                )
+            arr = np.asarray(seg_delta, dtype=np.float64)
+            if arr.shape != self.linear.shape or not np.isfinite(arr).all():
+                raise GeometryError(
+                    f"slider {self.slider_id!r}: segment [{s0}, {s1}] field must be finite "
+                    f"with shape {self.linear.shape}, got {arr.shape}"
+                )
+            norm_segments.append((s0, s1, arr))
+            prev_to = s1
+        self.segments = tuple(norm_segments)
+
+        norm_keys: list[tuple[float, np.ndarray]] = []
+        prev_key = 0.0
+        for key_at, key_field in sorted(self.contact_keys, key=lambda item: float(item[0])):
+            k = float(key_at)
+            if not np.isfinite(k) or k <= prev_key:
+                raise GeometryError(
+                    f"slider {self.slider_id!r}: contact key_at must be strictly increasing "
+                    f"positive finite numbers, got {key_at}"
+                )
+            arr = np.asarray(key_field, dtype=np.float64)
+            if arr.shape != self.linear.shape or not np.isfinite(arr).all():
+                raise GeometryError(
+                    f"slider {self.slider_id!r}: contact key@{k} field must be finite "
+                    f"with shape {self.linear.shape}, got {arr.shape}"
+                )
+            norm_keys.append((k, arr))
+            prev_key = k
+        self.contact_keys = tuple(norm_keys)
+
+        if self.max_value is None:
+            self.max_value = self.segments[-1][1] if self.segments else 1.0
+        else:
+            self.max_value = float(self.max_value)
+            if not np.isfinite(self.max_value) or self.max_value <= 0:
+                raise GeometryError(
+                    f"slider {self.slider_id!r}: max_value must be a finite positive number"
+                )
+
+    def clamp(self, value: float) -> tuple[float, str | None]:
+        """Clamp ``value`` to this instance's last authored segment."""
         try:
             w = float(value)
         except (TypeError, ValueError) as exc:
             raise GeometryError(f"slider {self.slider_id!r}: slider value must be finite") from exc
         if not np.isfinite(w):
             raise GeometryError(f"slider {self.slider_id!r}: slider value must be finite")
-        disp = w * self.linear
-        if self.sag is not None and w != 0.0:
-            disp = disp + np.sign(w) * (abs(w) ** self.gamma) * self.sag
+        assert self.max_value is not None
+        if w > self.max_value:
+            return self.max_value, (
+                f"{self.slider_id}: requested {w} exceeds last authored segment "
+                f"{self.max_value} on base {self.base_id!r}; clamped to {self.max_value}"
+            )
+        return w, None
+
+    def _contact_at(self, w: float) -> np.ndarray:
+        """Piecewise-linear interpolation across total-field contact keys."""
+        if not self.contact_keys or w <= 0.0:
+            return np.zeros_like(self.linear)
+        k0, f0 = self.contact_keys[0]
+        if w <= k0:
+            return (w / k0) * f0
+        for (ka, fa), (kb, fb) in zip(self.contact_keys, self.contact_keys[1:]):
+            if w <= kb:
+                return fa + (fb - fa) * ((w - ka) / (kb - ka))
+        return self.contact_keys[-1][1].copy()
+
+    def at(self, value: float) -> np.ndarray:
+        """The displacement field at slider value ``value``."""
+        w, _ = self.clamp(value)
+        w_base = min(w, 1.0)
+        disp = w_base * self.linear
+        if self.sag is not None and w_base > 0.0:
+            disp = disp + (w_base ** self.gamma) * self.sag
+        for seg_from, seg_to, seg_delta in self.segments:
+            if w > seg_from:
+                t = min(1.0, (w - seg_from) / (seg_to - seg_from))
+                disp = disp + t * seg_delta
+        if self.contact_keys and w > 0.0:
+            disp = disp + self._contact_at(w)
         return disp
 
 
@@ -350,6 +452,7 @@ def load_instance(
     workspace_root: str | Path,
     *,
     variant: str | None = None,
+    source_verts: int | None = None,
 ) -> InstanceField:
     """Load one single-mesh record instance entry as an :class:`InstanceField`."""
     root = Path(workspace_root)
@@ -369,14 +472,30 @@ def load_instance(
         try:
             with np.load(pack_path) as data:
                 linear_key = arrays["linear"]
+                contact_keys: list[tuple[float, np.ndarray]] = []
                 if variant is not None:
-                    linear_key = _resolve_variant(arrays, variant, slider_id)["linear"]
+                    vspec = _resolve_variant(arrays, variant, slider_id)
+                    if vspec.get("contact_keys"):
+                        for kspec in vspec["contact_keys"]:
+                            contact_keys.append((
+                                float(kspec["key_at"]),
+                                data[kspec["key"]].astype(np.float64),
+                            ))
+                    else:
+                        linear_key = vspec["linear"]
                 linear = data[linear_key].astype(np.float64)
                 sag = (
                     data[arrays["sag"]].astype(np.float64)
                     if arrays.get("sag")
                     else None
                 )
+                segments: list[tuple[float, float, np.ndarray]] = []
+                for sspec in arrays.get("segments") or ():
+                    segments.append((
+                        float(sspec["from"]),
+                        float(sspec["to"]),
+                        data[sspec["key"]].astype(np.float64),
+                    ))
         except GeometryError:
             raise
         except (OSError, KeyError, ValueError) as exc:
@@ -394,35 +513,64 @@ def load_instance(
             linear=linear,
             sag=sag,
             gamma=float(arrays.get("gamma", 2.0)),
+            segments=tuple(segments),
+            contact_keys=tuple(contact_keys),
         )
         _INSTANCE_CACHE[ckey] = fld
         return fld
 
     comps = instance.get("components")
     if comps is not None:
-        combined_rel = (
-            _resolve_variant(comps, variant, slider_id)
-            if variant is not None
-            else comps.get("combined")
-        )
+        combined_rel = comps.get("combined")
+        contact_keys = []
+        if variant is not None:
+            vrel = _resolve_variant(comps, variant, slider_id)
+            if variant == "contact" and comps.get("contact_keys"):
+                for kspec in comps["contact_keys"]:
+                    contact_keys.append((
+                        float(kspec["key_at"]),
+                        parse_target(_resolve(root, kspec["target"], slider_id), n_verts,
+                                     source_verts=source_verts),
+                    ))
+            else:
+                combined_rel = vrel
         if not combined_rel or "sag" not in comps:
             raise GeometryError(
                 f"slider {slider_id!r}: components instance needs 'combined' and 'sag'"
             )
         cpath = _resolve(root, combined_rel, slider_id)
         spath = _resolve(root, comps["sag"], slider_id)
-        ckey = ("comp", str(cpath), cpath.stat().st_mtime_ns, str(spath), spath.stat().st_mtime_ns, n_verts)
+        seg_specs = comps.get("segments") or ()
+        seg_key = tuple(
+            (float(s["from"]), float(s["to"]), str(_resolve(root, s["target"], slider_id)))
+            for s in seg_specs
+        )
+        ckey = (
+            "comp", str(cpath), cpath.stat().st_mtime_ns,
+            str(spath), spath.stat().st_mtime_ns,
+            n_verts, source_verts, variant, seg_key,
+        )
         cached = _INSTANCE_CACHE.get(ckey)
         if cached is not None:
             return cached
-        combined = parse_target(cpath, n_verts)
-        sag = parse_target(spath, n_verts)
+        combined = parse_target(cpath, n_verts, source_verts=source_verts)
+        sag = parse_target(spath, n_verts, source_verts=source_verts)
+        segments = []
+        for sspec in seg_specs:
+            segments.append((
+                float(sspec["from"]),
+                float(sspec["to"]),
+                parse_target(_resolve(root, sspec["target"], slider_id), n_verts,
+                             source_verts=source_verts),
+            ))
         fld = InstanceField(
             slider_id=slider_id,
             base_id=base_id,
             linear=combined - sag,
             sag=sag,
             gamma=float(comps.get("gamma", 2.0)),
+            segments=tuple(segments),
+            contact_keys=tuple(contact_keys),
         )
         _INSTANCE_CACHE[ckey] = fld
         return fld
@@ -434,14 +582,14 @@ def load_instance(
             "neither 'file' nor 'components'"
         )
     fpath = _resolve(root, rel, slider_id)
-    ckey = ("file", str(fpath), fpath.stat().st_mtime_ns, n_verts)
+    ckey = ("file", str(fpath), fpath.stat().st_mtime_ns, n_verts, source_verts)
     cached = _INSTANCE_CACHE.get(ckey)
     if cached is not None:
         return cached
     fld = InstanceField(
         slider_id=slider_id,
         base_id=base_id,
-        linear=parse_target(fpath, n_verts),
+        linear=parse_target(fpath, n_verts, source_verts=source_verts),
     )
     _INSTANCE_CACHE[ckey] = fld
     return fld
@@ -617,6 +765,51 @@ def lap_smooth_edges(
             out = np.where(mask, smoothed, out) if mask is not None else smoothed
     return out
 
+def export_positions(positions: np.ndarray) -> np.ndarray:
+    """Convert stored Frame-1 character coordinates ``[x, depth(+forward), height(+up)]``
+    into right-handed glTF 2.0 coordinates ``[x, height(+Y), depth(+Z)]``.
+
+    Stored Frame-1 packages already permute ``base.obj`` axes once without
+    reversing ``mh_tris``; swapping axes 1 and 2 at export restores outward
+    right-handed triangle winding while keeping ``mh_tris`` intact.
+    """
+    arr = np.asarray(positions)
+    if arr.ndim != 2 or arr.shape[1:] != (3,) or not len(arr):
+        raise GeometryError(
+            f"export_positions: positions must have non-empty shape (N, 3), got {arr.shape}"
+        )
+    return arr[:, [0, 2, 1]]
+
+
+def export_head_positions(positions: np.ndarray) -> np.ndarray:
+    """Convert right-handed Blender Z-up head coordinates ``[+X left, +Y forward, +Z up]``
+    into right-handed glTF 2.0 coordinates ``[-X, +Z(+Y up), +Y(+Z forward)]`` (det = +1),
+    preserving outward right-handed triangle winding while facing +Z."""
+    arr = np.asarray(positions)
+    if arr.ndim != 2 or arr.shape[1:] != (3,) or not len(arr):
+        raise GeometryError(
+            f"export_head_positions: positions must have non-empty shape (N, 3), got {arr.shape}"
+        )
+    return np.stack([-arr[:, 0], arr[:, 2], arr[:, 1]], axis=1)
+
+
+def signed_volume(positions: np.ndarray, triangles: np.ndarray) -> float:
+    """Signed volume (m^3) of a closed triangle shell via centroid-shifted divergence."""
+    pos = np.asarray(positions, dtype=np.float64)
+    tris = np.asarray(triangles, dtype=np.int64)
+    if pos.ndim != 2 or pos.shape[1:] != (3,):
+        raise GeometryError(f"positions must have shape (N, 3), got {pos.shape}")
+    if tris.ndim != 2 or tris.shape[1:] != (3,):
+        raise GeometryError(f"triangles must have shape (M, 3), got {tris.shape}")
+    if not len(pos) or not len(tris):
+        return 0.0
+    if tris.min() < 0 or tris.max() >= len(pos):
+        raise GeometryError("triangle index is outside the vertex array")
+    if not np.isfinite(pos).all():
+        raise GeometryError("positions contain non-finite values")
+    shifted = pos - pos[np.unique(tris)].mean(axis=0)
+    a, b, c = shifted[tris[:, 0]], shifted[tris[:, 1]], shifted[tris[:, 2]]
+    return float(np.einsum("ij,ij->i", a, np.cross(b, c)).sum() / 6.0)
 
 def _get_repair_topo(
     base_positions: np.ndarray,
@@ -966,6 +1159,7 @@ class BodyCompositionResult:
     applied: list[str]
     unapplied: list[str]
     stage_order_used: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
 
 
 def compose_body_fields(
@@ -1029,6 +1223,7 @@ def compose_body_fields(
     }
     applied_set: set[str] = set()
     unapplied_candidates: list[str] = []
+    instance_warnings: list[str] = []
 
     for sid in sorted(effective_sliders):
         if sid.startswith("head."):
@@ -1044,8 +1239,14 @@ def compose_body_fields(
                 st = field_order[-1]
             variant = belly_variant if sid == "body.belly.protrusion" else None
             loader = instance_loader or load_instance
-            fld = loader(sid, inst, base.id, base.n_verts, workspace_root, variant=variant)
-            stage_instances[st].append((sid, val, fld))
+            fld = loader(
+                sid, inst, base.id, base.n_verts, workspace_root,
+                variant=variant, source_verts=base.source_n_verts,
+            )
+            applied_val, cap_warning = fld.clamp(val)
+            if cap_warning is not None:
+                instance_warnings.append(cap_warning)
+            stage_instances[st].append((sid, applied_val, fld))
             applied_set.add(sid)
         else:
             unapplied_candidates.append(sid)
@@ -1129,8 +1330,10 @@ def compose_body_fields(
                     if (abs(core_share) > 1e-12 or abs(tilt_deg) > 1e-12) and fld.sag is not None:
                         # Route belly between pendant v5.1 fat-drape (drape_share) and firm
                         # built-core wall + high-dome support (core_share) + pelvic posture tilt.
-                        sag_term = np.sign(val) * (abs(val) ** fld.gamma) * fld.sag
-                        d_core = val * fld.linear + 0.20 * sag_term
+                        w_base = min(val, 1.0)
+                        sag_term = (w_base ** fld.gamma) * fld.sag if w_base > 0.0 else 0.0
+                        extra_hyper = d_drape - (w_base * fld.linear + sag_term)
+                        d_core = w_base * fld.linear + 0.20 * sag_term + extra_hyper
                         if base.torso_h is not None and base.torso_theta is not None and base.torso_mask is not None:
                             ab_dome = (
                                 np.where(base.torso_mask, 1.0, 0.0)
@@ -1176,7 +1379,7 @@ def compose_body_fields(
 
         if stage_inc is not None and np.any(stage_inc):
             body_Moved = True
-            if base.body_end < base.n_verts and not np.any(stage_inc[base.body_end:]):
+            if base.body_end == base.n_verts or not np.any(stage_inc[base.body_end:]):
                 stage_inc = repair_inc(
                     base.positions,
                     total_delta,
@@ -1206,6 +1409,7 @@ def compose_body_fields(
         applied=applied,
         unapplied=unapplied,
         stage_order_used=list(field_order),
+        warnings=instance_warnings,
     )
 
 
@@ -1617,6 +1821,8 @@ def _validate_and_prepare_mesh(
     name: str,
     positions: np.ndarray,
     triangles: np.ndarray,
+    *,
+    coord_mode: str = "frame1",
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     source_positions, source_triangles = _validate_mesh_arrays(
         positions,
@@ -1625,8 +1831,21 @@ def _validate_and_prepare_mesh(
         require_non_empty=True,
         require_integer_indices=True,
     )
-    pos = np.ascontiguousarray(source_positions, dtype=np.float32)
+    if coord_mode == "frame1":
+        # Convert Frame-1 [x, depth, height] -> glTF [x, height(+Y), depth(+Z)]
+        # WITHOUT reversing triangle indices (restores outward right-handed winding).
+        converted = export_positions(source_positions)
+    elif coord_mode == "blender_zup":
+        # Convert Blender Z-up [+X left, +Y forward, +Z up] -> glTF [-X, +Z(+Y), +Y(+Z)]
+        # (proper rotation det = +1, preserves outward right-handed winding & +Z forward).
+        converted = export_head_positions(source_positions)
+    else:
+        converted = source_positions
+    pos = np.ascontiguousarray(converted, dtype=np.float32)
     idx = np.ascontiguousarray(source_triangles, dtype=np.uint32)
+    # A non-finite vertex would serialise as an invalid NaN/Infinity
+    # token in the glTF JSON chunk (accessor min/max) — refuse the
+    # export instead of writing a file no strict parser accepts.
     if not np.isfinite(pos).all():
         raise GeometryError(
             f"write_glb ({name}): vertex positions contain non-finite values (NaN or infinity) — "
@@ -1678,9 +1897,11 @@ def write_glb(
     scene_roots: list[int] = []
     offset = 0
 
-    def append_mesh_primitive(name: str, p_arr: np.ndarray, t_arr: np.ndarray) -> int:
+    def append_mesh_primitive(
+        name: str, p_arr: np.ndarray, t_arr: np.ndarray, *, coord_mode: str = "frame1",
+    ) -> int:
         nonlocal offset
-        pos, vn, idx = _validate_and_prepare_mesh(name, p_arr, t_arr)
+        pos, vn, idx = _validate_and_prepare_mesh(name, p_arr, t_arr, coord_mode=coord_mode)
         bv_indices: list[int] = []
         for arr, target in ((pos, 34962), (vn, 34962), (idx, 34963)):
             bbytes = arr.tobytes()
@@ -1725,11 +1946,12 @@ def write_glb(
                 "attributes": {"POSITION": acc_pos, "NORMAL": acc_nrm},
                 "indices": acc_idx,
                 "mode": 4,
+                "material": 0,
             }],
         })
         return mesh_idx
 
-    body_mesh_idx = append_mesh_primitive("body", positions, triangles)
+    body_mesh_idx = append_mesh_primitive("body", positions, triangles, coord_mode="frame1")
     nodes.append({"mesh": body_mesh_idx, "name": "body"})
     scene_roots.append(0)
 
@@ -1738,7 +1960,9 @@ def write_glb(
         head_root_node: dict[str, Any] = {"name": "head_root", "children": []}
         if head_mount:
             if "translation" in head_mount:
-                head_root_node["translation"] = [float(x) for x in head_mount["translation"]]
+                # Convert Frame-1 [x, depth, height] -> glTF [x, height(+Y), depth(+Z)]
+                tx, ty_d, tz_h = (float(x) for x in head_mount["translation"])
+                head_root_node["translation"] = [tx, tz_h, ty_d]
             if "rotation" in head_mount:
                 head_root_node["rotation"] = [float(x) for x in head_mount["rotation"]]
             if "scale" in head_mount:
@@ -1747,7 +1971,7 @@ def write_glb(
         scene_roots.append(head_root_idx)
 
         for mname, (hpos, htris) in head_meshes.items():
-            midx = append_mesh_primitive(mname, hpos, htris)
+            midx = append_mesh_primitive(mname, hpos, htris, coord_mode="blender_zup")
             child_idx = len(nodes)
             nodes.append({"mesh": midx, "name": mname})
             head_root_node["children"].append(child_idx)
@@ -1759,6 +1983,15 @@ def write_glb(
         "scenes": [{"nodes": scene_roots}],
         "nodes": nodes,
         "meshes": meshes,
+        "materials": [{
+            "name": "body",
+            "pbrMetallicRoughness": {
+                "baseColorFactor": [0.62, 0.58, 0.55, 1.0],
+                "metallicFactor": 0.0,
+                "roughnessFactor": 0.85,
+            },
+            "doubleSided": False,
+        }],
         "buffers": [{"byteLength": len(bin_blob)}],
         "bufferViews": views,
         "accessors": accessors,

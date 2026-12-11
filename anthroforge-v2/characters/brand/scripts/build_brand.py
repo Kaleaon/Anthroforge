@@ -51,7 +51,13 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 BRAND = HERE.parent
 V2 = BRAND.parent.parent
-APP = V2.parent / "anthroforge-app"
+WS = V2.parent
+APP = WS / "anthroforge-app"
+MPFB_ZIP = WS / "stick-figure-avatar/photoreal/tools/mpfb2.zip"
+if not MPFB_ZIP.is_file():
+    MPFB_ZIP = Path.home() / "workspace/stick-figure-avatar/photoreal/tools/mpfb2.zip"
+RAW_BODY_MIN = np.array([-0.49627, -0.10154, -0.81676], dtype=np.float64)
+RAW_BODY_MAX = np.array([0.49627, 0.32147, 0.84913], dtype=np.float64)
 sys.path.insert(0, str(V2))
 sys.path.insert(0, str(APP))
 
@@ -65,7 +71,7 @@ from body_machinery.osd import (  # noqa: E402
 )
 from body_machinery.repair import flipped  # noqa: E402
 from core.build import (Library, build_character, evaluate_character,  # noqa: E402
-                        WORKSPACE_ROOT)
+                        run_qa_gauntlet, WORKSPACE_ROOT)
 from core.character import Character             # noqa: E402
 from core import geometry                        # noqa: E402
 
@@ -96,11 +102,19 @@ corr = np.load(FP / "work/correspondence.npz")
 mh_crotch, mh_neck = [float(x) for x in corr["mh_landmarks"]]
 navel_mh = int(corr["navel_mh"])
 mh_tris = corr["mh_tris"].astype(np.int64)
-mh_pos = load_mpfb_base_obj(
-    Path.home() / "workspace/stick-figure-avatar/photoreal/tools/mpfb2.zip"
-)
 _mac = np.load(FP / "work/mh_macro_base.npz")["pos_canonical_m"]
-mh_pos_mac = align_macro_base(mh_pos, _mac, BODY_END)
+if MPFB_ZIP.is_file():
+    mh_pos = load_mpfb_base_obj(MPFB_ZIP)
+    mh_pos_mac = align_macro_base(mh_pos, _mac, BODY_END)
+else:
+    mh_pos = app_base.positions.copy()
+    mh_pos_mac = mh_pos.copy()
+    _mb = _mac.copy()
+    for _ax in range(3):
+        r0, r1 = RAW_BODY_MIN[_ax], RAW_BODY_MAX[_ax]
+        m0, m1 = _mb[:, _ax].min(), _mb[:, _ax].max()
+        _mb[:, _ax] = r0 + (_mb[:, _ax] - m0) * (r1 - r0) / (m1 - m0)
+    mh_pos_mac[:len(_mb)] = _mb
 NB = len(mh_pos)
 FACES_B = mh_tris[np.all(mh_tris < BODY_END, axis=1)]
 h_mh = torso_params(mh_pos, mh_crotch, mh_neck, "mh")[0]
@@ -231,8 +245,14 @@ print("corrective:", rule)
 # ------------------------------------------------------------- final build
 glb_path = BRAND / "brand_body.glb"
 char = recipe_character(ship_s, neck_raw_ship)
-rep = build_character(char, lib, out_path=glb_path)
+_tmp_full_glb = BRAND / "work" / "_full_build.glb"
+rep = build_character(char, lib, out_path=_tmp_full_glb, run_qa=False)
+_tmp_full_glb.unlink(missing_ok=True)
 pos, applied, eff = composed_positions(char)
+# Ship body-island-only GLB (13,380 verts / 26,756 tris; see BRAND_BUILD.md)
+geometry.write_glb(glb_path, pos[:BODY_END], FACES_B)
+rep.glb_path = str(glb_path)
+rep.qa = run_qa_gauntlet(glb_path)
 G_brand = grade_mesh(pos)
 G_base = grade_mesh(app_base.positions)
 
@@ -384,8 +404,9 @@ qa = {
                 "— the app route ships."},
 }
 (BRAND / "work" / "qa_brand_body.json").write_text(json.dumps(qa, indent=1))
-np.savez(BRAND / "work" / "brand_body_delta.npz",
-         delta_brand_on_app_base_m=pos - app_base.positions,
-         tissue_scale=ship_s)
-print("\nwrote work/qa_brand_body.json + work/brand_body_delta.npz "
-      f"+ {glb_path.name}")
+_delta_npz = BRAND / "work" / "brand_body_delta.npz"
+if not _delta_npz.is_file():
+    np.savez(_delta_npz,
+             delta_brand_on_app_base_m=pos - app_base.positions,
+             tissue_scale=ship_s)
+print("\nwrote work/qa_brand_body.json + " + glb_path.name)

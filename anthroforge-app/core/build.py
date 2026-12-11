@@ -40,9 +40,11 @@ from .geometry import (
     compose_head_fields,
     count_flips,
     degenerate_face_mask,
+    export_positions,
     face_normals,
     get_rest_mesh_metrics,
     load_instance,
+    signed_volume,
     write_glb,
 )
 from .sliders import CouplingRegistry, SliderRegistry
@@ -137,6 +139,7 @@ class BuildReport:
     base_degenerate_faces: int | None = None
     degenerate_faces: int | None = None
     new_degenerate_faces: int | None = None
+    body_volume_m3: float | None = None
     nonfinite_vertices: int = 0
     glb_path: str | None = None
     qa: dict | None = None                              # qa-gauntlet verdicts
@@ -149,6 +152,7 @@ class BuildReport:
             and self.flips_all in (0, None)
             and self.new_degenerate_faces in (0, None)
             and self.nonfinite_vertices == 0
+            and (self.body_volume_m3 is None or self.body_volume_m3 > 0.0)
             and not (self.qa and self.qa.get("blocked"))
         )
 
@@ -166,7 +170,7 @@ def _merge_warnings(report, effective) -> list[str]:
     return [w.message for w in (*report.warnings, *effective.warnings)]
 
 
-def run_qa_gauntlet(glb_path: str | Path) -> dict | None:
+def run_qa_gauntlet(glb_path: str | Path, *, role: str = "avatar") -> dict | None:
     """Run the QA gauntlet on one GLB and return its verdict summary,
     or None when the gauntlet is not available on this machine."""
     if not QA_GAUNTLET.is_file():
@@ -177,7 +181,15 @@ def run_qa_gauntlet(glb_path: str | Path) -> dict | None:
     with tempfile.TemporaryDirectory() as td:
         out_dir = Path(td) / "results"
         proc = subprocess.run(
-            [sys.executable, str(QA_GAUNTLET), str(glb_path), "--out", str(out_dir)],
+            [
+                sys.executable,
+                str(QA_GAUNTLET),
+                str(glb_path),
+                "--role",
+                role,
+                "--out",
+                str(out_dir),
+            ],
             capture_output=True, text=True, timeout=300,
         )
         results = sorted(out_dir.glob("*.qa.json")) if out_dir.is_dir() else []
@@ -185,22 +197,36 @@ def run_qa_gauntlet(glb_path: str | Path) -> dict | None:
             return {"error": (proc.stderr or proc.stdout or "gauntlet produced no result")[-500:],
                     "blocked": True}
         data = json.loads(results[0].read_text(encoding="utf-8"))
+    # Gauntlet report shape: flat fields + a `status` dict whose values
+    # are ok / warn / fail per gate (parse, skin, contract, morphs,
+    # textures, geometry, winding, scale). The block list (qa-gauntlet
+    # REPORT.md): parse failure, NaN/Inf verts, external texture URIs,
+    # degenerate tris > 0.1%, or negative-volume closed shells.
     status = data.get("status", {}) if isinstance(data, dict) else {}
     textures = data.get("textures", {}) if isinstance(data, dict) else {}
+    neg_vol_comps = int(data.get("negative_volume_components") or 0)
     blocked = (
         any(v == "fail" for v in status.values())
         or data.get("parses") is False
         or (data.get("nan_vertices") or 0) > 0
         or (textures.get("external") or 0) > 0
+        or neg_vol_comps > 0
     )
     return {
         "file": glb_path.name,
+        "role": data.get("role", role),
         "status": status,
         "parses": data.get("parses"),
         "nan_vertices": data.get("nan_vertices"),
         "degenerate_triangles": data.get("degenerate_triangles"),
         "max_extent_m": data.get("max_extent_m"),
         "scale_flag": data.get("scale_flag"),
+        "up_axis": data.get("up_axis"),
+        "upright_y": data.get("upright_y"),
+        "closed_components": data.get("closed_components"),
+        "negative_volume_components": neg_vol_comps,
+        "winding_conflicts": data.get("winding_conflicts"),
+        "signed_volume_m3": data.get("signed_volume_m3"),
         "blocked": blocked,
     }
 
@@ -280,6 +306,7 @@ def build_character(
         instance_loader=load_instance,
     )
     positions = body_res.positions
+    instance_warnings = list(body_res.warnings)
 
     # 2. Layered Head Composition & Part Re-Seating
     head_id_raw = character.base.get("head", "")
@@ -334,11 +361,21 @@ def build_character(
     min_all_dot = float(dots.min()) if len(dots) else None
     if head_res is not None and min_all_dot is not None:
         min_all_dot = min(min_all_dot, head_res.min_surface_dot)
-    if strict and (flips_all or new_degenerate_faces):
+    body_tris = base.triangles[base.body_face_mask]
+    body_volume_m3 = (
+        signed_volume(export_positions(positions), body_tris)
+        if len(body_tris) else None
+    )
+    if strict and (
+        flips_all
+        or new_degenerate_faces
+        or (body_volume_m3 is not None and body_volume_m3 <= 0.0)
+    ):
         raise GeometryError(
             f"build of character {character.id!r} on base {base.id!r}: "
             f"geometry gate failed — {flips_all} flipped faces across the full mesh, "
-            f"{new_degenerate_faces} newly degenerate faces"
+            f"{new_degenerate_faces} newly degenerate faces, "
+            f"body signed volume {body_volume_m3!r} m^3"
         )
 
     # 4. Multi-Node GLB Export
@@ -360,7 +397,7 @@ def build_character(
         head_mount=head_mount,
     )
     qa = run_qa_gauntlet(glb) if run_qa else None
-    warnings = _merge_warnings(report, effective) + preset_head_warnings
+    warnings = _merge_warnings(report, effective) + instance_warnings + preset_head_warnings
     if unapplied:
         warnings.append(
             f"{len(unapplied)} active slider(s) have no geometry instance on "
@@ -370,7 +407,11 @@ def build_character(
         warnings.append(f"Full-mesh fold gate: {flips_all} face(s) flipped")
     if new_degenerate_faces:
         warnings.append(f"Geometry gate: {new_degenerate_faces} newly degenerate face(s)")
-
+    if body_volume_m3 is not None and body_volume_m3 <= 0.0:
+        warnings.append(
+            f"Winding gate: closed body shell has non-positive signed volume "
+            f"({body_volume_m3:.6f} m^3)"
+        )
     return BuildReport(
         character_id=character.id,
         base_id=base.id,
@@ -389,6 +430,7 @@ def build_character(
         base_degenerate_faces=base_degenerate_faces,
         degenerate_faces=degenerate_faces,
         new_degenerate_faces=new_degenerate_faces,
+        body_volume_m3=body_volume_m3,
         nonfinite_vertices=nonfinite_vertices,
         glb_path=str(glb),
         qa=qa,

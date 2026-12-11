@@ -64,6 +64,9 @@
     function getPresets() {
       return opts.presets || global.AFPresets || null;
     }
+    function getSculpt() {
+      return opts.sculpt || global.AFSculpt || null;
+    }
 
     var shareCodeMod = getShareCode();
     var charId = (typeof opts.characterId === 'string' && SAFE_CHAR_ID.test(opts.characterId))
@@ -114,11 +117,15 @@
       }
 
       var sourceName = typeof opts.source === 'function' ? opts.source() : (opts.source || 'web');
+      var sculptMod = getSculpt();
+      var headSculptPayload = (sculptMod && typeof sculptMod.serializeHeadSculpt === 'function')
+        ? sculptMod.serializeHeadSculpt(state.headSculpt || {})
+        : cloneJson(state.headSculpt || {});
       var identity = {
         source: sourceName,
         species: activeSpecies,
         head_shape: cloneJson(state.headShape || {}),
-        head_sculpt: cloneJson(state.headSculpt || {})
+        head_sculpt: headSculptPayload
       };
       if (storedUnmappedSliders && Object.keys(storedUnmappedSliders).length) {
         identity.unmapped_sliders = cloneJson(storedUnmappedSliders);
@@ -182,9 +189,12 @@
         ? cloneJson(identity.unmapped_sliders)
         : null;
 
-      state.headSculpt = (identity.head_sculpt && typeof identity.head_sculpt === 'object' && !Array.isArray(identity.head_sculpt))
-        ? cloneJson(identity.head_sculpt)
-        : {};
+      var sculptMod = getSculpt();
+      state.headSculpt = (sculptMod && typeof sculptMod.deserializeHeadSculpt === 'function')
+        ? sculptMod.deserializeHeadSculpt(identity.head_sculpt)
+        : ((identity.head_sculpt && typeof identity.head_sculpt === 'object' && !Array.isArray(identity.head_sculpt))
+            ? cloneJson(identity.head_sculpt)
+            : {});
       if (!state.headShape || typeof state.headShape !== 'object' || Array.isArray(state.headShape)) {
         state.headShape = {};
       }
