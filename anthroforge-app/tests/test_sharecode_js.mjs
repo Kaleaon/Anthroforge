@@ -792,4 +792,55 @@ for (const forbidden of ['AF_VOCABULARY', 'function decodeShareCode', 'AF_PRESET
   assert.ok(!v2Html.includes(forbidden), `v2 HTML must not contain inline ${forbidden}`);
 }
 
+// 16. Sparse pose round-trip through AFRecord, AFVocabulary, and AFShareCode.
+const poseState = {
+  activeSpecies: 'fennec',
+  baseBody: 'max',
+  equipped: { head: 'head_fennec' },
+  colors: { primary: '#e09f5a' },
+  morphs: { height: 1.0 },
+  bodyslide: { samson: 0 },
+  sos: { length: 1.0 },
+  drivers: { jawOpen: 12 },
+  animMode: 'crouch',
+  manualBoneOffsets: {
+    Shoulder_L: { rx: 18, ry: -12, rz: -20 },
+    Shoulder_R: { rx: 18, ry: 12, rz: 20 },
+    Index1_L: { rx: 45, ry: 0, rz: 0 },
+    Chest: { rx: 0, ry: 0, rz: 0 },
+  },
+};
+const poseHelper = AFRecord.createRecordHelper({ state: poseState, source: 'web', exposeGlobal: false });
+const poseRec = poseHelper.buildRecord();
+assert.deepEqual(poseRec.pose, {
+  stance: 'crouch',
+  joints: {
+    Shoulder_L: [18, -12, -20],
+    Shoulder_R: [18, 12, 20],
+    Index1_L: [45, 0, 0],
+  },
+});
+const poseCode = await AFShareCode.encodeShareCode(poseRec);
+assert.ok(poseCode.startsWith('AF1-') && poseCode.length <= 4096);
+const decodedPoseRec = await AFShareCode.decodeShareCode(poseCode);
+assert.deepEqual(decodedPoseRec.pose, poseRec.pose);
+const restoredState = {
+  activeSpecies: 'wolf',
+  baseBody: 'bara',
+  equipped: { head: 'head_wolf' },
+  colors: { primary: '#ffffff' },
+  morphs: { height: 1.2 },
+  bodyslide: { samson: 50 },
+  sos: { length: 1.0 },
+  drivers: { jawOpen: 0 },
+  animMode: 'idle',
+  manualBoneOffsets: { Shoulder_L: { rx: 0, ry: 0, rz: 0 }, Chest: { rx: 10, ry: 0, rz: 0 } },
+};
+const restoreHelper = AFRecord.createRecordHelper({ state: restoredState, source: 'web', exposeGlobal: false });
+restoreHelper.applyRecord(decodedPoseRec);
+assert.equal(restoredState.animMode, 'crouch');
+assert.deepEqual(restoredState.manualBoneOffsets.Shoulder_L, { rx: 18, ry: -12, rz: -20 });
+assert.deepEqual(restoredState.manualBoneOffsets.Index1_L, { rx: 45, ry: 0, rz: 0 });
+assert.deepEqual(restoredState.manualBoneOffsets.Chest, { rx: 0, ry: 0, rz: 0 });
+
 console.log('test_sharecode_js: all checks passed');
