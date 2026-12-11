@@ -39,6 +39,12 @@
     #ifdef PATTERN_UV
     attribute vec2 uv;
     #endif
+    #ifdef USE_BONES
+    attribute vec4 matricesIndices;
+    attribute vec4 matricesWeights;
+    uniform mat4 mBones[NUM_BONES];
+    uniform mat4 viewProjection;
+    #endif
     uniform mat4 world;
     uniform mat4 worldViewProjection;
     uniform float uShellT;
@@ -61,10 +67,21 @@
       #ifdef PATTERN_UV
       vUv = uv;
       #endif
+      #ifdef USE_BONES
+      mat4 influence = mBones[int(matricesIndices.x)] * matricesWeights.x
+                     + mBones[int(matricesIndices.y)] * matricesWeights.y
+                     + mBones[int(matricesIndices.z)] * matricesWeights.z
+                     + mBones[int(matricesIndices.w)] * matricesWeights.w;
+      vec4 wp = world * (influence * vec4(p, 1.0));
+      vWorldPos = wp.xyz;
+      vNormalW = normalize(mat3(world) * (mat3(influence) * normal));
+      gl_Position = viewProjection * wp;
+      #else
       vec4 wp = world * vec4(p, 1.0);
       vWorldPos = wp.xyz;
       vNormalW = normalize(mat3(world) * normal);
       gl_Position = worldViewProjection * vec4(p, 1.0);
+      #endif
     }`;
 
   BABYLON.Effect.ShadersStore['shellfurFragmentShader'] = /* glsl */`
@@ -165,16 +182,21 @@
     const params = Object.assign({}, DEFAULTS, options || {});
     const noise = getNoiseTexture(scene);
     const hasUV = source.isVerticesDataPresent(BABYLON.VertexBuffer.UVKind);
+    const hasBones = !!(source.skeleton &&
+      source.isVerticesDataPresent(BABYLON.VertexBuffer.MatricesIndicesKind) &&
+      source.isVerticesDataPresent(BABYLON.VertexBuffer.MatricesWeightsKind));
+    const numBones = hasBones ? Math.max(1, source.skeleton.bones.length) : 0;
     const patternSpace = hasUV ? 'uv' : 'object';
 
     // Darken the skin under the fur toward the root colour: at grazing
     // angles you see between strands down to the base, and bright skin
     // showing through reads as bald patches.
+    const origMaterial = source.material;
     let baseMaterial = null;
-    if (source.material &&
-        (source.material instanceof BABYLON.StandardMaterial ||
-         source.material instanceof BABYLON.PBRMaterial)) {
-      baseMaterial = source.material.clone(source.name + '_furbase');
+    if (origMaterial &&
+        (origMaterial instanceof BABYLON.StandardMaterial ||
+         origMaterial instanceof BABYLON.PBRMaterial)) {
+      baseMaterial = origMaterial.clone(source.name + '_furbase');
       const dk = params.rootColor.scale(1.6);
       if (baseMaterial instanceof BABYLON.PBRMaterial) {
         baseMaterial.albedoColor = baseMaterial.albedoColor.scale(0.45).add(dk.scale(0.4));
@@ -188,16 +210,28 @@
     let disposed = false;
 
     function makeShellMaterial(t, isFuzz) {
+      const attrs = ['position', 'normal'];
+      const uniforms = ['world', 'worldViewProjection', 'uShellT', 'uFurLength',
+        'uBendDir', 'uDensity', 'uPatternScale', 'uFuzz',
+        'uRootColor', 'uTipColor', 'uLightDirW', 'uCamPos'];
+      const defines = [];
+      if (hasUV) {
+        attrs.push('uv');
+        defines.push('#define PATTERN_UV');
+      }
+      if (hasBones) {
+        attrs.push('matricesIndices', 'matricesWeights');
+        uniforms.push('mBones', 'viewProjection');
+        defines.push('#define USE_BONES', '#define NUM_BONES ' + numBones);
+      }
       const mat = new BABYLON.ShaderMaterial(
         source.name + '_shell_' + (isFuzz ? 'fuzz' : t.toFixed(3)), scene,
         { vertex: 'shellfur', fragment: 'shellfur' },
         {
-          attributes: hasUV ? ['position', 'normal', 'uv'] : ['position', 'normal'],
-          uniforms: ['world', 'worldViewProjection', 'uShellT', 'uFurLength',
-                     'uBendDir', 'uDensity', 'uPatternScale', 'uFuzz',
-                     'uRootColor', 'uTipColor', 'uLightDirW', 'uCamPos'],
+          attributes: attrs,
+          uniforms: uniforms,
           samplers: ['uNoise'],
-          defines: hasUV ? ['#define PATTERN_UV'] : []
+          defines: defines
         });
       mat.setTexture('uNoise', noise);
       mat.setFloat('uShellT', t);
@@ -231,6 +265,7 @@
       function addShell(t, isFuzz) {
         const shell = source.clone(source.name + (isFuzz ? '_fuzz' : '_shell' + Math.round(t * 1000)));
         shell.parent = source.parent;
+        shell.skeleton = null;
         shell.position.copyFrom(source.position);
         shell.rotation.copyFrom(source.rotation);
         if (source.rotationQuaternion) shell.rotationQuaternion = source.rotationQuaternion.clone();
@@ -250,11 +285,20 @@
 
     buildShells();
 
-    // Keep the shader's camera position current (one hook per fur group).
+    // Keep the shader's camera position and skeletal bone matrices current.
+    let cachedBoneMats = null;
     const camObserver = scene.onBeforeRenderObservable.add(() => {
       const cam = scene.activeCamera;
-      if (!cam) return;
-      for (const mt of group.materials) mt.setVector3('uCamPos', cam.globalPosition);
+      cachedBoneMats = (hasBones && source.skeleton && !source.isDisposed())
+        ? source.skeleton.getTransformMatrices(source)
+        : null;
+      for (const mt of group.materials) {
+        if (cam) mt.setVector3('uCamPos', cam.globalPosition);
+        if (cachedBoneMats) {
+          const eff = mt.getEffect();
+          if (eff && eff.isReady()) eff.setMatrices('mBones', cachedBoneMats);
+        }
+      }
     });
 
     return {
@@ -273,7 +317,12 @@
         scene.onBeforeRenderObservable.remove(camObserver);
         for (const m of group.meshes) m.dispose(false, false);
         for (const mt of group.materials) mt.dispose();
-        if (baseMaterial) baseMaterial.dispose();
+        if (baseMaterial) {
+          if (!source.isDisposed() && source.material === baseMaterial) {
+            source.material = origMaterial;
+          }
+          baseMaterial.dispose();
+        }
       }
     };
   }

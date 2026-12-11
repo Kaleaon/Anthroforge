@@ -66,7 +66,7 @@
   }
 
   function isProtectedHeadSubmesh(meshName) {
-    return typeof meshName === 'string' && /(eyeIris|eyePupil|protoEye|lowerFang|fang|tooth|teeth|mouthTube)/i.test(meshName);
+    return typeof meshName === 'string' && /(eyeIris|eyeCornea|eyeLid|eyePupil|protoEye|lowerFang|fang|tooth|teeth|mouthTube)/i.test(meshName);
   }
 
   function isSculptableFacialMesh(meshName, boneName) {
@@ -313,11 +313,11 @@
       computeNormalsInto(positions, indices, normals);
     }
 
-    // Coat countershading vertex colors
+    // Coat countershading vertex colors (converted to linear space for BABYLON.PBRMaterial)
     var cols = colorsState || { primary: '#e09f5a', secondary: '#fff3e0', accent: '#3b2314' };
-    var cPrimary = BABYLON.Color3.FromHexString(cols.primary || '#e09f5a');
-    var cSecondary = BABYLON.Color3.FromHexString(cols.secondary || '#fff3e0');
-    var cAccent = BABYLON.Color3.FromHexString(cols.accent || '#3b2314');
+    var cPrimary = BABYLON.Color3.FromHexString(cols.primary || '#e09f5a').toLinearSpace();
+    var cSecondary = BABYLON.Color3.FromHexString(cols.secondary || '#fff3e0').toLinearSpace();
+    var cAccent = BABYLON.Color3.FromHexString(cols.accent || '#3b2314').toLinearSpace();
     var colors = new Float32Array(totalVerts * 4);
 
     for (var vi = 0; vi < totalVerts; vi++) {
