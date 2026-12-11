@@ -2210,13 +2210,21 @@
 
       var rngRad = document.getElementById('rng-sculpt-radius');
       var valRad = document.getElementById('val-sculpt-radius');
-      if (rngRad) rngRad.value = String(state.sculptRadius);
-      if (valRad) valRad.textContent = Number(state.sculptRadius).toFixed(3);
+      var radText = Number(state.sculptRadius).toFixed(3);
+      if (rngRad) {
+        rngRad.value = String(state.sculptRadius);
+        rngRad.setAttribute('aria-valuetext', radText);
+      }
+      if (valRad) valRad.textContent = radText;
 
       var rngStr = document.getElementById('rng-sculpt-strength');
       var valStr = document.getElementById('val-sculpt-strength');
-      if (rngStr) rngStr.value = String(state.sculptStrength);
-      if (valStr) valStr.textContent = Number(state.sculptStrength).toFixed(2);
+      var strText = Number(state.sculptStrength).toFixed(2);
+      if (rngStr) {
+        rngStr.value = String(state.sculptStrength);
+        rngStr.setAttribute('aria-valuetext', strText);
+      }
+      if (valStr) valStr.textContent = strText;
 
       var eraseBtn = document.getElementById('btn-sculpt-mask-mode');
       if (eraseBtn) {
@@ -2247,14 +2255,14 @@
         '</div>',
         '<div class="grid grid-cols-2 gap-1">',
         '  <button id="btn-sculpt-toggle" type="button" class="text-xs rounded px-2 py-1.5 bg-slate-800 border border-cyan-500/50 text-cyan-200 font-semibold">Enable brush</button>',
-        '  <select id="sel-sculpt-tool" class="text-xs rounded bg-slate-800 border border-slate-700 px-2 py-1 text-slate-100 outline-none">' + optionsHtml + '</select>',
+        '  <select id="sel-sculpt-tool" aria-label="Sculpt brush" class="text-xs rounded bg-slate-800 border border-slate-700 px-2 py-1 text-slate-100 outline-none">' + optionsHtml + '</select>',
         '</div>',
         '<div class="grid grid-cols-5 gap-1">' + chipsHtml + '</div>',
         '<label class="block text-[11px] text-slate-300">Brush radius <span id="val-sculpt-radius" class="font-mono-code text-cyan-300">0.100</span>',
-        '  <input id="rng-sculpt-radius" type="range" min="0.025" max="0.28" step="0.005" value="0.10" class="w-full"/>',
+        '  <input id="rng-sculpt-radius" type="range" min="0.025" max="0.28" step="0.005" value="0.10" aria-valuetext="0.100" class="w-full"/>',
         '</label>',
         '<label class="block text-[11px] text-slate-300">Strength <span id="val-sculpt-strength" class="font-mono-code text-cyan-300">0.35</span>',
-        '  <input id="rng-sculpt-strength" type="range" min="0.02" max="1.0" step="0.01" value="0.35" class="w-full"/>',
+        '  <input id="rng-sculpt-strength" type="range" min="0.02" max="1.0" step="0.01" value="0.35" aria-valuetext="0.35" class="w-full"/>',
         '</label>',
         '<div class="grid grid-cols-2 gap-1">',
         '  <button id="btn-sculpt-mask-mode" type="button" class="text-[11px] rounded px-2 py-1 bg-slate-800 border border-slate-700 text-slate-300">Mask: Paint</button>',
