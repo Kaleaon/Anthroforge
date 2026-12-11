@@ -1,0 +1,324 @@
+"""Unit tests for procedural surface patterns and calibrated scales/feathers materials."""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from core import surface_patterns as sp
+from core.surface_patterns import (
+    FEATHER_KINDS,
+    MARKING_KINDS,
+    NORMAL_CAPABLE_KINDS,
+    PATTERN_KINDS,
+    SCALE_KINDS,
+    SurfacePatternLayer,
+    composite_color,
+    composite_roughness,
+    composite_stack,
+    generate_pattern,
+    height_to_normal_gl,
+)
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+MATERIALS_JSON = REPO_ROOT / "anthroforge-v2" / "materials-lab" / "materials.json"
+
+HEX_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+
+
+# ---------------------------------------------------------------------------
+# Determinism, seed sensitivity, bounds & dimensions
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("kind", PATTERN_KINDS)
+def test_deterministic_for_same_seed(kind: str):
+    a = generate_pattern(kind, seed=1337, size=64)
+    b = generate_pattern(kind, seed=1337, size=64)
+    assert np.array_equal(a.mask, b.mask)
+    if a.height is not None:
+        assert b.height is not None
+        assert np.array_equal(a.height, b.height)
+    if a.normal is not None:
+        assert b.normal is not None
+        assert np.array_equal(a.normal, b.normal)
+
+
+@pytest.mark.parametrize("kind", PATTERN_KINDS)
+def test_distinct_for_different_seeds(kind: str):
+    a = generate_pattern(kind, seed=101, size=64)
+    b = generate_pattern(kind, seed=202, size=64)
+    assert not np.array_equal(a.mask, b.mask)
+    diff = float(np.abs(a.mask - b.mask).mean())
+    assert diff > 1e-4, f"{kind}: different seeds produced nearly identical masks ({diff})"
+
+
+@pytest.mark.parametrize("kind", PATTERN_KINDS)
+def test_uv_bounds_and_dimensions(kind: str):
+    # Square resolution
+    sq = generate_pattern(kind, seed=7, size=64)
+    assert sq.size == (64, 64)
+    assert sq.mask.shape == (64, 64)
+    assert sq.mask.dtype == np.float32
+    assert np.all(np.isfinite(sq.mask))
+    assert float(sq.mask.min()) >= 0.0
+    assert float(sq.mask.max()) <= 1.0
+    assert float(sq.mask.std()) > 0.01, f"{kind} produced a flat mask"
+
+    # Non-square (width, height) resolution
+    rect = generate_pattern(kind, seed=7, size=(96, 48))
+    assert rect.size == (96, 48)
+    assert rect.mask.shape == (48, 96)
+    if rect.normal is not None:
+        assert rect.normal.shape == (48, 96, 3)
+
+
+def test_invalid_kind_or_size_raises():
+    with pytest.raises(ValueError, match="unknown pattern kind"):
+        generate_pattern("nonexistent_pattern", seed=1, size=32)
+    with pytest.raises(ValueError, match="size"):
+        generate_pattern("spots", seed=1, size=1)
+
+
+# ---------------------------------------------------------------------------
+# OpenGL (+Y) tangent-space normal maps
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("kind", sorted(NORMAL_CAPABLE_KINDS))
+def test_opengl_unit_normal_maps(kind: str):
+    res = generate_pattern(kind, seed=42, size=96)
+    assert res.height is not None
+    assert res.normal is not None
+    assert res.normal.shape == (96, 96, 3)
+    assert res.normal.dtype == np.float32
+    assert np.all(np.isfinite(res.normal))
+
+    # Strict +Z hemisphere and unit length
+    assert float(res.normal[..., 2].min()) > 0.0
+    norms = np.linalg.norm(res.normal, axis=-1)
+    assert np.allclose(norms, 1.0, atol=1e-5)
+
+    # Not a flat (0, 0, 1) normal map — real relief is present
+    xy_mag = np.hypot(res.normal[..., 0], res.normal[..., 1])
+    assert float(xy_mag.max()) > 0.15
+
+    # uint8 encoding keeps blue channel >= 128 (+Z)
+    u8 = res.normal_u8()
+    assert u8 is not None
+    assert u8.shape == (96, 96, 3)
+    assert u8.dtype == np.uint8
+    assert int(u8[..., 2].min()) >= 128
+
+
+def test_height_to_normal_gl_axis_signs():
+    # Ramp increasing rightward (+X): surface tilts toward -X => nx < 0
+    x_ramp = np.broadcast_to(np.linspace(0.0, 1.0, 32, dtype=np.float32)[None, :], (32, 32))
+    n_x = height_to_normal_gl(x_ramp, strength=4.0, wrap=False)
+    assert float(n_x[16, 16, 0]) < -0.05
+    assert abs(float(n_x[16, 16, 1])) < 1e-6
+    assert float(n_x[16, 16, 2]) > 0.0
+
+    # Ramp increasing downward (increasing row = -Y in OpenGL UV): surface tilts toward +Y => ny > 0
+    y_ramp = np.broadcast_to(np.linspace(0.0, 1.0, 32, dtype=np.float32)[:, None], (32, 32))
+    n_y = height_to_normal_gl(y_ramp, strength=4.0, wrap=False)
+    assert abs(float(n_y[16, 16, 0])) < 1e-6
+    assert float(n_y[16, 16, 1]) > 0.05
+    assert float(n_y[16, 16, 2]) > 0.0
+
+
+# ---------------------------------------------------------------------------
+# Mirror symmetry (scalar masks + tangent-space normals)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("kind", PATTERN_KINDS)
+def test_mirror_symmetry_even_width(kind: str):
+    res = generate_pattern(kind, seed=77, size=64, mirror=True)
+    assert res.mirror is True
+    assert np.allclose(res.mask, res.mask[:, ::-1], atol=1e-6)
+    if res.height is not None:
+        assert np.allclose(res.height, res.height[:, ::-1], atol=1e-6)
+    if res.normal is not None:
+        # Tangent X flips sign across mirror plane; Y and Z remain equal
+        assert np.allclose(res.normal[..., 0], -res.normal[:, ::-1, 0], atol=1e-6)
+        assert np.allclose(res.normal[..., 1], res.normal[:, ::-1, 1], atol=1e-6)
+        assert np.allclose(res.normal[..., 2], res.normal[:, ::-1, 2], atol=1e-6)
+        norms = np.linalg.norm(res.normal, axis=-1)
+        assert np.allclose(norms, 1.0, atol=1e-5)
+
+
+def test_mirror_symmetry_odd_width_center_column():
+    res = generate_pattern("scales_hex", seed=19, size=(65, 64), mirror=True)
+    assert res.normal is not None
+    assert np.allclose(res.mask, res.mask[:, ::-1], atol=1e-6)
+    assert np.allclose(res.normal[:, 32, 0], 0.0, atol=1e-6)
+    assert np.allclose(np.linalg.norm(res.normal, axis=-1), 1.0, atol=1e-5)
+
+
+# ---------------------------------------------------------------------------
+# Compositing, MARKINGS.md layer records, and PNG export
+# ---------------------------------------------------------------------------
+
+
+def test_color_and_roughness_compositing():
+    mask = np.array([[0.0, 0.5], [1.0, 0.25]], dtype=np.float32)
+    rgb = composite_color("#000000", mask, "#ffffff", opacity=1.0)
+    assert rgb.shape == (2, 2, 3)
+    assert rgb.dtype == np.uint8
+    assert tuple(rgb[0, 0]) == (0, 0, 0)
+    assert tuple(rgb[1, 0]) == (255, 255, 255)
+    assert 126 <= int(rgb[0, 1, 0]) <= 129
+
+    rough = composite_roughness(0.4, mask, 0.8, opacity=0.5)
+    assert rough.shape == (2, 2)
+    assert rough.dtype == np.float32
+    assert np.isclose(rough[0, 0], 0.4)
+    assert np.isclose(rough[1, 0], 0.6)  # 0.4 * 0.5 + 0.8 * 0.5
+
+
+def test_layer_record_json_roundtrip_and_stack_composite():
+    layer = SurfacePatternLayer(
+        id="lyr_dragon_scales",
+        generator_kind="scales_hex",
+        seed=4177,
+        params={"cols": 12, "colour": "#4a5d3b", "roughness": 0.44},
+        stack="markings",
+        regions=["torso.back", "tail"],
+        opacity=0.9,
+        mirror=True,
+    )
+    payload = layer.to_dict()
+    assert payload["kind"] == "generator"
+    assert payload["stack"] == "markings"
+    assert payload["generator"]["kind"] == "scales_hex"
+    assert payload["generator"]["seed"] == 4177
+    assert payload["mirror"] is True
+
+    roundtripped = SurfacePatternLayer.from_dict(json.loads(json.dumps(payload)))
+    assert roundtripped.to_dict() == payload
+
+    wear_layer = SurfacePatternLayer(
+        id="lyr_dust",
+        generator_kind="piebald",
+        seed=88,
+        params={"coverage": 0.3, "colour": "#8b7765", "roughness": 0.85},
+        stack="wear",
+        regions=["legs", "feet"],
+        opacity=0.4,
+    )
+    # Pass wear before markings to verify semantic stack ordering sorts them
+    albedo, rough, normal = composite_stack(
+        "#232a21",
+        [wear_layer, layer],
+        size=64,
+        base_roughness=0.55,
+    )
+    assert albedo.shape == (64, 64, 3)
+    assert albedo.dtype == np.uint8
+    assert rough.shape == (64, 64)
+    assert float(rough.min()) >= 0.0 and float(rough.max()) <= 1.0
+    assert normal is not None
+    assert normal.shape == (64, 64, 3)
+    assert np.allclose(np.linalg.norm(normal, axis=-1), 1.0, atol=1e-5)
+
+
+def test_save_pngs_with_and_without_pillow(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    res = generate_pattern("feathers_layered", seed=9, size=32)
+
+    # Default path (uses Pillow if installed)
+    out_default = res.save_pngs(tmp_path / "default")
+    assert set(out_default) == {"mask", "height", "normal"}
+    for p in out_default.values():
+        assert p.exists()
+        assert p.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+
+    # Pure-stdlib fallback (simulating CI without Pillow)
+    monkeypatch.setattr(sp, "_PILImage", None)
+    out_stdlib = res.save_pngs(tmp_path / "stdlib")
+    assert set(out_stdlib) == {"mask", "height", "normal"}
+    for p in out_stdlib.values():
+        assert p.exists()
+        assert p.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+
+
+# ---------------------------------------------------------------------------
+# Calibrated materials.json validation
+# ---------------------------------------------------------------------------
+
+
+def test_materials_json_scales_feathers_and_physical_invariants():
+    doc = json.loads(MATERIALS_JSON.read_text(encoding="utf-8"))
+    assert doc["format"] == "anthroforge.materials"
+    assert doc["format_version"] == 1
+
+    by_id = {m["id"]: m for m in doc["materials"]}
+    assert len(by_id) == len(doc["materials"]), "duplicate material ids in materials.json"
+
+    # All 8 original records must remain intact
+    expected_existing = {
+        "skin_smooth",
+        "skin_furred_base",
+        "nose_leather",
+        "teeth_enamel",
+        "claw_keratin",
+        "eye",
+        "tongue_mouth",
+        "scar_tissue",
+    }
+    assert expected_existing.issubset(by_id.keys())
+
+    # New calibrated records must exist
+    for new_id in ("scales_reptile", "scales_ventral", "feathers_plumage"):
+        assert new_id in by_id, f"missing material record {new_id!r}"
+
+    # Physical invariants across every material (and composite sub-layers)
+    def check_pbr(mat_id: str, pbr: dict):
+        assert pbr["metallic"] == 0.0, f"{mat_id}: metallic must be 0.0 for organics"
+        assert 1.0 <= pbr["ior"] <= 2.5, f"{mat_id}: implausible IOR {pbr['ior']}"
+        r = pbr["roughness"]
+        assert 0.0 <= r["low"] <= r["default"] <= r["high"] <= 1.0, f"{mat_id}: bad roughness band"
+        bc = pbr.get("base_color", {})
+        for key in ("srgb_low", "srgb_default", "srgb_high"):
+            if key in bc:
+                assert HEX_RE.match(bc[key]), f"{mat_id}: invalid hex {bc[key]!r}"
+
+    for mat_id, mat in by_id.items():
+        if "pbr" in mat:
+            check_pbr(mat_id, mat["pbr"])
+        for layer in mat.get("layers", []):
+            check_pbr(f"{mat_id}.{layer['role']}", layer["pbr"])
+
+    # Calibration checks for scales_reptile
+    sr = by_id["scales_reptile"]
+    assert sr["pbr"]["metallic"] == 0.0
+    assert 1.50 <= sr["pbr"]["ior"] <= 1.58
+    assert 0.35 <= sr["pbr"]["roughness"]["low"] <= sr["pbr"]["roughness"]["high"] <= 0.55
+    assert sr["pbr"]["coat"]["weight"] > 0.0
+    assert sr["pbr"]["sheen"]["weight"] > 0.0
+    assert sr["normal"]["source"] == "procedural"
+    assert sr["normal"]["generator"] in SCALE_KINDS
+
+    # Calibration checks for scales_ventral
+    sv = by_id["scales_ventral"]
+    assert sv["pbr"]["metallic"] == 0.0
+    assert 1.50 <= sv["pbr"]["ior"] <= 1.58
+    assert sv["normal"]["source"] == "procedural"
+    assert sv["normal"]["generator"] == "ventral_scutes"
+
+    # Calibration checks for feathers_plumage
+    fp = by_id["feathers_plumage"]
+    assert fp["pbr"]["metallic"] == 0.0
+    assert fp["pbr"]["anisotropy"] > 0.0
+    assert fp["pbr"]["sheen"]["weight"] >= 0.5
+    assert fp["normal"]["source"] == "procedural"
+    assert fp["normal"]["generator"] in FEATHER_KINDS
+
+    # All required pattern taxonomy groups are populated
+    assert set(SCALE_KINDS) == {"scales_hex", "scales_diamond", "ventral_scutes"}
+    assert set(FEATHER_KINDS) == {"feathers_layered"}
+    assert set(MARKING_KINDS) == {"stripes", "rosettes", "spots", "piebald", "countershade", "saddle"}
