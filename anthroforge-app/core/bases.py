@@ -40,6 +40,11 @@ class BasePackage:
     triangles: np.ndarray      # (n_tris, 3) int64
     navel: int
     body_end: int
+    source_n_verts: int = 0
+
+    def __post_init__(self) -> None:
+        if not self.source_n_verts:
+            self.source_n_verts = len(self.positions)
 
     @property
     def n_verts(self) -> int:
@@ -118,7 +123,21 @@ class BaseRegistry:
                 f"base {rid!r}: package holds {len(positions)} verts, record "
                 f"declares {topo['verts']} — package and record disagree"
             )
-        pkg = BasePackage(id=rid, record=rec, positions=positions,
-                          triangles=triangles, navel=navel, body_end=body_end)
+        if "triangles" in topo and len(triangles) != topo["triangles"]:
+            raise BaseRecordError(
+                f"base {rid!r}: package holds {len(triangles)} triangles, record "
+                f"declares {topo['triangles']} — package and record disagree"
+            )
+        source_n_verts = int(topo.get("source_verts", len(positions)))
+        if source_n_verts < len(positions):
+            raise BaseRecordError(
+                f"base {rid!r}: source_verts ({source_n_verts}) cannot be smaller "
+                f"than package vertex count ({len(positions)})"
+            )
+        pkg = BasePackage(
+            id=rid, record=rec, positions=positions,
+            triangles=triangles, navel=navel, body_end=body_end,
+            source_n_verts=source_n_verts,
+        )
         self._packages[rid] = pkg
         return pkg

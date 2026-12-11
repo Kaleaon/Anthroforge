@@ -51,13 +51,31 @@ from .errors import GeometryError
 DM_M = 0.1  # .target deltas are decimetres
 
 
-def parse_target(path: str | Path, n_verts: int) -> np.ndarray:
+def parse_target(
+    path: str | Path,
+    n_verts: int,
+    source_verts: int | None = None,
+) -> np.ndarray:
     """Parse a MakeHuman .target file into a dense (n_verts, 3) field
     in stored base axes, metres. Raises GeometryError naming the file
-    on any malformed line or out-of-range vertex index."""
+    on any malformed line or out-of-range vertex index.
+
+    When ``source_verts`` is given (e.g. 19,158 for MPFB hm08 targets
+    applied to the 13,380-vert body-only base package), vertex indices
+    in ``[n_verts, source_verts)`` are validated for syntax, finiteness
+    and uniqueness and then ignored, while indices ``< 0`` or
+    ``>= source_verts`` still raise GeometryError."""
     path = Path(path)
     if not isinstance(n_verts, int) or isinstance(n_verts, bool) or n_verts <= 0:
         raise GeometryError(f"target instance {path}: n_verts must be a positive integer")
+    if source_verts is None:
+        bound = n_verts
+    else:
+        if not isinstance(source_verts, int) or isinstance(source_verts, bool) or source_verts < n_verts:
+            raise GeometryError(
+                f"target instance {path}: source_verts must be an integer >= n_verts ({n_verts})"
+            )
+        bound = source_verts
     try:
         text = path.read_text(encoding="utf-8")
     except OSError as exc:
@@ -85,18 +103,19 @@ def parse_target(path: str | Path, n_verts: int) -> np.ndarray:
             raise GeometryError(
                 f"target instance {path}:{lineno}: vertex deltas must be finite numbers"
             )
-        if not (0 <= idx < n_verts):
+        if not (0 <= idx < bound):
             raise GeometryError(
                 f"target instance {path}:{lineno}: vertex index {idx} outside "
-                f"[0, {n_verts}) — instance does not belong to this base"
+                f"[0, {bound}) — instance does not belong to this base"
             )
         if idx in seen:
             raise GeometryError(
                 f"target instance {path}:{lineno}: duplicate vertex index {idx}"
             )
         seen.add(idx)
-        # file (dx, dy, dz) dm -> stored (dx, dz, dy) metres
-        field[idx] = (dx * DM_M, dz * DM_M, dy * DM_M)
+        if idx < n_verts:
+            # file (dx, dy, dz) dm -> stored (dx, dz, dy) metres
+            field[idx] = (dx * DM_M, dz * DM_M, dy * DM_M)
     if not seen:
         raise GeometryError(f"target instance {path}: no vertex deltas found")
     return field
@@ -161,6 +180,9 @@ class InstanceField:
     linear: np.ndarray                       # (n_verts, 3) metres
     sag: np.ndarray | None = None            # gravity component, if coupled
     gamma: float = 2.0
+    segments: tuple[tuple[float, float, np.ndarray], ...] = ()
+    contact_keys: tuple[tuple[float, np.ndarray], ...] = ()
+    max_value: float | None = None
 
     def __post_init__(self) -> None:
         self.linear = np.asarray(self.linear, dtype=np.float64)
@@ -187,17 +209,97 @@ class InstanceField:
         if not np.isfinite(self.gamma) or self.gamma <= 0:
             raise GeometryError(f"slider {self.slider_id!r}: gamma must be a finite positive number")
 
-    def at(self, value: float) -> np.ndarray:
-        """The displacement field at slider value ``value``."""
+        norm_segments: list[tuple[float, float, np.ndarray]] = []
+        prev_to: float | None = None
+        for seg_from, seg_to, seg_delta in self.segments:
+            s0, s1 = float(seg_from), float(seg_to)
+            if not (np.isfinite(s0) and np.isfinite(s1)) or s1 <= s0:
+                raise GeometryError(
+                    f"slider {self.slider_id!r}: invalid segment span [{seg_from}, {seg_to}]"
+                )
+            if prev_to is not None and s0 != prev_to:
+                raise GeometryError(
+                    f"slider {self.slider_id!r}: non-contiguous segment start {s0} after {prev_to}"
+                )
+            arr = np.asarray(seg_delta, dtype=np.float64)
+            if arr.shape != self.linear.shape or not np.isfinite(arr).all():
+                raise GeometryError(
+                    f"slider {self.slider_id!r}: segment [{s0}, {s1}] field must be finite "
+                    f"with shape {self.linear.shape}, got {arr.shape}"
+                )
+            norm_segments.append((s0, s1, arr))
+            prev_to = s1
+        self.segments = tuple(norm_segments)
+
+        norm_keys: list[tuple[float, np.ndarray]] = []
+        prev_key = 0.0
+        for key_at, key_field in sorted(self.contact_keys, key=lambda item: float(item[0])):
+            k = float(key_at)
+            if not np.isfinite(k) or k <= prev_key:
+                raise GeometryError(
+                    f"slider {self.slider_id!r}: contact key_at must be strictly increasing "
+                    f"positive finite numbers, got {key_at}"
+                )
+            arr = np.asarray(key_field, dtype=np.float64)
+            if arr.shape != self.linear.shape or not np.isfinite(arr).all():
+                raise GeometryError(
+                    f"slider {self.slider_id!r}: contact key@{k} field must be finite "
+                    f"with shape {self.linear.shape}, got {arr.shape}"
+                )
+            norm_keys.append((k, arr))
+            prev_key = k
+        self.contact_keys = tuple(norm_keys)
+
+        if self.max_value is None:
+            self.max_value = self.segments[-1][1] if self.segments else 1.0
+        else:
+            self.max_value = float(self.max_value)
+            if not np.isfinite(self.max_value) or self.max_value <= 0:
+                raise GeometryError(
+                    f"slider {self.slider_id!r}: max_value must be a finite positive number"
+                )
+
+    def clamp(self, value: float) -> tuple[float, str | None]:
+        """Clamp ``value`` to this instance's last authored segment."""
         try:
             w = float(value)
         except (TypeError, ValueError) as exc:
             raise GeometryError(f"slider {self.slider_id!r}: slider value must be finite") from exc
         if not np.isfinite(w):
             raise GeometryError(f"slider {self.slider_id!r}: slider value must be finite")
-        disp = w * self.linear
-        if self.sag is not None and w != 0.0:
-            disp = disp + np.sign(w) * (abs(w) ** self.gamma) * self.sag
+        assert self.max_value is not None
+        if w > self.max_value:
+            return self.max_value, (
+                f"{self.slider_id}: requested {w} exceeds last authored segment "
+                f"{self.max_value} on base {self.base_id!r}; clamped to {self.max_value}"
+            )
+        return w, None
+
+    def _contact_at(self, w: float) -> np.ndarray:
+        """Piecewise-linear interpolation across total-field contact keys."""
+        if not self.contact_keys or w <= 0.0:
+            return np.zeros_like(self.linear)
+        k0, f0 = self.contact_keys[0]
+        if w <= k0:
+            return (w / k0) * f0
+        for (ka, fa), (kb, fb) in zip(self.contact_keys, self.contact_keys[1:]):
+            if w <= kb:
+                return fa + (fb - fa) * ((w - ka) / (kb - ka))
+        return self.contact_keys[-1][1].copy()
+
+    def at(self, value: float) -> np.ndarray:
+        """The displacement field at slider value ``value``."""
+        w, _ = self.clamp(value)
+        w_base = min(w, 1.0)
+        disp = w_base * self.linear
+        if self.sag is not None and w_base > 0.0:
+            disp = disp + (w_base ** self.gamma) * self.sag
+        for seg_from, seg_to, seg_delta in self.segments:
+            if w > seg_from:
+                t = min(1.0, (w - seg_from) / (seg_to - seg_from))
+                disp = disp + t * seg_delta
+        if self.contact_keys and w > 0.0:
+            disp = disp + self._contact_at(w)
         return disp
 
 
@@ -239,6 +341,7 @@ def load_instance(
     workspace_root: str | Path,
     *,
     variant: str | None = None,
+    source_verts: int | None = None,
 ) -> InstanceField:
     """Load one record instance entry as an :class:`InstanceField`.
 
@@ -263,11 +366,27 @@ def load_instance(
             # (np.load without `with` leaked the NpzFile handle.)
             with np.load(pack_path) as data:
                 linear_key = arrays["linear"]
+                contact_keys: list[tuple[float, np.ndarray]] = []
                 if variant is not None:
-                    linear_key = _resolve_variant(arrays, variant, slider_id)["linear"]
+                    vspec = _resolve_variant(arrays, variant, slider_id)
+                    if vspec.get("contact_keys"):
+                        for kspec in vspec["contact_keys"]:
+                            contact_keys.append((
+                                float(kspec["key_at"]),
+                                data[kspec["key"]].astype(np.float64),
+                            ))
+                    else:
+                        linear_key = vspec["linear"]
                 linear = data[linear_key].astype(np.float64)
                 sag = (data[arrays["sag"]].astype(np.float64)
                        if arrays.get("sag") else None)
+                segments: list[tuple[float, float, np.ndarray]] = []
+                for sspec in arrays.get("segments") or ():
+                    segments.append((
+                        float(sspec["from"]),
+                        float(sspec["to"]),
+                        data[sspec["key"]].astype(np.float64),
+                    ))
         except GeometryError:
             raise
         except (OSError, KeyError, ValueError) as exc:
@@ -282,24 +401,45 @@ def load_instance(
         return InstanceField(
             slider_id=slider_id, base_id=base_id, linear=linear, sag=sag,
             gamma=float(arrays.get("gamma", 2.0)),
+            segments=tuple(segments),
+            contact_keys=tuple(contact_keys),
         )
     comps = instance.get("components")
     if comps is not None:
-        combined_rel = (
-            _resolve_variant(comps, variant, slider_id)
-            if variant is not None
-            else comps.get("combined")
-        )
+        combined_rel = comps.get("combined")
+        contact_keys = []
+        if variant is not None:
+            vrel = _resolve_variant(comps, variant, slider_id)
+            if variant == "contact" and comps.get("contact_keys"):
+                for kspec in comps["contact_keys"]:
+                    contact_keys.append((
+                        float(kspec["key_at"]),
+                        parse_target(_resolve(root, kspec["target"], slider_id), n_verts),
+                    ))
+            else:
+                combined_rel = vrel
         if not combined_rel or "sag" not in comps:
             raise GeometryError(
                 f"slider {slider_id!r}: components instance needs 'combined' and 'sag'"
             )
-        combined = parse_target(_resolve(root, combined_rel, slider_id), n_verts)
-        sag = parse_target(_resolve(root, comps["sag"], slider_id), n_verts)
+        combined = parse_target(_resolve(root, combined_rel, slider_id), n_verts,
+                                source_verts=source_verts)
+        sag = parse_target(_resolve(root, comps["sag"], slider_id), n_verts,
+                           source_verts=source_verts)
+        segments = []
+        for sspec in comps.get("segments") or ():
+            segments.append((
+                float(sspec["from"]),
+                float(sspec["to"]),
+                parse_target(_resolve(root, sspec["target"], slider_id), n_verts,
+                             source_verts=source_verts),
+            ))
         return InstanceField(
             slider_id=slider_id, base_id=base_id,
             linear=combined - sag, sag=sag,
             gamma=float(comps.get("gamma", 2.0)),
+            segments=tuple(segments),
+            contact_keys=tuple(contact_keys),
         )
     rel = instance.get("file")
     if not rel:
@@ -309,7 +449,8 @@ def load_instance(
         )
     return InstanceField(
         slider_id=slider_id, base_id=base_id,
-        linear=parse_target(_resolve(root, rel, slider_id), n_verts),
+        linear=parse_target(_resolve(root, rel, slider_id), n_verts,
+                            source_verts=source_verts),
     )
 
 

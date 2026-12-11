@@ -84,6 +84,62 @@ def test_contact_variant_swaps_the_combined_field(bases, registry):
                       base.id, base.n_verts, WS, variant="nope")
 
 
+def test_sag_applies_only_above_zero(bases, registry):
+    base = bases.load("makehuman_hm08")
+    rec = registry.get("body.belly.protrusion")
+    fld = load_instance(rec.id, rec.instances["makehuman_hm08"],
+                        base.id, base.n_verts, WS)
+    neg = fld.at(-0.5)
+    assert np.allclose(neg, -0.5 * fld.linear)
+    assert not np.allclose(neg, -0.5 * fld.linear - 0.25 * fld.sag)
+
+
+def test_hyper_segment_and_contact_keys_evaluate_fold_free(bases, registry):
+    base = bases.load("makehuman_hm08")
+    rec = registry.get("body.belly.protrusion")
+    plain = load_instance(rec.id, rec.instances["makehuman_hm08"],
+                          base.id, base.n_verts, WS)
+    contact = load_instance(rec.id, rec.instances["makehuman_hm08"],
+                            base.id, base.n_verts, WS, variant="contact")
+    assert plain.max_value == 2.0 and contact.max_value == 2.0
+    # Segment [1.0, 2.0] is piecewise-linear over the 1.0 state.
+    assert np.allclose(plain.at(1.5), 0.5 * (plain.at(1.0) + plain.at(2.0)))
+    # Contact keys {1.0, 1.5, 2.0} interpolate piecewise-linearly at quarter points.
+    c10 = contact.at(1.0) - plain.at(1.0)
+    c15 = contact.at(1.5) - plain.at(1.5)
+    c20 = contact.at(2.0) - plain.at(2.0)
+    assert np.allclose(contact.at(1.25) - plain.at(1.25), 0.5 * (c10 + c15))
+    assert np.allclose(contact.at(1.75) - plain.at(1.75), 0.5 * (c15 + c20))
+    for w in (1.0, 1.25, 1.5, 1.75, 2.0):
+        assert count_flips(base.positions, base.positions + plain.at(w),
+                           base.triangles, base.body_face_mask) == 0
+        assert count_flips(base.positions, base.positions + contact.at(w),
+                           base.triangles, base.body_face_mask) == 0
+    nav2 = plain.at(2.0)[base.navel]
+    assert nav2[1] == pytest.approx(0.1605, abs=0.006)
+    assert nav2[2] == pytest.approx(-0.1009, abs=0.006)
+    # Extrapolation past the last segment clamps hard at 2.0.
+    clamped, warn = plain.clamp(2.5)
+    assert clamped == 2.0 and warn is not None and "clamped to 2.0" in warn
+    assert np.allclose(plain.at(2.5), plain.at(2.0))
+    # Fallback .target components loader also wires segments + contact_keys.
+    no_arrays = {k: v for k, v in rec.instances["makehuman_hm08"].items() if k != "arrays"}
+    target_ct = load_instance(rec.id, no_arrays, base.id, base.n_verts, WS, variant="contact")
+    assert target_ct.max_value == 2.0 and len(target_ct.contact_keys) == 3
+
+
+def test_masculine_instance_clamps_above_one_without_folding(bases, registry):
+    masc = bases.load("makehuman_hm08_masculine")
+    rec = registry.get("body.belly.protrusion")
+    fld = load_instance(rec.id, rec.instances[masc.id], masc.id, masc.n_verts, WS)
+    assert fld.max_value == 1.0
+    clamped, warn = fld.clamp(2.0)
+    assert clamped == 1.0 and warn is not None and masc.id in warn
+    assert np.allclose(fld.at(2.0), fld.at(1.0))
+    assert count_flips(masc.positions, masc.positions + fld.at(2.0),
+                       masc.triangles, masc.body_face_mask) == 0
+
+
 def test_components_variant_lookup_matches_arrays_branch(bases, registry):
     base = bases.load("makehuman_hm08")
     rec = registry.get("body.belly.protrusion")
@@ -104,6 +160,48 @@ def test_parse_target_rejects_bad_index(tmp_path):
     bad.write_text("# basemesh hm08\n999999 0.1 0.0 0.0\n")
     with pytest.raises(GeometryError, match="outside"):
         parse_target(bad, 19158)
+
+
+def test_parse_target_source_verts_ignores_helpers_and_checks_bounds(tmp_path):
+    target = tmp_path / "helper.target"
+    target.write_text("# basemesh hm08\n4075 1.0 2.0 3.0\n19137 4.0 5.0 6.0\n")
+    with pytest.raises(GeometryError, match="outside"):
+        parse_target(target, 13380)
+    field = parse_target(target, 13380, source_verts=19158)
+    assert field.shape == (13380, 3)
+    assert field[4075] == pytest.approx([0.1, 0.3, 0.2])
+    assert np.count_nonzero(field) == 3
+
+    # Real bara-proof target carries helper indices up to 19,137.
+    real_target = WS / "anthroforge-v2" / "bara-proof" / "body.neck.mass.target"
+    neck_field = parse_target(real_target, 13380, source_verts=19158)
+    assert neck_field.shape == (13380, 3)
+
+    for bad_line, match in (
+        ("-1 0.1 0.0 0.0", "outside"),
+        ("19158 0.1 0.0 0.0", "outside"),
+        ("19159 0.1 0.0 0.0", "outside"),
+        ("4075 0.1 0.0 0.0\n4075 0.2 0.0 0.0", "duplicate"),
+        ("19137 0.1 0.0 0.0\n19137 0.2 0.0 0.0", "duplicate"),
+    ):
+        p = tmp_path / "edge.target"
+        p.write_text(f"# basemesh hm08\n{bad_line}\n")
+        with pytest.raises(GeometryError, match=match):
+            parse_target(p, 13380, source_verts=19158)
+
+    with pytest.raises(GeometryError, match="source_verts"):
+        parse_target(target, 13380, source_verts=13379)
+
+
+def test_load_instance_forwards_source_verts_to_target_files(bases):
+    base = bases.load("makehuman_hm08")
+    assert base.n_verts == 13380 and base.source_n_verts == 19158
+    inst = {"file": "anthroforge-v2/bara-proof/body.neck.mass.target"}
+    with pytest.raises(GeometryError, match="outside"):
+        load_instance("body.neck.mass", inst, base.id, base.n_verts, WS)
+    fld = load_instance("body.neck.mass", inst, base.id, base.n_verts, WS,
+                        source_verts=base.source_n_verts)
+    assert fld.linear.shape == (13380, 3)
 
 
 @pytest.mark.parametrize("delta", ["nan", "inf", "-inf"])
@@ -157,6 +255,12 @@ def test_parse_target_dm_to_stored_axes(tmp_path):
 
 
 def test_glb_roundtrip_through_the_gauntlet(tmp_path, bases):
+    for bid in ("makehuman_hm08", "makehuman_hm08_masculine"):
+        pkg = bases.load(bid)
+        assert pkg.n_verts == 13380
+        assert pkg.source_n_verts == 19158
+        assert len(pkg.triangles) == 26756
+        assert pkg.body_face_mask.all()
     base = bases.load("makehuman_hm08")
     out = write_glb(tmp_path / "base.glb", base.positions, base.triangles)
     from core.build import run_qa_gauntlet
@@ -166,7 +270,7 @@ def test_glb_roundtrip_through_the_gauntlet(tmp_path, bases):
     assert qa["parses"] is True
     assert qa["nan_vertices"] == 0
     assert qa["blocked"] is False
-    assert qa["max_extent_m"] == pytest.approx(1.695, abs=0.01)
+    assert qa["max_extent_m"] == pytest.approx(1.659, abs=0.01)
 
 
 @pytest.mark.parametrize(

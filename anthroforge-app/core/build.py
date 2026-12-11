@@ -201,6 +201,7 @@ def build_character(
     positions = base.positions.copy()
     applied: list[str] = []
     unapplied: list[str] = []
+    instance_warnings: list[str] = []
     for sid in sorted(effective.sliders):
         value = effective.sliders[sid]
         if abs(value) < 1e-12:
@@ -212,8 +213,12 @@ def build_character(
             continue
         variant = belly_variant if sid == "body.belly.protrusion" else None
         fld = load_instance(sid, instance, base.id, base.n_verts,
-                            WORKSPACE_ROOT, variant=variant)
-        positions = positions + fld.at(value)
+                            WORKSPACE_ROOT, variant=variant,
+                            source_verts=base.source_n_verts)
+        applied_value, cap_warning = fld.clamp(value)
+        if cap_warning is not None:
+            instance_warnings.append(cap_warning)
+        positions = positions + fld.at(applied_value)
         applied.append(sid)
 
     nonfinite_vertices = int((~np.isfinite(positions).all(axis=1)).sum())
@@ -253,7 +258,7 @@ def build_character(
         )
     glb = write_glb(out_path, positions, base.triangles)
     qa = run_qa_gauntlet(glb) if run_qa else None
-    warnings = _merge_warnings(report, effective)
+    warnings = _merge_warnings(report, effective) + instance_warnings
     if unapplied:
         warnings.append(
             f"{len(unapplied)} active slider(s) have no geometry instance on "
