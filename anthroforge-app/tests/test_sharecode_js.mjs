@@ -792,4 +792,203 @@ for (const forbidden of ['AF_VOCABULARY', 'function decodeShareCode', 'AF_PRESET
   assert.ok(!v2Html.includes(forbidden), `v2 HTML must not contain inline ${forbidden}`);
 }
 
+// 16. Clean-default reset + full state round-trip (colors, finish, species, parts, sliders, drivers, bone poses)
+//     and .afchar.json JSON text / file import without binary parser errors.
+const richState = {
+  activeSpecies: 'dragon',
+  baseBody: 'bara',
+  characterName: 'Ignis',
+  equipped: { head: 'head_dragon', ears: 'horns_dragon', torso: 'torso_dragon', tail: 'tail_dragon', pelvis: 'pelvis_smooth' },
+  colors: { primary: '#aa1122', secondary: '#ffdd44', accent: '#220011', glow: '#ff6600', claws: '#ffffaa', finish: 'scales' },
+  morphs: { height: 1.18, ears: 1.25, tail: 1.30 },
+  bodyslide: { samson: 75, samuel: 10, samael: 0, glutes: 40, traps: 55, meaner: 65 },
+  sos: { length: 1.15, girth: 1.05, knot: 45, lift: 15, curve: 20, scrot: 1.1 },
+  drivers: { jawOpen: 42, earPerk: 80, wingSpread: 90, tailCurl: 35 },
+  coreSliders: {},
+  manualBoneOffsets: {
+    Head: { rx: 12, ry: -18, rz: 4 },
+    Chest: { rx: 0, ry: 0, rz: 0 },
+    Tail_1: { rx: -25, ry: 10, rz: 0 },
+  },
+  headShape: { width: 1.15, height: 0.94, muzzleWidth: 1.22, muzzleHeight: 1.08, jawWidth: 1.19, cheek: 0.96, brow: 1.28 },
+  headSculpt: { 'head_dragon:headSnoutLoft': [0.015, -0.009, 0.022, 0, 0, 0] },
+};
+const richHelper = AFRecord.createRecordHelper({
+  state: richState,
+  source: 'web',
+  speciesPresets: SPECIES_PRESETS,
+  getName: () => richState.characterName,
+  setName: (n) => { richState.characterName = n; },
+});
+const richRecord = richHelper.buildRecord({ step: 1e-4, maxChars: 1000000 });
+assert.equal(richRecord.materials.colors.finish, 'scales');
+assert.deepEqual(richRecord.identity.pose, {
+  Head: { rx: 12, ry: -18, rz: 4 },
+  Tail_1: { rx: -25, ry: 10, rz: 0 },
+});
+
+// Import richRecord via raw .afchar.json text into a dirty state and verify zero stale values remain.
+const dirtyState = {
+  activeSpecies: 'wolf',
+  baseBody: 'maxine',
+  characterName: 'Stale Build',
+  equipped: { head: 'head_wolf', ears: 'ears_wolf', torso: 'torso_wolf', tail: 'tail_wolf', pelvis: 'pelvis_smooth' },
+  colors: { primary: '#111111', secondary: '#222222', accent: '#333333', glow: '#444444', claws: '#555555', finish: 'cyber' },
+  morphs: { height: 0.85, ears: 0.70, tail: 0.60 },
+  bodyslide: { samson: 99, samuel: 88, samael: 77, glutes: 66, traps: 55, meaner: 44 },
+  sos: { length: 1.5, girth: 1.5, knot: 90, lift: 40, curve: 40, scrot: 1.5 },
+  drivers: { jawOpen: 99, earPerk: 10, wingSpread: 5, tailCurl: 95 },
+  coreSliders: { 'body.stale.slider': 0.99 },
+  manualBoneOffsets: {
+    Head: { rx: 0, ry: 0, rz: 0 },
+    Chest: { rx: 45, ry: 30, rz: -15 },
+    Tail_1: { rx: 0, ry: 0, rz: 0 },
+  },
+  headShape: { width: 1.4, height: 1.4, muzzleWidth: 1.4, muzzleHeight: 1.4, jawWidth: 1.4, cheek: 1.4, brow: 1.4 },
+  headSculpt: { 'head_wolf:headSnoutLoft': [0.05, 0.05, 0.05] },
+};
+const dirtyHelper = AFRecord.createRecordHelper({
+  state: dirtyState,
+  source: 'web',
+  speciesPresets: SPECIES_PRESETS,
+  getName: () => dirtyState.characterName,
+  setName: (n) => { dirtyState.characterName = n; },
+});
+await dirtyHelper.importText(JSON.stringify(richRecord, null, 2));
+assert.equal(dirtyState.characterName, 'Ignis');
+assert.equal(dirtyState.activeSpecies, 'dragon');
+assert.equal(dirtyState.baseBody, 'bara');
+assert.equal(dirtyState.colors.finish, 'scales');
+assert.equal(dirtyState.colors.primary, '#aa1122');
+assert.deepEqual(dirtyState.drivers, richState.drivers);
+assert.deepEqual(dirtyState.manualBoneOffsets.Head, { rx: 12, ry: -18, rz: 4 });
+assert.deepEqual(dirtyState.manualBoneOffsets.Chest, { rx: 0, ry: 0, rz: 0 }, 'stale Chest bone pose must reset to 0');
+assert.deepEqual(dirtyState.manualBoneOffsets.Tail_1, { rx: -25, ry: 10, rz: 0 });
+assert.equal(dirtyState.coreSliders['body.stale.slider'], undefined, 'stale canonical sliders must be cleared');
+assert.equal(dirtyState.headSculpt['head_wolf:headSnoutLoft'], undefined, 'stale species sculpt must be cleared');
+
+// Verify Python Core validates richRecord (including identity.pose) cleanly under schema v1.
+const richCode = await AFShareCode.encodeShareCode(richRecord);
+const pyRichOut = execFileSync(
+  pyBin,
+  [
+    '-c',
+    [
+      'import json, sys',
+      'from core.sharecode import decode',
+      'from core.sliders import SliderRegistry',
+      'ch = decode(sys.argv[1])',
+      'rep = ch.validate(SliderRegistry.from_folder("library/sliders"))',
+      'print(json.dumps({"name": ch.name, "errors": rep.errors, "pose": ch.identity.get("pose")}))',
+    ].join('; '),
+    richCode,
+  ],
+  { cwd: ROOT, encoding: 'utf8' },
+);
+const pyRichParsed = JSON.parse(pyRichOut.trim());
+assert.equal(pyRichParsed.name, 'Ignis');
+assert.deepEqual(pyRichParsed.errors, []);
+assert.deepEqual(pyRichParsed.pose, richRecord.identity.pose);
+
+// 17. 35% of head vertices sculpted stays < 4,096 chars at 0.1 mm precision,
+//     and dense full-head sculpts bypass 4,096-char Telegram limit on clipboard copy.
+const partial35 = new Array(360 * 3).fill(0);
+for (let v = 0; v < Math.floor(360 * 0.35); v++) {
+  partial35[v * 3] = Math.sin(v * 0.21) * 0.018;
+  partial35[v * 3 + 1] = Math.cos(v * 0.17) * 0.014;
+  partial35[v * 3 + 2] = Math.sin(v * 0.11) * 0.022;
+}
+const packed35 = AFShareCode.packHeadSculpt({ 'head_fennec:headSnoutLoft': partial35 }, 'head_fennec');
+assert.equal(packed35['head_fennec:headSnoutLoft'].q, 1e-4);
+const code35 = await AFShareCode.encodeShareCode(AFVocabulary.translateRecord({
+  ...web,
+  identity: { ...web.identity, head_sculpt: packed35 },
+}).record);
+assert.ok(code35.length < 4096, `35% sculpted head share code must stay < 4096 chars, got ${code35.length}`);
+
+// Dense sculpt copy via Mini App AFBuildCode({ enforceTelegramLimit: false }) succeeds at 0.1 mm precision even > 4096 chars.
+const hugeDense = {};
+for (let m = 0; m < 6; m++) {
+  const arr = new Array(450 * 3);
+  for (let i = 0; i < arr.length; i++) arr[i] = nextRand() * 0.18;
+  hugeDense[`head_wolf:denseMesh_${m}`] = arr;
+}
+__AF.state.equipped.head = 'head_wolf';
+__AF.state.headSculpt = hugeDense;
+const denseClipboardCode = await app.AFBuildCode({ enforceTelegramLimit: false });
+assert.ok(denseClipboardCode.length > 4096, 'dense multi-mesh sculpt should exceed 4096 chars at 0.1 mm');
+const decodedDense = await AFShareCode.decodeShareCode(denseClipboardCode);
+assert.equal(decodedDense.identity.head_sculpt['head_wolf:denseMesh_0'].q, 1e-4);
+
+// 18. Bounded snapshot undo/redo (50-snapshot cap + gesture debounce + exact restore).
+const histState = makeMockState();
+histState.manualBoneOffsets = { Chest: { rx: 0, ry: 0, rz: 0 } };
+let restoreCalls = 0;
+const hist = AFRecord.createHistoryController({
+  state: histState,
+  maxSnapshots: 50,
+  onRestore: () => { restoreCalls++; },
+});
+for (let step = 1; step <= 60; step++) {
+  hist.record(`Step ${step}`);
+  histState.bodyslide.samson = step;
+}
+assert.equal(hist.getCounts().undo, 50, 'history must cap at 50 snapshots');
+assert.equal(hist.undo(), true);
+assert.equal(histState.bodyslide.samson, 59);
+assert.equal(hist.redo(), true);
+assert.equal(histState.bodyslide.samson, 60);
+assert.equal(restoreCalls, 2);
+
+// Continuous slider drag debounces into a single undo snapshot when flushed.
+hist.clear();
+histState.morphs.height = 1.0;
+hist.scheduleGesture('Drag height', 50);
+histState.morphs.height = 1.05;
+hist.scheduleGesture('Drag height', 50);
+histState.morphs.height = 1.12;
+hist.scheduleGesture('Drag height', 50);
+histState.morphs.height = 1.20;
+hist.flushGesture();
+assert.equal(hist.getCounts().undo, 1, 'continuous slider drag must coalesce into 1 snapshot');
+hist.undo();
+assert.equal(histState.morphs.height, 1.0);
+hist.redo();
+assert.equal(histState.morphs.height, 1.20);
+
+// 19. Offline localStorage autosave saves & restores draft cleanly.
+const mockStore = new Map();
+const mockStorage = {
+  getItem: (k) => (mockStore.has(k) ? mockStore.get(k) : null),
+  setItem: (k, v) => mockStore.set(k, String(v)),
+  removeItem: (k) => mockStore.delete(k),
+};
+const autosave = AFRecord.createAutosaveController({
+  storageKey: 'test_draft_v1',
+  storage: mockStorage,
+  buildRecord: (opts) => richHelper.buildRecord(opts),
+});
+assert.equal(autosave.saveNow(), true);
+const reloadState = makeMockState();
+reloadState.manualBoneOffsets = { Head: { rx: 0, ry: 0, rz: 0 }, Tail_1: { rx: 0, ry: 0, rz: 0 } };
+const reloadHelper = AFRecord.createRecordHelper({
+  state: reloadState,
+  source: 'web',
+  speciesPresets: SPECIES_PRESETS,
+  getName: () => reloadState.characterName,
+  setName: (n) => { reloadState.characterName = n; },
+});
+const restoredDraft = autosave.restoreDraft((rec, opts) => reloadHelper.applyRecord(rec, opts));
+assert.equal(restoredDraft.name, 'Ignis');
+assert.equal(reloadState.characterName, 'Ignis');
+assert.deepEqual(reloadState.manualBoneOffsets.Head, { rx: 12, ry: -18, rz: 4 });
+
+// 20. Both HTML editors expose unified persistence, undo/redo, and external model staging controls.
+for (const [label, htmlText] of [['Desktop v2', v2Html], ['Mini App', miniHtml]]) {
+  for (const id of ['af-char-name', 'btn-copy-sharecode', 'btn-undo', 'btn-redo', 'external-model-bar', 'btn-toggle-external-overlay', 'btn-clear-external-glb', 'af-import-file']) {
+    assert.ok(htmlText.includes(`id="${id}"`), `${label} HTML must contain #${id}`);
+  }
+  assert.match(htmlText, /id="file-import-glb"[^>]*accept="[^"]*\.afchar\.json/, `${label} file picker must accept .afchar.json`);
+}
+
 console.log('test_sharecode_js: all checks passed');
