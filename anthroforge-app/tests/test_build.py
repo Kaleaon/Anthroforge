@@ -152,14 +152,24 @@ def test_unknown_slider_character_refuses_to_build(tmp_path, library):
 
 def test_strict_build_checks_the_entire_mesh_fold_gate(tmp_path, library, monkeypatch):
     import core.build as build
+    from core.bases import BasePackage
     from core.errors import GeometryError
     from core.geometry import InstanceField
 
-    base = library.bases.load("makehuman_hm08")
-    linear = np.zeros_like(base.positions)
+    pos = np.array([
+        [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0],
+        [0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [0.0, 1.0, 1.0],
+    ])
+    tris = np.array([[0, 1, 2], [3, 4, 5]])
+    synthetic = BasePackage(
+        id="makehuman_hm08", record={}, positions=pos, triangles=tris,
+        navel=0, body_end=3,
+    )
+    linear = np.zeros_like(synthetic.positions)
     # Mirror only helper/non-body vertices across X so body faces stay
     # untouched (0 body flips, 0 new degenerates) while non-body faces flip.
-    linear[base.body_end:, 0] = -2.0 * base.positions[base.body_end:, 0]
+    linear[synthetic.body_end:, 0] = -2.0 * synthetic.positions[synthetic.body_end:, 0]
+    monkeypatch.setattr(library.bases, "load", lambda _bid: synthetic)
     monkeypatch.setattr(
         build,
         "load_instance",
@@ -170,8 +180,9 @@ def test_strict_build_checks_the_entire_mesh_fold_gate(tmp_path, library, monkey
         char, library, out_path=tmp_path / "non_strict.glb",
         strict=False, run_qa=False,
     )
-    assert non_strict.flips_body > 0
-    assert non_strict.flips_all >= non_strict.flips_body
+    assert non_strict.flips_body == 0
+    assert non_strict.flips_all > 0
+    assert non_strict.new_degenerate_faces == 0
     assert non_strict.ok is False
     assert any("Full-mesh fold gate:" in w for w in non_strict.warnings)
     with pytest.raises(GeometryError, match="full mesh"):
