@@ -19,6 +19,7 @@ const AFVocabulary = require(path.join(ROOT, 'telegram-miniapp', 'vocabulary.js'
 const AFPresets = require(path.join(ROOT, 'telegram-miniapp', 'presets.js'));
 const AFRecord = require(path.join(ROOT, 'telegram-miniapp', 'record.js'));
 const AFSculpt = require(path.join(ROOT, 'telegram-miniapp', 'sculpt.js'));
+const AFPBRStudio = require(path.join(ROOT, 'telegram-miniapp', 'pbr_studio.js'));
 
 const record = {
   format: 'anthroforge.character',
@@ -255,6 +256,8 @@ function createMiniAppHarness() {
     constructor(r = 0, g = 0, b = 0) { this.r = r; this.g = g; this.b = b; }
     clone() { return new Color3(this.r, this.g, this.b); }
     scale(s) { return new Color3(this.r * s, this.g * s, this.b * s); }
+    toLinearSpace() { return new Color3(this.r, this.g, this.b); }
+    static Black() { return new Color3(0, 0, 0); }
     static FromHexString() { return new Color3(0.8, 0.6, 0.4); }
     static Lerp(a, b, t) { return new Color3(a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t); }
   }
@@ -320,6 +323,7 @@ function createMiniAppHarness() {
         p[i + 2] = p[i + 2] * m.sz + m.tz;
       }
     }
+    isDisposed() { return this.disposed; }
     dispose() { this.disposed = true; }
   }
   MockMesh.DOUBLESIDE = 2;
@@ -357,7 +361,10 @@ function createMiniAppHarness() {
     VertexBuffer: { PositionKind: 'position', NormalKind: 'normal', ColorKind: 'color', UVKind: 'uv', MatricesIndicesKind: 'mi', MatricesWeightsKind: 'mw' },
     Mesh: MockMesh,
     VertexData,
-    Engine: class { runRenderLoop() {} resize() {} setHardwareScalingLevel() {} },
+    Engine: Object.assign(
+      class { runRenderLoop() {} resize() {} setHardwareScalingLevel() {} },
+      { TEXTUREFORMAT_RGBA: 5, TEXTURETYPE_UNSIGNED_INT: 0 },
+    ),
     Scene: class {
       constructor() { this.onPointerObservable = { add() {} }; }
       registerBeforeRender() {}
@@ -368,7 +375,27 @@ function createMiniAppHarness() {
     DirectionalLight: class { constructor() {} },
     PointLight: class { constructor() {} },
     GlowLayer: class { constructor() {} },
+    Texture: Object.assign(
+      class { constructor() {} },
+      { TRILINEAR_SAMPLINGMODE: 3, WRAP_ADDRESSMODE: 1 },
+    ),
+    RawTexture: class { constructor() {} },
+    RawCubeTexture: class { constructor() {} },
     StandardMaterial: class { constructor() { this.diffuseColor = new Color3(1, 1, 1); } },
+    PBRMaterial: Object.assign(
+      class {
+        constructor(name) {
+          this.name = name || '';
+          this.albedoColor = new Color3(1, 1, 1);
+          this.emissiveColor = new Color3(0, 0, 0);
+          this.sheen = { isEnabled: false, albedoScaling: false, intensity: 0, roughness: 0, color: new Color3(1, 1, 1) };
+          this.clearCoat = { isEnabled: false, intensity: 0, roughness: 0, indexOfRefraction: 1.5 };
+          this.anisotropy = { isEnabled: false, intensity: 0 };
+          this.subSurface = { isRefractionEnabled: false, indexOfRefraction: 1.5, refractionIntensity: 0 };
+        }
+      },
+      { PBRMATERIAL_ALPHABLEND: 2 },
+    ),
     FresnelParameters: class {},
     Skeleton: class {},
     Bone: class { linkTransformNode() {} updateMatrix() {} setRestMatrix() {} },
@@ -422,7 +449,7 @@ function createMiniAppHarness() {
   getEl('af-char-name').value = 'Harness Fox';
 
   const context = {
-    BABYLON, AFShareCode, AFVocabulary, AFPresets, AFRecord, AFSculpt,
+    BABYLON, AFShareCode, AFVocabulary, AFPresets, AFRecord, AFSculpt, AFPBRStudio,
     console, Math, Date, Number, String, Boolean, Object, Array, Set, Map,
     Float32Array, Uint8Array, Uint16Array, Uint32Array, Int8Array, Int32Array, DataView, ArrayBuffer,
     TextEncoder, TextDecoder, Blob, Response, CompressionStream, DecompressionStream,

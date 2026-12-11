@@ -724,7 +724,7 @@
     };
   }
 
-  global.AFPBRStudio = {
+  var api = {
     IRIS_AMBER_DATA_URL: IRIS_AMBER_DATA_URL,
     MATERIAL_RECORDS: MATERIAL_RECORDS,
     createStudioEnvironmentTexture: createStudioEnvironmentTexture,
@@ -735,4 +735,9 @@
     applyLightingPreset: applyLightingPreset,
     createShellFurManager: createShellFurManager
   };
-})(window);
+
+  global.AFPBRStudio = api;
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = api;
+  }
+})(typeof window !== 'undefined' ? window : globalThis);
