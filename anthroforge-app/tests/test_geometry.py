@@ -273,6 +273,187 @@ def test_glb_roundtrip_through_the_gauntlet(tmp_path, bases):
     assert qa["max_extent_m"] == pytest.approx(1.659, abs=0.01)
 
 
+def test_run_qa_gauntlet_in_process_no_subprocess_or_tempdir_and_caches_once(
+    tmp_path, bases, monkeypatch
+):
+    import importlib.util
+    import subprocess
+    import tempfile
+    from concurrent.futures import ThreadPoolExecutor
+
+    import core.build as build
+
+    base = bases.load("makehuman_hm08")
+    out = write_glb(tmp_path / "base.glb", base.positions, base.triangles)
+
+    def _forbid(*_args, **_kwargs):
+        raise AssertionError("run_qa_gauntlet must not spawn subprocesses or TemporaryDirectory")
+
+    monkeypatch.setattr(subprocess, "run", _forbid)
+    monkeypatch.setattr(subprocess, "Popen", _forbid)
+    monkeypatch.setattr(tempfile, "TemporaryDirectory", _forbid)
+
+    load_calls = 0
+    real_spec_from_file = importlib.util.spec_from_file_location
+
+    def _counting_spec(*args, **kwargs):
+        nonlocal load_calls
+        load_calls += 1
+        return real_spec_from_file(*args, **kwargs)
+
+    monkeypatch.setattr(build, "_QA_VALIDATOR_CACHE", {})
+    monkeypatch.setattr(importlib.util, "spec_from_file_location", _counting_spec)
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(lambda _: build.run_qa_gauntlet(out), range(8)))
+
+    assert load_calls == 1
+    assert all(r is not None and r["parses"] is True and r["blocked"] is False for r in results)
+
+
+def test_run_qa_gauntlet_returns_none_when_validator_absent(tmp_path, monkeypatch):
+    import core.build as build
+    from core.character import Character
+
+    monkeypatch.setattr(build, "QA_GAUNTLET", tmp_path / "does_not_exist.py")
+    assert build.run_qa_gauntlet(tmp_path / "any.glb") is None
+
+    lib = build.Library.load(LIB)
+    rep = build.build_character(
+        Character(name="No gauntlet"),
+        lib,
+        out_path=tmp_path / "no_qa.glb",
+        run_qa=True,
+    )
+    assert rep.qa is None
+    assert rep.ok is True
+
+
+def test_run_qa_gauntlet_matches_cli_for_valid_corrupt_and_missing_glbs(tmp_path, bases):
+    import json
+    import subprocess
+    import sys
+
+    import core.build as build
+
+    base = bases.load("makehuman_hm08")
+    valid_glb = write_glb(tmp_path / "valid.glb", base.positions, base.triangles)
+    corrupt_glb = tmp_path / "corrupt.glb"
+    corrupt_glb.write_bytes(b"not-a-valid-glb-payload")
+    missing_glb = tmp_path / "missing.glb"
+
+    def _cli_summary(glb_path: Path) -> dict:
+        out_dir = tmp_path / f"cli_{glb_path.stem}"
+        proc = subprocess.run(
+            [sys.executable, str(build.QA_GAUNTLET), str(glb_path), "--out", str(out_dir)],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        qa_files = sorted(out_dir.glob("*.qa.json")) if out_dir.is_dir() else []
+        if not qa_files:
+            return {"error": (proc.stderr or proc.stdout or "no result")[-500:], "blocked": True}
+        data = json.loads(qa_files[0].read_text(encoding="utf-8"))
+        status = data.get("status", {}) if isinstance(data, dict) else {}
+        textures = data.get("textures", {}) if isinstance(data, dict) else {}
+        neg_vol = int(data.get("negative_volume_components") or 0)
+        blocked = (
+            any(v == "fail" for v in status.values())
+            or data.get("parses") is False
+            or (data.get("nan_vertices") or 0) > 0
+            or (textures.get("external") or 0) > 0
+            or neg_vol > 0
+        )
+        return {
+            "file": glb_path.name,
+            "role": data.get("role", "avatar"),
+            "status": status,
+            "parses": data.get("parses"),
+            "nan_vertices": data.get("nan_vertices"),
+            "degenerate_triangles": data.get("degenerate_triangles"),
+            "max_extent_m": data.get("max_extent_m"),
+            "scale_flag": data.get("scale_flag"),
+            "up_axis": data.get("up_axis"),
+            "upright_y": data.get("upright_y"),
+            "closed_components": data.get("closed_components"),
+            "negative_volume_components": neg_vol,
+            "winding_conflicts": data.get("winding_conflicts"),
+            "signed_volume_m3": data.get("signed_volume_m3"),
+            "blocked": blocked,
+        }
+
+    # Valid and corrupt GLBs must match CLI verdict dictionaries identically
+    assert build.run_qa_gauntlet(valid_glb) == _cli_summary(valid_glb)
+    corrupt_inproc = build.run_qa_gauntlet(corrupt_glb)
+    corrupt_cli = _cli_summary(corrupt_glb)
+    assert corrupt_inproc == corrupt_cli
+    assert corrupt_inproc["parses"] is False
+    assert corrupt_inproc["blocked"] is True
+
+    # Missing GLB fails cleanly with error summary and blocked=True in both modes
+    missing_inproc = build.run_qa_gauntlet(missing_glb)
+    missing_cli = _cli_summary(missing_glb)
+    assert missing_inproc is not None and missing_inproc["blocked"] is True
+    assert "error" in missing_inproc and "FileNotFoundError" in missing_inproc["error"]
+    assert missing_cli["blocked"] is True
+
+
+def test_run_qa_gauntlet_handles_validator_exceptions_and_invalid_payloads(tmp_path, monkeypatch):
+    import types
+
+    import core.build as build
+
+    dummy_glb = tmp_path / "dummy.glb"
+    dummy_glb.write_bytes(b"placeholder")
+    fake_script = tmp_path / "fake_validator.py"
+    fake_script.write_text("# stub\n", encoding="utf-8")
+    monkeypatch.setattr(build, "QA_GAUNTLET", fake_script)
+
+    for payload_fn in (
+        lambda _p, role="avatar": (_ for _ in ()).throw(RuntimeError("boom")),
+        lambda _p, role="avatar": "not-a-dict",
+        lambda _p, role="avatar": {"status": {}},
+        lambda _p, role="avatar": {"parses": True, "status": ["bad"]},
+        lambda _p, role="avatar": {"parses": True, "status": {}, "textures": "bad"},
+    ):
+        fake_mod = types.SimpleNamespace(validate=payload_fn)
+        monkeypatch.setattr(build, "_load_qa_validator", lambda _p, m=fake_mod: m)
+        res = build.run_qa_gauntlet(dummy_glb)
+        assert res is not None
+        assert res["blocked"] is True
+        assert isinstance(res.get("error"), str) and res["error"]
+
+
+def test_validate_glb_cli_directory_sweep_writes_per_file_and_summary_json(tmp_path, bases):
+    import json
+    import subprocess
+    import sys
+
+    import core.build as build
+
+    base = bases.load("makehuman_hm08")
+    sweep_dir = tmp_path / "sweep"
+    sweep_dir.mkdir()
+    write_glb(sweep_dir / "a.glb", base.positions, base.triangles)
+    write_glb(sweep_dir / "b.glb", base.positions, base.triangles)
+
+    out_dir = tmp_path / "cli_out"
+    proc = subprocess.run(
+        [sys.executable, str(build.QA_GAUNTLET), str(sweep_dir), "--out", str(out_dir)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert (out_dir / "a.qa.json").is_file()
+    assert (out_dir / "b.qa.json").is_file()
+    summary_path = out_dir / "_summary.json"
+    assert summary_path.is_file()
+    summary = json.loads(summary_path.read_text(encoding="utf-8"))
+    assert len(summary) == 2
+    assert all(entry["parses"] is True for entry in summary)
+
+
 @pytest.mark.parametrize(
     "positions,triangles,message",
     [
