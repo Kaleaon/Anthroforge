@@ -35,7 +35,8 @@ sys.path.insert(0, str(APP))
 from core.bases import BaseRegistry  # noqa: E402
 from core.geometry import export_positions, signed_volume  # noqa: E402
 OUT = APP / "library" / "bases"
-MPFB_ZIP = Path.home() / "workspace" / "stick-figure-avatar" / "photoreal" / "tools" / "mpfb2.zip"
+MPFB_ZIP = WS / "stick-figure-avatar" / "photoreal" / "tools" / "mpfb2.zip"
+UV_SOURCE_NPZ = OUT / "mpfb_hm08_uv_source.npz"
 FP_WORK = WS / "anthroforge-v2" / "first-proof" / "work"
 BARA_WORK = WS / "anthroforge-v2" / "bara-proof" / "work"
 MASC = WS / "anthroforge-v2" / "masculine-base"
@@ -72,8 +73,32 @@ HEAD_PART_MESHES = (
 )
 
 
-def verify_body_shell_volume(name: str, positions: np.ndarray, triangles: np.ndarray,
-                             body_end: int = BODY_END) -> float:
+# Unified region vocabulary (APP_BLUEPRINT §9.5 + MARKINGS.md §3).
+UV_REGION_NAMES: tuple[str, ...] = (
+    "scalp",
+    "head.top",
+    "head.face",
+    "muzzle",
+    "cheeks",
+    "ruff",
+    "ears.inner",
+    "ears.back",
+    "torso.front",
+    "torso.back",
+    "arms",
+    "legs",
+    "tail",
+    "pelvis",
+    "hands",
+    "feet",
+)
+
+def verify_body_shell_volume(
+    name: str,
+    positions: np.ndarray,
+    triangles: np.ndarray,
+    body_end: int = BODY_END,
+) -> float:
     """Verify that the exported closed body shell has positive signed volume."""
     body_tris = triangles[np.all(triangles < body_end, axis=1)]
     vol = signed_volume(export_positions(positions), body_tris)
@@ -97,21 +122,233 @@ def verify_existing_packages() -> dict[str, float]:
     return vols
 
 
-def load_base_obj() -> tuple[np.ndarray, np.ndarray]:
-    if MPFB_ZIP.is_file():
+def _parse_obj_lines(lines: list[str]) -> dict[str, np.ndarray]:
+    """Parse v, vt, g, and f v/vt from MPFB2 base.obj and symmetrize -X
+    polygon UVs onto +X sagittal partners (UV.md §5 U3/U10 shared-texel)."""
+    verts: list[list[float]] = []
+    uvs: list[list[float]] = []
+    quads_v: list[list[int]] = []
+    quads_vt: list[list[int]] = []
+    quad_groups: list[str] = []
+    cur_group = "default"
+    for ln in lines:
+        if ln.startswith("v "):
+            verts.append([float(x) for x in ln.split()[1:4]])
+        elif ln.startswith("vt "):
+            uvs.append([float(x) for x in ln.split()[1:3]])
+        elif ln.startswith("g "):
+            parts = ln.split()
+            cur_group = parts[1] if len(parts) > 1 else "default"
+        elif ln.startswith("f "):
+            parts = ln.split()[1:]
+            quads_v.append([int(p.split("/")[0]) - 1 for p in parts])
+            quads_vt.append([int(p.split("/")[1]) - 1 for p in parts])
+            quad_groups.append(cur_group)
+
+    obj_v = np.asarray(verts, dtype=np.float64)
+    vt_arr = np.asarray(uvs, dtype=np.float64)
+
+    # Exact sagittal vertex partner lookup on quantized coordinates (max d = 0.0).
+    quant = {
+        (round(float(p[0]), 5), round(float(p[1]), 5), round(float(p[2]), 5)): idx
+        for idx, p in enumerate(obj_v)
+    }
+    mirror_partners = np.array(
+        [
+            quant.get(
+                (round(float(-p[0]), 5), round(float(p[1]), 5), round(float(p[2]), 5)),
+                idx,
+            )
+            for idx, p in enumerate(obj_v)
+        ],
+        dtype=np.int32,
+    )
+
+    # Quad-level +X -> -X shared-texel UV mirroring (UV.md U3/U10).
+    pos_poly_map: dict[frozenset[int], dict[int, int]] = {}
+    for vi, ti in zip(quads_v, quads_vt):
+        xs = obj_v[vi, 0]
+        if (xs >= -1e-5).all() and (xs > 1e-5).any():
+            pos_poly_map[frozenset(vi)] = dict(zip(vi, ti))
+
+    sym_quads_vt: list[list[int]] = []
+    for vi, ti in zip(quads_v, quads_vt):
+        xs = obj_v[vi, 0]
+        if (xs <= 1e-5).all() and (xs < -1e-5).any():
+            mset = frozenset(int(mirror_partners[v]) for v in vi)
+            pmap = pos_poly_map.get(mset)
+            if pmap is not None:
+                sym_quads_vt.append([pmap[int(mirror_partners[v])] for v in vi])
+                continue
+        sym_quads_vt.append(ti)
+
+    tris_v: list[list[int]] = []
+    tris_vt_raw: list[list[int]] = []
+    tris_vt_sym: list[list[int]] = []
+    tri_groups: list[str] = []
+    for vi, ti_raw, ti_sym, grp in zip(quads_v, quads_vt, sym_quads_vt, quad_groups):
+        for k in range(1, len(vi) - 1):
+            tris_v.append([vi[0], vi[k], vi[k + 1]])
+            tris_vt_raw.append([ti_raw[0], ti_raw[k], ti_raw[k + 1]])
+            tris_vt_sym.append([ti_sym[0], ti_sym[k], ti_sym[k + 1]])
+            tri_groups.append(grp)
+
+    group_names = np.array(sorted(set(tri_groups)), dtype="<U32")
+    g_to_id = {str(g): i for i, g in enumerate(group_names)}
+    group_ids = np.array([g_to_id[g] for g in tri_groups], dtype=np.int16)
+
+    return {
+        "obj_verts": obj_v,
+        "uvs": vt_arr,
+        "triangles": np.asarray(tris_v, dtype=np.int32),
+        "uv_triangles": np.asarray(tris_vt_sym, dtype=np.int32),
+        "uv_triangles_raw": np.asarray(tris_vt_raw, dtype=np.int32),
+        "mirror_partners": mirror_partners,
+        "face_group_names": group_names,
+        "face_group_ids": group_ids,
+    }
+
+
+def load_base_obj(base_obj_path: Path | None = None) -> tuple[np.ndarray, dict[str, np.ndarray]]:
+    """Load base.obj vertices, vt UVs, UV face indices, and OBJ face groups."""
+    if base_obj_path is not None and base_obj_path.is_file():
+        lines = base_obj_path.read_text(encoding="utf-8").splitlines()
+        parsed = _parse_obj_lines(lines)
+    elif MPFB_ZIP.is_file():
         with zipfile.ZipFile(MPFB_ZIP) as z:
-            lines = z.read("mpfb/data/3dobjs/base.obj").decode().splitlines()
-        obj = np.array(
-            [[float(x) for x in ln.split()[1:4]] for ln in lines if ln.startswith("v ")],
-            dtype=np.float64,
+            lines = z.read("mpfb/data/3dobjs/base.obj").decode("utf-8").splitlines()
+        parsed = _parse_obj_lines(lines)
+    elif UV_SOURCE_NPZ.is_file():
+        with np.load(UV_SOURCE_NPZ) as src:
+            parsed = {k: src[k].copy() for k in src.files}
+    else:
+        raise FileNotFoundError(
+            f"Neither {MPFB_ZIP} nor {UV_SOURCE_NPZ} found; pass --base-obj <path>"
         )
-        # frame 1: (x, z_obj, y_obj) * 0.1 m — the builders' canonical frame
-        pos = np.stack([obj[:, 0], obj[:, 2], obj[:, 1]], axis=1) * DM_M
-        return pos, obj
-    with np.load(MASC / "work" / "correspondence_masc.npz") as data:
-        pos = data["pos_raw_baseobj_m"].astype(np.float64)
-    obj = np.stack([pos[:, 0], pos[:, 2], pos[:, 1]], axis=1) / DM_M
-    return pos, obj
+    obj = parsed["obj_verts"]
+    # frame 1: (x, z_obj, y_obj) * 0.1 m — the builders' canonical frame
+    pos = np.stack([obj[:, 0], obj[:, 2], obj[:, 1]], axis=1) * DM_M
+    return pos, parsed
+
+
+def compute_region_masks(
+    pos_frame1: np.ndarray,
+    mirror_partners: np.ndarray,
+    body_end: int = BODY_END,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Compute canonical vertex region masks in frame 1 [width(x), depth(y), height(z)].
+
+    Regions follow APP_BLUEPRINT §9.5 + MARKINGS.md §3 and are strictly
+    symmetrized across ``mirror_partners`` so paired sagittal vertices always
+    carry identical region membership.
+    """
+    n_verts = len(pos_frame1)
+    x = pos_frame1[:, 0]
+    y = pos_frame1[:, 1]
+    z = pos_frame1[:, 2]
+    ax = np.abs(x)
+    is_body = np.arange(n_verts) < body_end
+
+    # Anatomical zones on MakeHuman hm08 frame 1 (z in [-0.817, +0.849] m)
+    in_head = is_body & (z > 0.62) & (ax < 0.13)
+    in_ear = in_head & (z > 0.67) & (z < 0.76) & (ax > 0.082) & (y > -0.01) & (y < 0.065)
+    in_scalp = in_head & ~in_ear & ((z > 0.755) | ((z > 0.66) & (y < 0.035)))
+    in_head_top = in_head & (z > 0.745)
+    in_muzzle = in_head & (z >= 0.62) & (z <= 0.708) & (y > 0.085) & (ax < 0.058)
+    in_cheeks = in_head & ~in_ear & ~in_muzzle & (z >= 0.635) & (z <= 0.725) & (y >= 0.035) & (ax >= 0.038)
+    in_face = in_head & ~in_ear & (z >= 0.625) & (z <= 0.765) & (y >= 0.045)
+    in_ruff = is_body & (z > 0.525) & (z <= 0.635) & (ax < 0.145)
+
+    in_hands = is_body & (ax > 0.405) & (z > 0.08)
+    in_arms = is_body & ~in_hands & (ax >= 0.195) & (z > 0.12)
+    in_torso = is_body & ~in_arms & ~in_hands & (z > 0.10) & (z <= 0.545) & (ax < 0.22)
+    in_torso_front = in_torso & (y >= 0.015)
+    in_torso_back = in_torso & (y < 0.015)
+    in_pelvis = is_body & (z > -0.095) & (z <= 0.105) & (ax < 0.21)
+    # Tail-base anchor patch on dorsal sacrum/coccyx for tail region lookups on biped base
+    in_tail = in_pelvis & (z > -0.04) & (z <= 0.07) & (y < -0.055) & (ax < 0.055)
+    in_feet = is_body & (z <= -0.735)
+    in_legs = is_body & ~in_feet & (z > -0.735) & (z <= -0.095)
+
+    raw_masks = {
+        "scalp": in_scalp,
+        "head.top": in_head_top,
+        "head.face": in_face,
+        "muzzle": in_muzzle,
+        "cheeks": in_cheeks,
+        "ruff": in_ruff,
+        "ears.inner": in_ear & (y >= 0.036),
+        "ears.back": in_ear & (y < 0.036),
+        "torso.front": in_torso_front,
+        "torso.back": in_torso_back,
+        "arms": in_arms,
+        "legs": in_legs,
+        "tail": in_tail,
+        "pelvis": in_pelvis,
+        "hands": in_hands,
+        "feet": in_feet,
+    }
+    mat = np.zeros((n_verts, len(UV_REGION_NAMES)), dtype=bool)
+    for col, name in enumerate(UV_REGION_NAMES):
+        m = raw_masks[name]
+        # Enforce exact bilateral symmetry across mirror_partners
+        m = m | m[mirror_partners]
+        mat[:, col] = m
+    return np.array(UV_REGION_NAMES, dtype="<U24"), mat
+
+
+def verify_uv_symmetry(
+    triangles: np.ndarray,
+    uvs: np.ndarray,
+    uv_triangles: np.ndarray,
+    mirror_partners: np.ndarray,
+) -> dict:
+    """Measure shared-texel UV mirror compliance per UV.md §5 U1/U3."""
+    if not np.isfinite(uvs).all():
+        raise AssertionError("UV coordinates contain NaN or Inf")
+    u_min, v_min = float(uvs[:, 0].min()), float(uvs[:, 1].min())
+    u_max, v_max = float(uvs[:, 0].max()), float(uvs[:, 1].max())
+    if u_min < 0.0 or v_min < 0.0 or u_max > 1.0 or v_max > 1.0:
+        raise AssertionError(f"UVs fall outside single [0, 1] tile: {(u_min, v_min, u_max, v_max)}")
+
+    vuv: dict[int, np.ndarray] = {}
+    for tri_v, tri_uv in zip(triangles, uv_triangles):
+        for vi, uvi in zip(tri_v, tri_uv):
+            vi_int = int(vi)
+            if vi_int not in vuv:
+                vuv[vi_int] = uvs[int(uvi)]
+
+    pairs = 0
+    good_s = 0
+    du_list: list[float] = []
+    dv_list: list[float] = []
+    for vi, uv_i in vuv.items():
+        vj = int(mirror_partners[vi])
+        if vj in vuv:
+            pairs += 1
+            uv_j = vuv[vj]
+            du = abs(float(uv_i[0] - uv_j[0]))
+            dv = abs(float(uv_i[1] - uv_j[1]))
+            du_list.append(du)
+            dv_list.append(dv)
+            if du < 0.02 and dv < 0.02:
+                good_s += 1
+    pct = round(100.0 * good_s / max(pairs, 1), 2)
+    if pct < 90.0:
+        raise AssertionError(f"Shared-texel mirror symmetry {pct}% < 90.0% gate (UV.md U3)")
+    return {
+        "vt_count": int(len(uvs)),
+        "uv_triangles": int(len(uv_triangles)),
+        "mirror_convention": "shared_texel",
+        "paired_vertices": pairs,
+        "shared_texel_within_0.02_pct": pct,
+        "mean_abs_du": round(float(np.mean(du_list)), 6),
+        "mean_abs_dv": round(float(np.mean(dv_list)), 6),
+        "bounds": {
+            "u": [round(u_min, 6), round(u_max, 6)],
+            "v": [round(v_min, 6), round(v_max, 6)],
+        },
+    }
 
 
 def align_grounded(grounded: np.ndarray, raw: np.ndarray) -> tuple[np.ndarray, list[float], dict]:
@@ -256,7 +493,7 @@ def compute_body_weights(
     macro_weights = np.divide(macro_weights, msum, out=macro_oh, where=msum > 1e-12)
 
     # 2. 12-region anatomical partition (matching muscle_tissue.regional_tissue.json)
-    reg_idx = {name: i for i, name in enumerate(REGION_NAMES)}
+    reg_idx = {name: i for i, name in enumerate(UV_REGION_NAMES)}
     region = np.full(nb, reg_idx["chest"], dtype=np.int32)
 
     # Torso sub-regions
@@ -340,7 +577,7 @@ def compute_body_weights(
             region[lg_idx[(t >= knee_t) & (t < ankle_t)]] = reg_idx["calf"]
             region[lg_idx[t >= ankle_t]] = reg_idx["foot"]
 
-    reg_oh = np.eye(len(REGION_NAMES), dtype=np.float64)[region]
+    reg_oh = np.eye(len(UV_REGION_NAMES), dtype=np.float64)[region]
     region_weights = lap_smooth(reg_oh, body_mask, edges, iters=3)
     rsum = region_weights.sum(axis=1, keepdims=True)
     region_weights = np.divide(region_weights, rsum, out=reg_oh, where=rsum > 1e-12)
@@ -781,24 +1018,47 @@ def build_head_v5_package() -> None:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser()
+    ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--verify-existing", action="store_true",
                     help="verify shipped library/bases/*.npz packages without rewriting")
+    ap.add_argument("--base-obj", type=Path, default=None,
+                    help="Optional explicit path to MPFB2 base.obj")
+    ap.add_argument("--save-uv-source", action="store_true",
+                    help="Write library/bases/mpfb_hm08_uv_source.npz cache")
     args = ap.parse_args()
     if args.verify_existing:
         verify_existing_packages()
         return
 
     OUT.mkdir(parents=True, exist_ok=True)
-    raw_pos, _ = load_base_obj()
+    raw_pos, obj_data = load_base_obj(args.base_obj)
+    if args.save_uv_source:
+        np.savez_compressed(UV_SOURCE_NPZ, **obj_data)
+        print("wrote UV source cache:", UV_SOURCE_NPZ)
+
     with np.load(FP_WORK / "correspondence.npz") as corr:
         tris_all = corr["mh_tris"].astype(np.int32)
         navel_fem = int(corr["navel_mh"])
         mh_crotch, mh_neck = [float(x) for x in corr["mh_landmarks"]]
     assert raw_pos.shape == (SOURCE_VERTS, 3), raw_pos.shape
     assert tris_all.shape == (36972, 3), tris_all.shape
-    tris = tris_all[(tris_all < BODY_END).all(axis=1)]
+    assert np.array_equal(tris_all, obj_data["triangles"]), (
+        "base.obj triangulated faces disagree with correspondence.npz mh_tris"
+    )
+    body_tri_mask = (tris_all < BODY_END).all(axis=1)
+    tris = tris_all[body_tri_mask]
     assert tris.shape == (BODY_TRIS, 3), tris.shape
+
+    uvs = obj_data["uvs"].astype(np.float64)
+    uv_triangles = obj_data["uv_triangles"].astype(np.int32)[body_tri_mask]
+    mirror_partners = obj_data["mirror_partners"].astype(np.int32)[:BODY_END]
+    assert (mirror_partners < BODY_END).all(), "body mirror partner outside BODY_END"
+    face_group_names = obj_data["face_group_names"]
+    face_group_ids = obj_data["face_group_ids"].astype(np.int16)[body_tri_mask]
+
+    uv_stats = verify_uv_symmetry(tris, uvs, uv_triangles, mirror_partners)
+    region_names, fem_regions = compute_region_masks(raw_pos[:BODY_END], mirror_partners, BODY_END)
+    print("UV symmetry verified:", uv_stats)
 
     # ---- default macro (gender 0.5) -------------------------------------
     with np.load(FP_WORK / "mh_macro_base.npz") as macro_npz:
@@ -829,6 +1089,13 @@ def main() -> None:
         triangles=tris,
         navel=np.int64(navel_fem),
         body_end=np.int64(BODY_END),
+        uvs=uvs,
+        uv_triangles=uv_triangles,
+        mirror_partners=mirror_partners,
+        region_names=region_names,
+        vertex_regions=fem_regions,
+        face_group_names=face_group_names,
+        face_group_ids=face_group_ids,
         muscle_substrate=muscle_sub_hm08,
         tissue_lin=tissue_lin_hm08,
         tissue_sag=tissue_sag_hm08,
@@ -851,6 +1118,7 @@ def main() -> None:
     masc_body = masc_pos[:BODY_END].astype(np.float64)
     masc_tris = masc_tris_all[(masc_tris_all < BODY_END).all(axis=1)]
     assert masc_tris.shape == (BODY_TRIS, 3), masc_tris.shape
+    assert np.array_equal(masc_tris, tris)
     verify_body_shell_volume("makehuman_hm08_masculine", masc_body, masc_tris)
     masc_weights = compute_body_weights(masc_body, masc_tris, masc_crotch, masc_neck, BODY_END)
     masc_belly = parse_target_delta(MASC / "body.belly.protrusion.target", BODY_END)
@@ -867,6 +1135,13 @@ def main() -> None:
         triangles=masc_tris,
         navel=np.int64(navel_masc),
         body_end=np.int64(BODY_END),
+        uvs=uvs,
+        uv_triangles=uv_triangles,
+        mirror_partners=mirror_partners,
+        region_names=region_names,
+        vertex_regions=fem_regions,
+        face_group_names=face_group_names,
+        face_group_ids=face_group_ids,
         muscle_substrate=muscle_sub_hm08,
         tissue_lin=masc_lin.astype(np.float64),
         tissue_sag=masc_sag.astype(np.float64),
@@ -875,8 +1150,14 @@ def main() -> None:
     )
     print("makehuman_hm08_masculine written with smooth macro_weights & region_weights")
 
+    region_counts = {
+        str(nm): int(fem_regions[:, idx].sum())
+        for idx, nm in enumerate(region_names)
+    }
+
+    # ---- base records ------------------------------------------------------
     def body_record(base_id: str, label: str, package: str, macro_note: str,
-                    source: str, extra: dict) -> dict:
+               source: str, extra: dict) -> dict:
         return {
             "format": "anthroforge.base",
             "version": 1,
@@ -895,6 +1176,11 @@ def main() -> None:
                          "as written by the proof builders (pos = [obj.x, obj.z, obj.y])",
                 "macro_regions": list(MACRO_NAMES),
                 "tissue_regions": list(REGION_NAMES),
+            },
+            "uv": uv_stats,
+            "regions": {
+                "vocabulary": list(UV_REGION_NAMES),
+                "vertex_counts": region_counts,
             },
             "macro": macro_note,
             "provenance": {"source": source, "licence": "CC0 (MakeHuman system assets via MPFB2)"},

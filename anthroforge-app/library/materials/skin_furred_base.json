@@ -1,0 +1,62 @@
+{
+  "format": "anthroforge.material",
+  "version": 1,
+  "category": "skin",
+  "display_name": "Skin — Furred Base (undercoat surface)",
+  "gltf_export": "Base/rough/sheen/anisotropy survive (sheen via KHR_materials_sheen, anisotropy via KHR_materials_anisotropy when TANGENT or normalTexture ships). The fur geometry itself is a separate system — this record is its calibrated undercoat floor.",
+  "id": "skin_furred_base",
+  "intended_parts": [
+    "all furred body regions — this is the surface the fur cards/shells sit on, and what shows between them"
+  ],
+  "justification": "This record deliberately does NOT try to be fur — it is the dark, rough, light-swallowing substrate under a fur system (cards/strands/shells carry the actual coat). Real pelage reads dark at the base because light entering the coat is absorbed before it returns; roughness near 0.9 plus a tinted sheen term reproduces the soft rim halo of a coat without any geometry. SSS is minimal: the coat blocks the light paths that make skin glow. Base colour defaults ~2 stops darker than the intended visible coat colour, since the fur layer multiplies over it.",
+  "normal": {
+    "recipe": "fine strand grain: stretched noise along local fur-flow direction, strength 0.2",
+    "source": "procedural",
+    "strength": 0.2
+  },
+  "pbr": {
+    "anisotropy": {
+      "strength": 0.3,
+      "rotation_rad": 0.0,
+      "tangent_source": "uv_flow (the record's strand-grain normal direction)",
+      "gltf": "KHR_materials_anisotropy — same tangent requirement as fur_card"
+    },
+    "base_color": {
+      "srgb_default": "#6b4c33",
+      "srgb_high": "#a3805c",
+      "srgb_low": "#3d2c20"
+    },
+    "coat": {
+      "roughness": 0.4,
+      "weight": 0.0
+    },
+    "ior": 1.45,
+    "metallic": 0.0,
+    "roughness": {
+      "default": 0.88,
+      "high": 0.95,
+      "low": 0.8
+    },
+    "sheen": {
+      "weight": 0.6,
+      "roughness": 0.55,
+      "note": "Sheen colour should be set to the coat's highlight tint (guard-hair colour), not white.",
+      "gltf": "KHR_materials_sheen: sheenColorFactor = tint (linear) x weight; sheenRoughnessFactor = 0.55"
+    },
+    "specular_level": 0.35,
+    "subsurface": {
+      "radius_rgb": [
+        1.0,
+        0.45,
+        0.3
+      ],
+      "scale_mm": 2.0,
+      "weight": 0.1
+    }
+  },
+  "textures_on_disk": [],
+  "provenance": {
+    "source": "anthroforge-v2/materials-lab/materials.json + anthroforge-v2/fur-craft/a12-shading/FUR_SHADING.md §6.2",
+    "generated_by": "anthroforge-app/scripts/build_material_library.py"
+  }
+}

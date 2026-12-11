@@ -1,0 +1,58 @@
+{
+  "format": "anthroforge.material",
+  "version": 1,
+  "category": "keratin_surface",
+  "display_name": "Claw / Keratin",
+  "gltf_export": "Base/rough survive; anisotropy via KHR_materials_anisotropy in supporting viewers, else dropped harmlessly.",
+  "id": "claw_keratin",
+  "intended_parts": [
+    "claws",
+    "horns (same record, scale normal features up)",
+    "hoof walls",
+    "beak (bird lineages)"
+  ],
+  "justification": "Claws and horns are compacted keratin lamellae — denser and more translucent than hair, less than enamel; IOR ~1.55 is the keratin standard value. The longitudinal streak normal + anisotropy reproduces the lengthwise fibre structure that makes a claw's highlight run along its curve. Colour spans the real range: near-black horn through amber to pale translucent claw tips (the pale end must keep SSS up or it reads as plastic). Worn/blunt claws take roughness high end; freshly shed/groomed take the low end.",
+  "normal": {
+    "recipe": "fine longitudinal growth streaks along the claw axis, strength 0.25",
+    "source": "procedural",
+    "strength": 0.25
+  },
+  "pbr": {
+    "anisotropy": 0.45,
+    "base_color": {
+      "srgb_default": "#4a3f33",
+      "srgb_high": "#c9b894",
+      "srgb_low": "#2e2920"
+    },
+    "coat": {
+      "roughness": 0.4,
+      "weight": 0.0
+    },
+    "ior": 1.55,
+    "metallic": 0.0,
+    "roughness": {
+      "default": 0.45,
+      "high": 0.55,
+      "low": 0.35
+    },
+    "sheen": {
+      "roughness": 0.5,
+      "weight": 0.0
+    },
+    "specular_level": 0.5,
+    "subsurface": {
+      "radius_rgb": [
+        1.0,
+        0.6,
+        0.38
+      ],
+      "scale_mm": 1.8,
+      "weight": 0.2
+    }
+  },
+  "textures_on_disk": [],
+  "provenance": {
+    "source": "anthroforge-v2/materials-lab/materials.json",
+    "generated_by": "anthroforge-app/scripts/build_material_library.py"
+  }
+}

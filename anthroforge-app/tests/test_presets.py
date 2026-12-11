@@ -49,6 +49,7 @@ def test_preset_loads_validates_and_roundtrips(stem, cid, tmp_path, library, ind
     assert len(FILES) == 15
     char = Character.load(PRESETS / f"{stem}.afchar.json")
     assert char.id == cid
+    assert char.materials, f"{cid}: expected populated materials section"
     report, _ = evaluate_character(char, library)
     assert report.ok, f"{cid}: {report.errors}"
     row = next(r for r in index["presets"] if r["id"] == cid)

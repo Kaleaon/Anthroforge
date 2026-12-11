@@ -67,7 +67,90 @@
   "fur": {
     "profile": "species.clydesdale.coat"
   },
-  "materials": {},
+  "materials": {
+    "skin": {
+      "material": "skin_furred_base",
+      "palette": "equine.grey_roan",
+      "base": "#6B6764",
+      "sheen_tint": "#B8B4AE"
+    },
+    "slots": {
+      "nose": {
+        "material": "nose_leather",
+        "base": "#363230",
+        "coat_weight": 0.55
+      },
+      "eyes": {
+        "material": "eye",
+        "iris_base": "#4A3525",
+        "pupil": "horizontal"
+      },
+      "teeth": {
+        "material": "teeth_enamel"
+      },
+      "mouth": {
+        "material": "tongue_mouth",
+        "coat_weight": 0.85
+      },
+      "claws": {
+        "material": "claw_keratin",
+        "base": "#2E2B28",
+        "roughness": 0.35
+      },
+      "fur_card": {
+        "material": "fur_card",
+        "base": "#6B6764",
+        "sheen_tint": "#D8D4CE"
+      }
+    },
+    "layers": [
+      {
+        "id": "equine_roan_dorsal_saddle",
+        "stack": "markings",
+        "kind": "generator",
+        "regions": [
+          "torso.back",
+          "pelvis"
+        ],
+        "generator": {
+          "kind": "saddle",
+          "params": {
+            "colour": "#524F4C",
+            "softness": 0.4
+          }
+        },
+        "opacity": 0.7,
+        "mirror": true
+      },
+      {
+        "id": "equine_facial_blaze",
+        "stack": "markings",
+        "kind": "preset",
+        "preset": "marking.equine.blaze",
+        "regions": [
+          "head.face",
+          "muzzle"
+        ],
+        "colour": "#F2EEE6",
+        "opacity": 0.95,
+        "mirror": true
+      },
+      {
+        "id": "equine_four_white_socks",
+        "stack": "markings",
+        "kind": "preset",
+        "preset": "marking.equine.socks",
+        "regions": [
+          "hands",
+          "feet",
+          "legs"
+        ],
+        "colour": "#F2EEE6",
+        "opacity": 0.95,
+        "mirror": true
+      }
+    ]
+  },
   "identity": {},
   "provenance": {
     "source": "anthroforge-v2/presets-titan-batch2.md"

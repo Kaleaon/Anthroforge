@@ -33,6 +33,63 @@
       "upper_arm"
     ]
   },
+  "uv": {
+    "vt_count": 21334,
+    "uv_triangles": 26756,
+    "mirror_convention": "shared_texel",
+    "paired_vertices": 13380,
+    "shared_texel_within_0.02_pct": 99.97,
+    "mean_abs_du": 3e-05,
+    "mean_abs_dv": 7e-06,
+    "bounds": {
+      "u": [
+        0.009208,
+        0.993515
+      ],
+      "v": [
+        0.009607,
+        0.992225
+      ]
+    }
+  },
+  "regions": {
+    "vocabulary": [
+      "scalp",
+      "head.top",
+      "head.face",
+      "muzzle",
+      "cheeks",
+      "ruff",
+      "ears.inner",
+      "ears.back",
+      "torso.front",
+      "torso.back",
+      "arms",
+      "legs",
+      "tail",
+      "pelvis",
+      "hands",
+      "feet"
+    ],
+    "vertex_counts": {
+      "scalp": 446,
+      "head.top": 328,
+      "head.face": 3453,
+      "muzzle": 1229,
+      "cheeks": 820,
+      "ruff": 468,
+      "ears.inner": 88,
+      "ears.back": 6,
+      "torso.front": 808,
+      "torso.back": 536,
+      "arms": 1030,
+      "legs": 932,
+      "tail": 35,
+      "pelvis": 418,
+      "hands": 3080,
+      "feet": 2102
+    }
+  },
   "macro": "Identical default macro dict with exactly one change: gender 0.5 -> 1.0. Under male weighting the cupsize/firmness macros are inert.",
   "provenance": {
     "source": "anthroforge-v2/masculine-base/ (correspondence_masc.npz: pos_neutral_canonical_m, aligned by that package's own pipeline; frame_offset_m [0.0, 0.00397, 0.81676])",

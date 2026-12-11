@@ -72,7 +72,74 @@
   },
   "parts": [],
   "fur": {},
-  "materials": {},
+  "materials": {
+    "skin": {
+      "material": "skin_smooth",
+      "palette": "owl.barred_tawny",
+      "base": "#6E5842",
+      "roughness": 0.62
+    },
+    "slots": {
+      "nose": {
+        "material": "claw_keratin",
+        "base": "#2B2623",
+        "roughness": 0.3
+      },
+      "eyes": {
+        "material": "eye",
+        "iris_base": "#D99B26",
+        "pupil": "round"
+      },
+      "mouth": {
+        "material": "tongue_mouth",
+        "coat_weight": 0.8
+      },
+      "claws": {
+        "material": "claw_keratin",
+        "base": "#26221F",
+        "roughness": 0.3
+      }
+    },
+    "layers": [
+      {
+        "id": "owl_ventral_barring",
+        "stack": "markings",
+        "kind": "generator",
+        "regions": [
+          "torso.front",
+          "arms",
+          "legs"
+        ],
+        "generator": {
+          "kind": "stripes",
+          "params": {
+            "colour": "#3B2E22",
+            "freq": 18.0,
+            "duty": 0.35,
+            "warp_amp": 0.12,
+            "orientation": "horizontal",
+            "seed": 71
+          }
+        },
+        "opacity": 0.75,
+        "mirror": true
+      },
+      {
+        "id": "owl_throat_gorget",
+        "stack": "markings",
+        "kind": "preset",
+        "preset": "marking.avian.throat_patch",
+        "regions": [
+          "ruff",
+          "torso.front"
+        ],
+        "colour": "#EDE6D6",
+        "opacity": 0.9,
+        "mirror": true
+      }
+    ],
+    "note": "Provisional great-horned-owl surface direction (presets-titan-batch2.md §7; Joe's confirmation owed); beak and talons bound to claw_keratin."
+  },
   "identity": {},
   "provenance": {
     "source": "anthroforge-v2/presets-titan-batch2.md"

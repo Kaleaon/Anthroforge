@@ -107,7 +107,55 @@
   },
   "parts": [],
   "fur": {},
-  "materials": {},
+  "materials": {
+    "skin": {
+      "material": "skin_smooth",
+      "palette": "orc.classic_green",
+      "base": "#6B8E3D",
+      "roughness": 0.45
+    },
+    "slots": {
+      "eyes": {
+        "material": "eye",
+        "iris_base": "#C78A2D",
+        "pupil": "round"
+      },
+      "teeth": {
+        "material": "teeth_enamel",
+        "base": "#EAE4D3"
+      },
+      "mouth": {
+        "material": "tongue_mouth",
+        "base": "#A8555A",
+        "coat_weight": 0.85
+      },
+      "claws": {
+        "material": "claw_keratin",
+        "base": "#C9BA9E"
+      }
+    },
+    "layers": [
+      {
+        "id": "orc_dorsal_olive_countershade",
+        "stack": "markings",
+        "kind": "generator",
+        "regions": [
+          "torso.back",
+          "arms",
+          "legs"
+        ],
+        "generator": {
+          "kind": "countershade",
+          "params": {
+            "colour": "#54732E",
+            "softness": 0.45
+          }
+        },
+        "opacity": 0.35,
+        "mirror": true
+      }
+    ]
+  },
   "identity": {},
   "provenance": {
     "source": "anthroforge-v2/preset-orc-bara.md sections 2.2/3 (post-harmonisation, Nov 12, 2026 revisions applied)"

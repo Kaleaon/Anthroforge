@@ -1,0 +1,73 @@
+{
+  "format": "anthroforge.material_index",
+  "version": 1,
+  "conventions": {
+    "base_color": "sRGB hex, authoring space. Ranges are low/high across individuals & species; 'default' is the swatch-render value. Engines convert to linear on import.",
+    "coat": "Clearcoat-equivalent (Principled Coat Weight). Represents a literal surface film: saliva, tear film, moisture.",
+    "gltf_export": "Per-material note on what survives export: core PBR (base/rough) always; SSS has no core glTF term (KHR_materials_volume is an approximation, most viewers drop it); sheen -> KHR_materials_sheen; coat -> KHR_materials_clearcoat; transmission -> KHR_materials_transmission.",
+    "ior": "Physical index of refraction where one is established; else 1.45 (generic organic solid).",
+    "layers": "A material may be composite: 'layers' lists sub-records rendered as separate shells/meshes (eye is the only composite in v1).",
+    "metallic": "0 for every material in this set. No living tissue is metallic; do not raise it for wet looks — use coat/specular instead.",
+    "normal": "Either {source: 'texture', path} (OpenGL convention, *_nor_gl) or {source: 'procedural', recipe} — procedural entries name the generator the app must implement, so records stay portable before textures exist.",
+    "roughness": "0..1 scalar, glTF metallic-roughness convention (maps to Principled Roughness in Blender). Ranges given where the value legitimately varies (wet/dry, age).",
+    "sheen": "weight 0..1 + roughness; the retroreflective fuzz term. Primary tool for fur-adjacent surfaces.",
+    "subsurface": "weight 0..1 (Principled Subsurface Weight), radius_rgb = relative chromatic scattering profile (red scatters furthest in all living tissue), scale_mm = mean-free-path scale in millimetres, converted to scene units on import."
+  },
+  "provenance": "Generated from anthroforge-v2/materials-lab/materials.json and FUR_SHADING.md §6.",
+  "materials": [
+    {
+      "id": "skin_smooth",
+      "display_name": "Skin — Smooth (bare)",
+      "category": "skin",
+      "file": "skin_smooth.json"
+    },
+    {
+      "id": "skin_furred_base",
+      "display_name": "Skin — Furred Base (undercoat surface)",
+      "category": "skin",
+      "file": "skin_furred_base.json"
+    },
+    {
+      "id": "nose_leather",
+      "display_name": "Nose Leather",
+      "category": "keratin_surface",
+      "file": "nose_leather.json"
+    },
+    {
+      "id": "teeth_enamel",
+      "display_name": "Teeth — Enamel & Crown",
+      "category": "hard_tissue",
+      "file": "teeth_enamel.json"
+    },
+    {
+      "id": "claw_keratin",
+      "display_name": "Claw / Keratin",
+      "category": "keratin_surface",
+      "file": "claw_keratin.json"
+    },
+    {
+      "id": "eye",
+      "display_name": "Eye — Cornea + Iris (composite)",
+      "category": "composite",
+      "file": "eye.json"
+    },
+    {
+      "id": "tongue_mouth",
+      "display_name": "Tongue & Mouth Interior",
+      "category": "mucosa",
+      "file": "tongue_mouth.json"
+    },
+    {
+      "id": "scar_tissue",
+      "display_name": "Scar Tissue",
+      "category": "skin_variant",
+      "file": "scar_tissue.json"
+    },
+    {
+      "id": "fur_card",
+      "display_name": "Fur — Card/Shell Coat (shaded)",
+      "category": "fur",
+      "file": "fur_card.json"
+    }
+  ]
+}

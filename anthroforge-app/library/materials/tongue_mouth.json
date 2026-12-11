@@ -1,0 +1,60 @@
+{
+  "format": "anthroforge.material",
+  "version": 1,
+  "category": "mucosa",
+  "display_name": "Tongue & Mouth Interior",
+  "gltf_export": "Base/rough/coat (KHR clearcoat) survive; SSS loss makes mouths read flat in plain viewers — keep mouths closed in glTF-only contexts or accept it.",
+  "id": "tongue_mouth",
+  "intended_parts": [
+    "tongue",
+    "gums",
+    "mouth interior tunnel",
+    "inner lips"
+  ],
+  "justification": "Oral mucosa is the most vascular surface on the body — thin epithelium over dense blood supply — so it gets the strongest, reddest SSS in the set and a permanent saliva coat. The default is a healthy canine/feline tongue pink; the low end is the deeper red of a freshly-exercised or darker-pigmented mouth, the high end covers pale/grey-pink variants (and some species' grey tongues should be authored as a desaturated variant, noted not defaulted). Chow-type blue-black tongues are a species variant record, not a range end — the range stays in pink space.",
+  "normal": {
+    "recipe": "papillae stipple: dense small bumps (filiform papillae), feature size 0.3-0.8 mm, strength 0.3; gums use a smoother variant (strength 0.12, larger features)",
+    "source": "procedural",
+    "strength": 0.3
+  },
+  "pbr": {
+    "base_color": {
+      "srgb_default": "#b85c68",
+      "srgb_high": "#dd939b",
+      "srgb_low": "#8e4250"
+    },
+    "coat": {
+      "note": "Saliva film — this coat is the difference between 'tongue' and 'pink plastic'. Never ship mouth interiors with coat 0.",
+      "roughness": 0.12,
+      "weight": 0.45
+    },
+    "ior": 1.38,
+    "metallic": 0.0,
+    "roughness": {
+      "default": 0.2,
+      "high": 0.28,
+      "low": 0.15
+    },
+    "sheen": {
+      "roughness": 0.5,
+      "weight": 0.0
+    },
+    "specular_level": 0.55,
+    "subsurface": {
+      "radius_rgb": [
+        1.0,
+        0.32,
+        0.24
+      ],
+      "scale_mm": 3.5,
+      "weight": 0.6
+    }
+  },
+  "textures_on_disk": [
+    "bodies-3d/parts-library/sketchfab/cougar-galileogb/textures/T_Mouth_Cat.png (reference for mouth-interior colour layout)"
+  ],
+  "provenance": {
+    "source": "anthroforge-v2/materials-lab/materials.json",
+    "generated_by": "anthroforge-app/scripts/build_material_library.py"
+  }
+}
