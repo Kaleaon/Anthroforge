@@ -4,7 +4,7 @@ Covers:
 1. Byte-for-byte identity between ``anthroforge-app/telegram-miniapp/sculpt.js``
    and ``anthroforge-v2/lib/sculpt.js``.
 2. Shared Studio wiring in ``anthroforge-v2/anthroforge_3d_pro_v2.html``
-   (plus ``_local.html``) and ``anthroforge-app/telegram-miniapp/index.html``,
+   and ``anthroforge-app/telegram-miniapp/index.html``,
    including removal of duplicate ``BABYLON.Mesh.DOUBLESIDE`` loft shells.
 3. Full Babylon.js NullEngine verification via ``tests/test_sculpt_js.mjs``:
    - Single-manifold welded lofts (0.0 mm +X seam separation, 0.0 mm delamination)
@@ -68,7 +68,6 @@ def test_sculpt_js_twins_are_byte_identical():
     [
         (APP_ROOT / "telegram-miniapp" / "index.html", '<script src="sculpt.js"></script>'),
         (REPO_ROOT / "anthroforge-v2" / "anthroforge_3d_pro_v2.html", '<script src="lib/sculpt.js"></script>'),
-        (REPO_ROOT / "anthroforge-v2" / "anthroforge_3d_pro_v2_local.html", '<script src="lib/sculpt.js"></script>'),
     ],
 )
 def test_both_studios_wire_shared_sculpt_module_and_drop_doubleside_lofts(
