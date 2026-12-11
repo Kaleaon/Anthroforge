@@ -1307,7 +1307,7 @@
 
     function buildSkeletonHierarchy() {
       BONE_HIERARCHY.forEach(def => {
-        const node = new BABYLON.TransformNode('bone_' + def.name, scene);
+        const node = new BABYLON.TransformNode(def.name, scene);
         if (def.parent && rigNodes[def.parent]) {
           node.parent = rigNodes[def.parent];
         }
@@ -3448,7 +3448,7 @@
           showToast('⚠️ Serializer initializing, please try again');
           return;
         }
-        // === v2 EXPORT: the bone_ TransformNodes ARE the glTF joints (each Bone is
+        // === v2 EXPORT: the canonical joint TransformNodes ARE the glTF joints (each Bone is
         // linked to one), so they must be exported — v1's filter luckily kept them
         // but the meshes carried no skeleton, so the file had no skin at all.
         // Only visual helpers (joint markers, drop rings, pedestal) are excluded.
@@ -3459,8 +3459,8 @@
             shouldExportNode: (node) => !node.name.startsWith('joint_') && !node.name.startsWith('dropRing_') && !HELPER_NAMES.has(node.name)
           });
           // --- Validate the actual binary before downloading: parse the GLB JSON
-          // chunk and prove a skin, its joints, inverse bind matrices, and
-          // JOINTS_0 / WEIGHTS_0 attributes on every avatar primitive survived.
+          // chunk and prove a skin, its 36 canonical joint names, inverse bind
+          // matrices, and JOINTS_0 / WEIGHTS_0 attributes on every avatar primitive survived.
           const files = glb.glTFFiles || {};
           const key = Object.keys(files).find(k => k.toLowerCase().endsWith('.glb'));
           if (!key) throw new Error('serializer produced no .glb file');
@@ -3470,10 +3470,40 @@
           const jsonLen = dv.getUint32(12, true);
           const gj = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 20, jsonLen)));
           const checks = [];
+          const expectedJointNames = BONE_HIERARCHY.map(b => b.name);
+          const expectedJointSet = new Set(expectedJointNames);
+          const gjNodes = gj.nodes || [];
           const skins = gj.skins || [];
+          const skinJointInfo = skins.map((skin, idx) => {
+            const jointIndices = skin.joints || [];
+            const jointNames = jointIndices.map(ji => (gjNodes[ji] && typeof gjNodes[ji].name === 'string') ? gjNodes[ji].name : null);
+            const jointNameSet = new Set(jointNames.filter(Boolean));
+            const missingJoints = expectedJointNames.filter(name => !jointNameSet.has(name));
+            const extraJoints = jointNames.filter(name => !name || !expectedJointSet.has(name));
+            const matchedCount = expectedJointNames.length - missingJoints.length;
+            const canonicalExact = jointIndices.length === expectedJointNames.length && missingJoints.length === 0 && extraJoints.length === 0;
+            return { idx, skin, jointIndices, jointNames, jointNameSet, missingJoints, extraJoints, matchedCount, canonicalExact };
+          });
+          // Match the avatar skin by its 36 canonical joints (handles imported external skins).
+          const avatarSkinInfo =
+            skinJointInfo.find(s => s.canonicalExact) ||
+            skinJointInfo.slice().sort((a, b) => b.matchedCount - a.matchedCount)[0] ||
+            null;
+          const avatarSkin = avatarSkinInfo ? avatarSkinInfo.skin : null;
+          const serializedJointNames = avatarSkinInfo ? avatarSkinInfo.jointNames : [];
+          const serializedJointSet = avatarSkinInfo ? avatarSkinInfo.jointNameSet : new Set();
           checks.push({ name: 'skin present', ok: skins.length >= 1 });
-          checks.push({ name: `skin joints == ${BONE_HIERARCHY.length}`, ok: skins.length >= 1 && (skins[0].joints || []).length === BONE_HIERARCHY.length, detail: skins.length ? String((skins[0].joints || []).length) : '0' });
-          checks.push({ name: 'inverseBindMatrices present', ok: skins.length >= 1 && typeof skins[0].inverseBindMatrices === 'number' });
+          checks.push({ name: `skin joints == ${BONE_HIERARCHY.length}`, ok: Boolean(avatarSkinInfo && avatarSkinInfo.jointIndices.length === BONE_HIERARCHY.length), detail: avatarSkinInfo ? String(avatarSkinInfo.jointIndices.length) : '0' });
+          checks.push({
+            name: 'canonical joint names match BONE_HIERARCHY',
+            ok: Boolean(avatarSkinInfo && avatarSkinInfo.canonicalExact),
+            detail: avatarSkinInfo
+              ? (avatarSkinInfo.canonicalExact
+                ? `${serializedJointNames.length}/${expectedJointNames.length} canonical`
+                : `missing: ${avatarSkinInfo.missingJoints.slice(0, 6).join(', ') || 'none'}; extra: ${avatarSkinInfo.extraJoints.slice(0, 6).join(', ') || 'none'}`)
+              : 'no skin'
+          });
+          checks.push({ name: 'inverseBindMatrices present', ok: Boolean(avatarSkin && typeof avatarSkin.inverseBindMatrices === 'number') });
           let prims = 0, skinnedPrims = 0;
           (gj.meshes || []).forEach(m => (m.primitives || []).forEach(pr => {
             prims++;
@@ -3494,11 +3524,10 @@
             RightUpperLeg: 'Hip_R', RightLowerLeg: 'Knee_R', RightFoot: 'Ankle_R', RightToes: 'Foot_R',
             Jaw: 'Jaw'
           };
-          const rigNames = new Set(BONE_HIERARCHY.map(b => b.name));
           const requiredHumanoid = ['Hips', 'Spine', 'Head', 'LeftUpperArm', 'LeftLowerArm', 'LeftHand',
             'RightUpperArm', 'RightLowerArm', 'RightHand', 'LeftUpperLeg', 'LeftLowerLeg', 'LeftFoot',
             'RightUpperLeg', 'RightLowerLeg', 'RightFoot'];
-          const missingHumanoid = requiredHumanoid.filter(k => !humanoidMap[k] || !rigNames.has(humanoidMap[k]));
+          const missingHumanoid = requiredHumanoid.filter(k => !humanoidMap[k] || !serializedJointSet.has(humanoidMap[k]));
           const avatarProfile = {
             schema: 'anthroforge.avatar-targets/v1',
             target: 'Unity Humanoid / VRChat handoff',
@@ -3515,7 +3544,8 @@
           };
           const report = {
             file: key, bytes: buf.byteLength, generatedBy: 'AnthroForge 3D Pro v2',
-            joints: skins.length ? (skins[0].joints || []).length : 0,
+            joints: serializedJointNames.length,
+            jointNames: serializedJointNames,
             checks, pass: failed.length === 0, exportedAtPose: 'current rig pose (bind pose is stored in the skin)',
             avatarTargets: avatarProfile
           };

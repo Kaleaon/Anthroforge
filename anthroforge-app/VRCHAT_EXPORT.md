@@ -1,18 +1,20 @@
 # Unity / VRChat avatar export
 
-AnthroForge's in-app GLB exporter writes a skinned glTF 2.0 avatar. The Blender sidecar converts that GLB into an FBX with Unity Humanoid bone names and preserves the armature and mesh weights.
+AnthroForge's web studio GLB exporters (`anthroforge-v2/anthroforge_3d_pro_v2.html` and `anthroforge-app/telegram-miniapp/index.html`) write a skinned 36-bone glTF 2.0 avatar using canonical joint names (`Root`, `Pelvis`, `Spine1`, ..., `Gen04`). The Blender sidecar converts that GLB into an FBX with Unity Humanoid bone names and preserves the armature and mesh weights.
+
+> **Core GLB limitation:** AnthroForge Core exports (`core.geometry.write_glb` and MCP `export_run`) currently write **unskinned static meshes** (`asset.extras.rigged: false`, 0 skins/joints). `tools/blender/export_unity_fbx.py` rejects unskinned Core GLBs with an actionable error. To convert to Unity/VRChat FBX, export a rigged 36-bone GLB from the web studio or rig the mesh with an armature in Blender first.
 
 ## Requirements
 
 - Blender 3.6 LTS or newer with built-in glTF and FBX support.
-- A skinned AnthroForge GLB with the expected source rig.
+- A skinned AnthroForge GLB with the expected 36-bone source rig (canonical unprefixed joint names; legacy `bone_`-prefixed web GLBs are also normalized automatically by the sidecar).
 - Unity with the VRChat Creator Companion / VRChat SDK for final upload.
 
 ## Convert
 
     blender --background --python tools/blender/export_unity_fbx.py -- --input avatar.glb --output avatar_vrchat.fbx --profile vrchat
 
-The script refuses export if the source armature or required humanoid bones are missing. It renames standard body bones and matching vertex groups so skin weights remain bound to the correct joints. Tail, wing, ear and other extension bones remain as extras. A companion `.avatar-report.json` records the mapping and remaining work.
+The script refuses export if the GLB is an unskinned Core mesh (`asset.extras.rigged=false`) or if the source armature or required humanoid bones are missing. It automatically strips optional legacy `bone_` prefixes, then renames standard body bones and matching vertex groups so skin weights remain bound to the correct joints. Tail, wing, ear and other extension bones remain as extras. A companion `.avatar-report.json` records the mapping and remaining work.
 
 ## Unity / VRChat finalization
 

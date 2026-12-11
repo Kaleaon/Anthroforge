@@ -125,8 +125,16 @@ def _export_run(arguments: dict) -> dict:
         run_qa=bool(arguments.get("run_qa", True)),
         include_anatomy_layers=bool(arguments.get("include_anatomy_layers", True)),
     )
+    warnings = list(report.warnings)
+    warnings.append(
+        "Core GLB export writes unskinned static geometry (asset.extras.rigged=false, 0 skins/joints). "
+        "It cannot be converted directly with tools/blender/export_unity_fbx.py for Unity/VRChat; "
+        "export a rigged 36-bone GLB from the web studio (anthroforge-v2/anthroforge_3d_pro_v2.html or "
+        "anthroforge-app/telegram-miniapp/index.html) or rig the mesh in Blender first."
+    )
     return {
         "ok": report.ok,
+        "rigged": False,
         "character_id": report.character_id,
         "base_id": report.base_id,
         "head_base_id": report.head_base_id,
@@ -137,7 +145,7 @@ def _export_run(arguments: dict) -> dict:
         "flips_head": report.flips_head,
         "flips_all": report.flips_all,
         "derived": report.derived,
-        "warnings": report.warnings,
+        "warnings": warnings,
         "qa": report.qa,
     }
 
