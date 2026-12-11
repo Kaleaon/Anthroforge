@@ -89,7 +89,7 @@ class BasePackage:
 
     # Smooth per-vertex weights & staged substrates on body bases
     macro_names: tuple[str, ...] = MACRO_NAMES
-    region_names: tuple[str, ...] = REGION_NAMES
+    tissue_region_names: tuple[str, ...] = REGION_NAMES
     macro_weights: np.ndarray | None = None          # (n_verts, 4) float64
     region_weights: np.ndarray | None = None         # (n_verts, 12) float64
     torso_h: np.ndarray | None = None                # (n_verts,) float64

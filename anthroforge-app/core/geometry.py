@@ -1305,7 +1305,7 @@ def compose_body_fields(
                 d_sub = (t_level * base.tissue_lin + (t_level ** 2) * base.tissue_sag) * rfac[:, None]
                 if "body.belly.protrusion" in applied_set and base.region_weights is not None:
                     belly_w = min(1.0, abs(float(effective_sliders.get("body.belly.protrusion", 0.0))))
-                    ab_idx = base.region_names.index("abdomen")
+                    ab_idx = base.tissue_region_names.index("abdomen")
                     d_sub *= (1.0 - belly_w * base.region_weights[:, ab_idx])[:, None]
                 if stage_inc is None:
                     stage_inc = d_sub
