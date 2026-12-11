@@ -58,6 +58,7 @@ class MeshPart:
     triangles: np.ndarray      # (n_tris, 3) int64
     edges: np.ndarray          # (n_edges, 2) int32
     role: str = "surface"      # "surface" | "part" | "anatomy"
+    uvs: np.ndarray | None = None  # (n_verts, 2) float32, [0, 1]
 
     @property
     def n_verts(self) -> int:
@@ -94,6 +95,8 @@ class BasePackage:
     tissue_lin: np.ndarray | None = None             # (n_verts, 3) float64
     tissue_sag: np.ndarray | None = None             # (n_verts, 3) float64
     posture_tilt: np.ndarray | None = None           # (n_verts, 3) float64
+    uvs: np.ndarray | None = None                    # (n_verts, 2) float32, [0, 1]
+    uv_seam_map: np.ndarray | None = None            # optional (n_seams, 2) int32
 
     # Multi-mesh head fields (populated for base-head-v5)
     kind: str = "body"                               # "body" | "head"
@@ -200,6 +203,8 @@ class BaseRegistry:
                 tissue_lin = opt_arr("tissue_lin", np.float64)
                 tissue_sag = opt_arr("tissue_sag", np.float64)
                 posture_tilt = opt_arr("posture_tilt", np.float64)
+                uvs = opt_arr("uvs", np.float32)
+                uv_seam_map = opt_arr("uv_seam_map", np.int32)
 
                 meshes: dict[str, MeshPart] = {}
                 for mesh_meta in rec.get("meshes", ()):
@@ -212,12 +217,14 @@ class BaseRegistry:
                         medges = data[medges_key].astype(np.int32)
                     else:
                         medges = np.zeros((0, 2), dtype=np.int32)
+                    muvs = opt_arr(f"mesh__{mname}__uvs", np.float32)
                     meshes[mname] = MeshPart(
                         name=mname,
                         positions=mpos,
                         triangles=mtris,
                         edges=medges,
                         role=mrole,
+                        uvs=muvs,
                     )
 
                 layer_maps: dict[str, np.ndarray] = {}
@@ -276,6 +283,8 @@ class BaseRegistry:
             tissue_lin=tissue_lin,
             tissue_sag=tissue_sag,
             posture_tilt=posture_tilt,
+            uvs=uvs,
+            uv_seam_map=uv_seam_map,
             kind=kind,
             meshes=meshes,
             vertex_groups=vertex_groups,

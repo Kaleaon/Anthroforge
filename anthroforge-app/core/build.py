@@ -227,6 +227,10 @@ def run_qa_gauntlet(glb_path: str | Path, *, role: str = "avatar") -> dict | Non
         "negative_volume_components": neg_vol_comps,
         "winding_conflicts": data.get("winding_conflicts"),
         "signed_volume_m3": data.get("signed_volume_m3"),
+        "primitives_with_texcoord0": data.get("primitives_with_texcoord0"),
+        "primitives_with_nonzero_texcoord0": data.get("primitives_with_nonzero_texcoord0"),
+        "texcoord0_present": data.get("texcoord0_present"),
+        "texcoord0_nonzero": data.get("texcoord0_nonzero"),
         "blocked": blocked,
     }
 
@@ -379,20 +383,25 @@ def build_character(
         )
 
     # 4. Multi-Node GLB Export
-    head_glb_meshes: dict[str, tuple[np.ndarray, np.ndarray]] | None = None
+    head_glb_meshes: dict[str, tuple[np.ndarray, ...]] | None = None
     head_mount = None
     if head_res is not None and head_base is not None:
         head_glb_meshes = {}
         for mname, mp in head_base.meshes.items():
             if mp.role == "anatomy" and not include_anatomy_layers:
                 continue
-            head_glb_meshes[mname] = (head_res.meshes[mname], mp.triangles)
+            head_glb_meshes[mname] = (
+                (head_res.meshes[mname], mp.triangles, mp.uvs)
+                if mp.uvs is not None
+                else (head_res.meshes[mname], mp.triangles)
+            )
         head_mount = head_base.neck_mount
 
     glb = write_glb(
         out_path,
         positions,
         base.triangles,
+        uvs=base.uvs,
         head_meshes=head_glb_meshes,
         head_mount=head_mount,
     )

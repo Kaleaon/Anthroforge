@@ -1817,13 +1817,37 @@ def compose_head_fields(
 # Single-Node & Multi-Node GLB Export (Requirement 8)
 # ---------------------------------------------------------------------------
 
+def generate_cylindrical_uvs(positions: np.ndarray) -> np.ndarray:
+    """Compute deterministic normalized cylindrical UVs in [0, 1] from glTF
+    Y-up positions ``(N, 3)`` as a fallback when explicit UVs are not supplied."""
+    pos = np.asarray(positions, dtype=np.float64)
+    if pos.ndim != 2 or pos.shape[1:] != (3,) or not len(pos):
+        raise GeometryError(
+            f"generate_cylindrical_uvs: positions must have non-empty shape (N, 3), got {pos.shape}"
+        )
+    center_xz = 0.5 * (pos[:, [0, 2]].min(axis=0) + pos[:, [0, 2]].max(axis=0))
+    dx = pos[:, 0] - center_xz[0]
+    dz = pos[:, 2] - center_xz[1]
+    u = (np.arctan2(dx, dz) / (2.0 * np.pi) + 0.5) % 1.0
+    y_min = float(pos[:, 1].min())
+    y_span = float(pos[:, 1].max() - y_min)
+    if y_span > 1e-8:
+        v = (pos[:, 1] - y_min) / y_span
+    else:
+        x_min = float(pos[:, 0].min())
+        x_span = float(pos[:, 0].max() - x_min)
+        v = (pos[:, 0] - x_min) / x_span if x_span > 1e-8 else np.zeros(len(pos), dtype=np.float64)
+    return np.ascontiguousarray(np.stack([u, v], axis=1), dtype=np.float32)
+
+
 def _validate_and_prepare_mesh(
     name: str,
     positions: np.ndarray,
     triangles: np.ndarray,
     *,
     coord_mode: str = "frame1",
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    uvs: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     source_positions, source_triangles = _validate_mesh_arrays(
         positions,
         triangles,
@@ -1852,6 +1876,18 @@ def _validate_and_prepare_mesh(
             "refusing to write an invalid GLB"
         )
     n_v = len(pos)
+    if uvs is not None:
+        uv_arr = np.ascontiguousarray(uvs, dtype=np.float32)
+        if uv_arr.ndim != 2 or uv_arr.shape != (n_v, 2):
+            raise GeometryError(
+                f"write_glb ({name}): uvs must have shape ({n_v}, 2), got {uv_arr.shape}"
+            )
+        if not np.isfinite(uv_arr).all():
+            raise GeometryError(
+                f"write_glb ({name}): uvs contain non-finite values (NaN or infinity)"
+            )
+    else:
+        uv_arr = generate_cylindrical_uvs(pos)
     i0, i1, i2 = idx[:, 0], idx[:, 1], idx[:, 2]
     v0 = pos[i0]
     fn = _cross3(pos[i1] - v0, pos[i2] - v0)
@@ -1866,7 +1902,7 @@ def _validate_and_prepare_mesh(
             + np.bincount(i2, weights=nc, minlength=n_v)
         )
     vn = _unit_rows(vn).astype(np.float32)
-    return pos, vn, idx
+    return pos, vn, uv_arr, idx
 
 
 def write_glb(
@@ -1874,16 +1910,19 @@ def write_glb(
     positions: np.ndarray,
     triangles: np.ndarray,
     *,
-    head_meshes: dict[str, tuple[np.ndarray, np.ndarray]] | None = None,
+    uvs: np.ndarray | None = None,
+    head_meshes: dict[str, tuple[np.ndarray, ...]] | None = None,
     head_mount: dict[str, Any] | None = None,
 ) -> Path:
-    """Write a valid glTF 2.0 binary ``.glb``.
+    """Write a valid glTF 2.0 binary ``.glb`` with ``POSITION``, ``NORMAL``,
+    and ``TEXCOORD_0`` attributes on every primitive.
 
+    When ``uvs`` is ``None``, emits normalized cylindrical fallback UVs.
     When ``head_meshes`` is omitted, writes the single-node ``body`` GLB
     expected by legacy callers. When ``head_meshes`` is provided (mapping
-    ``mesh_name -> (positions, triangles)``), writes a multi-node GLB
-    containing ``body`` plus ``head_root`` parenting all head surface, part,
-    and optional anatomy nodes (``Skull``, ``Muscles``, ``SkullMandible``).
+    ``mesh_name -> (positions, triangles)`` or ``(positions, triangles, uvs)``),
+    writes a multi-node GLB containing ``body`` plus ``head_root`` parenting
+    all head surface, part, and optional anatomy nodes.
     """
 
     def pad4(b: bytes) -> bytes:
@@ -1898,12 +1937,19 @@ def write_glb(
     offset = 0
 
     def append_mesh_primitive(
-        name: str, p_arr: np.ndarray, t_arr: np.ndarray, *, coord_mode: str = "frame1",
+        name: str,
+        p_arr: np.ndarray,
+        t_arr: np.ndarray,
+        *,
+        coord_mode: str = "frame1",
+        uv_arr: np.ndarray | None = None,
     ) -> int:
         nonlocal offset
-        pos, vn, idx = _validate_and_prepare_mesh(name, p_arr, t_arr, coord_mode=coord_mode)
+        pos, vn, tc0, idx = _validate_and_prepare_mesh(
+            name, p_arr, t_arr, coord_mode=coord_mode, uvs=uv_arr,
+        )
         bv_indices: list[int] = []
-        for arr, target in ((pos, 34962), (vn, 34962), (idx, 34963)):
+        for arr, target in ((pos, 34962), (vn, 34962), (idx, 34963), (tc0, 34962)):
             bbytes = arr.tobytes()
             raw = pad4(bbytes)
             bv_indices.append(len(views))
@@ -1939,11 +1985,22 @@ def write_glb(
             "count": int(idx.size),
             "type": "SCALAR",
         })
+        acc_uv = len(accessors)
+        accessors.append({
+            "bufferView": bv_indices[3],
+            "componentType": 5126,
+            "count": len(tc0),
+            "type": "VEC2",
+        })
         mesh_idx = len(meshes)
         meshes.append({
             "name": name,
             "primitives": [{
-                "attributes": {"POSITION": acc_pos, "NORMAL": acc_nrm},
+                "attributes": {
+                    "POSITION": acc_pos,
+                    "NORMAL": acc_nrm,
+                    "TEXCOORD_0": acc_uv,
+                },
                 "indices": acc_idx,
                 "mode": 4,
                 "material": 0,
@@ -1951,7 +2008,9 @@ def write_glb(
         })
         return mesh_idx
 
-    body_mesh_idx = append_mesh_primitive("body", positions, triangles, coord_mode="frame1")
+    body_mesh_idx = append_mesh_primitive(
+        "body", positions, triangles, coord_mode="frame1", uv_arr=uvs,
+    )
     nodes.append({"mesh": body_mesh_idx, "name": "body"})
     scene_roots.append(0)
 
@@ -1970,8 +2029,15 @@ def write_glb(
         nodes.append(head_root_node)
         scene_roots.append(head_root_idx)
 
-        for mname, (hpos, htris) in head_meshes.items():
-            midx = append_mesh_primitive(mname, hpos, htris, coord_mode="blender_zup")
+        for mname, entry in head_meshes.items():
+            if len(entry) == 3:
+                hpos, htris, huvs = entry
+            else:
+                hpos, htris = entry
+                huvs = None
+            midx = append_mesh_primitive(
+                mname, hpos, htris, coord_mode="blender_zup", uv_arr=huvs,
+            )
             child_idx = len(nodes)
             nodes.append({"mesh": midx, "name": mname})
             head_root_node["children"].append(child_idx)
