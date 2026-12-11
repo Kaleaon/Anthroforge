@@ -4,20 +4,17 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>AnthroForge — Avatar Creator</title>
-  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <script src="https://telegram.org/js/telegram-web-app.js" defer></script>
   <style id="tailwind-built">
 /* Tailwind 3.4.17 compiled at build time from this page's class usage
    (replaces the Play CDN script, which does not run reliably in
    Telegram WebViews / headless shells). Regenerate: see README. */
 *,:after,:before{--tw-border-spacing-x:0;--tw-border-spacing-y:0;--tw-translate-x:0;--tw-translate-y:0;--tw-rotate:0;--tw-skew-x:0;--tw-skew-y:0;--tw-scale-x:1;--tw-scale-y:1;--tw-pan-x: ;--tw-pan-y: ;--tw-pinch-zoom: ;--tw-scroll-snap-strictness:proximity;--tw-gradient-from-position: ;--tw-gradient-via-position: ;--tw-gradient-to-position: ;--tw-ordinal: ;--tw-slashed-zero: ;--tw-numeric-figure: ;--tw-numeric-spacing: ;--tw-numeric-fraction: ;--tw-ring-inset: ;--tw-ring-offset-width:0px;--tw-ring-offset-color:#fff;--tw-ring-color:rgba(59,130,246,.5);--tw-ring-offset-shadow:0 0 #0000;--tw-ring-shadow:0 0 #0000;--tw-shadow:0 0 #0000;--tw-shadow-colored:0 0 #0000;--tw-blur: ;--tw-brightness: ;--tw-contrast: ;--tw-grayscale: ;--tw-hue-rotate: ;--tw-invert: ;--tw-saturate: ;--tw-sepia: ;--tw-drop-shadow: ;--tw-backdrop-blur: ;--tw-backdrop-brightness: ;--tw-backdrop-contrast: ;--tw-backdrop-grayscale: ;--tw-backdrop-hue-rotate: ;--tw-backdrop-invert: ;--tw-backdrop-opacity: ;--tw-backdrop-saturate: ;--tw-backdrop-sepia: ;--tw-contain-size: ;--tw-contain-layout: ;--tw-contain-paint: ;--tw-contain-style: }::backdrop{--tw-border-spacing-x:0;--tw-border-spacing-y:0;--tw-translate-x:0;--tw-translate-y:0;--tw-rotate:0;--tw-skew-x:0;--tw-skew-y:0;--tw-scale-x:1;--tw-scale-y:1;--tw-pan-x: ;--tw-pan-y: ;--tw-pinch-zoom: ;--tw-scroll-snap-strictness:proximity;--tw-gradient-from-position: ;--tw-gradient-via-position: ;--tw-gradient-to-position: ;--tw-ordinal: ;--tw-slashed-zero: ;--tw-numeric-figure: ;--tw-numeric-spacing: ;--tw-numeric-fraction: ;--tw-ring-inset: ;--tw-ring-offset-width:0px;--tw-ring-offset-color:#fff;--tw-ring-color:rgba(59,130,246,.5);--tw-ring-offset-shadow:0 0 #0000;--tw-ring-shadow:0 0 #0000;--tw-shadow:0 0 #0000;--tw-shadow-colored:0 0 #0000;--tw-blur: ;--tw-brightness: ;--tw-contrast: ;--tw-grayscale: ;--tw-hue-rotate: ;--tw-invert: ;--tw-saturate: ;--tw-sepia: ;--tw-drop-shadow: ;--tw-backdrop-blur: ;--tw-backdrop-brightness: ;--tw-backdrop-contrast: ;--tw-backdrop-grayscale: ;--tw-backdrop-hue-rotate: ;--tw-backdrop-invert: ;--tw-backdrop-opacity: ;--tw-backdrop-saturate: ;--tw-backdrop-sepia: ;--tw-contain-size: ;--tw-contain-layout: ;--tw-contain-paint: ;--tw-contain-style: }/*! tailwindcss v3.4.17 | MIT License | https://tailwindcss.com*/*,:after,:before{box-sizing:border-box;border:0 solid #e5e7eb}:after,:before{--tw-content:""}:host,html{line-height:1.5;-webkit-text-size-adjust:100%;-moz-tab-size:4;-o-tab-size:4;tab-size:4;font-family:ui-sans-serif,system-ui,sans-serif,Apple Color Emoji,Segoe UI Emoji,Segoe UI Symbol,Noto Color Emoji;font-feature-settings:normal;font-variation-settings:normal;-webkit-tap-highlight-color:transparent}body{margin:0;line-height:inherit}hr{height:0;color:inherit;border-top-width:1px}abbr:where([title]){-webkit-text-decoration:underline dotted;text-decoration:underline dotted}h1,h2,h3,h4,h5,h6{font-size:inherit;font-weight:inherit}a{color:inherit;text-decoration:inherit}b,strong{font-weight:bolder}code,kbd,pre,samp{font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,Liberation Mono,Courier New,monospace;font-feature-settings:normal;font-variation-settings:normal;font-size:1em}small{font-size:80%}sub,sup{font-size:75%;line-height:0;position:relative;vertical-align:baseline}sub{bottom:-.25em}sup{top:-.5em}table{text-indent:0;border-color:inherit;border-collapse:collapse}button,input,optgroup,select,textarea{font-family:inherit;font-feature-settings:inherit;font-variation-settings:inherit;font-size:100%;font-weight:inherit;line-height:inherit;letter-spacing:inherit;color:inherit;margin:0;padding:0}button,select{text-transform:none}button,input:where([type=button]),input:where([type=reset]),input:where([type=submit]){-webkit-appearance:button;background-color:transparent;background-image:none}:-moz-focusring{outline:auto}:-moz-ui-invalid{box-shadow:none}progress{vertical-align:baseline}::-webkit-inner-spin-button,::-webkit-outer-spin-button{height:auto}[type=search]{-webkit-appearance:textfield;outline-offset:-2px}::-webkit-search-decoration{-webkit-appearance:none}::-webkit-file-upload-button{-webkit-appearance:button;font:inherit}summary{display:list-item}blockquote,dd,dl,figure,h1,h2,h3,h4,h5,h6,hr,p,pre{margin:0}fieldset{margin:0}fieldset,legend{padding:0}menu,ol,ul{list-style:none;margin:0;padding:0}dialog{padding:0}textarea{resize:vertical}input::-moz-placeholder,textarea::-moz-placeholder{opacity:1;color:#9ca3af}input::placeholder,textarea::placeholder{opacity:1;color:#9ca3af}[role=button],button{cursor:pointer}:disabled{cursor:default}audio,canvas,embed,iframe,img,object,svg,video{display:block;vertical-align:middle}img,video{max-width:100%;height:auto}[hidden]:where(:not([hidden=until-found])){display:none}.container{width:100%}@media (min-width:640px){.container{max-width:640px}}@media (min-width:768px){.container{max-width:768px}}@media (min-width:1024px){.container{max-width:1024px}}@media (min-width:1280px){.container{max-width:1280px}}@media (min-width:1536px){.container{max-width:1536px}}.pointer-events-none{pointer-events:none}.pointer-events-auto{pointer-events:auto}.visible{visibility:visible}.fixed{position:fixed}.absolute{position:absolute}.relative{position:relative}.sticky{position:sticky}.inset-4{inset:1rem}.bottom-14{bottom:3.5rem}.bottom-3{bottom:.75rem}.left-1\/2{left:50%}.left-3{left:.75rem}.right-3{right:.75rem}.top-16{top:4rem}.top-3{top:.75rem}.z-10{z-index:10}.z-20{z-index:20}.z-50{z-index:50}.col-span-2{grid-column:span 2/span 2}.mb-0\.5{margin-bottom:.125rem}.mb-1{margin-bottom:.25rem}.mb-1\.5{margin-bottom:.375rem}.mb-2{margin-bottom:.5rem}.mr-1{margin-right:.25rem}.mt-0\.5{margin-top:.125rem}.mt-1{margin-top:.25rem}.mt-2{margin-top:.5rem}.mt-2\.5{margin-top:.625rem}.mt-3{margin-top:.75rem}.line-clamp-2{overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}.block{display:block}.flex{display:flex}.grid{display:grid}.hidden{display:none}.h-2{height:.5rem}.h-5{height:1.25rem}.h-7{height:1.75rem}.h-8{height:2rem}.h-full{height:100%}.h-screen{height:100vh}.max-h-44{max-height:11rem}.max-h-\[38vh\]{max-height:38vh}.w-2{width:.5rem}.w-20{width:5rem}.w-5{width:1.25rem}.w-56{width:14rem}.w-7{width:1.75rem}.w-8{width:2rem}.w-full{width:100%}.w-screen{width:100vw}.flex-1{flex:1 1 0%}.shrink-0{flex-shrink:0}.-translate-x-1\/2{--tw-translate-x:-50%}.-translate-x-1\/2,.transform{transform:translate(var(--tw-translate-x),var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y))}@keyframes pulse{50%{opacity:.5}}.animate-pulse{animation:pulse 2s cubic-bezier(.4,0,.6,1) infinite}.cursor-pointer{cursor:pointer}.resize{resize:both}.grid-cols-2{grid-template-columns:repeat(2,minmax(0,1fr))}.grid-cols-3{grid-template-columns:repeat(3,minmax(0,1fr))}.grid-cols-4{grid-template-columns:repeat(4,minmax(0,1fr))}.grid-cols-5{grid-template-columns:repeat(5,minmax(0,1fr))}.flex-col{flex-direction:column}.flex-wrap{flex-wrap:wrap}.content-start{align-content:flex-start}.items-center{align-items:center}.justify-end{justify-content:flex-end}.justify-center{justify-content:center}.justify-between{justify-content:space-between}.gap-1{gap:.25rem}.gap-1\.5{gap:.375rem}.gap-2{gap:.5rem}.gap-2\.5{gap:.625rem}.gap-3{gap:.75rem}.gap-4{gap:1rem}.space-y-1>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(.25rem*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(.25rem*var(--tw-space-y-reverse))}.space-y-1\.5>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(.375rem*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(.375rem*var(--tw-space-y-reverse))}.space-y-2>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(.5rem*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(.5rem*var(--tw-space-y-reverse))}.space-y-2\.5>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(.625rem*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(.625rem*var(--tw-space-y-reverse))}.space-y-3>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(.75rem*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(.75rem*var(--tw-space-y-reverse))}.overflow-hidden{overflow:hidden}.overflow-x-auto{overflow-x:auto}.overflow-y-auto{overflow-y:auto}.truncate{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.rounded{border-radius:.25rem}.rounded-2xl{border-radius:1rem}.rounded-\[7px\]{border-radius:7px}.rounded-full{border-radius:9999px}.rounded-lg{border-radius:.5rem}.rounded-md{border-radius:.375rem}.rounded-xl{border-radius:.75rem}.border{border-width:1px}.border-0{border-width:0}.border-2{border-width:2px}.border-b{border-bottom-width:1px}.border-t{border-top-width:1px}.border-dashed{border-style:dashed}.border-amber-400{--tw-border-opacity:1;border-color:rgb(251 191 36/var(--tw-border-opacity,1))}.border-amber-400\/50{border-color:rgba(251,191,36,.5)}.border-amber-400\/60{border-color:rgba(251,191,36,.6)}.border-amber-500\/20{border-color:rgba(245,158,11,.2)}.border-amber-500\/30{border-color:rgba(245,158,11,.3)}.border-amber-500\/40{border-color:rgba(245,158,11,.4)}.border-cyan-400{--tw-border-opacity:1;border-color:rgb(34 211 238/var(--tw-border-opacity,1))}.border-cyan-400\/60{border-color:rgba(34,211,238,.6)}.border-cyan-500\/30{border-color:rgba(6,182,212,.3)}.border-cyan-500\/40{border-color:rgba(6,182,212,.4)}.border-emerald-500\/30{border-color:rgba(16,185,129,.3)}.border-emerald-500\/40{border-color:rgba(16,185,129,.4)}.border-rose-500\/40{border-color:rgba(244,63,94,.4)}.border-slate-600{--tw-border-opacity:1;border-color:rgb(71 85 105/var(--tw-border-opacity,1))}.border-slate-700{--tw-border-opacity:1;border-color:rgb(51 65 85/var(--tw-border-opacity,1))}.border-slate-700\/80{border-color:rgba(51,65,85,.8)}.border-slate-800{--tw-border-opacity:1;border-color:rgb(30 41 59/var(--tw-border-opacity,1))}.border-slate-800\/60{border-color:rgba(30,41,59,.6)}.border-slate-800\/80{border-color:rgba(30,41,59,.8)}.border-slate-800\/90{border-color:rgba(30,41,59,.9)}.bg-\[\#060a12\]\/60{background-color:rgba(6,10,18,.6)}.bg-\[\#060a12\]\/90{background-color:rgba(6,10,18,.9)}.bg-\[\#070b14\]{--tw-bg-opacity:1;background-color:rgb(7 11 20/var(--tw-bg-opacity,1))}.bg-\[\#090f1d\]{--tw-bg-opacity:1;background-color:rgb(9 15 29/var(--tw-bg-opacity,1))}.bg-amber-500{--tw-bg-opacity:1;background-color:rgb(245 158 11/var(--tw-bg-opacity,1))}.bg-amber-500\/20{background-color:rgba(245,158,11,.2)}.bg-cyan-500\/10{background-color:rgba(6,182,212,.1)}.bg-cyan-500\/15{background-color:rgba(6,182,212,.15)}.bg-cyan-500\/20{background-color:rgba(6,182,212,.2)}.bg-emerald-400{--tw-bg-opacity:1;background-color:rgb(52 211 153/var(--tw-bg-opacity,1))}.bg-emerald-500\/15{background-color:rgba(16,185,129,.15)}.bg-emerald-500\/20{background-color:rgba(16,185,129,.2)}.bg-rose-500\/20{background-color:rgba(244,63,94,.2)}.bg-slate-800{--tw-bg-opacity:1;background-color:rgb(30 41 59/var(--tw-bg-opacity,1))}.bg-slate-800\/70{background-color:rgba(30,41,59,.7)}.bg-slate-800\/80{background-color:rgba(30,41,59,.8)}.bg-slate-800\/90{background-color:rgba(30,41,59,.9)}.bg-slate-900\/60{background-color:rgba(15,23,42,.6)}.bg-slate-900\/80{background-color:rgba(15,23,42,.8)}.bg-slate-900\/90{background-color:rgba(15,23,42,.9)}.bg-slate-900\/95{background-color:rgba(15,23,42,.95)}.bg-slate-950{--tw-bg-opacity:1;background-color:rgb(2 6 23/var(--tw-bg-opacity,1))}.bg-slate-950\/90{background-color:rgba(2,6,23,.9)}.bg-transparent{background-color:transparent}.bg-gradient-to-b{background-image:linear-gradient(to bottom,var(--tw-gradient-stops))}.bg-gradient-to-br{background-image:linear-gradient(to bottom right,var(--tw-gradient-stops))}.bg-gradient-to-r{background-image:linear-gradient(to right,var(--tw-gradient-stops))}.from-\[\#0b1325\]{--tw-gradient-from:#0b1325 var(--tw-gradient-from-position);--tw-gradient-to:rgba(11,19,37,0) var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from),var(--tw-gradient-to)}.from-amber-300{--tw-gradient-from:#fcd34d var(--tw-gradient-from-position);--tw-gradient-to:rgba(252,211,77,0) var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from),var(--tw-gradient-to)}.from-amber-400{--tw-gradient-from:#fbbf24 var(--tw-gradient-from-position);--tw-gradient-to:rgba(251,191,36,0) var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from),var(--tw-gradient-to)}.from-amber-500{--tw-gradient-from:#f59e0b var(--tw-gradient-from-position);--tw-gradient-to:rgba(245,158,11,0) var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from),var(--tw-gradient-to)}.via-\[\#080d1a\]{--tw-gradient-to:rgba(8,13,26,0) var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from),#080d1a var(--tw-gradient-via-position),var(--tw-gradient-to)}.via-amber-400{--tw-gradient-to:rgba(251,191,36,0) var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from),#fbbf24 var(--tw-gradient-via-position),var(--tw-gradient-to)}.via-amber-500{--tw-gradient-to:rgba(245,158,11,0) var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from),#f59e0b var(--tw-gradient-via-position),var(--tw-gradient-to)}.to-\[\#050811\]{--tw-gradient-to:#050811 var(--tw-gradient-to-position)}.to-amber-600{--tw-gradient-to:#d97706 var(--tw-gradient-to-position)}.to-cyan-300{--tw-gradient-to:#67e8f9 var(--tw-gradient-to-position)}.to-cyan-500{--tw-gradient-to:#06b6d4 var(--tw-gradient-to-position)}.bg-clip-text{-webkit-background-clip:text;background-clip:text}.p-1\.5{padding:.375rem}.p-2{padding:.5rem}.p-2\.5{padding:.625rem}.p-3{padding:.75rem}.p-\[1px\]{padding:1px}.px-1\.5{padding-left:.375rem;padding-right:.375rem}.px-2{padding-left:.5rem;padding-right:.5rem}.px-2\.5{padding-left:.625rem;padding-right:.625rem}.px-3{padding-left:.75rem;padding-right:.75rem}.px-4{padding-left:1rem;padding-right:1rem}.px-5{padding-left:1.25rem;padding-right:1.25rem}.py-0\.5{padding-top:.125rem;padding-bottom:.125rem}.py-1{padding-top:.25rem;padding-bottom:.25rem}.py-1\.5{padding-top:.375rem;padding-bottom:.375rem}.py-2{padding-top:.5rem;padding-bottom:.5rem}.py-3{padding-top:.75rem;padding-bottom:.75rem}.pt-1{padding-top:.25rem}.pt-1\.5{padding-top:.375rem}.text-left{text-align:left}.text-center{text-align:center}.text-\[10px\]{font-size:10px}.text-\[11px\]{font-size:11px}.text-\[9px\]{font-size:9px}.text-base{font-size:1rem;line-height:1.5rem}.text-sm{font-size:.875rem;line-height:1.25rem}.text-xs{font-size:.75rem;line-height:1rem}.font-bold{font-weight:700}.font-medium{font-weight:500}.font-semibold{font-weight:600}.uppercase{text-transform:uppercase}.leading-tight{line-height:1.25}.tracking-wider{letter-spacing:.05em}.text-amber-200{--tw-text-opacity:1;color:rgb(253 230 138/var(--tw-text-opacity,1))}.text-amber-300{--tw-text-opacity:1;color:rgb(252 211 77/var(--tw-text-opacity,1))}.text-amber-400{--tw-text-opacity:1;color:rgb(251 191 36/var(--tw-text-opacity,1))}.text-amber-500{--tw-text-opacity:1;color:rgb(245 158 11/var(--tw-text-opacity,1))}.text-cyan-200{--tw-text-opacity:1;color:rgb(165 243 252/var(--tw-text-opacity,1))}.text-cyan-300{--tw-text-opacity:1;color:rgb(103 232 249/var(--tw-text-opacity,1))}.text-cyan-400{--tw-text-opacity:1;color:rgb(34 211 238/var(--tw-text-opacity,1))}.text-emerald-300{--tw-text-opacity:1;color:rgb(110 231 183/var(--tw-text-opacity,1))}.text-emerald-400{--tw-text-opacity:1;color:rgb(52 211 153/var(--tw-text-opacity,1))}.text-rose-300{--tw-text-opacity:1;color:rgb(253 164 175/var(--tw-text-opacity,1))}.text-slate-100{--tw-text-opacity:1;color:rgb(241 245 249/var(--tw-text-opacity,1))}.text-slate-200{--tw-text-opacity:1;color:rgb(226 232 240/var(--tw-text-opacity,1))}.text-slate-300{--tw-text-opacity:1;color:rgb(203 213 225/var(--tw-text-opacity,1))}.text-slate-400{--tw-text-opacity:1;color:rgb(148 163 184/var(--tw-text-opacity,1))}.text-slate-500{--tw-text-opacity:1;color:rgb(100 116 139/var(--tw-text-opacity,1))}.text-slate-950{--tw-text-opacity:1;color:rgb(2 6 23/var(--tw-text-opacity,1))}.text-transparent{color:transparent}.underline{text-decoration-line:underline}.opacity-0{opacity:0}.shadow-2xl{--tw-shadow:0 25px 50px -12px rgba(0,0,0,.25);--tw-shadow-colored:0 25px 50px -12px var(--tw-shadow-color)}.shadow-2xl,.shadow-lg{box-shadow:var(--tw-ring-offset-shadow,0 0 #0000),var(--tw-ring-shadow,0 0 #0000),var(--tw-shadow)}.shadow-lg{--tw-shadow:0 10px 15px -3px rgba(0,0,0,.1),0 4px 6px -4px rgba(0,0,0,.1);--tw-shadow-colored:0 10px 15px -3px var(--tw-shadow-color),0 4px 6px -4px var(--tw-shadow-color)}.shadow-md{--tw-shadow:0 4px 6px -1px rgba(0,0,0,.1),0 2px 4px -2px rgba(0,0,0,.1);--tw-shadow-colored:0 4px 6px -1px var(--tw-shadow-color),0 2px 4px -2px var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow,0 0 #0000),var(--tw-ring-shadow,0 0 #0000),var(--tw-shadow)}.shadow-amber-500\/10{--tw-shadow-color:rgba(245,158,11,.1);--tw-shadow:var(--tw-shadow-colored)}.shadow-amber-500\/20{--tw-shadow-color:rgba(245,158,11,.2);--tw-shadow:var(--tw-shadow-colored)}.outline-none{outline:2px solid transparent;outline-offset:2px}.outline{outline-style:solid}.ring{--tw-ring-offset-shadow:var(--tw-ring-inset) 0 0 0 var(--tw-ring-offset-width) var(--tw-ring-offset-color);--tw-ring-shadow:var(--tw-ring-inset) 0 0 0 calc(3px + var(--tw-ring-offset-width)) var(--tw-ring-color);box-shadow:var(--tw-ring-offset-shadow),var(--tw-ring-shadow),var(--tw-shadow,0 0 #0000)}.blur{--tw-blur:blur(8px)}.blur,.filter{filter:var(--tw-blur) var(--tw-brightness) var(--tw-contrast) var(--tw-grayscale) var(--tw-hue-rotate) var(--tw-invert) var(--tw-saturate) var(--tw-sepia) var(--tw-drop-shadow)}.backdrop-filter{backdrop-filter:var(--tw-backdrop-blur) var(--tw-backdrop-brightness) var(--tw-backdrop-contrast) var(--tw-backdrop-grayscale) var(--tw-backdrop-hue-rotate) var(--tw-backdrop-invert) var(--tw-backdrop-opacity) var(--tw-backdrop-saturate) var(--tw-backdrop-sepia)}.transition{transition-property:color,background-color,border-color,text-decoration-color,fill,stroke,opacity,box-shadow,transform,filter,backdrop-filter;transition-timing-function:cubic-bezier(.4,0,.2,1);transition-duration:.15s}.transition-opacity{transition-property:opacity;transition-timing-function:cubic-bezier(.4,0,.2,1);transition-duration:.15s}.duration-300{transition-duration:.3s}.hover\:border-amber-400\/40:hover{border-color:rgba(251,191,36,.4)}.hover\:border-amber-400\/50:hover{border-color:rgba(251,191,36,.5)}.hover\:border-amber-400\/60:hover{border-color:rgba(251,191,36,.6)}.hover\:border-cyan-400\/40:hover{border-color:rgba(34,211,238,.4)}.hover\:bg-amber-500\/30:hover{background-color:rgba(245,158,11,.3)}.hover\:bg-cyan-500\/25:hover{background-color:rgba(6,182,212,.25)}.hover\:bg-cyan-500\/30:hover{background-color:rgba(6,182,212,.3)}.hover\:bg-emerald-500\/25:hover{background-color:rgba(16,185,129,.25)}.hover\:bg-emerald-500\/30:hover{background-color:rgba(16,185,129,.3)}.hover\:bg-rose-500\/30:hover{background-color:rgba(244,63,94,.3)}.hover\:bg-slate-700:hover{--tw-bg-opacity:1;background-color:rgb(51 65 85/var(--tw-bg-opacity,1))}.hover\:bg-slate-800:hover{--tw-bg-opacity:1;background-color:rgb(30 41 59/var(--tw-bg-opacity,1))}.hover\:from-amber-400:hover{--tw-gradient-from:#fbbf24 var(--tw-gradient-from-position);--tw-gradient-to:rgba(251,191,36,0) var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from),var(--tw-gradient-to)}.hover\:to-amber-500:hover{--tw-gradient-to:#f59e0b var(--tw-gradient-to-position)}.hover\:text-amber-300:hover{--tw-text-opacity:1;color:rgb(252 211 77/var(--tw-text-opacity,1))}.hover\:text-white:hover{--tw-text-opacity:1;color:rgb(255 255 255/var(--tw-text-opacity,1))}.focus\:border-amber-400:focus{--tw-border-opacity:1;border-color:rgb(251 191 36/var(--tw-border-opacity,1))}.focus\:ring-0:focus{--tw-ring-offset-shadow:var(--tw-ring-inset) 0 0 0 var(--tw-ring-offset-width) var(--tw-ring-offset-color);--tw-ring-shadow:var(--tw-ring-inset) 0 0 0 calc(var(--tw-ring-offset-width)) var(--tw-ring-color);box-shadow:var(--tw-ring-offset-shadow),var(--tw-ring-shadow),var(--tw-shadow,0 0 #0000)}@media (min-width:640px){.sm\:block{display:block}.sm\:inline{display:inline}.sm\:grid-cols-3{grid-template-columns:repeat(3,minmax(0,1fr))}}@media (min-width:768px){.md\:inline{display:inline}}@media (min-width:1024px){.lg\:max-h-none{max-height:none}.lg\:w-80{width:20rem}.lg\:grid-cols-2{grid-template-columns:repeat(2,minmax(0,1fr))}.lg\:flex-row{flex-direction:row}.lg\:border-b-0{border-bottom-width:0}.lg\:border-l{border-left-width:1px}.lg\:border-r{border-right-width:1px}.lg\:border-t-0{border-top-width:0}}@media (min-width:1280px){.xl\:w-96{width:24rem}}
 </style>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-  <!-- Babylon.js Core, GLTF/GLB Loaders & Serializers -->
-  <script src="https://cdn.jsdelivr.net/npm/babylonjs@7.31.2/babylon.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/babylonjs-loaders@7.31.2/babylonjs.loaders.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/babylonjs-serializers@7.31.2/babylonjs.serializers.min.js"></script>
+  <!-- Babylon.js Core, GLTF/GLB Loaders & Serializers (vendored locally for offline-first operation) -->
+  <script src="lib/babylon.js"></script>
+  <script src="lib/babylonjs.loaders.min.js"></script>
+  <script src="lib/babylonjs.serializers.min.js"></script>
   <script src="sculpt.js"></script>
   <style>
     :root {
@@ -34,14 +31,17 @@
     body {
       margin: 0;
       padding: 0;
-      font-family: 'Inter', sans-serif;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
       background-color: var(--bg-deep);
       color: #e2e8f0;
       overflow: hidden;
     }
     .font-mono-code {
-      font-family: 'JetBrains Mono', monospace;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace;
     }
+    .status-dot-loading { background-color: #f59e0b; }
+    .status-dot-ready { background-color: #34d399; }
+    .status-dot-error { background-color: #f43f5e; }
     .glass-panel {
       background: var(--bg-panel);
       backdrop-filter: blur(14px);
@@ -355,8 +355,9 @@
       <div class="absolute bottom-3 left-3 right-3 flex flex-wrap items-center justify-between gap-2 pointer-events-none z-10">
         <div class="glass-panel px-3 py-1.5 rounded-lg pointer-events-auto flex items-center gap-3 text-xs">
           <span class="flex items-center gap-1.5 text-slate-300">
-            <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
-            <strong id="status-text" class="font-medium text-amber-300">32-Bone LBS Rig Ready — Fennec Fox Preset</strong>
+            <span id="status-dot" class="w-2 h-2 rounded-full status-dot-loading animate-pulse"></span>
+            <strong id="status-text" class="font-medium text-amber-300">Initializing 3D Viewport…</strong>
+            <button id="btn-retry-3d" type="button" class="hidden px-2 py-0.5 rounded text-[11px] font-semibold bg-rose-500/20 text-rose-300 border border-rose-500/40 hover:bg-rose-500/30 transition">Retry 3D</button>
           </span>
           <span class="text-slate-500 hidden sm:inline">|</span>
           <span class="text-slate-400 hidden sm:inline">Toggle 🔥 Skin Weights &amp; click any bone to inspect vertex weights</span>
@@ -1117,7 +1118,7 @@
     const materials = {};
 
     const sculptController = AFSculpt.createStudioController({
-      BABYLON,
+      BABYLON: typeof BABYLON !== 'undefined' ? BABYLON : null,
       state,
       getScene: () => scene,
       getCamera: () => camera,
@@ -1129,61 +1130,113 @@
       onToast: (msg) => showToast(msg)
     });
 
+    let resizeBound = false;
+
+    function setViewportStatus(mode, text) {
+      const dot = document.getElementById('status-dot');
+      const statusEl = document.getElementById('status-text');
+      const retryBtn = document.getElementById('btn-retry-3d');
+      if (dot) {
+        dot.classList.remove('status-dot-loading', 'status-dot-ready', 'status-dot-error', 'animate-pulse');
+        if (mode === 'ready') {
+          dot.classList.add('status-dot-ready', 'animate-pulse');
+        } else if (mode === 'error') {
+          dot.classList.add('status-dot-error');
+        } else {
+          dot.classList.add('status-dot-loading', 'animate-pulse');
+        }
+      }
+      if (statusEl) {
+        statusEl.classList.remove('text-amber-300', 'text-emerald-300', 'text-rose-300');
+        statusEl.classList.add(mode === 'error' ? 'text-rose-300' : mode === 'ready' ? 'text-emerald-300' : 'text-amber-300');
+        statusEl.textContent = text;
+      }
+      if (retryBtn) {
+        retryBtn.classList.toggle('hidden', mode !== 'error');
+      }
+    }
+
     function initBabylon() {
-      const canvas = document.getElementById('renderCanvas');
-      engine = new BABYLON.Engine(canvas, true, { preserveDrawingBuffer: true, stencil: true });
-      scene = new BABYLON.Scene(engine);
-      scene.clearColor = new BABYLON.Color4(0.03, 0.05, 0.10, 1.0);
+      setViewportStatus('loading', 'Initializing 3D Viewport…');
+      try {
+        if (typeof BABYLON === 'undefined') {
+          throw new Error('Babylon.js library failed to load');
+        }
+        if (engine && typeof engine.dispose === 'function') {
+          try { engine.dispose(); } catch {}
+        }
+        engine = null;
+        scene = null;
 
-      camera = new BABYLON.ArcRotateCamera('cam', Math.PI / 2.22, Math.PI / 2.25, 3.65, new BABYLON.Vector3(0, 1.15, 0), scene);
-      camera.attachControl(canvas, true);
-      camera.minZ = 0.05;
-      camera.lowerRadiusLimit = 0.45;
-      camera.upperRadiusLimit = 8.5;
-      camera.wheelPrecision = 42;
-      camera.panningSensibility = 900;
+        const canvas = document.getElementById('renderCanvas');
+        engine = new BABYLON.Engine(canvas, true, { preserveDrawingBuffer: true, stencil: true });
+        scene = new BABYLON.Scene(engine);
+        scene.clearColor = new BABYLON.Color4(0.03, 0.05, 0.10, 1.0);
 
-      hemiLight = new BABYLON.HemisphericLight('hemi', new BABYLON.Vector3(0, 1, 0), scene);
-      hemiLight.intensity = 0.72;
-      hemiLight.groundColor = new BABYLON.Color3(0.09, 0.13, 0.24);
+        camera = new BABYLON.ArcRotateCamera('cam', Math.PI / 2.22, Math.PI / 2.25, 3.65, new BABYLON.Vector3(0, 1.15, 0), scene);
+        camera.attachControl(canvas, true);
+        camera.minZ = 0.05;
+        camera.lowerRadiusLimit = 0.45;
+        camera.upperRadiusLimit = 8.5;
+        camera.wheelPrecision = 42;
+        camera.panningSensibility = 900;
 
-      keyLight = new BABYLON.DirectionalLight('key', new BABYLON.Vector3(-0.55, -0.75, -0.45), scene);
-      keyLight.position = new BABYLON.Vector3(4, 6, 4);
-      keyLight.intensity = 1.45;
-      keyLight.diffuse = new BABYLON.Color3(1.0, 0.96, 0.88);
+        hemiLight = new BABYLON.HemisphericLight('hemi', new BABYLON.Vector3(0, 1, 0), scene);
+        hemiLight.intensity = 0.72;
+        hemiLight.groundColor = new BABYLON.Color3(0.09, 0.13, 0.24);
 
-      rimLight = new BABYLON.PointLight('rim', new BABYLON.Vector3(-2.6, 2.7, -2.6), scene);
-      rimLight.diffuse = new BABYLON.Color3(0.02, 0.75, 0.90);
-      rimLight.intensity = 1.25;
+        keyLight = new BABYLON.DirectionalLight('key', new BABYLON.Vector3(-0.55, -0.75, -0.45), scene);
+        keyLight.position = new BABYLON.Vector3(4, 6, 4);
+        keyLight.intensity = 1.45;
+        keyLight.diffuse = new BABYLON.Color3(1.0, 0.96, 0.88);
 
-      fillLight = new BABYLON.PointLight('fill', new BABYLON.Vector3(2.6, 1.3, 2.3), scene);
-      fillLight.diffuse = new BABYLON.Color3(0.96, 0.62, 0.08);
-      fillLight.intensity = 0.85;
+        rimLight = new BABYLON.PointLight('rim', new BABYLON.Vector3(-2.6, 2.7, -2.6), scene);
+        rimLight.diffuse = new BABYLON.Color3(0.02, 0.75, 0.90);
+        rimLight.intensity = 1.25;
 
-      glowLayer = new BABYLON.GlowLayer('glow', scene, { blurKernelSize: 32 });
-      glowLayer.intensity = 0.62;
+        fillLight = new BABYLON.PointLight('fill', new BABYLON.Vector3(2.6, 1.3, 2.3), scene);
+        fillLight.diffuse = new BABYLON.Color3(0.96, 0.62, 0.08);
+        fillLight.intensity = 0.85;
 
-      createStudioPlatform();
-      initMaterials();
-      buildSkeletonHierarchy();
-      createSocketHighlightRings();
-      rebuildAvatarGeometry();
+        glowLayer = new BABYLON.GlowLayer('glow', scene, { blurKernelSize: 32 });
+        glowLayer.intensity = 0.62;
 
-      sculptController.bindPointerHandlers();
+        createStudioPlatform();
+        initMaterials();
+        buildSkeletonHierarchy();
+        createSocketHighlightRings();
+        rebuildAvatarGeometry();
 
-      let startTime = performance.now();
-      scene.registerBeforeRender(() => {
-        const elapsed = (performance.now() - startTime) * 0.001 * state.animSpeed;
-        updateRigAnimation(elapsed);
-      });
+        sculptController.bindPointerHandlers();
 
-      engine.runRenderLoop(() => {
-        scene.render();
-      });
+        let startTime = performance.now();
+        scene.registerBeforeRender(() => {
+          const elapsed = (performance.now() - startTime) * 0.001 * state.animSpeed;
+          updateRigAnimation(elapsed);
+        });
 
-      window.addEventListener('resize', () => {
-        engine.resize();
-      });
+        engine.runRenderLoop(() => {
+          scene.render();
+        });
+
+        if (!resizeBound) {
+          resizeBound = true;
+          window.addEventListener('resize', () => {
+            if (engine) engine.resize();
+          });
+        }
+
+        const activePreset = SPECIES_PRESETS[state.activeSpecies];
+        setViewportStatus('ready', `32-Bone LBS Rig Ready — ${activePreset ? activePreset.label : 'Fennec Fox Preset'}`);
+      } catch (err) {
+        if (engine && typeof engine.dispose === 'function') {
+          try { engine.dispose(); } catch {}
+        }
+        engine = null;
+        scene = null;
+        console.error('initBabylon failed:', err);
+        setViewportStatus('error', `3D Viewport Unavailable — ${(err && err.message) || err}`);
+      }
 
       // v2 verification handle (console / automated checks)
       window.__AF = { state, rigNodes, BONE_HIERARCHY, sculpt: sculptController, AFSculpt,
@@ -1264,6 +1317,7 @@
     }
 
     function updateMaterialsFromState() {
+      if (!scene || typeof BABYLON === 'undefined' || !materials.primary) return;
       const c1 = BABYLON.Color3.FromHexString(state.colors.primary);
       const c2 = BABYLON.Color3.FromHexString(state.colors.secondary);
       const c3 = BABYLON.Color3.FromHexString(state.colors.accent);
@@ -1643,6 +1697,7 @@
     // 6. ANATOMICAL SPECIES, BODYSLIDE (.OSD) & SOS 6-BONE PART BUILDERS
     // ============================================================================
     function rebuildAvatarGeometry() {
+      if (!scene) return;
       avatarMeshGroup.forEach(m => m.dispose());
       avatarMeshGroup = [];
       sculptController.beginHeadRebuild();
@@ -2688,6 +2743,10 @@
     // ============================================================================
     function importExternalGlbFile(file) {
       if (!file) return;
+      if (!scene || typeof BABYLON === 'undefined' || !BABYLON.SceneLoader) {
+        showToast('⚠️ 3D viewport is unavailable — cannot import .GLB');
+        return;
+      }
       showToast(`📂 Loading ${file.name} into Babylon.js Studio...`);
       const url = URL.createObjectURL(file);
       const ext = file.name.toLowerCase().endsWith('.gltf') ? '.gltf' : '.glb';
@@ -3066,7 +3125,7 @@
           : 'species-btn px-2.5 py-1 rounded-md text-xs font-medium bg-slate-800/80 text-slate-300 border border-slate-700 hover:border-amber-400/40 transition';
       });
 
-      document.getElementById('status-text').textContent = `32-Bone LBS Rig Ready — ${preset.label}`;
+      if (scene) setViewportStatus('ready', `32-Bone LBS Rig Ready — ${preset.label}`);
       showToast(`🧬 Loaded ${preset.label} (${BASE_BODY_PROFILES[state.baseBody].name.split(' ')[0]})`);
     }
 
@@ -3130,7 +3189,7 @@
           updateBaseBodyButtons();
           rebuildAvatarGeometry();
           const profile = BASE_BODY_PROFILES[state.baseBody];
-          document.getElementById('status-text').textContent = `Base Topology: ${profile.name}`;
+          if (scene) setViewportStatus('ready', `Base Topology: ${profile.name}`);
           showToast(`📐 Applied ${profile.name}`);
         });
       });
@@ -3237,7 +3296,15 @@
         updateMaterialsFromState();
       });
 
+      const retryBtn = document.getElementById('btn-retry-3d');
+      if (retryBtn) {
+        retryBtn.addEventListener('click', () => {
+          initBabylon();
+        });
+      }
+
       document.getElementById('btn-reset-cam').addEventListener('click', () => {
+        if (!camera) return;
         camera.alpha = Math.PI / 2.22;
         camera.beta = Math.PI / 2.25;
         camera.radius = 3.65;
@@ -3391,6 +3458,7 @@
       });
 
       document.getElementById('sel-lighting').addEventListener('change', (e) => {
+        if (!scene || typeof BABYLON === 'undefined') return;
         const mode = e.target.value;
         if (mode === 'cyber') {
           scene.clearColor = new BABYLON.Color4(0.03, 0.05, 0.10, 1.0);
@@ -3444,6 +3512,10 @@
       });
 
       document.getElementById('btn-export-glb').addEventListener('click', async () => {
+        if (typeof BABYLON === 'undefined' || !scene) {
+          showToast('⚠️ 3D viewport is unavailable — .GLB export requires WebGL');
+          return;
+        }
         if (typeof BABYLON.GLTF2Export === 'undefined') {
           showToast('⚠️ Serializer initializing, please try again');
           return;
@@ -3561,13 +3633,13 @@
     }
 
     window.addEventListener('DOMContentLoaded', () => {
-      initBabylon();
       initBoneInspectorUI();
       updateBaseBodyButtons();
       renderPartsGrid();
       renderSocketDropzones();
       syncControlsFromState();
       bindUIEvents();
+      initBabylon();
     });
   </script>
   <script src="sharecode.js"></script>
@@ -3580,19 +3652,18 @@
        everything degrades gracefully — the page stays a normal web app. */
     (function () {
       'use strict';
-      var tg = (window.Telegram && window.Telegram.WebApp) || null;
-      /* Launch-mode split (pass 2 — Telegram save-transport fix).
-       * tg.sendData() only DELIVERS web_app_data when the Mini App was
-       * opened from a reply-keyboard web_app button — and in exactly
-       * that mode tg.initData is EMPTY. From an inline-keyboard or
-       * menu-button launch initData is populated but sendData() never
-       * reaches the bot. The old gate (sendData && initData) was true
-       * in precisely the mode where saving cannot work, and false in
-       * the only mode where it can. canSendData is the save-capable
-       * mode; inTelegram covers both Telegram launches (the other is
-       * view-only: copy the share code instead). */
-      var canSendData = !!(tg && typeof tg.sendData === 'function' && !tg.initData);
-      var inTelegram = !!(tg && (tg.initData || canSendData));
+      function getTg() {
+        return (window.Telegram && window.Telegram.WebApp) || null;
+      }
+      function isCanSendData(tgObj) {
+        return !!(tgObj && typeof tgObj.sendData === 'function' && !tgObj.initData);
+      }
+      function isInTelegram(tgObj) {
+        return !!(tgObj && (tgObj.initData || isCanSendData(tgObj)));
+      }
+      var tg = getTg();
+      var canSendData = isCanSendData(tg);
+      var inTelegram = isInTelegram(tg);
 
       function toast(msg) {
         if (typeof showToast === 'function') { showToast(msg); return; }
@@ -3602,7 +3673,7 @@
 
       var recordHelper = AFRecord.createRecordHelper({
         state: state,
-        source: function () { return inTelegram ? 'telegram-miniapp' : 'web'; },
+        source: function () { return isInTelegram(getTg()) ? 'telegram-miniapp' : 'web'; },
         speciesPresets: SPECIES_PRESETS,
         getName: function () {
           var nameEl = document.getElementById('af-char-name');
@@ -3651,6 +3722,9 @@
       }
 
       document.addEventListener('DOMContentLoaded', function () {
+        tg = getTg();
+        canSendData = isCanSendData(tg);
+        inTelegram = isInTelegram(tg);
         // Mobile panel collapsing
         document.querySelectorAll('[data-collapse]').forEach(function (btn) {
           btn.addEventListener('click', function () {
