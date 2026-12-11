@@ -15,7 +15,8 @@ from pathlib import Path
 import numpy as np
 
 V2 = Path(__file__).resolve().parents[2]
-APP = V2.parent / "anthroforge-app"
+WS = V2.parent
+APP = WS / "anthroforge-app"
 for _p in (str(V2), str(APP)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
@@ -40,11 +41,24 @@ HOME = Path.home()
 FP = V2 / "first-proof"
 BP = V2 / "bara-proof"
 HYPER = V2 / "hyper"
-MPFB_ZIP = HOME / "workspace/stick-figure-avatar/photoreal/tools/mpfb2.zip"
+MPFB_ZIP = WS / "stick-figure-avatar/photoreal/tools/mpfb2.zip"
+if not MPFB_ZIP.is_file():
+    MPFB_ZIP = HOME / "workspace/stick-figure-avatar/photoreal/tools/mpfb2.zip"
+APP_HM08_NPZ = APP / "library/bases/makehuman_hm08.npz"
+RAW_BODY_MIN = np.array([-0.49627, -0.10154, -0.81676], dtype=np.float64)
+RAW_BODY_MAX = np.array([0.49627, 0.32147, 0.84913], dtype=np.float64)
 
 
 def load_base():
-    return load_mpfb_base_obj(MPFB_ZIP, with_first_tri_faces=True, body_end=BODY_END)
+    if MPFB_ZIP.is_file():
+        return load_mpfb_base_obj(MPFB_ZIP, with_first_tri_faces=True, body_end=BODY_END)
+    with np.load(APP_HM08_NPZ) as pkg:
+        V = pkg["positions"].astype(np.float64).copy()
+        F = pkg["triangles"].astype(np.int64).copy()
+    BODY = np.zeros(len(V), bool)
+    BODY[:BODY_END] = True
+    Fb = F[np.array([BODY[f].all() for f in F])]
+    return V, F, Fb
 
 
 def load_macro(V):
@@ -52,7 +66,16 @@ def load_macro(V):
     per axis onto the raw body's bbox, verbatim from
     build_coupling_validation.py)."""
     mac = np.load(FP / "work/mh_macro_base.npz")["pos_canonical_m"]
-    return align_macro_base(V, mac, body_end=BODY_END)
+    if MPFB_ZIP.is_file():
+        return align_macro_base(V, mac, body_end=BODY_END)
+    out = V.copy()
+    mb = mac.copy()
+    for ax in range(3):
+        r0, r1 = RAW_BODY_MIN[ax], RAW_BODY_MAX[ax]
+        m0, m1 = mb[:, ax].min(), mb[:, ax].max()
+        mb[:, ax] = r0 + (mb[:, ax] - m0) * (r1 - r0) / (m1 - m0)
+    out[:len(mb)] = mb
+    return out
 
 
 def load_target(path):

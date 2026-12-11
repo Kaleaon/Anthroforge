@@ -22,6 +22,7 @@ faces at +1, or the script fails. Sources:
 
 from __future__ import annotations
 
+import argparse
 import json
 import sys
 from pathlib import Path
@@ -33,7 +34,8 @@ WS = APP.parent
 sys.path.insert(0, str(APP))
 
 from core.bases import BaseRegistry  # noqa: E402
-from core.geometry import count_flips, face_normals, parse_target  # noqa: E402
+from core.geometry import count_flips, export_positions, face_normals, load_instance, parse_target, signed_volume  # noqa: E402
+from core.sliders import SliderRegistry  # noqa: E402
 
 FPW = WS / "anthroforge-v2" / "first-proof" / "work"
 BPW = WS / "anthroforge-v2" / "bara-proof" / "work"
@@ -41,6 +43,29 @@ HYPER = WS / "anthroforge-v2" / "hyper"
 OUT = APP / "library" / "instances"
 SLIDERS = APP / "library" / "sliders"
 REL = "anthroforge-app/library/instances"
+
+
+def verify_existing_packs() -> dict[str, float]:
+    base = BaseRegistry(APP / "library" / "bases").load("makehuman_hm08")
+    body_tris = base.triangles[base.body_face_mask]
+    base_vol = signed_volume(export_positions(base.positions), body_tris)
+    if base_vol <= 0.0:
+        raise RuntimeError(f"base {base.id!r} has non-positive exported volume ({base_vol:.6f} m^3)")
+    reg = SliderRegistry.from_folder(SLIDERS)
+    vols: dict[str, float] = {}
+    for sid in reg.ids():
+        rec = reg.get(sid)
+        spec = (rec.instances or {}).get(base.id)
+        if not spec or "arrays" not in spec:
+            continue
+        fld = load_instance(sid, spec, base.id, base.n_verts, WS)
+        deformed = base.positions + fld.at(1.0)
+        flips = count_flips(base.positions, deformed, base.triangles, base.body_face_mask)
+        vol = signed_volume(export_positions(deformed), body_tris)
+        if flips or vol <= 0.0:
+            raise RuntimeError(f"instance pack {sid!r} failed QA: flips={flips}, vol={vol:.6f} m^3")
+        vols[sid] = vol
+    return vols
 
 
 def _body_edges(body_tris: np.ndarray) -> np.ndarray:
@@ -81,21 +106,43 @@ def _repair_increment(
 
 
 def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--verify-existing", action="store_true",
+                    help="verify shipped library/instances/*.npz packs without rewriting")
+    args = ap.parse_args()
+    if args.verify_existing:
+        vols = verify_existing_packs()
+        for sid, vol in sorted(vols.items()):
+            print(f"ok  {sid}: exported volume at +1 = {vol:.6f} m^3")
+        return
+
     OUT.mkdir(parents=True, exist_ok=True)
     base = BaseRegistry(APP / "library" / "bases").load("makehuman_hm08")
     n_verts = base.n_verts
     mask = base.body_face_mask
     body_tris = base.triangles[mask]
+    base_vol = signed_volume(export_positions(base.positions), body_tris)
+    if base_vol <= 0.0:
+        raise SystemExit(
+            f"base {base.id!r} fails the winding gate (volume {base_vol:.6f} m^3)"
+        )
+    body_tris = base.triangles[mask]
     edges = _body_edges(body_tris)
 
     def check(name: str, field: np.ndarray) -> None:
         assert field.shape == (n_verts, 3), (name, field.shape, n_verts)
-        flips = count_flips(base.positions, base.positions + field,
+        deformed = base.positions + field
+        flips = count_flips(base.positions, deformed,
                             base.triangles, mask)
-        status = "ok" if flips == 0 else "FAIL"
-        print(f"{status}  {name}: flips = {flips}")
+        vol = signed_volume(export_positions(deformed), body_tris)
+        status = "ok" if (flips == 0 and vol > 0.0) else "FAIL"
+        print(f"{status}  {name}: flips = {flips}, volume = {vol:.6f} m^3")
         if flips:
             raise SystemExit(f"instance pack {name} fails the fold gate")
+        if vol <= 0.0:
+            raise SystemExit(
+                f"instance pack {name} fails the closed-body volume gate ({vol:.6f} m^3)"
+            )
 
     def pack(slider_id: str, **arrays: np.ndarray) -> str:
         for arr_name, arr in arrays.items():

@@ -309,6 +309,59 @@ def test_degenerate_face_gate_detects_collapsed_triangles():
     assert count_degenerate_faces(healthy, triangles) == 0
 
 
+def test_write_glb_exports_yup_zforward_outward_normals_and_single_sided_pbr(tmp_path, bases):
+    import sys
+    from core.geometry import export_positions, signed_volume
+
+    sys.path.insert(0, str(WS / "anthroforge-v2" / "qa-gauntlet"))
+    import validate_glb as v1
+
+    expected_vol = {
+        "makehuman_hm08": 0.0549,
+        "makehuman_hm08_masculine": 0.0631,
+    }
+    for base_id, approx_vol in expected_vol.items():
+        base = bases.load(base_id)
+        out = write_glb(tmp_path / f"{base_id}.glb", base.positions, base.triangles)
+        gltf, binbuf = v1.parse_glb(str(out))
+
+        pos = v1.read_accessor(gltf, binbuf, 0)
+        nrm = v1.read_accessor(gltf, binbuf, 1)
+        dims = pos.max(axis=0) - pos.min(axis=0)
+        # Upright on +Y, facing +Z
+        assert dims[1] > 1.65 and dims[1] > dims[0] > dims[2]
+        assert np.allclose(pos, export_positions(base.positions).astype(np.float32))
+        assert float(nrm[base.navel, 2]) > 0.99
+
+        body_vol = signed_volume(pos, base.triangles[base.body_face_mask])
+        assert body_vol == pytest.approx(approx_vol, abs=0.001)
+
+        mats = gltf.get("materials", [])
+        assert len(mats) == 1
+        assert mats[0].get("doubleSided") is False
+        assert "pbrMetallicRoughness" in mats[0]
+        assert gltf["meshes"][0]["primitives"][0]["material"] == 0
+
+
+def test_base_and_instance_pack_volume_verifiers():
+    import importlib.util
+
+    def load_mod(name: str, path: Path):
+        spec = importlib.util.spec_from_file_location(name, path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    base_mod = load_mod("build_base_packages", APP / "scripts" / "build_base_packages.py")
+    inst_mod = load_mod("build_instance_packs", APP / "scripts" / "build_instance_packs.py")
+    base_vols = base_mod.verify_existing_packages()
+    inst_vols = inst_mod.verify_existing_packs()
+    assert set(base_vols) == {"makehuman_hm08", "makehuman_hm08_masculine"}
+    assert all(v > 0.05 for v in base_vols.values())
+    assert len(inst_vols) == 11
+    assert all(v > 0.05 for v in inst_vols.values())
+
+
 @pytest.mark.parametrize(
     "value,expected",
     [
@@ -368,7 +421,6 @@ def test_write_target_roundtrips_canonical_axes_and_threshold(tmp_path):
 def test_write_target_rejects_invalid_deltas(tmp_path, bad_delta, match):
     with pytest.raises(GeometryError, match=match):
         write_target(tmp_path / "bad.target", bad_delta, "bad")
-
 
 
 def test_degenerate_face_mask_accepts_empty_triangles_and_validates_shapes():

@@ -519,10 +519,46 @@ def count_degenerate_faces(positions: np.ndarray, triangles: np.ndarray, *, area
     return int(degenerate_face_mask(positions, triangles, area_epsilon=area_epsilon).sum())
 
 
+def export_positions(positions: np.ndarray) -> np.ndarray:
+    """Convert stored Frame-1 character coordinates ``[x, depth(+forward), height(+up)]``
+    into right-handed glTF 2.0 coordinates ``[x, height(+Y), depth(+Z)]``.
+
+    Stored Frame-1 packages already permute ``base.obj`` axes once without
+    reversing ``mh_tris``; swapping axes 1 and 2 at export restores outward
+    right-handed triangle winding while keeping ``mh_tris`` intact.
+    """
+    arr = np.asarray(positions)
+    if arr.ndim != 2 or arr.shape[1:] != (3,) or not len(arr):
+        raise GeometryError(
+            f"export_positions: positions must have non-empty shape (N, 3), got {arr.shape}"
+        )
+    return arr[:, [0, 2, 1]]
+
+
+def signed_volume(positions: np.ndarray, triangles: np.ndarray) -> float:
+    """Signed volume (m^3) of a closed triangle shell via centroid-shifted divergence."""
+    pos = np.asarray(positions, dtype=np.float64)
+    tris = np.asarray(triangles, dtype=np.int64)
+    if pos.ndim != 2 or pos.shape[1:] != (3,):
+        raise GeometryError(f"positions must have shape (N, 3), got {pos.shape}")
+    if tris.ndim != 2 or tris.shape[1:] != (3,):
+        raise GeometryError(f"triangles must have shape (M, 3), got {tris.shape}")
+    if not len(pos) or not len(tris):
+        return 0.0
+    if tris.min() < 0 or tris.max() >= len(pos):
+        raise GeometryError("triangle index is outside the vertex array")
+    if not np.isfinite(pos).all():
+        raise GeometryError("positions contain non-finite values")
+    shifted = pos - pos[np.unique(tris)].mean(axis=0)
+    a, b, c = shifted[tris[:, 0]], shifted[tris[:, 1]], shifted[tris[:, 2]]
+    return float(np.einsum("ij,ij->i", a, np.cross(b, c)).sum() / 6.0)
+
+
+
 def write_glb(path: str | Path, positions: np.ndarray, triangles: np.ndarray) -> Path:
-    """Write a minimal, valid GLB (one mesh, positions + computed
-    normals + uint32 indices, no skin/materials — a geometry-proof
-    export). The QA gauntlet parses GLB directly, so this file is the
+    """Write a valid right-handed Y-up, Z-forward GLB (one mesh, converted
+    positions + smooth outward normals + uint32 indices + single-sided PBR
+    material). The QA gauntlet parses GLB directly, so this file is the
     artefact the gate runs on."""
     import json as _json
     import struct
@@ -531,7 +567,9 @@ def write_glb(path: str | Path, positions: np.ndarray, triangles: np.ndarray) ->
         positions, triangles, prefix="write_glb: ",
         require_non_empty=True, require_integer_indices=True,
     )
-    pos = np.ascontiguousarray(source_positions, dtype=np.float32)
+    # Convert Frame-1 [x, depth, height] -> glTF [x, height(+Y), depth(+Z)]
+    # WITHOUT reversing triangle indices (restores outward right-handed winding).
+    pos = np.ascontiguousarray(export_positions(source_positions), dtype=np.float32)
     triangles = np.ascontiguousarray(source_triangles, dtype=np.uint32)
     # A non-finite vertex would serialise as an invalid NaN/Infinity
     # token in the glTF JSON chunk (accessor min/max) — refuse the
@@ -575,8 +613,17 @@ def write_glb(path: str | Path, positions: np.ndarray, triangles: np.ndarray) ->
             "name": "body",
             "primitives": [{
                 "attributes": {"POSITION": 0, "NORMAL": 1},
-                "indices": 2, "mode": 4,
+                "indices": 2, "mode": 4, "material": 0,
             }],
+        }],
+        "materials": [{
+            "name": "body",
+            "pbrMetallicRoughness": {
+                "baseColorFactor": [0.62, 0.58, 0.55, 1.0],
+                "metallicFactor": 0.0,
+                "roughnessFactor": 0.85,
+            },
+            "doubleSided": False,
         }],
         "buffers": [{"byteLength": len(bin_blob)}],
         "bufferViews": views,
