@@ -26,14 +26,13 @@ import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional
 
 import numpy as np
 
 from .bases import BaseRegistry
 from .character import Character
 from .errors import GeometryError
-from .geometry import count_degenerate_faces, count_flips, degenerate_face_mask, load_instance, write_glb
+from .geometry import degenerate_face_mask, face_normals, load_instance, write_glb
 from .sliders import CouplingRegistry, SliderRegistry
 
 APP_ROOT = Path(__file__).resolve().parent.parent
@@ -51,7 +50,7 @@ class Library:
     bases: BaseRegistry
 
     @classmethod
-    def load(cls, library: str | Path = DEFAULT_LIBRARY) -> "Library":
+    def load(cls, library: str | Path = DEFAULT_LIBRARY) -> Library:
         library = Path(library)
         return cls(
             sliders=SliderRegistry.from_folder(library / "sliders"),
@@ -71,16 +70,16 @@ class BuildReport:
     warnings: list[str] = field(default_factory=list)
     applied: list[str] = field(default_factory=list)       # slider ids with geometry
     unapplied: list[str] = field(default_factory=list)     # effective, no instance on base
-    flips_body: Optional[int] = None
-    flips_all: Optional[int] = None
-    min_body_dot: Optional[float] = None   # thinnest body fold-gate margin
-    min_all_dot: Optional[float] = None    # thinnest full-mesh fold-gate margin
-    base_degenerate_faces: Optional[int] = None
-    degenerate_faces: Optional[int] = None
-    new_degenerate_faces: Optional[int] = None
+    flips_body: int | None = None
+    flips_all: int | None = None
+    min_body_dot: float | None = None   # thinnest body fold-gate margin
+    min_all_dot: float | None = None    # thinnest full-mesh fold-gate margin
+    base_degenerate_faces: int | None = None
+    degenerate_faces: int | None = None
+    new_degenerate_faces: int | None = None
     nonfinite_vertices: int = 0
-    glb_path: Optional[str] = None
-    qa: Optional[dict] = None                              # qa-gauntlet verdicts
+    glb_path: str | None = None
+    qa: dict | None = None                              # qa-gauntlet verdicts
 
     @property
     def ok(self) -> bool:
@@ -101,7 +100,12 @@ def evaluate_character(character: Character, library: Library):
     return report, effective
 
 
-def run_qa_gauntlet(glb_path: str | Path) -> Optional[dict]:
+def _merge_warnings(report, effective) -> list[str]:
+    """Merge validation and coupling clamp/advisory warning messages."""
+    return [w.message for w in (*report.warnings, *effective.warnings)]
+
+
+def run_qa_gauntlet(glb_path: str | Path) -> dict | None:
     """Run the QA gauntlet on one GLB and return its verdict summary,
     or None when the gauntlet is not available on this machine."""
     if not QA_GAUNTLET.is_file():
@@ -153,7 +157,7 @@ def build_character(
     library: Library,
     *,
     out_path: str | Path,
-    belly_variant: Optional[str] = None,
+    belly_variant: str | None = None,
     strict: bool = False,
     run_qa: bool = True,
 ) -> BuildReport:
@@ -192,23 +196,19 @@ def build_character(
             f"build of character {character.id!r} on base {base.id!r}: "
             f"{nonfinite_vertices} vertices contain NaN or infinity"
         )
-    flips_body = count_flips(base.positions, positions, base.triangles,
-                             base.body_face_mask)
-    flips_all = count_flips(base.positions, positions, base.triangles)
-    base_degenerate_faces = count_degenerate_faces(base.positions, base.triangles)
-    degenerate_faces = count_degenerate_faces(positions, base.triangles)
-    from .geometry import face_normals
-
-    dots = np.einsum(
-        "ij,ij->i",
-        face_normals(base.positions, base.triangles),
-        face_normals(positions, base.triangles),
-    )
-    min_body_dot = (float(dots[base.body_face_mask].min())
-                    if np.any(base.body_face_mask) else None)
+    base_normals = face_normals(base.positions, base.triangles)
+    mesh_normals = face_normals(positions, base.triangles)
+    base_degenerate = degenerate_face_mask(base.positions, base.triangles)
+    mesh_degenerate = degenerate_face_mask(positions, base.triangles)
+    dots = np.einsum("ij,ij->i", base_normals, mesh_normals)
+    body_dots = dots[base.body_face_mask]
+    flips_body = int((body_dots < 0).sum())
+    flips_all = int((dots < 0).sum())
+    min_body_dot = float(body_dots.min()) if len(body_dots) else None
     min_all_dot = float(dots.min()) if len(dots) else None
-    new_degenerate_faces = int((degenerate_face_mask(positions, base.triangles) &
-                                ~degenerate_face_mask(base.positions, base.triangles)).sum())
+    base_degenerate_faces = int(base_degenerate.sum())
+    degenerate_faces = int(mesh_degenerate.sum())
+    new_degenerate_faces = int((mesh_degenerate & ~base_degenerate).sum())
     if strict and (flips_all or new_degenerate_faces):
         raise GeometryError(
             f"build of character {character.id!r} on base {base.id!r}: "
@@ -217,8 +217,7 @@ def build_character(
         )
     glb = write_glb(out_path, positions, base.triangles)
     qa = run_qa_gauntlet(glb) if run_qa else None
-    warnings = [w.message for w in report.warnings] + \
-               [w.message for w in effective.warnings]
+    warnings = _merge_warnings(report, effective)
     if unapplied:
         warnings.append(
             f"{len(unapplied)} active slider(s) have no geometry instance on "

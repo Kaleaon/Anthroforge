@@ -38,10 +38,6 @@ def W(M, name):
     return M[name][0]
 
 
-def pal(M):
-    return float(W(M, "TeethUpper")[:, 2].max())
-
-
 def nose(M):
     return float(W(M, "TissueHead")[:, 1].max())
 
@@ -60,7 +56,7 @@ def slab_depth(M, R):
     return float(band[:, 2].max() - R["pal_z"])
 
 
-def section_at(M, R, yc):
+def section_at(M, yc):
     tis = W(M, "TissueHead")
     jaw = W(M, "Jaw")
     band = np.vstack([tis[np.abs(tis[:, 1] - yc) < 0.004],
@@ -68,7 +64,7 @@ def section_at(M, R, yc):
     return float(band[:, 0].max() - band[:, 0].min()) if len(band) else None
 
 
-def ear_tips(M, R, ec):
+def ear_tips(M, R):
     res = {}
     tis = W(M, "TissueHead")
     for s in ("L", "R"):
@@ -93,7 +89,7 @@ def heights(M, R):
                                     / R["L"])}
 
 
-def ray_burial(M, R, ec):
+def ray_burial(M):
     """For each ear: ray from the quartile base through the tracked
     tip; buried if the mane surface along the ray lies at or beyond
     the tip (- 0.005 tolerance). Vectorised Moller-Trumbore."""
@@ -217,8 +213,8 @@ def verify_kaleaon(base=DEFAULT_BASE, built=DEFAULT_BUILT,
 
     # --- S2 canine-station muzzle width ---------------------------------
     res["S2_canine_section"] = {
-        "base": section_at(Mb, Rb, Rb["nose"] - 0.295 * Lb),
-        "built": section_at(Mk, Rk, Rk["nose"] - 0.295 * Lk)}
+        "base": section_at(Mb, Rb["nose"] - 0.295 * Lb),
+        "built": section_at(Mk, Rk["nose"] - 0.295 * Lk)}
 
     # --- S8 orbit station u = (nose - eye_y)/L ---------------------------
     res["S8_orbit_station_u"] = {
@@ -226,8 +222,8 @@ def verify_kaleaon(base=DEFAULT_BASE, built=DEFAULT_BUILT,
         "built": (Rk["nose"] - eck[1]) / Lk}
 
     # --- S10 ear tip height (above palate, built-L units) ----------------
-    res["S10_ear_tip_height"] = {"base": ear_tips(Mb, Rb, ecb),
-                                 "built": ear_tips(Mk, Rk, eck)}
+    res["S10_ear_tip_height"] = {"base": ear_tips(Mb, Rb),
+                                 "built": ear_tips(Mk, Rk)}
 
     # --- S11 head height: palate->crown and total extent -----------------
     res["S11_head_height"] = {"base": heights(Mb, Rb),
@@ -245,7 +241,7 @@ def verify_kaleaon(base=DEFAULT_BASE, built=DEFAULT_BUILT,
     }
 
     # --- S14 growth-ray burial -------------------------------------------
-    res["S14_growth_ray"] = ray_burial(Mk, Rk, eck)
+    res["S14_growth_ray"] = ray_burial(Mk)
 
     # --- S15 brow projection ----------------------------------------------
     res["S15_brow_projection"] = {"base": brow_proj(Mb, Rb, ecb),
