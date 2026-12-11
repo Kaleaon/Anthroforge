@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from core import sharecode
-from core.build import Library, evaluate_character
+from core.build import Library, build_character, evaluate_character
 from core.character import Character
 
 APP = Path(__file__).resolve().parent.parent
@@ -45,7 +45,7 @@ def index():
 
 
 @pytest.mark.parametrize("stem,cid", sorted(FILES.items()))
-def test_preset_loads_validates_and_roundtrips(stem, cid, library, index):
+def test_preset_loads_validates_and_roundtrips(stem, cid, tmp_path, library, index):
     assert len(FILES) == 15
     char = Character.load(PRESETS / f"{stem}.afchar.json")
     assert char.id == cid
@@ -56,6 +56,11 @@ def test_preset_loads_validates_and_roundtrips(stem, cid, library, index):
     decoded = sharecode.decode(row["share_code"])
     assert decoded.to_dict(include_provenance=False) == \
         char.to_dict(include_provenance=False)
+    build_rep = build_character(char, library, out_path=tmp_path / f"{stem}.glb",
+                                run_qa=False)
+    assert build_rep.flips_body == 0
+    assert build_rep.flips_all == 0
+    assert build_rep.ok is True
 
 
 def test_orc_poles_differ_only_in_tissue(library):

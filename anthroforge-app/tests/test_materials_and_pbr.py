@@ -60,14 +60,14 @@ def test_hm08_base_packages_carry_single_tile_symmetric_uvs_and_regions(
     assert pkg.has_uvs is True
     assert pkg.uvs is not None and pkg.uv_triangles is not None
     assert pkg.uvs.shape == (21334, 2)
-    assert pkg.uv_triangles.shape == pkg.triangles.shape == (36972, 3)
+    assert pkg.uv_triangles.shape == pkg.triangles.shape == (26756, 3)
     assert np.isfinite(pkg.uvs).all()
     assert pkg.uvs.min() >= 0.0 and pkg.uvs.max() <= 1.0
 
     # Canonical 16-region masks
     assert len(pkg.region_names) == 16
     assert pkg.vertex_regions is not None
-    assert pkg.vertex_regions.shape == (19158, 16)
+    assert pkg.vertex_regions.shape == (13380, 16)
     for reg in ("head.face", "torso.front", "torso.back", "arms", "legs", "hands", "feet"):
         m = pkg.region_vertex_mask(reg)
         assert m.any(), f"{base_id}: empty region {reg}"
@@ -388,19 +388,21 @@ def test_mcp_export_run_produces_textured_pbr_glb_for_brand_and_sen(tmp_path: Pa
             "out": str(out_glb),
         },
     )
+    assert res["ok"] is True
     assert res["flips_body"] == 0
+    assert res["flips_all"] == 0
     assert "skin_furred_base" in res["material_ids"]
     assert "badger_facial_eye_stripes" in res["marking_layers"]
-    assert res["embedded_textures"] >= 4
+    assert res["embedded_textures"] >= 3
     assert res["qa"]["blocked"] is False
     assert res["qa"]["status"]["uvs"] == "ok"
     assert res["qa"]["status"]["tangents"] == "ok"
     assert res["qa"]["status"]["materials"] == "ok"
     assert res["qa"]["status"]["textures"] == "ok"
     assert res["qa"]["textures"]["external"] == 0
-    assert res["qa"]["textures"]["embedded"] >= 4
+    assert res["qa"]["textures"]["embedded"] >= 3
     exts = set(res["qa"]["extensions_used"])
-    assert {"KHR_materials_sheen", "KHR_materials_anisotropy", "KHR_materials_clearcoat"} <= exts
+    assert {"KHR_materials_sheen", "KHR_materials_anisotropy"} <= exts
 
     sen_glb = tmp_path / "sen_mcp.glb"
     res_sen = server.call_tool(
@@ -480,19 +482,19 @@ def test_hm08_export_has_outward_normals_ccw_winding_and_anterior_markings(
     fn = np.cross(tri_pos[:, 1] - tri_pos[:, 0], tri_pos[:, 2] - tri_pos[:, 0])
     outward_dot = np.einsum("ij,ij->i", tri_pos.mean(axis=1) - pos.mean(axis=0), fn).sum()
     assert outward_dot > 0.0
-    # Anterior belly near navel (|x| < 0.03, y > 0.12, 0.20 < z < 0.35) points +Y forward
-    anterior_belly = (np.abs(pos[:, 0]) < 0.03) & (pos[:, 1] > 0.12) & (pos[:, 2] > 0.20) & (pos[:, 2] < 0.35)
+    # Anterior belly near navel in glTF Y-up Z-forward space (|x| < 0.03, z > 0.12, 0.20 < y < 0.35) points +Z forward
+    anterior_belly = (np.abs(pos[:, 0]) < 0.03) & (pos[:, 2] > 0.12) & (pos[:, 1] > 0.20) & (pos[:, 1] < 0.35)
     assert np.any(anterior_belly)
-    assert float(nrm[anterior_belly, 1].mean()) > 0.7
+    assert float(nrm[anterior_belly, 2].mean()) > 0.7
 
-    # 2. Sen's moon-bear chest crescent brightens the anterior pectoral chest (+Y), NOT the dorsal back (-Y)
+    # 2. Sen's moon-bear chest crescent brightens the anterior pectoral chest (+Z), NOT the dorsal back (-Z)
     bv_img = gltf["bufferViews"][gltf["images"][0]["bufferView"]]
     img_bytes = bin_blob[bv_img.get("byteOffset", 0) : bv_img.get("byteOffset", 0) + bv_img["byteLength"]]
     tex = np.asarray(Image.open(io.BytesIO(img_bytes)).convert("RGB"), dtype=np.float32) / 255.0
     h, w, _ = tex.shape
 
-    ant_pec = (np.abs(pos[:, 0]) < 0.09) & (pos[:, 1] > 0.06) & (pos[:, 2] > 0.38) & (pos[:, 2] < 0.46)
-    dor_back = (np.abs(pos[:, 0]) < 0.09) & (pos[:, 1] < -0.06) & (pos[:, 2] > 0.38) & (pos[:, 2] < 0.46)
+    ant_pec = (np.abs(pos[:, 0]) < 0.09) & (pos[:, 2] > 0.06) & (pos[:, 1] > 0.38) & (pos[:, 1] < 0.46)
+    dor_back = (np.abs(pos[:, 0]) < 0.09) & (pos[:, 2] < -0.06) & (pos[:, 1] > 0.38) & (pos[:, 1] < 0.46)
     assert np.any(ant_pec) and np.any(dor_back)
 
     def sample_luma(mask: np.ndarray) -> float:

@@ -40,13 +40,18 @@ class BasePackage:
     triangles: np.ndarray      # (n_tris, 3) int64
     navel: int
     body_end: int
-    uvs: Optional[np.ndarray] = None               # (n_uvs, 2) float64 in [0, 1]
-    uv_triangles: Optional[np.ndarray] = None      # (n_tris, 3) int64 into uvs
-    mirror_partners: Optional[np.ndarray] = None   # (n_verts,) int64 sagittal partner
+    uvs: np.ndarray | None = None               # (n_uvs, 2) float64 in [0, 1]
+    uv_triangles: np.ndarray | None = None      # (n_tris, 3) int64 into uvs
+    mirror_partners: np.ndarray | None = None   # (n_verts,) int64 sagittal partner
     region_names: tuple[str, ...] = ()
-    vertex_regions: Optional[np.ndarray] = None    # (n_verts, n_regions) bool
+    vertex_regions: np.ndarray | None = None    # (n_verts, n_regions) bool
     face_group_names: tuple[str, ...] = ()
-    face_group_ids: Optional[np.ndarray] = None    # (n_tris,) int16
+    face_group_ids: np.ndarray | None = None    # (n_tris,) int16
+    source_n_verts: int = 0
+
+    def __post_init__(self) -> None:
+        if not self.source_n_verts:
+            self.source_n_verts = len(self.positions)
 
     @property
     def n_verts(self) -> int:
@@ -205,6 +210,17 @@ class BaseRegistry:
                 f"base {rid!r}: package holds {len(positions)} verts, record "
                 f"declares {topo['verts']} — package and record disagree"
             )
+        if "triangles" in topo and len(triangles) != topo["triangles"]:
+            raise BaseRecordError(
+                f"base {rid!r}: package holds {len(triangles)} triangles, record "
+                f"declares {topo['triangles']} — package and record disagree"
+            )
+        source_n_verts = int(topo.get("source_verts", len(positions)))
+        if source_n_verts < len(positions):
+            raise BaseRecordError(
+                f"base {rid!r}: source_verts ({source_n_verts}) cannot be smaller "
+                f"than package vertex count ({len(positions)})"
+            )
         if (uvs is None) != (uv_triangles is None):
             raise BaseRecordError(
                 f"base {rid!r}: uvs and uv_triangles must both be present or both absent"
@@ -243,6 +259,7 @@ class BaseRegistry:
             vertex_regions=vertex_regions,
             face_group_names=face_group_names,
             face_group_ids=face_group_ids,
+            source_n_verts=source_n_verts,
         )
         self._packages[rid] = pkg
         return pkg

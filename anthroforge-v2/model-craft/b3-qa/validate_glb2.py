@@ -57,7 +57,14 @@ import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                 "..", "..", "qa-gauntlet"))
-from validate_glb import parse_glb, read_accessor, world_matrices, GLBError
+from validate_glb import (
+    GLBError,
+    analyze_primitive_components,
+    parse_glb,
+    read_accessor,
+    scene_mesh_instances,
+    world_matrices,
+)
 
 EPS_AREA = 1e-14
 
@@ -130,66 +137,89 @@ def uv_overlap_estimate(uv, tris, grid=256):
 
     Area-conservation method: sum the triangles' UV areas, and compare
     with the actually-covered UV area (dense-sample occupancy on a
-    512x512 grid). If triangles tile cleanly, covered ~= summed; every
-    overlapped region is counted twice in the sum but once in coverage,
-    so overlap ~= 1 - covered/summed. Deliberate UV mirroring (halves
-    sharing an atlas) counts as overlap here BY DESIGN — the number says
-    "this much UV area is double-claimed", the human decides whether
-    that was intent. Only computed when UVs sit inside [0,1] (tiled
-    textures defeat the area argument); returns None otherwise.
+    fixed boolean grid). If triangles tile cleanly, covered ~= summed;
+    every overlapped region is counted twice in the sum but once in
+    coverage, so overlap ~= 1 - covered/summed. Deliberate UV mirroring
+    or stacked fur cards count as overlap here BY DESIGN.
+
+    Memory discipline: stacked UV triangles (e.g. thousands of fur cards
+    sharing a handful of atlas regions) are deduplicated BEFORE
+    midpoint subdivision, while ``total`` retains the full un-deduplicated
+    UV area sum, and sample occupancy is accumulated in bounded chunks
+    into a single ``grid x grid`` boolean array.
     """
     if len(tris) == 0:
         return None
     if ((uv < -1e-6) | (uv > 1 + 1e-6)).any():
         return None
-    t = uv[tris]  # (n,3,2)
-    ua, ub, uc = t[:, 0], t[:, 1], t[:, 2]
-    areas = abs(0.5 * ((ub[:, 0] - ua[:, 0]) * (uc[:, 1] - ua[:, 1])
-                       - (uc[:, 0] - ua[:, 0]) * (ub[:, 1] - ua[:, 1])))
+    ua, ub, uc = uv[tris[:, 0]], uv[tris[:, 1]], uv[tris[:, 2]]
+    areas = np.abs(0.5 * ((ub[:, 0] - ua[:, 0]) * (uc[:, 1] - ua[:, 1])
+                          - (uc[:, 0] - ua[:, 0]) * (ub[:, 1] - ua[:, 1])))
     total = float(areas.sum())
     if total < 1e-9:
         return None
-    # (caller unpacks estimate only; total kept for weighted aggregation
-    # via the module-level stash below)
-    # Occupancy by SUBDIVIDE-THEN-SAMPLE, fully vectorised. Two
-    # earlier attempts failed calibration and are documented so nobody
-    # re-tries them: (a) fixed samples-per-triangle under-fills big
-    # triangles (Poisson 1-e^-lambda with lambda ~0.5 read 0.7 fake
-    # "overlap" on clean atlases); (b) exact per-triangle cell-centre
-    # rasterisation is correct but its Python loop over 30k triangles
-    # with per-tri meshgrid allocation took >5 min on a 1.2M-vert
-    # sculpt. Here: midpoint-subdivide (vectorised) until every
-    # sub-triangle is <= ~4 grid cells, then ONE fixed 9-point
-    # barycentric lattice over all sub-triangles at once gives
-    # lambda >= ~6 samples/cell -> occupancy bias < 0.5%.
+
+    pos_mask = areas > 1e-12
+    if not np.any(pos_mask):
+        return None
+    t = np.stack([ua[pos_mask], ub[pos_mask], uc[pos_mask]], axis=1)
+    pos_areas = areas[pos_mask]
+
+    # Deduplicate stacked UV triangles (invariant to vertex permutation)
+    # before subdividing: fur-card assets can have 10k+ cards sharing <20
+    # unique UV triangles that each span 1/8 of the UV square.
+    tq = np.round(t * 1_000_000.0).astype(np.int64)
+    ck = np.sort((tq[:, :, 0] << 24) ^ tq[:, :, 1], axis=1)
+    ck_view = np.ascontiguousarray(ck).view(
+        np.dtype((np.void, ck.dtype.itemsize * 3))
+    ).ravel()
+    _, uniq_idx = np.unique(ck_view, return_index=True)
+    uniq_t = t[uniq_idx]
+    uniq_areas = pos_areas[uniq_idx]
+
+    occ = np.zeros(grid * grid, dtype=bool)
     thresh = 4.0 / float(grid * grid)
-    sub = t
-    sub_areas = areas.copy()
-    for _ in range(10):
-        big = sub_areas > thresh
-        if not big.any():
-            break
-        keep = sub[~big]
-        bt = sub[big]
-        a, b, c = bt[:, 0], bt[:, 1], bt[:, 2]
-        ab, bc, ca = (a + b) / 2, (b + c) / 2, (c + a) / 2
-        kids = np.stack([
-            np.stack([a, ab, ca], axis=1), np.stack([ab, b, bc], axis=1),
-            np.stack([ca, bc, c], axis=1), np.stack([ab, bc, ca], axis=1),
-        ], axis=1).reshape(-1, 3, 2)
-        sub = np.concatenate([keep, kids], axis=0) if len(keep) else kids
-        sub_areas = np.concatenate([
-            sub_areas[~big], np.repeat(sub_areas[big] / 4.0, 4)])
     bary = np.array([[1 / 3, 1 / 3, 1 / 3],
                      [0.5, 0.25, 0.25], [0.25, 0.5, 0.25], [0.25, 0.25, 0.5],
                      [0.6, 0.2, 0.2], [0.2, 0.6, 0.2], [0.2, 0.2, 0.6],
-                     [0.45, 0.45, 0.1], [0.1, 0.45, 0.45]])
-    pts = np.einsum("sb,tbu->tsu", bary, sub).reshape(-1, 2)
-    cell = (np.clip(pts, 0.0, 0.999999) * grid).astype(np.int64)
-    ckey = cell[:, 0].astype(np.int64) * grid + cell[:, 1]
-    covered = len(np.unique(ckey)) / float(grid * grid)
-    # occupancy underestimates true covered area for thin triangles;
-    # clamp into [0,1] and treat <3% as noise floor.
+                     [0.45, 0.45, 0.1], [0.1, 0.45, 0.45]], dtype=np.float64)
+    batch_tris = 4096
+    max_sub_chunk = 16384  # <= ~2.3 MiB per sample batch
+
+    def mark_samples(sub_tris):
+        for s0 in range(0, len(sub_tris), max_sub_chunk):
+            chunk = sub_tris[s0:s0 + max_sub_chunk]
+            pts = np.einsum("sb,tbu->tsu", bary, chunk).reshape(-1, 2)
+            cell = (np.clip(pts, 0.0, 0.999999) * grid).astype(np.int64)
+            occ[cell[:, 0] * grid + cell[:, 1]] = True
+
+    for b0 in range(0, len(uniq_t), batch_tris):
+        stack = [(uniq_t[b0:b0 + batch_tris], uniq_areas[b0:b0 + batch_tris], 0)]
+        while stack:
+            cur_t, cur_a, depth = stack.pop()
+            big = (cur_a > thresh) & (depth < 10)
+            if not np.any(big):
+                mark_samples(cur_t)
+                continue
+            if np.any(~big):
+                mark_samples(cur_t[~big])
+            bt = cur_t[big]
+            ba = cur_a[big] * 0.25
+            step = max_sub_chunk // 4
+            for k0 in range(0, len(bt), step):
+                sl = bt[k0:k0 + step]
+                sla = ba[k0:k0 + step]
+                a, b, c = sl[:, 0], sl[:, 1], sl[:, 2]
+                ab, bc, ca = (a + b) * 0.5, (b + c) * 0.5, (c + a) * 0.5
+                kids = np.concatenate([
+                    np.stack([a, ab, ca], axis=1),
+                    np.stack([ab, b, bc], axis=1),
+                    np.stack([ca, bc, c], axis=1),
+                    np.stack([ab, bc, ca], axis=1),
+                ], axis=0)
+                stack.append((kids, np.tile(sla, 4), depth + 1))
+
+    covered = float(occ.sum()) / float(grid * grid)
     est = 1.0 - covered / total
     return round(float(min(max(est, 0.0), 1.0)), 4), total
 
@@ -217,10 +247,7 @@ def validate2(path):
     textures = gltf.get("textures", [])
     images = gltf.get("images", [])
     world = world_matrices(gltf)
-    node_mesh = {}
-    for ni, n in enumerate(nodes):
-        if "mesh" in n and n["mesh"] not in node_mesh:
-            node_mesh[n["mesh"]] = world.get(ni, np.eye(4))
+    mesh_instances = scene_mesh_instances(gltf, world)
 
     # skin joint-count lookup for weight validation: node -> skin joints
     node_skin_joints = {}
@@ -235,8 +262,11 @@ def validate2(path):
     topo = {"boundary_edges": 0, "nonmanifold_edges": 0, "edges_total": 0,
             "duplicate_faces": 0, "unused_vertices": 0, "vertices_total": 0,
             "split_vertex_ratio": None}
-    winding = {"conflicts": 0, "faces_checked": 0, "faces_inverted": 0,
-               "closed_meshes": 0, "negative_volume_meshes": 0}
+    winding = {"conflicts": 0, "welded_conflicts": 0,
+               "faces_checked": 0, "faces_inverted": 0,
+               "closed_meshes": 0, "negative_volume_meshes": 0,
+               "closed_components": 0, "negative_volume_components": 0,
+               "signed_volume_m3": 0.0}
     uvrep = {"prims_textured_no_uv": 0, "prims_with_uv": 0,
              "uv_out_of_range_frac_max": 0.0, "overlap_estimate_max": None,
              "seam_edges": 0, "shared_edges": 0}
@@ -253,7 +283,8 @@ def validate2(path):
     _used_joints = set()
 
     for mi, mesh in enumerate(meshes):
-        mat4 = node_mesh.get(mi, np.eye(4))
+        instances = mesh_instances.get(mi, [(None, np.eye(4))])
+        mat4 = instances[0][1]
         skin_jc = mesh_skin_joints.get(mi)
         for prim in mesh.get("primitives", []):
             attrs = prim.get("attributes", {})
@@ -287,23 +318,27 @@ def validate2(path):
             used_verts[np.unique(tris)] = True
             topo["unused_vertices"] += int((~used_verts).sum())
             # split vertices: distinct indices sharing a position.
-            # Hash-quantised count (np.unique(axis=0) is O(n log n) with
-            # a huge constant — it was the sweep's bottleneck at 1M+
-            # verts; a 64-bit mix hash has the same answer up to
-            # negligible collision probability).
             if n <= 2000000:
                 q = np.round(pos * 1e5).astype(np.int64)
                 h = (q[:, 0] * 1000003) ^ (q[:, 1] * 1000033) ^ (q[:, 2] * 1000037)
                 nuniq = len(np.unique(h))
                 topo.setdefault("split_extra", 0)
                 topo["split_extra"] += int(n - nuniq)
-            # closed mesh + signed volume (world space)
-            if es["boundary_edges"] == 0 and es["nonmanifold_edges"] == 0:
-                winding["closed_meshes"] += 1
-                a, b, c = wpos[tris[:, 0]], wpos[tris[:, 1]], wpos[tris[:, 2]]
-                vol = float(np.einsum("ij,ij->i", a, np.cross(b, c)).sum() / 6.0)
-                if vol < 0:
-                    winding["negative_volume_meshes"] += 1
+            # closed mesh + welded component signed volumes across EVERY scene node instance
+            for _ni, inst_mat in instances:
+                inst_wpos = pos @ inst_mat[:3, :3].T + inst_mat[:3, 3]
+                if es["boundary_edges"] == 0 and es["nonmanifold_edges"] == 0:
+                    winding["closed_meshes"] += 1
+                    shifted = inst_wpos - inst_wpos[np.unique(tris)].mean(axis=0)
+                    a, b, c = shifted[tris[:, 0]], shifted[tris[:, 1]], shifted[tris[:, 2]]
+                    vol = float(np.einsum("ij,ij->i", a, np.cross(b, c)).sum() / 6.0)
+                    if vol < -1e-12:
+                        winding["negative_volume_meshes"] += 1
+                cs = analyze_primitive_components(inst_wpos, tris)
+                winding["closed_components"] += cs["closed_components"]
+                winding["negative_volume_components"] += cs["negative_volume_components"]
+                winding["welded_conflicts"] += cs["winding_conflicts"]
+                winding["signed_volume_m3"] += cs["signed_volume_m3"]
 
             # --- winding vs vertex normals (sample big meshes)
             if "NORMAL" in attrs:
@@ -508,9 +543,18 @@ def validate2(path):
     inv_frac = (winding["faces_inverted"] / winding["faces_checked"]
                 if winding["faces_checked"] else 0)
     winding["inverted_face_frac"] = round(float(inv_frac), 4)
-    st["winding"] = ("fail" if inv_frac > 0.05 or winding["negative_volume_meshes"] > 0
-                     else "warn" if (inv_frac > 0.005 or winding["conflicts"] > 0)
-                     else "ok")
+    winding["signed_volume_m3"] = round(float(winding["signed_volume_m3"]), 6)
+    st["winding"] = (
+        "fail" if (
+            inv_frac > 0.05
+            or winding["negative_volume_meshes"] > 0
+            or winding["negative_volume_components"] > 0
+        ) else "warn" if (
+            inv_frac > 0.005
+            or winding["conflicts"] > 0
+            or winding["welded_conflicts"] > 0
+        ) else "ok"
+    )
     st["uv"] = ("fail" if uvrep["prims_textured_no_uv"] > 0 else
                 "warn" if (uvrep["overlap_estimate_area_weighted"] or 0) > 0.20
                 else "ok")

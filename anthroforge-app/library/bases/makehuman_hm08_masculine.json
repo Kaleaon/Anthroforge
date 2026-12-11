@@ -5,20 +5,21 @@
   "label": "MakeHuman hm08 \u2014 masculine macro (gender 1.0)",
   "package": "makehuman_hm08_masculine.npz",
   "topology": {
-    "verts": 19158,
+    "verts": 13380,
     "body_verts": 13380,
-    "triangles": 36972,
+    "source_verts": 19158,
+    "triangles": 26756,
     "vertex_order": "MPFB base.obj order; .target instances index this order",
     "frame": "frame 1 (base.obj canonical): (x, z_obj, y_obj) x 0.1 m, metres, up = +axis2 in stored array order [width, depth, height] as written by the proof builders (pos = [obj.x, obj.z, obj.y])"
   },
   "uv": {
     "vt_count": 21334,
-    "uv_triangles": 36972,
+    "uv_triangles": 26756,
     "mirror_convention": "shared_texel",
-    "paired_vertices": 19158,
+    "paired_vertices": 13380,
     "shared_texel_within_0.02_pct": 99.97,
-    "mean_abs_du": 2.3e-05,
-    "mean_abs_dv": 1.4e-05,
+    "mean_abs_du": 3e-05,
+    "mean_abs_dv": 7e-06,
     "bounds": {
       "u": [
         0.009208,

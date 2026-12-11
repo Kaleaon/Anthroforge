@@ -37,8 +37,10 @@ from .geometry import (
     build_gltf_material_spec,
     compute_vertex_normals,
     degenerate_face_mask,
+    export_positions,
     face_normals,
     load_instance,
+    signed_volume,
     write_glb,
 )
 from .markings import bake_character_surface_maps, generate_eye_texture_png
@@ -97,6 +99,7 @@ class BuildReport:
     base_degenerate_faces: int | None = None
     degenerate_faces: int | None = None
     new_degenerate_faces: int | None = None
+    body_volume_m3: float | None = None
     nonfinite_vertices: int = 0
     material_ids: list[str] = field(default_factory=list)
     marking_layers: list[str] = field(default_factory=list)
@@ -111,6 +114,7 @@ class BuildReport:
             and self.flips_all in (0, None)
             and self.new_degenerate_faces in (0, None)
             and self.nonfinite_vertices == 0
+            and (self.body_volume_m3 is None or self.body_volume_m3 > 0.0)
             and not (self.qa and self.qa.get("blocked"))
         )
 
@@ -132,7 +136,7 @@ def _merge_warnings(report, effective) -> list[str]:
     return [w.message for w in (*report.warnings, *effective.warnings)]
 
 
-def run_qa_gauntlet(glb_path: str | Path) -> dict | None:
+def run_qa_gauntlet(glb_path: str | Path, *, role: str = "avatar") -> dict | None:
     """Run the QA gauntlet on one GLB and return its verdict summary,
     or None when the gauntlet is not available on this machine."""
     if not QA_GAUNTLET.is_file():
@@ -143,7 +147,15 @@ def run_qa_gauntlet(glb_path: str | Path) -> dict | None:
     with tempfile.TemporaryDirectory() as td:
         out_dir = Path(td) / "results"
         proc = subprocess.run(
-            [sys.executable, str(QA_GAUNTLET), str(glb_path), "--out", str(out_dir)],
+            [
+                sys.executable,
+                str(QA_GAUNTLET),
+                str(glb_path),
+                "--role",
+                role,
+                "--out",
+                str(out_dir),
+            ],
             capture_output=True, text=True, timeout=300,
         )
         results = sorted(out_dir.glob("*.qa.json")) if out_dir.is_dir() else []
@@ -156,17 +168,23 @@ def run_qa_gauntlet(glb_path: str | Path) -> dict | None:
         data = json.loads(results[0].read_text(encoding="utf-8"))
     # Gauntlet report shape: flat fields + a `status` dict whose values
     # are ok / warn / fail per gate (parse, skin, contract, morphs,
-    # textures, geometry, scale, uvs, tangents, materials).
+    # textures, geometry, winding, scale, uvs, tangents, materials).
+    # The block list (qa-gauntlet REPORT.md): parse failure, NaN/Inf verts,
+    # external texture URIs, degenerate tris > 0.1%, invalid UVs/tangents/
+    # materials, or negative-volume closed shells.
     status = data.get("status", {}) if isinstance(data, dict) else {}
     textures = data.get("textures", {}) if isinstance(data, dict) else {}
+    neg_vol_comps = int(data.get("negative_volume_components") or 0)
     blocked = (
         any(v == "fail" for v in status.values())
         or data.get("parses") is False
         or (data.get("nan_vertices") or 0) > 0
         or (textures.get("external") or 0) > 0
+        or neg_vol_comps > 0
     )
     return {
         "file": glb_path.name,
+        "role": data.get("role", role),
         "status": status,
         "parses": data.get("parses"),
         "nan_vertices": data.get("nan_vertices"),
@@ -178,18 +196,14 @@ def run_qa_gauntlet(glb_path: str | Path) -> dict | None:
         "uvs": data.get("uvs"),
         "tangents": data.get("tangents"),
         "extensions_used": data.get("extensions_used", []),
+        "up_axis": data.get("up_axis"),
+        "upright_y": data.get("upright_y"),
+        "closed_components": data.get("closed_components"),
+        "negative_volume_components": neg_vol_comps,
+        "winding_conflicts": data.get("winding_conflicts"),
+        "signed_volume_m3": data.get("signed_volume_m3"),
         "blocked": blocked,
     }
-
-
-def _needs_outward_winding_flip(base: BasePackage) -> bool:
-    """Return True if canonical triangle winding points inward (e.g. frame-1 Y/Z axis swap)."""
-    fmask = base.body_face_mask if np.any(base.body_face_mask) else np.ones(len(base.triangles), dtype=bool)
-    tri_pos = base.positions[base.triangles[fmask]]
-    fn = np.cross(tri_pos[:, 1] - tri_pos[:, 0], tri_pos[:, 2] - tri_pos[:, 0])
-    tri_centers = tri_pos.mean(axis=1)
-    mesh_center = tri_centers.mean(axis=0)
-    return float(np.einsum("ij,ij->i", tri_centers - mesh_center, fn).sum()) < 0.0
 
 
 def _extract_group_submesh(
@@ -442,6 +456,7 @@ def build_character(
     positions = base.positions.copy()
     applied: list[str] = []
     unapplied: list[str] = []
+    instance_warnings: list[str] = []
     for sid in sorted(effective.sliders):
         value = effective.sliders[sid]
         if abs(value) < 1e-12:
@@ -453,8 +468,12 @@ def build_character(
             continue
         variant = belly_variant if sid == "body.belly.protrusion" else None
         fld = load_instance(sid, instance, base.id, base.n_verts,
-                            WORKSPACE_ROOT, variant=variant)
-        positions = positions + fld.at(value)
+                            WORKSPACE_ROOT, variant=variant,
+                            source_verts=base.source_n_verts)
+        applied_value, cap_warning = fld.clamp(value)
+        if cap_warning is not None:
+            instance_warnings.append(cap_warning)
+        positions = positions + fld.at(applied_value)
         applied.append(sid)
 
     nonfinite_vertices = int((~np.isfinite(positions).all(axis=1)).sum())
@@ -476,21 +495,30 @@ def build_character(
     base_degenerate_faces = int(base_degenerate.sum())
     degenerate_faces = int(mesh_degenerate.sum())
     new_degenerate_faces = int((mesh_degenerate & ~base_degenerate).sum())
-    if strict and (flips_all or new_degenerate_faces):
+    body_tris = base.triangles[base.body_face_mask]
+    body_volume_m3 = (
+        signed_volume(export_positions(positions), body_tris)
+        if len(body_tris) else None
+    )
+    if strict and (
+        flips_all
+        or new_degenerate_faces
+        or (body_volume_m3 is not None and body_volume_m3 <= 0.0)
+    ):
         raise GeometryError(
             f"build of character {character.id!r} on base {base.id!r}: "
             f"geometry gate failed — {flips_all} flipped faces across the full mesh, "
-            f"{new_degenerate_faces} newly degenerate faces"
+            f"{new_degenerate_faces} newly degenerate faces, "
+            f"body signed volume {body_volume_m3!r} m^3"
         )
 
     material_ids: list[str] = []
     marking_layers: list[str] = []
     embedded_textures = 0
     if base.has_uvs and base.uv_triangles is not None:
-        flip_winding = _needs_outward_winding_flip(base)
-        export_tris = base.triangles[:, [0, 2, 1]] if flip_winding else base.triangles
-        export_uv_tris = base.uv_triangles[:, [0, 2, 1]] if flip_winding else base.uv_triangles
-        canonical_normals = compute_vertex_normals(positions, export_tris)
+        # write_glb converts Frame-1 [x, depth, height] -> glTF [x, +Y, +Z]
+        # without reversing triangle indices, restoring outward right-handed winding.
+        canonical_normals = compute_vertex_normals(export_positions(positions), base.triangles)
         if library.materials is not None:
             prims, gltf_mats, material_ids, marking_layers, embedded_textures = (
                 _build_pbr_primitives_and_materials(
@@ -498,8 +526,8 @@ def build_character(
                     base,
                     positions,
                     canonical_normals,
-                    export_tris,
-                    export_uv_tris,
+                    base.triangles,
+                    base.uv_triangles,
                     library,
                     texture_size=texture_size,
                 )
@@ -507,7 +535,7 @@ def build_character(
             glb = write_glb(
                 out_path,
                 positions,
-                export_tris,
+                base.triangles,
                 primitives=prims,
                 materials=gltf_mats,
             )
@@ -515,19 +543,16 @@ def build_character(
             glb = write_glb(
                 out_path,
                 positions,
-                export_tris,
+                base.triangles,
                 normals=canonical_normals,
                 uvs=base.uvs,
-                uv_triangles=export_uv_tris,
+                uv_triangles=base.uv_triangles,
             )
     else:
-        export_tris = (
-            base.triangles[:, [0, 2, 1]] if _needs_outward_winding_flip(base) else base.triangles
-        )
-        glb = write_glb(out_path, positions, export_tris)
+        glb = write_glb(out_path, positions, base.triangles)
 
     qa = run_qa_gauntlet(glb) if run_qa else None
-    warnings = _merge_warnings(report, effective)
+    warnings = _merge_warnings(report, effective) + instance_warnings
     if unapplied:
         warnings.append(
             f"{len(unapplied)} active slider(s) have no geometry instance on "
@@ -537,6 +562,11 @@ def build_character(
         warnings.append(f"Full-mesh fold gate: {flips_all} face(s) flipped")
     if new_degenerate_faces:
         warnings.append(f"Geometry gate: {new_degenerate_faces} newly degenerate face(s)")
+    if body_volume_m3 is not None and body_volume_m3 <= 0.0:
+        warnings.append(
+            f"Winding gate: closed body shell has non-positive signed volume "
+            f"({body_volume_m3:.6f} m^3)"
+        )
     return BuildReport(
         character_id=character.id,
         base_id=base.id,
@@ -552,6 +582,7 @@ def build_character(
         base_degenerate_faces=base_degenerate_faces,
         degenerate_faces=degenerate_faces,
         new_degenerate_faces=new_degenerate_faces,
+        body_volume_m3=body_volume_m3,
         nonfinite_vertices=nonfinite_vertices,
         material_ids=material_ids,
         marking_layers=marking_layers,
