@@ -45,7 +45,7 @@ import json as _json
 import struct
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 import numpy as np
 
@@ -112,7 +112,7 @@ class InstanceField:
     slider_id: str
     base_id: str
     linear: np.ndarray                       # (n_verts, 3) metres
-    sag: Optional[np.ndarray] = None         # gravity component, if coupled
+    sag: np.ndarray | None = None            # gravity component, if coupled
     gamma: float = 2.0
 
     def __post_init__(self) -> None:
@@ -180,7 +180,7 @@ def load_instance(
     n_verts: int,
     workspace_root: str | Path,
     *,
-    variant: Optional[str] = None,
+    variant: str | None = None,
 ) -> InstanceField:
     """Load one record instance entry as an :class:`InstanceField`.
 
@@ -289,7 +289,7 @@ def count_flips(
     base_positions: np.ndarray,
     positions: np.ndarray,
     triangles: np.ndarray,
-    face_mask: Optional[np.ndarray] = None,
+    face_mask: np.ndarray | None = None,
 ) -> int:
     """Fold gate: faces whose normal flipped vs the base pose — the
     hard QA gate every proof in the lineage ships against (0 flips at
@@ -351,11 +351,11 @@ def write_glb(
     positions: np.ndarray,
     triangles: np.ndarray,
     *,
-    skin: Optional[dict[str, Any]] = None,
-    morph_targets: Optional[list[dict[str, Any]]] = None,
-    morph_weights: Optional[list[float]] = None,
-    extra_primitives: Optional[list[dict[str, Any]]] = None,
-    colors: Optional[np.ndarray] = None,
+    skin: dict[str, Any] | None = None,
+    morph_targets: list[dict[str, Any]] | None = None,
+    morph_weights: list[float] | None = None,
+    extra_primitives: list[dict[str, Any]] | None = None,
+    colors: np.ndarray | None = None,
     mesh_name: str = "body",
 ) -> Path:
     """Write a valid GLB 2.0 binary file.
@@ -381,7 +381,7 @@ def write_glb(
         component_type: int,
         acc_type: str,
         *,
-        target: Optional[int] = None,
+        target: int | None = None,
         with_minmax: bool = False,
     ) -> int:
         nonlocal offset
@@ -418,10 +418,10 @@ def write_glb(
         p_vn: np.ndarray,
         p_tris: np.ndarray,
         *,
-        p_colors: Optional[np.ndarray] = None,
-        p_joints: Optional[np.ndarray] = None,
-        p_weights: Optional[np.ndarray] = None,
-        p_targets: Optional[list[dict[str, Any]]] = None,
+        p_colors: np.ndarray | None = None,
+        p_joints: np.ndarray | None = None,
+        p_weights: np.ndarray | None = None,
+        p_targets: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         pos_acc = add_buffer_accessor(p_pos, 5126, "VEC3", target=34962, with_minmax=True)
         nrm_acc = add_buffer_accessor(p_vn, 5126, "VEC3", target=34962)
@@ -530,7 +530,7 @@ def write_glb(
             scene_roots.append(len(nodes) - 1)
     else:
         bone_names: list[str] = list(skin["bone_names"])
-        parents: dict[str, Optional[str]] = dict(skin["parents"])
+        parents: dict[str, str | None] = dict(skin["parents"])
         local_tr: dict[str, list[float]] = dict(skin["local_translations"])
         ibms = np.ascontiguousarray(skin["inverse_bind_matrices"], dtype=np.float32).reshape(len(bone_names), 16)
         ibm_acc = add_buffer_accessor(ibms, 5126, "MAT4")

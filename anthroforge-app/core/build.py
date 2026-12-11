@@ -30,7 +30,7 @@ import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 import numpy as np
 
@@ -73,7 +73,7 @@ class Library:
     anatomy: AnatomyLibrary = field(default_factory=AnatomyLibrary)
 
     @classmethod
-    def load(cls, library: str | Path = DEFAULT_LIBRARY) -> "Library":
+    def load(cls, library: str | Path = DEFAULT_LIBRARY) -> Library:
         library = Path(library)
         part_folders: list[Path] = []
         if (library / "parts").is_dir():
@@ -106,16 +106,16 @@ class BuildReport:
     unapplied: list[str] = field(default_factory=list)     # effective, no instance on base
     assembled_parts: list[dict[str, Any]] = field(default_factory=list)
     unapplied_parts: list[dict[str, Any]] = field(default_factory=list)
-    flips_body: Optional[int] = None
-    flips_all: Optional[int] = None
-    min_body_dot: Optional[float] = None   # thinnest body fold-gate margin
-    min_all_dot: Optional[float] = None    # thinnest full-mesh fold-gate margin
-    base_degenerate_faces: Optional[int] = None
-    degenerate_faces: Optional[int] = None
-    new_degenerate_faces: Optional[int] = None
+    flips_body: int | None = None
+    flips_all: int | None = None
+    min_body_dot: float | None = None   # thinnest body fold-gate margin
+    min_all_dot: float | None = None    # thinnest full-mesh fold-gate margin
+    base_degenerate_faces: int | None = None
+    degenerate_faces: int | None = None
+    new_degenerate_faces: int | None = None
     nonfinite_vertices: int = 0
-    glb_path: Optional[str] = None
-    qa: Optional[dict] = None                              # qa-gauntlet verdicts
+    glb_path: str | None = None
+    qa: dict | None = None                              # qa-gauntlet verdicts
 
     @property
     def ok(self) -> bool:
@@ -128,7 +128,7 @@ class BuildReport:
         )
 
 
-def _character_body_plan(character: Character, body_plan: Optional[str] = None) -> str:
+def _character_body_plan(character: Character, body_plan: str | None = None) -> str:
     if body_plan is not None:
         return body_plan
     ident = character.identity or {}
@@ -142,7 +142,7 @@ def evaluate_character(
     library: Library,
     *,
     adult_content_enabled: bool = False,
-    body_plan: Optional[str] = None,
+    body_plan: str | None = None,
     strict_parts: bool = False,
 ):
     """Vector + anatomy validation half of the pipeline: validate + couple.
@@ -163,7 +163,7 @@ def evaluate_character(
     return report, effective
 
 
-def run_qa_gauntlet(glb_path: str | Path) -> Optional[dict]:
+def run_qa_gauntlet(glb_path: str | Path) -> dict | None:
     """Run the QA gauntlet on one GLB and return its verdict summary,
     or None when the gauntlet is not available on this machine."""
     if not QA_GAUNTLET.is_file():
@@ -209,11 +209,11 @@ def build_character(
     library: Library,
     *,
     out_path: str | Path,
-    belly_variant: Optional[str] = None,
+    belly_variant: str | None = None,
     strict: bool = False,
     run_qa: bool = True,
     adult_content_enabled: bool = False,
-    body_plan: Optional[str] = None,
+    body_plan: str | None = None,
 ) -> BuildReport:
     """Evaluate a character onto its base, assemble parts, and export a 36-bone skinned GLB.
 
