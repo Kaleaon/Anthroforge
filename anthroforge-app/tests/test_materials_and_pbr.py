@@ -101,7 +101,7 @@ def test_head_v5_all_21_meshes_have_uvs_tangents_materials_and_symmetry():
     rep = validate_glb.validate(str(HEAD_V5_GLB))
     assert rep["parses"] is True
     assert rep["meshes"] == 24  # 21 surface/part meshes + Skull/Muscles/SkullMandible anatomy layers
-    assert rep["primitives"] == 21
+    assert rep["primitives"] == 24
     assert rep["nan_vertices"] == 0
     assert rep["degenerate_triangles"] == 0
     assert rep["status"]["uvs"] == "ok"

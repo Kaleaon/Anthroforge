@@ -269,6 +269,7 @@ def patch_head_v5_glb(glb_path: Path = GLB_PATH) -> dict:
                     prim["material"] = tissue_mat_idx
 
             # 2. Ensure single-tile [0, 1] mirror-symmetric TEXCOORD_0
+            uv_updated = False
             if "TEXCOORD_0" not in attrs:
                 if node_name == "TissueHead":
                     uv = project_cylindrical_symmetric_uv(pos, ATLAS_BOXES["TissueHead"])
@@ -289,6 +290,7 @@ def patch_head_v5_glb(glb_path: Path = GLB_PATH) -> dict:
                 attrs["TEXCOORD_0"] = _write_accessor_bytes(
                     gltf, bin_buf, uv, 5126, "VEC2"
                 )
+                uv_updated = True
             else:
                 uv = _get_accessor_array(gltf, orig_bin, attrs["TEXCOORD_0"]).astype(np.float32)
                 if uv.min() < 0.0 or uv.max() > 1.0:
@@ -296,12 +298,14 @@ def patch_head_v5_glb(glb_path: Path = GLB_PATH) -> dict:
                     attrs["TEXCOORD_0"] = _write_accessor_bytes(
                         gltf, bin_buf, uv, 5126, "VEC2"
                     )
+                    uv_updated = True
 
-            # 3. Compute & serialize TANGENT (VEC4 float32)
-            tan = compute_tangents_vec4(pos, nrm, uv, tris)
-            attrs["TANGENT"] = _write_accessor_bytes(
-                gltf, bin_buf, tan, 5126, "VEC4"
-            )
+            # 3. Compute & serialize TANGENT (VEC4 float32) when missing or UVs changed
+            if uv_updated or "TANGENT" not in attrs:
+                tan = compute_tangents_vec4(pos, nrm, uv, tris)
+                attrs["TANGENT"] = _write_accessor_bytes(
+                    gltf, bin_buf, tan, 5126, "VEC4"
+                )
 
             mat_name = gltf["materials"][prim["material"]].get("name")
             summary[node_name] = {

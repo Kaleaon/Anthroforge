@@ -1201,7 +1201,7 @@ def compose_body_fields(
             [
                 float(derived.get(f"tissue.{r}", t_level * ref_prof.get(r, 0.5)))
                 / max(t_level * ref_prof.get(r, 0.5), 1e-12)
-                for r in base.region_names
+                for r in base.tissue_region_names
             ],
             dtype=np.float64,
         )
@@ -2499,10 +2499,30 @@ def write_glb(
         for mname, (hpos, htris) in head_meshes.items():
             h_pos, h_vn, h_idx = _validate_and_prepare_mesh(
                 mname, hpos, htris, coord_mode="blender_zup")
+            # Shared-texel cylindrical single-tile [0, 1] UVs + MikkTSpace tangents
+            ax = np.abs(h_pos[:, 0].astype(np.float64))
+            up = h_pos[:, 1].astype(np.float64)
+            fwd = h_pos[:, 2].astype(np.float64)
+            c_fwd = 0.5 * (float(fwd.min()) + float(fwd.max()))
+            theta = np.arctan2(ax, fwd - c_fwd) / np.pi
+            v_span = max(float(up.max() - up.min()), 1e-8)
+            h_uv = np.clip(
+                np.stack([0.02 + 0.96 * theta, 0.02 + 0.96 * (up - up.min()) / v_span], axis=1),
+                0.0,
+                1.0,
+            ).astype(np.float32)
+            h_tan = compute_tangents(
+                h_pos.astype(np.float64),
+                h_vn.astype(np.float64),
+                h_uv.astype(np.float64),
+                h_idx.reshape(-1, 3).astype(np.int64),
+            )
             h_prim = {
                 "attributes": {
                     "POSITION": _add_accessor(h_pos, 5126, "VEC3", 34962, with_minmax=True),
                     "NORMAL": _add_accessor(h_vn, 5126, "VEC3", 34962),
+                    "TEXCOORD_0": _add_accessor(h_uv, 5126, "VEC2", 34962, with_minmax=True),
+                    "TANGENT": _add_accessor(h_tan, 5126, "VEC4", 34962),
                 },
                 "indices": _add_accessor(h_idx, 5125, "SCALAR", 34963),
                 "mode": 4,
