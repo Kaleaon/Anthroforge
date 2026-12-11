@@ -1,4 +1,5 @@
-/* Shared character record builder, applier, and import-modal controller.
+/* Shared character record builder, applier, import controller, snapshot history,
+ * and offline localStorage autosave.
  *
  * Used by both telegram-miniapp/index.html and anthroforge-v2/anthroforge_3d_pro_v2.html
  * as a classic IIFE script (works over file:// and HTTP without ES module CORS issues).
@@ -19,6 +20,7 @@
   };
   var VALID_BASE_BODIES = ['max', 'maxine', 'maxwell', 'bara'];
   var SAFE_CHAR_ID = /^[A-Za-z0-9_-]+$/;
+  var MAX_HISTORY_SNAPSHOTS = 50;
 
   function cloneJson(value) {
     if (value === null || typeof value !== 'object') return value;
@@ -34,9 +36,65 @@
     });
     if (incoming && typeof incoming === 'object' && !Array.isArray(incoming)) {
       Object.keys(incoming).forEach(function (k) {
-        target[k] = incoming[k];
+        if (typeof incoming[k] === 'number' && isFinite(incoming[k])) {
+          target[k] = incoming[k];
+        }
       });
     }
+  }
+
+  function isCharacterFile(file) {
+    if (!file || typeof file.name !== 'string') return false;
+    var lower = file.name.toLowerCase();
+    return lower.endsWith('.afchar.json') || lower.endsWith('.json') || file.type === 'application/json';
+  }
+
+  function readFileAsText(file) {
+    if (file && typeof file.text === 'function') {
+      return file.text();
+    }
+    return new Promise(function (resolve, reject) {
+      if (typeof FileReader === 'undefined') {
+        reject(new Error('FileReader unavailable in this environment'));
+        return;
+      }
+      var reader = new FileReader();
+      reader.onload = function () { resolve(String(reader.result || '')); };
+      reader.onerror = function () { reject(reader.error || new Error('Failed to read file')); };
+      reader.readAsText(file);
+    });
+  }
+
+  function serializeBonePose(manualBoneOffsets) {
+    var pose = {};
+    if (!manualBoneOffsets || typeof manualBoneOffsets !== 'object') return pose;
+    Object.keys(manualBoneOffsets).sort().forEach(function (bone) {
+      var off = manualBoneOffsets[bone];
+      if (!off || typeof off !== 'object') return;
+      var rx = (typeof off.rx === 'number' && isFinite(off.rx)) ? Number(off.rx.toFixed(3)) : 0;
+      var ry = (typeof off.ry === 'number' && isFinite(off.ry)) ? Number(off.ry.toFixed(3)) : 0;
+      var rz = (typeof off.rz === 'number' && isFinite(off.rz)) ? Number(off.rz.toFixed(3)) : 0;
+      if (rx !== 0 || ry !== 0 || rz !== 0) {
+        pose[bone] = { rx: rx, ry: ry, rz: rz };
+      }
+    });
+    return pose;
+  }
+
+  function applyBonePose(targetOffsets, incomingPose) {
+    if (!targetOffsets || typeof targetOffsets !== 'object') return;
+    Object.keys(targetOffsets).forEach(function (bone) {
+      targetOffsets[bone] = { rx: 0, ry: 0, rz: 0 };
+    });
+    if (!incomingPose || typeof incomingPose !== 'object' || Array.isArray(incomingPose)) return;
+    Object.keys(incomingPose).forEach(function (bone) {
+      var off = incomingPose[bone];
+      if (!off || typeof off !== 'object') return;
+      var rx = (typeof off.rx === 'number' && isFinite(off.rx)) ? off.rx : 0;
+      var ry = (typeof off.ry === 'number' && isFinite(off.ry)) ? off.ry : 0;
+      var rz = (typeof off.rz === 'number' && isFinite(off.rz)) ? off.rz : 0;
+      targetOffsets[bone] = { rx: rx, ry: ry, rz: rz };
+    });
   }
 
   function createRecordHelper(options) {
@@ -54,6 +112,22 @@
     if (!state.coreSliders || typeof state.coreSliders !== 'object' || Array.isArray(state.coreSliders)) {
       state.coreSliders = {};
     }
+
+    // Capture clean initial defaults from opts.defaults or the initial state shape
+    // so importing a new character never leaves stale values from a prior build.
+    var initialDefaults = {
+      activeSpecies: (opts.defaults && opts.defaults.activeSpecies) || state.activeSpecies || 'fennec',
+      baseBody: (opts.defaults && opts.defaults.baseBody) || state.baseBody || 'max',
+      equipped: cloneJson((opts.defaults && opts.defaults.equipped) || state.equipped || {}),
+      colors: cloneJson((opts.defaults && opts.defaults.colors) || state.colors || {}),
+      morphs: cloneJson((opts.defaults && opts.defaults.morphs) || state.morphs || {}),
+      bodyslide: cloneJson((opts.defaults && opts.defaults.bodyslide) || state.bodyslide || {}),
+      sos: cloneJson((opts.defaults && opts.defaults.sos) || state.sos || {}),
+      drivers: cloneJson((opts.defaults && opts.defaults.drivers) || state.drivers || {})
+    };
+    Object.keys(initialDefaults.bodyslide).forEach(function (k) {
+      initialDefaults.bodyslide[k] = 0;
+    });
 
     function getShareCode() {
       return opts.shareCode || global.AFShareCode || null;
@@ -79,6 +153,15 @@
     var storedSpeciesKey = null;
     var storedFur = {};
     var storedUnmappedSliders = null;
+
+    function resetSection(target, source) {
+      if (!target || typeof target !== 'object') return;
+      Object.keys(target).forEach(function (k) {
+        if (source && k in source) {
+          target[k] = source[k];
+        }
+      });
+    }
 
     function buildRecord(sculptOptions) {
       var sliders = {};
@@ -133,6 +216,10 @@
         head_shape: cloneJson(state.headShape || {}),
         head_sculpt: headSculptPayload
       };
+      var sparsePose = serializeBonePose(state.manualBoneOffsets);
+      if (Object.keys(sparsePose).length > 0) {
+        identity.pose = sparsePose;
+      }
       if (storedUnmappedSliders && Object.keys(storedUnmappedSliders).length) {
         identity.unmapped_sliders = cloneJson(storedUnmappedSliders);
       }
@@ -160,16 +247,28 @@
       return raw;
     }
 
-    function applyRecord(record) {
-      if (!record || record.format !== 'anthroforge.character') {
+    function applyRecord(record, applyOpts) {
+      if (!record || typeof record !== 'object' || record.format !== 'anthroforge.character') {
         throw new Error('not an AnthroForge character record');
       }
+      if (record.version !== undefined && record.version !== 1) {
+        throw new Error('unsupported character record version: ' + record.version);
+      }
+
+      var aopts = applyOpts || {};
+      if (!aopts.skipBeforeHook && typeof opts.onBeforeApply === 'function') {
+        opts.onBeforeApply(record);
+      }
+
       if (typeof record.id === 'string' && SAFE_CHAR_ID.test(record.id)) {
         charId = record.id;
       }
       if (typeof record.name === 'string') {
         storedName = record.name;
         if (typeof opts.setName === 'function') opts.setName(record.name);
+      } else {
+        storedName = '';
+        if (typeof opts.setName === 'function') opts.setName('');
       }
 
       var sliders = record.sliders || {};
@@ -177,9 +276,39 @@
       var recSpecies = (record.species_preset && typeof record.species_preset.preset === 'string' && record.species_preset.preset)
         || (typeof identity.species === 'string' && identity.species)
         || null;
-      if (recSpecies) {
-        state.activeSpecies = recSpecies;
+
+      // 1. Reset active state to clean defaults before restoring incoming fields.
+      state.activeSpecies = recSpecies || initialDefaults.activeSpecies;
+      state.baseBody = initialDefaults.baseBody;
+      resetSection(state.equipped, initialDefaults.equipped);
+      resetSection(state.colors, initialDefaults.colors);
+      resetSection(state.morphs, initialDefaults.morphs);
+      resetSection(state.sos, initialDefaults.sos);
+      resetSection(state.drivers, initialDefaults.drivers);
+      if (state.bodyslide && typeof state.bodyslide === 'object') {
+        Object.keys(state.bodyslide).forEach(function (k) {
+          state.bodyslide[k] = 0;
+        });
       }
+      if (!state.headShape || typeof state.headShape !== 'object' || Array.isArray(state.headShape)) {
+        state.headShape = {};
+      }
+      resetAndApplyHeadShape(state.headShape, identity.head_shape);
+      applyBonePose(state.manualBoneOffsets, null);
+
+      // Seed species preset defaults when the record names a known web species preset,
+      // then let explicit record fields below override them.
+      var speciesMap = opts.speciesPresets || {};
+      var presetMeta = recSpecies && speciesMap[recSpecies] ? speciesMap[recSpecies] : null;
+      if (presetMeta) {
+        if (presetMeta.baseBody && VALID_BASE_BODIES.indexOf(presetMeta.baseBody) >= 0) {
+          state.baseBody = presetMeta.baseBody;
+        }
+        if (presetMeta.equipped) resetSection(state.equipped, presetMeta.equipped);
+        if (presetMeta.colors) resetSection(state.colors, presetMeta.colors);
+        if (presetMeta.morphs) resetSection(state.morphs, presetMeta.morphs);
+      }
+
       if (record.species_preset && typeof record.species_preset === 'object' && !Array.isArray(record.species_preset)) {
         storedSpeciesPreset = cloneJson(record.species_preset);
         storedSpeciesKey = state.activeSpecies || 'fennec';
@@ -195,26 +324,20 @@
         ? cloneJson(identity.unmapped_sliders)
         : null;
 
-      if (!state.headShape || typeof state.headShape !== 'object' || Array.isArray(state.headShape)) {
-        state.headShape = {};
-      }
-      resetAndApplyHeadShape(state.headShape, identity.head_shape);
-
+      // 2. Restore carried web sections (morphs, sos, drivers).
       [['morphs', state.morphs], ['sos', state.sos], ['drivers', state.drivers]].forEach(function (pair) {
         var vals = identity[pair[0]];
         var target = pair[1];
         if (vals && typeof vals === 'object' && target && typeof target === 'object') {
           Object.keys(vals).forEach(function (k) {
-            if (k in target) target[k] = vals[k];
+            if (k in target && typeof vals[k] === 'number' && isFinite(vals[k])) {
+              target[k] = vals[k];
+            }
           });
         }
       });
 
-      if (state.bodyslide && typeof state.bodyslide === 'object') {
-        Object.keys(state.bodyslide).forEach(function (k) {
-          state.bodyslide[k] = 0;
-        });
-      }
+      // 3. Restore canonical sliders + bodyslide inverse mappings.
       var vocab = getVocabulary();
       var core = {};
       Object.keys(sliders).forEach(function (cid) {
@@ -234,6 +357,7 @@
       });
       state.coreSliders = core;
 
+      // 4. Restore base body, colors/finish, equipped parts, and bone poses.
       if (identity.base_body && VALID_BASE_BODIES.indexOf(identity.base_body) >= 0) {
         state.baseBody = identity.base_body;
       }
@@ -250,6 +374,16 @@
         }
       });
 
+      var incomingPose = (identity.pose && typeof identity.pose === 'object')
+        ? identity.pose
+        : ((identity.manual_bone_offsets && typeof identity.manual_bone_offsets === 'object')
+            ? identity.manual_bone_offsets
+            : null);
+      if (incomingPose) {
+        applyBonePose(state.manualBoneOffsets, incomingPose);
+      }
+
+      // 5. Unpack head sculpts AFTER record.parts so legacy unscoped keys map to the imported head part.
       var sc = getShareCode();
       var sculptMod = getSculpt();
       state.headSculpt = (sc && typeof sc.unpackHeadSculpt === 'function')
@@ -263,10 +397,44 @@
         state.sculptUndo = [];
       }
 
-      if (typeof opts.onAfterApply === 'function') {
+      if (!aopts.skipAfterHook && typeof opts.onAfterApply === 'function') {
         opts.onAfterApply(record);
       }
       return record;
+    }
+
+    async function parseCharacterText(text) {
+      if (typeof text !== 'string') throw new Error('character input must be text');
+      var trimmed = text.trim();
+      if (!trimmed) throw new Error('paste an AF1- share code, .afchar.json text, or pick a preset');
+      if (trimmed.charAt(0) === '{') {
+        var parsed;
+        try {
+          parsed = JSON.parse(trimmed);
+        } catch (err) {
+          throw new Error('invalid .afchar.json: ' + (err && err.message ? err.message : String(err)));
+        }
+        if (!parsed || parsed.format !== 'anthroforge.character') {
+          throw new Error('JSON file is not an AnthroForge .afchar.json character record');
+        }
+        return parsed;
+      }
+      var sc = getShareCode();
+      if (!sc || typeof sc.decodeShareCode !== 'function') {
+        throw new Error('share-code codec not loaded');
+      }
+      return await sc.decodeShareCode(trimmed);
+    }
+
+    async function importText(text, applyOpts) {
+      var record = await parseCharacterText(text);
+      return applyRecord(record, applyOpts);
+    }
+
+    async function importFile(file, applyOpts) {
+      if (!file) throw new Error('no file provided');
+      var text = await readFileAsText(file);
+      return await importText(text, applyOpts);
     }
 
     function bindImportModal(modalOptions) {
@@ -278,6 +446,7 @@
       var importModal = doc.getElementById('af-import-modal');
       var importPreset = doc.getElementById('af-import-preset');
       var importCode = doc.getElementById('af-import-code');
+      var importFileEl = doc.getElementById('af-import-file');
       var importStatus = doc.getElementById('af-import-status');
       var cancelBtn = doc.getElementById('af-import-cancel');
       var goBtn = doc.getElementById('af-import-go');
@@ -293,27 +462,26 @@
         });
       }
 
+      function finishSuccess(record) {
+        var label = record.name || 'character';
+        if (importStatus) {
+          importStatus.textContent = '✅ Imported ' + label +
+            ' — ' + Object.keys(record.sliders || {}).length + ' sliders.';
+        }
+        if (typeof toastFn === 'function') toastFn('✅ Imported ' + label);
+        if (importModal && importModal.classList) {
+          setTimeout(function () { importModal.classList.add('hidden'); }, 900);
+        }
+        return record;
+      }
+
       async function runImport() {
         try {
-          var code = ((importCode && importCode.value) || '').trim();
-          if (!code && importPreset && importPreset.value) code = importPreset.value;
-          if (!code) throw new Error('paste a share code or pick a preset');
-          var sc = getShareCode();
-          if (!sc || typeof sc.decodeShareCode !== 'function') {
-            throw new Error('share-code codec not loaded');
-          }
-          var record = await sc.decodeShareCode(code);
-          applyRecord(record);
-          var label = record.name || 'character';
-          if (importStatus) {
-            importStatus.textContent = '✅ Imported ' + label +
-              ' — ' + Object.keys(record.sliders || {}).length + ' sliders.';
-          }
-          if (typeof toastFn === 'function') toastFn('✅ Imported ' + label);
-          if (importModal && importModal.classList) {
-            setTimeout(function () { importModal.classList.add('hidden'); }, 900);
-          }
-          return record;
+          var raw = ((importCode && importCode.value) || '').trim();
+          if (!raw && importPreset && importPreset.value) raw = importPreset.value;
+          if (!raw) throw new Error('paste a share code or pick a preset');
+          var record = await importText(raw);
+          return finishSuccess(record);
         } catch (err) {
           if (importStatus) {
             importStatus.textContent = '⛔ Import failed: ' + (err && err.message ? err.message : String(err));
@@ -322,8 +490,28 @@
         }
       }
 
+      if (importFileEl) {
+        importFileEl.addEventListener('change', async function (e) {
+          var f = e && e.target && e.target.files && e.target.files[0];
+          if (!f) return;
+          try {
+            var record = await importFile(f);
+            finishSuccess(record);
+          } catch (err) {
+            if (importStatus) {
+              importStatus.textContent = '⛔ Import failed: ' + (err && err.message ? err.message : String(err));
+            }
+          } finally {
+            try { importFileEl.value = ''; } catch (ignore) {}
+          }
+        });
+      }
+
       if (importBtn && importModal) {
-        importBtn.addEventListener('click', function () { importModal.classList.remove('hidden'); });
+        importBtn.addEventListener('click', function () {
+          if (importStatus) importStatus.textContent = '';
+          importModal.classList.remove('hidden');
+        });
         if (cancelBtn) {
           cancelBtn.addEventListener('click', function () { importModal.classList.add('hidden'); });
         }
@@ -332,7 +520,7 @@
         }
       }
 
-      return { runImport: runImport };
+      return { runImport: runImport, importFile: importFile };
     }
 
     if (opts.exposeGlobal !== false) {
@@ -342,14 +530,292 @@
     return {
       buildRecord: buildRecord,
       applyRecord: applyRecord,
+      parseCharacterText: parseCharacterText,
+      importText: importText,
+      importFile: importFile,
       bindImportModal: bindImportModal,
-      getCharacterId: function () { return charId; }
+      getCharacterId: function () { return charId; },
+      setCharacterId: function (id) {
+        if (typeof id === 'string' && SAFE_CHAR_ID.test(id)) charId = id;
+      }
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Bounded Snapshot Undo / Redo History Controller (cap: 50 snapshots)
+  // ---------------------------------------------------------------------------
+  function createHistoryController(options) {
+    var opts = options || {};
+    var state = opts.state;
+    if (!state || typeof state !== 'object') {
+      throw new Error('AFRecord.createHistoryController requires a state object');
+    }
+    var maxSnapshots = (typeof opts.maxSnapshots === 'number' && opts.maxSnapshots > 0)
+      ? Math.floor(opts.maxSnapshots)
+      : MAX_HISTORY_SNAPSHOTS;
+    var undoStack = [];
+    var redoStack = [];
+    var pendingGestureSnap = null;
+    var pendingGestureLabel = '';
+    var gestureTimer = null;
+    var isRestoring = false;
+
+    function captureSnapshot() {
+      var snap = {
+        activeSpecies: state.activeSpecies || 'fennec',
+        baseBody: state.baseBody || 'max',
+        characterName: typeof opts.getName === 'function' ? opts.getName() : (state.characterName || ''),
+        characterId: typeof opts.getCharacterId === 'function' ? opts.getCharacterId() : null,
+        equipped: cloneJson(state.equipped || {}),
+        colors: cloneJson(state.colors || {}),
+        morphs: cloneJson(state.morphs || {}),
+        headShape: cloneJson(state.headShape || DEFAULT_HEAD_SHAPE),
+        headSculpt: cloneJson(state.headSculpt || {}),
+        bodyslide: cloneJson(state.bodyslide || {}),
+        sos: cloneJson(state.sos || {}),
+        drivers: cloneJson(state.drivers || {}),
+        coreSliders: cloneJson(state.coreSliders || {}),
+        manualBoneOffsets: cloneJson(state.manualBoneOffsets || {})
+      };
+      return { data: snap, hash: JSON.stringify(snap) };
+    }
+
+    function restoreSnapshot(snap) {
+      isRestoring = true;
+      try {
+        var d = snap.data;
+        state.activeSpecies = d.activeSpecies;
+        state.baseBody = d.baseBody;
+        state.characterName = d.characterName || '';
+        if (typeof opts.setName === 'function') opts.setName(state.characterName);
+        if (d.characterId && typeof opts.setCharacterId === 'function') opts.setCharacterId(d.characterId);
+        state.equipped = cloneJson(d.equipped);
+        state.colors = cloneJson(d.colors);
+        state.morphs = cloneJson(d.morphs);
+        state.headShape = cloneJson(d.headShape);
+        state.headSculpt = cloneJson(d.headSculpt);
+        state.bodyslide = cloneJson(d.bodyslide);
+        state.sos = cloneJson(d.sos);
+        state.drivers = cloneJson(d.drivers);
+        state.coreSliders = cloneJson(d.coreSliders);
+        state.manualBoneOffsets = cloneJson(d.manualBoneOffsets);
+        if (typeof opts.onRestore === 'function') opts.onRestore(d);
+      } finally {
+        isRestoring = false;
+      }
+    }
+
+    function notifyChange() {
+      if (typeof opts.onChange === 'function') {
+        opts.onChange({
+          canUndo: undoStack.length > 0,
+          canRedo: redoStack.length > 0,
+          undoCount: undoStack.length,
+          redoCount: redoStack.length
+        });
+      }
+    }
+
+    function pushEntry(snap, label) {
+      if (undoStack.length > 0 && undoStack[undoStack.length - 1].hash === snap.hash) {
+        return false;
+      }
+      undoStack.push({ data: snap.data, hash: snap.hash, label: label || 'Edit' });
+      while (undoStack.length > maxSnapshots) {
+        undoStack.shift();
+      }
+      redoStack.length = 0;
+      notifyChange();
+      return true;
+    }
+
+    function flushGesture() {
+      if (gestureTimer !== null) {
+        clearTimeout(gestureTimer);
+        gestureTimer = null;
+      }
+      if (pendingGestureSnap) {
+        var snap = pendingGestureSnap;
+        var label = pendingGestureLabel;
+        pendingGestureSnap = null;
+        pendingGestureLabel = '';
+        var currentHash = captureSnapshot().hash;
+        if (currentHash !== snap.hash) {
+          pushEntry(snap, label);
+        }
+      }
+    }
+
+    function record(label) {
+      if (isRestoring) return false;
+      flushGesture();
+      return pushEntry(captureSnapshot(), label);
+    }
+
+    function scheduleGesture(label, delayMs) {
+      if (isRestoring) return;
+      if (!pendingGestureSnap) {
+        pendingGestureSnap = captureSnapshot();
+        pendingGestureLabel = label || 'Slider edit';
+      }
+      if (gestureTimer !== null) clearTimeout(gestureTimer);
+      var wait = (typeof delayMs === 'number' && delayMs >= 0) ? delayMs : 350;
+      gestureTimer = setTimeout(function () {
+        gestureTimer = null;
+        flushGesture();
+      }, wait);
+    }
+
+    function undo() {
+      flushGesture();
+      if (!undoStack.length) return false;
+      var current = captureSnapshot();
+      var prev = undoStack.pop();
+      redoStack.push({ data: current.data, hash: current.hash, label: prev.label });
+      while (redoStack.length > maxSnapshots) {
+        redoStack.shift();
+      }
+      restoreSnapshot(prev);
+      notifyChange();
+      if (typeof opts.onUndoToast === 'function') opts.onUndoToast(prev.label);
+      return true;
+    }
+
+    function redo() {
+      flushGesture();
+      if (!redoStack.length) return false;
+      var current = captureSnapshot();
+      var next = redoStack.pop();
+      undoStack.push({ data: current.data, hash: current.hash, label: next.label });
+      while (undoStack.length > maxSnapshots) {
+        undoStack.shift();
+      }
+      restoreSnapshot(next);
+      notifyChange();
+      if (typeof opts.onRedoToast === 'function') opts.onRedoToast(next.label);
+      return true;
+    }
+
+    function bindShortcuts(win) {
+      var target = win || global;
+      if (!target || typeof target.addEventListener !== 'function') return;
+      target.addEventListener('keydown', function (e) {
+        if (!e || !(e.ctrlKey || e.metaKey) || e.altKey) return;
+        var tag = e.target && e.target.tagName ? String(e.target.tagName).toUpperCase() : '';
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target && e.target.isContentEditable)) {
+          return;
+        }
+        var key = String(e.key || '').toLowerCase();
+        if (key === 'z' && !e.shiftKey) {
+          if (undoStack.length > 0 || pendingGestureSnap) {
+            e.preventDefault();
+            undo();
+          }
+        } else if ((key === 'z' && e.shiftKey) || key === 'y') {
+          if (redoStack.length > 0) {
+            e.preventDefault();
+            redo();
+          }
+        }
+      });
+    }
+
+    return {
+      record: record,
+      scheduleGesture: scheduleGesture,
+      flushGesture: flushGesture,
+      undo: undo,
+      redo: redo,
+      bindShortcuts: bindShortcuts,
+      canUndo: function () { return undoStack.length > 0 || !!pendingGestureSnap; },
+      canRedo: function () { return redoStack.length > 0; },
+      getCounts: function () { return { undo: undoStack.length, redo: redoStack.length }; },
+      clear: function () {
+        if (gestureTimer !== null) { clearTimeout(gestureTimer); gestureTimer = null; }
+        pendingGestureSnap = null;
+        undoStack.length = 0;
+        redoStack.length = 0;
+        notifyChange();
+      }
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Offline Local Browser Autosave Controller
+  // ---------------------------------------------------------------------------
+  function createAutosaveController(options) {
+    var opts = options || {};
+    var storageKey = opts.storageKey || 'anthroforge_autosave_v1';
+    var storage = opts.storage || (typeof global.localStorage !== 'undefined' ? global.localStorage : null);
+    var delayMs = (typeof opts.delayMs === 'number' && opts.delayMs >= 0) ? opts.delayMs : 450;
+    var timer = null;
+
+    function saveNow() {
+      if (!storage || typeof opts.buildRecord !== 'function') return false;
+      try {
+        var rec = opts.buildRecord({ step: 1e-4, maxChars: 1000000 });
+        storage.setItem(storageKey, JSON.stringify(rec));
+        return true;
+      } catch (err) {
+        return false;
+      }
+    }
+
+    function scheduleSave() {
+      if (!storage) return;
+      if (timer !== null) clearTimeout(timer);
+      timer = setTimeout(function () {
+        timer = null;
+        saveNow();
+      }, delayMs);
+    }
+
+    function loadDraft() {
+      if (!storage) return null;
+      try {
+        var raw = storage.getItem(storageKey);
+        if (!raw) return null;
+        var parsed = JSON.parse(raw);
+        if (!parsed || parsed.format !== 'anthroforge.character') return null;
+        return parsed;
+      } catch (err) {
+        return null;
+      }
+    }
+
+    function restoreDraft(applyFn) {
+      var draft = loadDraft();
+      if (!draft || typeof applyFn !== 'function') return null;
+      try {
+        return applyFn(draft, { skipBeforeHook: true });
+      } catch (err) {
+        return null;
+      }
+    }
+
+    function clearDraft() {
+      if (!storage) return;
+      try { storage.removeItem(storageKey); } catch (err) {}
+    }
+
+    return {
+      saveNow: saveNow,
+      scheduleSave: scheduleSave,
+      loadDraft: loadDraft,
+      restoreDraft: restoreDraft,
+      clearDraft: clearDraft
     };
   }
 
   var api = {
     DEFAULT_HEAD_SHAPE: DEFAULT_HEAD_SHAPE,
-    createRecordHelper: createRecordHelper
+    MAX_HISTORY_SNAPSHOTS: MAX_HISTORY_SNAPSHOTS,
+    isCharacterFile: isCharacterFile,
+    serializeBonePose: serializeBonePose,
+    applyBonePose: applyBonePose,
+    createRecordHelper: createRecordHelper,
+    createHistoryController: createHistoryController,
+    createAutosaveController: createAutosaveController
   };
   global.AFRecord = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
