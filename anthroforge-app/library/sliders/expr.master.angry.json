@@ -1,0 +1,34 @@
+{
+  "id": "expr.master.angry",
+  "label": "Angry",
+  "group": "expr/masters",
+  "kind": "vector",
+  "layer": "muscle",
+  "semantics": "Rage, frustration, humanoid menace — knitted brow, glare co-contraction, pressed lips.",
+  "range": {
+    "min": 0.0,
+    "max": 100.0,
+    "default": 0.0,
+    "safe_min": 0.0,
+    "safe_max": 100.0,
+    "units": "engagement %",
+    "endpoint_anchor": "100% scales master vector weights before species expression_gains and clamps"
+  },
+  "weights": {
+    "expr.brow.lower": 0.9,
+    "expr.lid.tighten": 0.7,
+    "expr.lid.raise": 0.3,
+    "expr.lip.tighten": 0.65,
+    "expr.nose.wrinkle": 0.35,
+    "expr.jaw.protrude": 0.25,
+    "expr.ear.back": 0.3,
+    "expr.lip.corner_depress": 0.2
+  },
+  "symmetry": "bilateral_x",
+  "provenance": {
+    "source": "anthroforge-v2/expression-system.md §3",
+    "licence": "build (pure weight vector over canonical FACS fine sliders)",
+    "method": "vector master"
+  },
+  "instances": {}
+}

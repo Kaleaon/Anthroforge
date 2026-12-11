@@ -59,7 +59,37 @@
     "body.himbo.butt_booty": 0.8,
     "body.himbo.bubble_butt": 0.6,
     "body.himbo.butt_tighten": 0.7,
-    "head.brow.projection": 135.0
+    "head.brow.projection": 135.0,
+    "head.muzzle.length": -15.0,
+    "head.muzzle.width": 75.0,
+    "head.muzzle.taper": -50.0,
+    "head.muzzle.depth": 60.0,
+    "head.nose.size": 50.0,
+    "head.cranium.width": -25.0,
+    "head.cranium.height": -35.0,
+    "head.cranium.length": -10.0,
+    "head.stop.angle": -25.0,
+    "head.forehead.width": -35.0,
+    "head.ear.length": 10.0,
+    "head.ear.width": -30.0,
+    "head.ear.base_height": -25.0,
+    "head.ear.spread": 20.0,
+    "head.ear.tilt": -25.0,
+    "head.ear.tip_point": 65.0,
+    "head.jaw.depth": 65.0,
+    "head.jaw.length": 60.0,
+    "head.jaw.width": 70.0,
+    "head.cheek.width": 55.0,
+    "head.ruff.volume": -5.0,
+    "head.eye.size": -40.0,
+    "head.eye.spacing": -25.0,
+    "head.eye.forwardness": 40.0,
+    "head.brow.thickness": 85.0,
+    "head.brow.continuity": 100.0,
+    "head.brow.shelf": 90.0,
+    "head.brow.position": -20.0,
+    "head.brow.padding": 10.0,
+    "head.brow.scowl": 35.0
   },
   "species_preset": {
     "preset_id": "orc_bara_bodybuilder",
@@ -101,7 +131,22 @@
       "BrowScowl": 35
     },
     "head_scale": "-100..+100 spec values, species-head-spec.md names ",
-    "head_note": "BrowProjection is carried as the canonical slider head.brow.projection (brow-study scale -50..+150), not duplicated here. EarHeight/EarPlacementHeight are the spec names in force when these presets were written; the vertical extension later renamed them EarLength/EarBaseHeight."
+    "head_note": "Canonical head.* sliders are populated directly in character.sliders and mirrored in head_sliders for spec provenance. BrowProjection is carried as head.brow.projection (-50..+150).",
+    "expression_gains": {
+      "channels": {
+        "brow": 1.3,
+        "lids": 1.1,
+        "snarl": 1.1,
+        "lips": 1.0,
+        "jaw": 1.2,
+        "ears": 0.4,
+        "whisker": 0.0
+      },
+      "exceptions": {},
+      "ceilings": {},
+      "flehmen": false,
+      "slow_blink_tempo": 1.0
+    }
   },
   "parts": [],
   "fur": {},

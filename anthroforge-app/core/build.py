@@ -33,9 +33,11 @@ import numpy as np
 from .bases import BaseRegistry
 from .character import Character
 from .errors import GeometryError
+from .expressions import evaluate_expressions
 from .geometry import (
     DEFAULT_FIELD_ORDER,
     DEFAULT_TISSUE_PROFILE,
+    build_head_morph_targets,
     compose_body_fields,
     compose_head_fields,
     count_flips,
@@ -308,10 +310,11 @@ def build_character(
     positions = body_res.positions
     instance_warnings = list(body_res.warnings)
 
-    # 2. Layered Head Composition & Part Re-Seating
+    # 2. Layered Head & FACS Expression Composition + Part Re-Seating
     head_id_raw = character.base.get("head", "")
     head_base = None
     head_res = None
+    expr_res = None
     preset_head_warnings: list[str] = []
     if head_id_raw:
         loaded_head = library.bases.load(head_id_raw)
@@ -320,12 +323,28 @@ def build_character(
             head_vals, preset_head_warnings = _resolve_head_sliders(
                 character, effective.sliders, library.sliders
             )
+            expr_res = evaluate_expressions(
+                effective.sliders,
+                head_vals,
+                library.sliders,
+                character.species_preset,
+            )
+            preset_head_warnings.extend(expr_res.warnings)
             head_res = compose_head_fields(
-                head_base, head_vals, library.sliders, WORKSPACE_ROOT
+                head_base,
+                head_vals,
+                library.sliders,
+                WORKSPACE_ROOT,
+                expr_slider_values=expr_res.fine_sliders,
             )
 
-    applied = sorted(set(body_res.applied) | set(head_res.applied if head_res else ()))
-    unapplied = sorted(set(body_res.unapplied) | set(head_res.unapplied if head_res else ()))
+    applied_set = set(body_res.applied) | set(head_res.applied if head_res else ())
+    if expr_res is not None:
+        applied_set.update(expr_res.active_masters.keys())
+    applied = sorted(applied_set)
+    unapplied = sorted(
+        (set(body_res.unapplied) | set(head_res.unapplied if head_res else ())) - applied_set
+    )
 
     # 3. Finite, Fold, & Degenerate-Face Gates (body + head)
     nonfinite_vertices = int((~np.isfinite(positions).all(axis=1)).sum())
@@ -378,8 +397,9 @@ def build_character(
             f"body signed volume {body_volume_m3!r} m^3"
         )
 
-    # 4. Multi-Node GLB Export
+    # 4. Multi-Node GLB Export (resting deformed head + named blink/FACS morph targets)
     head_glb_meshes: dict[str, tuple[np.ndarray, np.ndarray]] | None = None
+    head_morph_targets: dict[str, list[tuple[str, np.ndarray]]] | None = None
     head_mount = None
     if head_res is not None and head_base is not None:
         head_glb_meshes = {}
@@ -387,6 +407,9 @@ def build_character(
             if mp.role == "anatomy" and not include_anatomy_layers:
                 continue
             head_glb_meshes[mname] = (head_res.meshes[mname], mp.triangles)
+        head_morph_targets = build_head_morph_targets(
+            head_base, library.sliders, WORKSPACE_ROOT
+        )
         head_mount = head_base.neck_mount
 
     glb = write_glb(
@@ -395,6 +418,7 @@ def build_character(
         base.triangles,
         head_meshes=head_glb_meshes,
         head_mount=head_mount,
+        head_morph_targets=head_morph_targets,
     )
     qa = run_qa_gauntlet(glb) if run_qa else None
     warnings = _merge_warnings(report, effective) + instance_warnings + preset_head_warnings

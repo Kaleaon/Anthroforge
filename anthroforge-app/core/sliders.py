@@ -59,6 +59,11 @@ class SliderRecord:
     symmetry: str | None = None
     provenance: dict = field(default_factory=dict)
     instances: dict = field(default_factory=dict)
+    kind: str = "slider"
+    layer: str | None = None
+    drive: str | None = None
+    weights: dict[str, float] = field(default_factory=dict)
+    variant_of: str | None = None
     raw: dict = field(default_factory=dict, repr=False)
 
     # -- construction -----------------------------------------------------
@@ -223,6 +228,11 @@ class SliderRecord:
             symmetry=data.get("symmetry"),
             provenance=data.get("provenance", {}) or {},
             instances=data.get("instances", {}) or {},
+            kind=str(data.get("kind", "slider")),
+            layer=data.get("layer"),
+            drive=data.get("drive"),
+            weights={str(k): float(v) for k, v in (data.get("weights") or {}).items()},
+            variant_of=data.get("variant_of"),
             raw=data,
         )
 

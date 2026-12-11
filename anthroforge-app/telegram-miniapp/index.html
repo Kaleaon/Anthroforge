@@ -19,6 +19,8 @@
   <script src="https://cdn.jsdelivr.net/npm/babylonjs-loaders@7.31.2/babylonjs.loaders.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/babylonjs-serializers@7.31.2/babylonjs.serializers.min.js"></script>
   <script src="sculpt.js"></script>
+  <script src="apply_sliders.js"></script>
+  <script src="head_expressions.js"></script>
   <style>
     :root {
       --bg-deep: #070b14;
@@ -492,6 +494,9 @@
           </div>
         </div>
 
+        <!-- FACS Emotion Masters & 24 Fine Controls (base-head-v5) -->
+        <div id="facs-expression-root" class="bg-slate-900/80 border border-amber-500/30 rounded-lg p-2.5 space-y-2"></div>
+
         <!-- Interactive Bone Tree Overview -->
         <div class="bg-slate-900/80 border border-slate-800 rounded-lg p-2.5">
           <h3 class="text-xs font-bold uppercase tracking-wider text-slate-300 mb-2">Hierarchical Joint Tree (36 Bones)</h3>
@@ -613,6 +618,7 @@
         </div>
 
         <div id="sculpt-toolbar-root" class="bg-slate-900/80 border border-cyan-500/30 rounded-lg p-2.5 space-y-2"></div>
+        <div id="cranial-morphs-root" class="bg-slate-900/80 border border-amber-500/30 rounded-lg p-2.5 space-y-2"></div>
 
         <!-- Section B: BodySlide (.OSD) & SAM (Samson / Samuel / Samael) Differential Morphs -->
         <div class="bg-slate-900/80 border border-cyan-500/30 rounded-lg p-2.5 space-y-2">
@@ -1185,8 +1191,19 @@
         engine.resize();
       });
 
+      const headExprController = (typeof AFHeadExpressions !== 'undefined' && AFHeadExpressions.createStudioHeadController)
+        ? AFHeadExpressions.createStudioHeadController({
+            BABYLON,
+            getScene: () => scene,
+            getHeadNode: () => rigNodes.Head,
+            packUrl: 'head_v5_pack.instance.json',
+          })
+        : null;
+
       // v2 verification handle (console / automated checks)
       window.__AF = { state, rigNodes, BONE_HIERARCHY, sculpt: sculptController, AFSculpt,
+        headExpr: headExprController,
+        AFHeadExpressions: typeof AFHeadExpressions !== 'undefined' ? AFHeadExpressions : null,
         sculptHeadAt, pushSculptUndo, undoSculptStroke, rebuildAvatarGeometry, applySpeciesPreset,
         get skeleton() { return avatarSkeleton; },
         get bones() { return avatarBones; },
@@ -3162,6 +3179,12 @@
       });
 
       sculptController.mountToolbar(document.getElementById('sculpt-toolbar-root'));
+      if (window.__AF && window.__AF.headExpr) {
+        window.__AF.headExpr.init(
+          document.getElementById('facs-expression-root'),
+          document.getElementById('cranial-morphs-root')
+        ).catch(err => console.warn('[FACS v5 Head]', err));
+      }
 
       const canvasContainer = document.getElementById('canvas-container');
       const banner = document.getElementById('canvas-drop-banner');

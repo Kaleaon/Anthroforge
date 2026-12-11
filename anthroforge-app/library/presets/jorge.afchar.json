@@ -49,7 +49,33 @@
     "body.himbo.butt_booty": 0.75,
     "body.himbo.bubble_butt": 0.5,
     "body.himbo.butt_saggy": 0.35,
-    "head.brow.projection": -25.0
+    "head.brow.projection": -25.0,
+    "head.muzzle.width": 85.0,
+    "head.muzzle.taper": -50.0,
+    "head.muzzle.depth": 80.0,
+    "head.nose.size": 50.0,
+    "head.cranium.width": 25.0,
+    "head.cranium.height": 35.0,
+    "head.cranium.length": 25.0,
+    "head.stop.angle": 90.0,
+    "head.forehead.width": 50.0,
+    "head.ear.width": 10.0,
+    "head.ear.base_height": 15.0,
+    "head.ear.spread": 20.0,
+    "head.ear.tilt": -75.0,
+    "head.ear.tip_point": -20.0,
+    "head.jaw.depth": 40.0,
+    "head.jaw.width": 50.0,
+    "head.cheek.width": 20.0,
+    "head.ruff.volume": 35.0,
+    "head.eye.size": -10.0,
+    "head.eye.spacing": 10.0,
+    "head.eye.forwardness": 10.0,
+    "head.brow.thickness": -20.0,
+    "head.brow.continuity": -30.0,
+    "head.brow.shelf": 35.0,
+    "head.brow.position": 5.0,
+    "head.brow.padding": 25.0
   },
   "species_preset": {
     "preset_id": "jorge",
@@ -93,7 +119,22 @@
       "BrowScowl": 0
     },
     "head_scale": "-100..+100 spec values, species-head-spec.md names ",
-    "head_note": "BrowProjection is carried as the canonical slider head.brow.projection (brow-study scale -50..+150), not duplicated here. EarHeight/EarPlacementHeight are the spec names in force when these presets were written; the vertical extension later renamed them EarLength/EarBaseHeight."
+    "head_note": "Canonical head.* sliders are populated directly in character.sliders and mirrored in head_sliders for spec provenance. BrowProjection is carried as head.brow.projection (-50..+150).",
+    "expression_gains": {
+      "channels": {
+        "brow": 1.1,
+        "lids": 1.0,
+        "snarl": 1.1,
+        "lips": 1.0,
+        "jaw": 1.0,
+        "ears": 1.2,
+        "whisker": 0.6
+      },
+      "exceptions": {},
+      "ceilings": {},
+      "flehmen": false,
+      "slow_blink_tempo": 1.0
+    }
   },
   "parts": [],
   "fur": {

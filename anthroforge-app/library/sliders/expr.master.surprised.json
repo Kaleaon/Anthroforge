@@ -1,0 +1,32 @@
+{
+  "id": "expr.master.surprised",
+  "label": "Surprised",
+  "group": "expr/masters",
+  "kind": "vector",
+  "layer": "muscle",
+  "semantics": "Startle, wonder — full brow raise, retracted lids, dropped jaw, pricked ears.",
+  "range": {
+    "min": 0.0,
+    "max": 100.0,
+    "default": 0.0,
+    "safe_min": 0.0,
+    "safe_max": 100.0,
+    "units": "engagement %",
+    "endpoint_anchor": "100% scales master vector weights before species expression_gains and clamps"
+  },
+  "weights": {
+    "expr.lid.raise": 0.85,
+    "expr.ear.forward": 0.85,
+    "expr.brow.outer_raise": 0.8,
+    "expr.brow.inner_raise": 0.7,
+    "expr.jaw.open": 0.55,
+    "expr.lip.pucker": 0.15
+  },
+  "symmetry": "bilateral_x",
+  "provenance": {
+    "source": "anthroforge-v2/expression-system.md §3",
+    "licence": "build (pure weight vector over canonical FACS fine sliders)",
+    "method": "vector master"
+  },
+  "instances": {}
+}

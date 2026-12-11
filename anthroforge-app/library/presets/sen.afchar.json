@@ -49,7 +49,37 @@
     "body.himbo.butt_booty": 0.75,
     "body.himbo.bubble_butt": 0.4,
     "body.himbo.butt_saggy": 0.25,
-    "head.brow.projection": -20.0
+    "head.brow.projection": -20.0,
+    "head.muzzle.length": 15.0,
+    "head.muzzle.width": 40.0,
+    "head.muzzle.taper": -40.0,
+    "head.muzzle.depth": 40.0,
+    "head.nose.size": 35.0,
+    "head.cranium.width": -10.0,
+    "head.cranium.height": -20.0,
+    "head.cranium.length": 5.0,
+    "head.stop.angle": 40.0,
+    "head.forehead.width": 25.0,
+    "head.ear.length": -10.0,
+    "head.ear.width": 55.0,
+    "head.ear.base_height": -25.0,
+    "head.ear.spread": 40.0,
+    "head.ear.tilt": -20.0,
+    "head.ear.tip_point": -80.0,
+    "head.jaw.depth": 25.0,
+    "head.jaw.length": -50.0,
+    "head.jaw.width": 55.0,
+    "head.cheek.width": 10.0,
+    "head.ruff.volume": 70.0,
+    "head.eye.size": -40.0,
+    "head.eye.spacing": 30.0,
+    "head.eye.forwardness": 20.0,
+    "head.brow.thickness": -15.0,
+    "head.brow.continuity": -25.0,
+    "head.brow.shelf": 25.0,
+    "head.brow.position": -10.0,
+    "head.brow.padding": 25.0,
+    "head.brow.scowl": 25.0
   },
   "species_preset": {
     "preset_id": "sen",
@@ -100,7 +130,22 @@
       "BrowScowl": 25
     },
     "head_scale": "-100..+100 spec values, species-head-spec.md names ",
-    "head_note": "BrowProjection is carried as the canonical slider head.brow.projection (brow-study scale -50..+150), not duplicated here. EarHeight/EarPlacementHeight are the spec names in force when these presets were written; the vertical extension later renamed them EarLength/EarBaseHeight."
+    "head_note": "Canonical head.* sliders are populated directly in character.sliders and mirrored in head_sliders for spec provenance. BrowProjection is carried as head.brow.projection (-50..+150).",
+    "expression_gains": {
+      "channels": {
+        "brow": 0.9,
+        "lids": 0.9,
+        "snarl": 1.1,
+        "lips": 0.85,
+        "jaw": 1.1,
+        "ears": 0.8,
+        "whisker": 0.4
+      },
+      "exceptions": {},
+      "ceilings": {},
+      "flehmen": false,
+      "slow_blink_tempo": 1.0
+    }
   },
   "parts": [],
   "fur": {
