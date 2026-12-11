@@ -43,7 +43,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
 
 import numpy as np
 
@@ -110,11 +109,11 @@ class InstanceField:
     slider_id: str
     base_id: str
     linear: np.ndarray                       # (n_verts, 3) metres
-    sag: Optional[np.ndarray] = None         # gravity component, if coupled
+    sag: np.ndarray | None = None            # gravity component, if coupled
     gamma: float = 2.0
     segments: tuple[tuple[float, float, np.ndarray], ...] = ()
     contact_keys: tuple[tuple[float, np.ndarray], ...] = ()
-    max_value: Optional[float] = None
+    max_value: float | None = None
 
     def __post_init__(self) -> None:
         self.linear = np.asarray(self.linear, dtype=np.float64)
@@ -142,7 +141,7 @@ class InstanceField:
             raise GeometryError(f"slider {self.slider_id!r}: gamma must be a finite positive number")
 
         norm_segments: list[tuple[float, float, np.ndarray]] = []
-        prev_to: Optional[float] = None
+        prev_to: float | None = None
         for seg_from, seg_to, seg_delta in self.segments:
             s0, s1 = float(seg_from), float(seg_to)
             if not (np.isfinite(s0) and np.isfinite(s1)) or s1 <= s0:
@@ -191,7 +190,7 @@ class InstanceField:
                     f"slider {self.slider_id!r}: max_value must be a finite positive number"
                 )
 
-    def clamp(self, value: float) -> tuple[float, Optional[str]]:
+    def clamp(self, value: float) -> tuple[float, str | None]:
         """Clamp ``value`` to this instance's last authored segment."""
         try:
             w = float(value)
@@ -261,7 +260,7 @@ def load_instance(
     n_verts: int,
     workspace_root: str | Path,
     *,
-    variant: Optional[str] = None,
+    variant: str | None = None,
 ) -> InstanceField:
     """Load one record instance entry as an :class:`InstanceField`.
 
@@ -393,7 +392,7 @@ def count_flips(
     base_positions: np.ndarray,
     positions: np.ndarray,
     triangles: np.ndarray,
-    face_mask: Optional[np.ndarray] = None,
+    face_mask: np.ndarray | None = None,
 ) -> int:
     """Fold gate: faces whose normal flipped vs the base pose — the
     hard QA gate every proof in the lineage ships against (0 flips at
