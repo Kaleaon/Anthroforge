@@ -15,10 +15,11 @@ gate; v2 adds the checks a modelling pro runs before calling an asset
              normal vs face-normal agreement, signed-volume sign on
              closed meshes (negative = inside-out)
   uv         textured primitive with no TEXCOORD_0, UV range (tiling),
-             UV-overlap estimate (multi-sample rasterisation into a
-             128x128 grid: fraction of covered cells claimed by >1 tri —
-             catches gross self-overlap; UV mirroring also trips it, so
-             it is reported as an estimate, severity warn-only),
+             UV-overlap estimate (chunked 256x256 scanline rasterisation
+             into a uint32 occupancy grid: compares covered cells against
+             summed UV triangle area — catches gross self-overlap; UV
+             mirroring also trips it, so it is reported as an estimate,
+             severity warn-only),
              UV seam edges (position edge whose two faces disagree in
              UV space) and seam ratio
   texel      texel density per textured primitive (texels/metre, from
@@ -136,90 +137,148 @@ def uv_overlap_estimate(uv, tris, grid=256):
     """Estimated overlapped fraction of a primitive's UV area.
 
     Area-conservation method: sum the triangles' UV areas, and compare
-    with the actually-covered UV area (dense-sample occupancy on a
-    fixed boolean grid). If triangles tile cleanly, covered ~= summed;
-    every overlapped region is counted twice in the sum but once in
-    coverage, so overlap ~= 1 - covered/summed. Deliberate UV mirroring
-    or stacked fur cards count as overlap here BY DESIGN.
+    with the actually-covered UV area computed via chunked ``grid x grid``
+    scanline rasterisation into a ``uint32`` occupancy grid ``counts``.
+    If triangles tile cleanly, covered ~= summed; every overlapped region
+    is counted twice in the sum but once in coverage, so
+    ``overlap ~= 1 - covered / summed``. Deliberate UV mirroring or
+    stacked fur cards count as overlap here BY DESIGN.
 
-    Memory discipline: stacked UV triangles (e.g. thousands of fur cards
-    sharing a handful of atlas regions) are deduplicated BEFORE
-    midpoint subdivision, while ``total`` retains the full un-deduplicated
-    UV area sum, and sample occupancy is accumulated in bounded chunks
-    into a single ``grid x grid`` boolean array.
+    Memory discipline: UV range validation streams in 16,384-vertex
+    slices, triangles stream in 512-triangle chunks (sub-batching tall
+    cards into 16-triangle slices), and half-open scanline spans are
+    accumulated into an ``int32`` row-difference buffer before an
+    in-place prefix sum populates ``counts[grid, grid]``.
     """
     if len(tris) == 0:
         return None
-    if ((uv < -1e-6) | (uv > 1 + 1e-6)).any():
-        return None
-    ua, ub, uc = uv[tris[:, 0]], uv[tris[:, 1]], uv[tris[:, 2]]
-    areas = np.abs(0.5 * ((ub[:, 0] - ua[:, 0]) * (uc[:, 1] - ua[:, 1])
-                          - (uc[:, 0] - ua[:, 0]) * (ub[:, 1] - ua[:, 1])))
-    total = float(areas.sum())
+    for s0 in range(0, len(uv), 16384):
+        sl = uv[s0:s0 + 16384]
+        if ((sl < -1e-6) | (sl > 1.0 + 1e-6)).any():
+            return None
+
+    stride = grid + 1
+    n_diff = grid * stride
+    diff = np.zeros((grid, stride), dtype=np.int32)
+    diff_flat = diff.ravel()
+    total = 0.0
+    inv_grid = 1.0 / float(grid)
+
+    def _raster_batch(ax, ay, bx, by, cx, cy, ys, ye):
+        heights = ye - ys
+        total_rows = int(heights.sum())
+        if total_rows == 0:
+            return
+        tri_idx = np.repeat(np.arange(len(heights), dtype=np.int32), heights)
+        starts = np.cumsum(heights, dtype=np.int32) - heights
+        y_idx = ys[tri_idx] + (np.arange(total_rows, dtype=np.int32) - starts[tri_idx])
+        yc = (y_idx.astype(np.float64) + 0.5) * inv_grid
+
+        tax, tay = ax[tri_idx], ay[tri_idx]
+        tbx, tby = bx[tri_idx], by[tri_idx]
+        tcx, tcy = cx[tri_idx], cy[tri_idx]
+
+        # Half-open vertical edge test: active iff yc in [min(y0, y1), max(y0, y1)).
+        # Horizontal edges (y0 == y1) are always inactive, avoiding division by zero.
+        e0 = (tay <= yc) != (tby <= yc)
+        e1 = (tby <= yc) != (tcy <= yc)
+        e2 = (tcy <= yc) != (tay <= yc)
+        valid = (e0.astype(np.int8) + e1.astype(np.int8) + e2.astype(np.int8)) == 2
+        if not np.all(valid):
+            if not np.any(valid):
+                return
+            y_idx = y_idx[valid]
+            yc = yc[valid]
+            e0, e1, e2 = e0[valid], e1[valid], e2[valid]
+            tax, tay = tax[valid], tay[valid]
+            tbx, tby = tbx[valid], tby[valid]
+            tcx, tcy = tcx[valid], tcy[valid]
+
+        x0 = tax + (yc - tay) * (tbx - tax) / np.where(e0, tby - tay, 1.0)
+        x1 = tbx + (yc - tby) * (tcx - tbx) / np.where(e1, tcy - tby, 1.0)
+        x2 = tcx + (yc - tcy) * (tax - tcx) / np.where(e2, tay - tcy, 1.0)
+
+        x_min = np.minimum(
+            np.minimum(np.where(e0, x0, 2.0), np.where(e1, x1, 2.0)),
+            np.where(e2, x2, 2.0),
+        )
+        x_max = np.maximum(
+            np.maximum(np.where(e0, x0, -1.0), np.where(e1, x1, -1.0)),
+            np.where(e2, x2, -1.0),
+        )
+
+        xs = np.clip(np.ceil(x_min * grid - 0.5).astype(np.int32), 0, grid)
+        xe = np.clip(np.ceil(x_max * grid - 0.5).astype(np.int32), 0, grid)
+        span_ok = xe > xs
+        if not np.all(span_ok):
+            if not np.any(span_ok):
+                return
+            y_idx = y_idx[span_ok]
+            xs = xs[span_ok]
+            xe = xe[span_ok]
+
+        row_base = y_idx * stride
+        np.add(
+            diff_flat,
+            np.bincount(row_base + xs, minlength=n_diff),
+            out=diff_flat,
+            casting="unsafe",
+        )
+        np.subtract(
+            diff_flat,
+            np.bincount(row_base + xe, minlength=n_diff),
+            out=diff_flat,
+            casting="unsafe",
+        )
+
+    for t0 in range(0, len(tris), 512):
+        tri_chunk = tris[t0:t0 + 512]
+        ua = np.asarray(uv[tri_chunk[:, 0]], dtype=np.float64)
+        ub = np.asarray(uv[tri_chunk[:, 1]], dtype=np.float64)
+        uc = np.asarray(uv[tri_chunk[:, 2]], dtype=np.float64)
+
+        areas = np.abs(0.5 * ((ub[:, 0] - ua[:, 0]) * (uc[:, 1] - ua[:, 1])
+                              - (uc[:, 0] - ua[:, 0]) * (ub[:, 1] - ua[:, 1])))
+        total += float(areas.sum())
+
+        keep = areas > EPS_AREA
+        if not np.any(keep):
+            continue
+        ax, ay = ua[keep, 0], ua[keep, 1]
+        bx, by = ub[keep, 0], ub[keep, 1]
+        cx, cy = uc[keep, 0], uc[keep, 1]
+
+        ymin = np.minimum(np.minimum(ay, by), cy)
+        ymax = np.maximum(np.maximum(ay, by), cy)
+        ys = np.clip(np.ceil(ymin * grid - 0.5).astype(np.int32), 0, grid)
+        ye = np.clip(np.ceil(ymax * grid - 0.5).astype(np.int32), 0, grid)
+
+        active = ye > ys
+        if not np.any(active):
+            continue
+        ax, ay = ax[active], ay[active]
+        bx, by = bx[active], by[active]
+        cx, cy = cx[active], cy[active]
+        ys, ye = ys[active], ye[active]
+
+        if int((ye - ys).sum()) <= 4096:
+            _raster_batch(ax, ay, bx, by, cx, cy, ys, ye)
+        else:
+            for s0 in range(0, len(ys), 16):
+                s1 = s0 + 16
+                _raster_batch(
+                    ax[s0:s1], ay[s0:s1],
+                    bx[s0:s1], by[s0:s1],
+                    cx[s0:s1], cy[s0:s1],
+                    ys[s0:s1], ye[s0:s1],
+                )
+
     if total < 1e-9:
         return None
 
-    pos_mask = areas > 1e-12
-    if not np.any(pos_mask):
-        return None
-    t = np.stack([ua[pos_mask], ub[pos_mask], uc[pos_mask]], axis=1)
-    pos_areas = areas[pos_mask]
-
-    # Deduplicate stacked UV triangles (invariant to vertex permutation)
-    # before subdividing: fur-card assets can have 10k+ cards sharing <20
-    # unique UV triangles that each span 1/8 of the UV square.
-    tq = np.round(t * 1_000_000.0).astype(np.int64)
-    ck = np.sort((tq[:, :, 0] << 24) ^ tq[:, :, 1], axis=1)
-    ck_view = np.ascontiguousarray(ck).view(
-        np.dtype((np.void, ck.dtype.itemsize * 3))
-    ).ravel()
-    _, uniq_idx = np.unique(ck_view, return_index=True)
-    uniq_t = t[uniq_idx]
-    uniq_areas = pos_areas[uniq_idx]
-
-    occ = np.zeros(grid * grid, dtype=bool)
-    thresh = 4.0 / float(grid * grid)
-    bary = np.array([[1 / 3, 1 / 3, 1 / 3],
-                     [0.5, 0.25, 0.25], [0.25, 0.5, 0.25], [0.25, 0.25, 0.5],
-                     [0.6, 0.2, 0.2], [0.2, 0.6, 0.2], [0.2, 0.2, 0.6],
-                     [0.45, 0.45, 0.1], [0.1, 0.45, 0.45]], dtype=np.float64)
-    batch_tris = 4096
-    max_sub_chunk = 16384  # <= ~2.3 MiB per sample batch
-
-    def mark_samples(sub_tris):
-        for s0 in range(0, len(sub_tris), max_sub_chunk):
-            chunk = sub_tris[s0:s0 + max_sub_chunk]
-            pts = np.einsum("sb,tbu->tsu", bary, chunk).reshape(-1, 2)
-            cell = (np.clip(pts, 0.0, 0.999999) * grid).astype(np.int64)
-            occ[cell[:, 0] * grid + cell[:, 1]] = True
-
-    for b0 in range(0, len(uniq_t), batch_tris):
-        stack = [(uniq_t[b0:b0 + batch_tris], uniq_areas[b0:b0 + batch_tris], 0)]
-        while stack:
-            cur_t, cur_a, depth = stack.pop()
-            big = (cur_a > thresh) & (depth < 10)
-            if not np.any(big):
-                mark_samples(cur_t)
-                continue
-            if np.any(~big):
-                mark_samples(cur_t[~big])
-            bt = cur_t[big]
-            ba = cur_a[big] * 0.25
-            step = max_sub_chunk // 4
-            for k0 in range(0, len(bt), step):
-                sl = bt[k0:k0 + step]
-                sla = ba[k0:k0 + step]
-                a, b, c = sl[:, 0], sl[:, 1], sl[:, 2]
-                ab, bc, ca = (a + b) * 0.5, (b + c) * 0.5, (c + a) * 0.5
-                kids = np.concatenate([
-                    np.stack([a, ab, ca], axis=1),
-                    np.stack([ab, b, bc], axis=1),
-                    np.stack([ca, bc, c], axis=1),
-                    np.stack([ab, bc, ca], axis=1),
-                ], axis=0)
-                stack.append((kids, np.tile(sla, 4), depth + 1))
-
-    covered = float(occ.sum()) / float(grid * grid)
+    np.cumsum(diff, axis=1, out=diff)
+    counts = diff[:, :grid].astype(np.uint32)
+    covered = float((counts > 0).sum()) / float(grid * grid)
     est = 1.0 - covered / total
     return round(float(min(max(est, 0.0), 1.0)), 4), total
 
