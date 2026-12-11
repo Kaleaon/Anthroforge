@@ -142,9 +142,13 @@
 
     <!-- Action Toolbar -->
     <div class="flex items-center gap-1.5">
-      <input type="file" id="file-import-glb" accept=".glb,.gltf,.obj" class="hidden" />
-      <button id="btn-import-glb" class="px-2.5 py-1 rounded-md text-xs font-medium bg-emerald-500/15 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-500/25 transition flex items-center gap-1" title="Import external .GLB/.GLTF mesh (e.g. true_furry_rig_version.glb or furry.glb)">
+      <input type="file" id="file-import-glb" accept=".glb,.gltf,.obj,.json,.afchar.json" class="hidden" />
+      <input type="file" id="file-import-json" accept=".json,.afchar.json" class="hidden" />
+      <button id="btn-import-glb" class="px-2.5 py-1 rounded-md text-xs font-medium bg-emerald-500/15 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-500/25 transition flex items-center gap-1" title="Import external .GLB/.GLTF/.OBJ mesh or .afchar.json character">
         <span>📂 Load .GLB</span>
+      </button>
+      <button id="btn-import-json" class="px-2.5 py-1 rounded-md text-xs font-medium bg-slate-800 text-slate-200 border border-slate-700 hover:border-emerald-400/50 transition" title="Load a saved .afchar.json character file">
+        Load .afchar.json
       </button>
       <button id="btn-randomize" class="px-2.5 py-1 rounded-md text-xs font-medium bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 hover:bg-cyan-500/25 transition flex items-center gap-1" title="Randomize Hybrid Species">
         <span>🎲 Hybridize</span>
@@ -154,6 +158,9 @@
       </button>
       <button id="btn-export-json" class="px-2.5 py-1 rounded-md text-xs font-medium bg-slate-800 text-slate-200 border border-slate-700 hover:border-amber-400/50 transition">
         Save .afchar.json
+      </button>
+      <button id="btn-copy-sharecode" class="px-2.5 py-1 rounded-md text-xs font-medium bg-slate-800 text-slate-200 border border-slate-700 hover:border-amber-400/50 transition" title="Generate and copy AF1- share code">
+        📋 Copy AF1-
       </button>
       <button id="btn-import-sharecode" class="px-2.5 py-1 rounded-md text-xs font-medium bg-slate-800 text-slate-200 border border-slate-700 hover:border-cyan-400/50 transition">
         Import AF1-
@@ -276,7 +283,7 @@
       <!-- Drag-and-Drop 3D Canvas Target Indicator -->
       <div id="canvas-drop-banner" class="hidden absolute inset-4 border-2 border-dashed border-cyan-400 rounded-2xl bg-cyan-500/10 pointer-events-none z-20 flex items-center justify-center">
         <div class="glass-panel px-5 py-3 rounded-xl border border-cyan-400/60 text-center shadow-2xl">
-          <p id="canvas-drop-label" class="text-sm font-bold text-cyan-300">Drop Part or .GLB File to Snap &amp; Bind to Skeleton Rig</p>
+          <p id="canvas-drop-label" class="text-sm font-bold text-cyan-300">Drop Part, .afchar.json, or .GLB File onto Viewport</p>
           <p class="text-xs text-slate-300 mt-0.5">Auto-computes 4-Bone Linear Blend Skinning weights (MatricesIndices &amp; MatricesWeights)</p>
         </div>
       </div>
@@ -721,18 +728,41 @@
     Equipped part!
   </div>
 
-  <!-- Import AF1- / Preset modal (pass 2) -->
+  <!-- Import AF1- / .afchar.json / Preset + Per-Layer Remix modal -->
   <div id="af-import-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
     <div class="w-full max-w-md bg-slate-900 border border-slate-700 rounded-lg p-4 space-y-3">
-      <h3 class="text-sm font-bold text-amber-400">Import character</h3>
-      <label class="block text-xs text-slate-300">Canonical preset
+      <h3 class="text-sm font-bold text-amber-400">Import / Remix character</h3>
+      <label class="block text-xs text-slate-300">Canonical preset (15)
         <select id="af-import-preset" class="mt-1 w-full bg-slate-950 border border-slate-700 rounded-md px-2 py-1.5 text-xs text-slate-100 outline-none">
           <option value="">— pick a preset —</option>
         </select>
       </label>
+      <label class="block text-xs text-slate-300">…or load a .afchar.json file
+        <input id="af-import-file" type="file" accept=".json,.afchar.json" class="mt-1 w-full text-xs text-slate-300 file:mr-2 file:py-1 file:px-2 file:rounded file:border-0 file:text-xs file:bg-slate-800 file:text-slate-200 hover:file:bg-slate-700" />
+      </label>
       <label class="block text-xs text-slate-300">…or paste an AF1- share code
         <textarea id="af-import-code" rows="3" placeholder="AF1-…" class="mt-1 w-full bg-slate-950 border border-slate-700 rounded-md px-2 py-1.5 text-xs font-mono-code text-slate-100 outline-none"></textarea>
       </label>
+      <div class="bg-slate-950/80 border border-slate-800 rounded-md p-2 space-y-1.5">
+        <div class="flex items-center justify-between">
+          <span class="text-[11px] font-semibold text-cyan-300">Layers to import</span>
+          <div class="flex gap-1.5 text-[10px]">
+            <button id="af-layer-all" type="button" class="text-amber-300 hover:underline">All</button>
+            <span class="text-slate-600">·</span>
+            <button id="af-layer-none" type="button" class="text-slate-400 hover:underline">None</button>
+          </div>
+        </div>
+        <div class="grid grid-cols-3 gap-1.5 text-xs text-slate-200">
+          <label class="flex items-center gap-1 cursor-pointer"><input id="af-layer-species" type="checkbox" checked class="accent-amber-400" /> Species</label>
+          <label class="flex items-center gap-1 cursor-pointer"><input id="af-layer-body" type="checkbox" checked class="accent-amber-400" /> Body</label>
+          <label class="flex items-center gap-1 cursor-pointer"><input id="af-layer-head" type="checkbox" checked class="accent-amber-400" /> Head</label>
+          <label class="flex items-center gap-1 cursor-pointer"><input id="af-layer-pose" type="checkbox" checked class="accent-amber-400" /> Pose</label>
+          <label class="flex items-center gap-1 cursor-pointer"><input id="af-layer-parts" type="checkbox" checked class="accent-amber-400" /> Parts</label>
+          <label class="flex items-center gap-1 cursor-pointer"><input id="af-layer-colors" type="checkbox" checked class="accent-amber-400" /> Colors</label>
+        </div>
+      </div>
+      <pre id="af-import-diff" class="text-[11px] whitespace-pre-wrap bg-slate-950/90 border border-slate-800 rounded p-2 text-slate-300 font-mono-code max-h-24 overflow-y-auto">Select a preset, paste AF1-, or choose .afchar.json to preview layer diff.</pre>
+      <p id="af-import-warnings" class="text-[11px] text-amber-300"></p>
       <p id="af-import-status" class="text-[11px] text-slate-400"></p>
       <div class="flex gap-2">
         <button id="af-import-go" type="button" class="flex-1 py-2 rounded-md text-sm font-semibold bg-amber-500 text-slate-950">Import</button>
@@ -3039,6 +3069,28 @@
       document.getElementById('val-sos-curve').textContent = `${state.sos.curve}°`;
       document.getElementById('rng-sos-scrot').value = state.sos.scrot;
       document.getElementById('val-sos-scrot').textContent = state.sos.scrot.toFixed(2) + 'x';
+
+      // Sync pose drivers, species buttons, and bone inspector
+      [
+        { id: 'jaw-open', key: 'jawOpen' },
+        { id: 'ear-perk', key: 'earPerk' },
+        { id: 'wing-spread', key: 'wingSpread' },
+        { id: 'tail-curl', key: 'tailCurl' }
+      ].forEach(d => {
+        const rng = document.getElementById('rng-' + d.id);
+        const val = document.getElementById('val-' + d.id);
+        if (rng && state.drivers && d.key in state.drivers) rng.value = state.drivers[d.key];
+        if (val && state.drivers && d.key in state.drivers) val.textContent = `${state.drivers[d.key]}%`;
+      });
+      document.querySelectorAll('.species-btn').forEach(btn => {
+        const isCurrent = btn.dataset.species === state.activeSpecies;
+        btn.className = isCurrent
+          ? 'species-btn px-2.5 py-1 rounded-md text-xs font-medium bg-amber-500/20 text-amber-300 border border-amber-400/50 hover:bg-amber-500/30 transition'
+          : 'species-btn px-2.5 py-1 rounded-md text-xs font-medium bg-slate-800/80 text-slate-300 border border-slate-700 hover:border-amber-400/40 transition';
+      });
+      if (state.selectedBone && document.getElementById('sel-bone')) {
+        selectBoneInUI(state.selectedBone);
+      }
       sculptController.syncToolbarUI();
     }
 
@@ -3058,15 +3110,41 @@
         });
       });
 
+      async function handleImportedFile(file) {
+        if (!file) return;
+        if (/\.json$/i.test(file.name)) {
+          try {
+            await recordHelper.importJsonFile(file);
+          } catch (err) {
+            showToast(`⛔ JSON import failed: ${err && err.message ? err.message : err}`);
+          }
+          return;
+        }
+        importExternalGlbFile(file);
+      }
+
       const fileInput = document.getElementById('file-import-glb');
       document.getElementById('btn-import-glb').addEventListener('click', () => {
         fileInput.click();
       });
       fileInput.addEventListener('change', (e) => {
         if (e.target.files && e.target.files[0]) {
-          importExternalGlbFile(e.target.files[0]);
+          handleImportedFile(e.target.files[0]);
+          e.target.value = '';
         }
       });
+
+      const jsonInput = document.getElementById('file-import-json');
+      const jsonBtn = document.getElementById('btn-import-json');
+      if (jsonBtn && jsonInput) {
+        jsonBtn.addEventListener('click', () => jsonInput.click());
+        jsonInput.addEventListener('change', (e) => {
+          if (e.target.files && e.target.files[0]) {
+            handleImportedFile(e.target.files[0]);
+            e.target.value = '';
+          }
+        });
+      }
 
       document.querySelectorAll('.cat-tab').forEach(tab => {
         tab.addEventListener('click', () => {
@@ -3099,7 +3177,7 @@
         e.preventDefault();
         banner.classList.add('hidden');
         if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-          importExternalGlbFile(e.dataTransfer.files[0]);
+          handleImportedFile(e.dataTransfer.files[0]);
           return;
         }
         const partId = e.dataTransfer.getData('text/plain') || state.draggedPartId;
@@ -3438,12 +3516,36 @@
         URL.revokeObjectURL(url);
         showToast('💾 Downloaded canonical .afchar.json (Core format)!');
       });
+
+      // Generate & copy AF1- share code (parity with Telegram Mini App).
+      const copyShareBtn = document.getElementById('btn-copy-sharecode');
+      if (copyShareBtn) {
+        copyShareBtn.addEventListener('click', async () => {
+          try {
+            const code = await recordHelper.buildShareCode();
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+              await navigator.clipboard.writeText(code);
+            } else {
+              const ta = document.createElement('textarea');
+              ta.value = code;
+              document.body.appendChild(ta);
+              ta.select();
+              document.execCommand('copy');
+              ta.remove();
+            }
+            showToast(`📋 Share code copied (${code.length} chars)`);
+          } catch (err) {
+            showToast(`⛔ Copy failed: ${err && err.message ? err.message : err}`);
+          }
+        });
+      }
     }
 
     const recordHelper = AFRecord.createRecordHelper({
       state,
       source: 'web',
       speciesPresets: SPECIES_PRESETS,
+      partCatalog: PART_CATALOG,
       getName: () => state.characterName || state.activeSpecies || 'Unnamed',
       setName: (name) => { state.characterName = typeof name === 'string' ? name : ''; },
       toast: showToast,
@@ -3455,6 +3557,9 @@
         rebuildAvatarGeometry();
       }
     });
+    window.AFApplyRecord = recordHelper.applyRecord;
+    window.AFBuildCode = recordHelper.buildShareCode;
+    window.AFImportJsonFile = recordHelper.importJsonFile;
 
     window.addEventListener('DOMContentLoaded', () => {
       initBabylon();

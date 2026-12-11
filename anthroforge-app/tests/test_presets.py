@@ -244,3 +244,20 @@ def test_hollis_adjacent_provisional_and_slight():
     assert h.sliders["body.himbo.legs_glutes"] == pytest.approx(0.50)
     assert h.sliders["body.himbo.legs_glutes"] > \
         h.sliders["body.himbo.legs_thigh"]
+
+
+def test_presets_js_synced_with_all_15_index_presets(index):
+    import re
+
+    presets_js = (APP / "telegram-miniapp" / "presets.js").read_text(encoding="utf-8")
+    match = re.search(r"var\s+AF_PRESETS\s*=\s*(\{[\s\S]*?\});", presets_js)
+    assert match, "AF_PRESETS object not found in telegram-miniapp/presets.js"
+    js_data = json.loads(match.group(1))
+    assert len(index["presets"]) == 15
+    assert len(js_data["presets"]) == 15
+    assert [p["id"] for p in js_data["presets"]] == [p["id"] for p in index["presets"]]
+    assert "chr_preset_brand" in [p["id"] for p in js_data["presets"]]
+    for js_row, idx_row in zip(js_data["presets"], index["presets"]):
+        assert js_row["share_code"] == idx_row["share_code"]
+        assert js_row["name"] == idx_row["name"]
+
