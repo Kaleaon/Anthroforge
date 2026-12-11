@@ -37,11 +37,13 @@ import re
 import sys
 from pathlib import Path
 
-WS = Path.home() / "workspace"
-APP = WS / "anthroforge-app"
+APP = Path(__file__).resolve().parent.parent
+WS = APP.parent
 sys.path.insert(0, str(APP))
 
+from core.build import SPEC_HEAD_SLIDER_MAP  # noqa: E402
 from core.character import Character  # noqa: E402
+from core.expressions import resolve_species_profile  # noqa: E402
 from core import sharecode  # noqa: E402
 
 DECODE = WS / "character_assets" / "learned" / "himbo_sliders_full.json"
@@ -407,15 +409,18 @@ def make_character(cid: str, name: str, body_spec: dict, head: dict,
         sliders["head.brow.projection"] = brow_projection
     sp = dict(species_preset)
     head_sliders = {k: v for k, v in head.items() if k != "BrowProjection"}
+    for raw_key, raw_val in head_sliders.items():
+        canon_id = SPEC_HEAD_SLIDER_MAP.get(raw_key)
+        if canon_id is not None and abs(float(raw_val)) >= 1e-12:
+            sliders[canon_id] = float(raw_val)
     sp["head_sliders"] = head_sliders
     sp["head_scale"] = "-100..+100 spec values, species-head-spec.md names "
     sp["head_note"] = head_note_override or (
-        "BrowProjection is carried as the canonical slider "
-        "head.brow.projection (brow-study scale -50..+150), "
-        "not duplicated here. EarHeight/EarPlacementHeight are "
-        "the spec names in force when these presets were "
-        "written; the vertical extension later renamed them "
-        "EarLength/EarBaseHeight.")
+        "Canonical head.* sliders are populated directly in character.sliders "
+        "and mirrored in head_sliders for spec provenance. "
+        "BrowProjection is carried as head.brow.projection (-50..+150).")
+    _, expr_prof = resolve_species_profile(sp)
+    sp["expression_gains"] = expr_prof
     return Character(
         id=cid, name=name, sliders=sliders, species_preset=sp,
         fur=fur, provenance=provenance,
@@ -423,22 +428,23 @@ def make_character(cid: str, name: str, body_spec: dict, head: dict,
 
 
 def main() -> None:
-    index = decode_index()
-    used = set()
-    for spec in (ORC_SM, ORC_BB, PYN_BODY, SEN_BODY, JORGE_BODY,
-                 GAMMA_BODY, ALPHA_BODY, BETA_BODY, DELTA_BODY, SAGE_BODY,
-                 THATCH_BODY, HOLLIS_BODY):
-        used.update(spec)
-    # generate records for everything not curated
-    for name in sorted(used):
-        if name in CURATED:
-            continue
-        entry = find_slider(index, name)
-        rec = generate_record(name, entry)
-        path = SLIDERS_DIR / f"{rec['id']}.json"
-        path.write_text(json.dumps(rec, indent=2, ensure_ascii=False) + "\n",
-                        encoding="utf-8")
-        print("record", rec["id"])
+    if DECODE.is_file():
+        index = decode_index()
+        used = set()
+        for spec in (ORC_SM, ORC_BB, PYN_BODY, SEN_BODY, JORGE_BODY,
+                     GAMMA_BODY, ALPHA_BODY, BETA_BODY, DELTA_BODY, SAGE_BODY,
+                     THATCH_BODY, HOLLIS_BODY):
+            used.update(spec)
+        # generate records for everything not curated
+        for name in sorted(used):
+            if name in CURATED:
+                continue
+            entry = find_slider(index, name)
+            rec = generate_record(name, entry)
+            path = SLIDERS_DIR / f"{rec['id']}.json"
+            path.write_text(json.dumps(rec, indent=2, ensure_ascii=False) + "\n",
+                            encoding="utf-8")
+            print("record", rec["id"])
 
     PRESETS_DIR.mkdir(parents=True, exist_ok=True)
     orc_prov = {"source": "anthroforge-v2/preset-orc-bara.md sections 2.2/3 "
@@ -668,6 +674,22 @@ def main() -> None:
     for ch in b2_chars:
         ch.sliders["body.neck.mass"] = BATCH2_NECK_MASS[ch.id]
     chars.extend(b2_chars)
+
+    # Also migrate any existing presets not built inline (e.g. brand.afchar.json)
+    built_ids = {ch.id for ch in chars}
+    for existing_path in sorted(PRESETS_DIR.glob("*.afchar.json")):
+        ex = Character.load(existing_path)
+        if ex.id in built_ids:
+            continue
+        sp = dict(ex.species_preset or {})
+        for raw_key, raw_val in (sp.get("head_sliders") or {}).items():
+            canon_id = SPEC_HEAD_SLIDER_MAP.get(raw_key)
+            if canon_id is not None and abs(float(raw_val)) >= 1e-12:
+                ex.sliders[canon_id] = float(raw_val)
+        _, expr_prof = resolve_species_profile(sp)
+        sp["expression_gains"] = expr_prof
+        ex.species_preset = sp
+        chars.append(ex)
 
     index_rows = []
     for ch in chars:
