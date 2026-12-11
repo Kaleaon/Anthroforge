@@ -32,7 +32,6 @@ scene.view_settings.view_transform = 'Filmic'
 scene.view_settings.look = 'Medium Contrast'
 world = bpy.data.worlds.new("W")
 scene.world = world
-world.use_nodes = True
 world.node_tree.nodes["Background"].inputs[0].default_value = (0.16, 0.16, 0.17, 1)
 world.node_tree.nodes["Background"].inputs[1].default_value = 0.45
 
@@ -150,15 +149,6 @@ for tag, objs, key in (("ear_pair", earR_objs + earL_objs, "ear"), ("horns", hor
     for o in objs:
         if o.type == 'MESH' and key in o.name.lower():
             world_stl(o, os.path.join(FIT, f"{tag}_{o.name}.stl"))
-ctr = HC + Vector((0, facing * 0.001, 0.01))
-if False: render(add_camera("cam_front", HC + Vector((0, facing * HS.y * 2.6, HS.z * 0.25)), ctr),
-           os.path.join(REND, "head_front.png"))
-if False: render(add_camera("cam_34", HC + Vector((HS.x * 1.7, facing * HS.y * 2.0, HS.z * 0.55)), ctr),
-           os.path.join(REND, "head_threequarter.png"))
-if False: render(add_camera("cam_ear", Vector((HC.x + HS.x * 0.85, HC.y + facing * HS.y * 0.95,
-                                         HC.z + HS.z * 0.66)),
-                      Vector((0.295, -0.150, 0.26))),
-           os.path.join(REND, "ear_closeup.png"))
 for o in head_objs + earR_objs + earL_objs + horn_objs:
     o.hide_render = True
 
@@ -207,7 +197,6 @@ crop.update()
 rump = bpy.data.objects.new("rump_crop", crop)
 bpy.context.collection.objects.link(rump)
 grey = bpy.data.materials.new("rump_grey")
-grey.use_nodes = True
 grey.node_tree.nodes["Principled BSDF"].inputs["Base Color"].default_value = (0.42, 0.40, 0.38, 1)
 grey.node_tree.nodes["Principled BSDF"].inputs["Roughness"].default_value = 0.95
 rump.data.materials.append(grey)
@@ -243,7 +232,7 @@ ttarget = tpos + tdir * 0.13 * U + up * 0.02 * U
 _tv = [o for o in tail_objs if o.type == 'MESH' and 'volume' in o.name][0]
 _tv.data = _tv.data.copy()
 _tv.data.materials.clear()
-_hi = bpy.data.materials.new('TailHighlight'); _hi.use_nodes = True
+_hi = bpy.data.materials.new('TailHighlight')
 _hi.node_tree.nodes['Principled BSDF'].inputs['Base Color'].default_value = (0.62, 0.42, 0.24, 1)
 _hi.node_tree.nodes['Principled BSDF'].inputs['Roughness'].default_value = 0.9
 _tv.data.materials.append(_hi)
@@ -278,7 +267,6 @@ plane.from_pydata([(-1.4, -0.8, 0), (1.4, -0.8, 0), (1.4, 0.8, 0), (-1.4, 0.8, 0
 po = bpy.data.objects.new("ground", plane)
 bpy.context.collection.objects.link(po)
 gm = bpy.data.materials.new("ground_mat")
-gm.use_nodes = True
 gm.node_tree.nodes["Principled BSDF"].inputs["Base Color"].default_value = (0.23, 0.23, 0.24, 1)
 po.data.materials.append(gm)
 add_sun("lsun1", (0.7, 0.4, 0.6), 3.0)
@@ -287,6 +275,4 @@ L = add_light("larea", (-0.7, -1.1, 1.3), 60, 1.2)
 aim(L, (0, 0, 0.15))
 scene.render.resolution_x = 960
 scene.render.resolution_y = 640
-if False: render(add_camera("cam_lineup", (0, -2.15, 0.55), (0.02, 0, 0.14)),
-           os.path.join(REND, "parts_lineup.png"))
 print("B14 RENDERS_FIX DONE", flush=True)

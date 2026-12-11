@@ -64,17 +64,26 @@ def test_sculpt_js_twins_are_byte_identical():
 
 
 @pytest.mark.parametrize(
-    "html_path,expected_script_tag",
+    "html_path,expected_script_tag,expected_record_tag",
     [
-        (APP_ROOT / "telegram-miniapp" / "index.html", '<script src="sculpt.js"></script>'),
-        (REPO_ROOT / "anthroforge-v2" / "anthroforge_3d_pro_v2.html", '<script src="lib/sculpt.js"></script>'),
+        (
+            APP_ROOT / "telegram-miniapp" / "index.html",
+            '<script src="sculpt.js"></script>',
+            '<script src="record.js"></script>',
+        ),
+        (
+            REPO_ROOT / "anthroforge-v2" / "anthroforge_3d_pro_v2.html",
+            '<script src="lib/sculpt.js"></script>',
+            '<script src="../anthroforge-app/telegram-miniapp/record.js"></script>',
+        ),
     ],
 )
 def test_both_studios_wire_shared_sculpt_module_and_drop_doubleside_lofts(
-    html_path: Path, expected_script_tag: str
+    html_path: Path, expected_script_tag: str, expected_record_tag: str
 ):
     html = html_path.read_text(encoding="utf-8")
     assert expected_script_tag in html
+    assert expected_record_tag in html
     assert 'id="sculpt-toolbar-root"' in html
     assert "AFSculpt.createStudioController(" in html
     assert "sculptController.bindPointerHandlers()" in html
@@ -83,8 +92,9 @@ def test_both_studios_wire_shared_sculpt_module_and_drop_doubleside_lofts(
     assert "sculptController.registerPartOnAttach(" in html
     assert "sculptController.finalizeHeadGeometry()" in html
     assert "sculptController.captureBindPoseMatrices()" in html
-    assert "AFSculpt.serializeHeadSculpt(" in html
-    assert "AFSculpt.deserializeHeadSculpt(" in html
+    record_js = (APP_ROOT / "telegram-miniapp" / "record.js").read_text(encoding="utf-8")
+    assert "serializeHeadSculpt(" in record_js
+    assert "deserializeHeadSculpt(" in record_js
     # Ensure createOrganicLoftMesh delegates to single-manifold AFSculpt.createWeldedLoftMesh
     # and never builds a DOUBLESIDE Ribbon shell (only thin wing patagium membranes may use DOUBLESIDE)
     loft_start = html.index("function createOrganicLoftMesh(")
