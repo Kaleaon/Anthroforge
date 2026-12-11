@@ -96,12 +96,15 @@ def _validate_character(arguments: dict) -> dict:
     character = _character_from_args(arguments)
     library = Library.load()
     report, effective = evaluate_character(character, library)
+    prov = report.provenance_summary
     return {
         "ok": report.ok,
         "errors": report.errors,
         "warnings": _merge_warnings(report, effective),
         "effective_sliders": effective.sliders,
         "derived": effective.derived,
+        "licence_tier": prov.tier if prov is not None else "build",
+        "study_sliders": list(prov.study_sliders) if prov is not None else [],
     }
 
 
@@ -109,7 +112,10 @@ def _export_run(arguments: dict) -> dict:
     """#20: evaluate a character onto its base, export a GLB, and run
     the QA gauntlet. Arguments: 'character' (record) or 'path'
     (.afchar.json), 'out' (GLB path), optional 'belly_variant'
-    ('contact'), 'strict' (fold gate raises), 'run_qa' (default true)."""
+    ('contact'), 'strict' (default true; fold gate raises),
+    'allow_broken' (default false; diagnostic override),
+    'allow_study_tier' (default false; opt-in for study-only morphs),
+    'run_qa' (default true)."""
     from core.build import Library, build_character
 
     character = _character_from_args(arguments)
@@ -121,7 +127,9 @@ def _export_run(arguments: dict) -> dict:
         character, library,
         out_path=Path(out),
         belly_variant=arguments.get("belly_variant"),
-        strict=bool(arguments.get("strict", False)),
+        strict=bool(arguments.get("strict", True)),
+        allow_broken=bool(arguments.get("allow_broken", False)),
+        allow_study_tier=bool(arguments.get("allow_study_tier", False)),
         run_qa=bool(arguments.get("run_qa", True)),
         include_anatomy_layers=bool(arguments.get("include_anatomy_layers", True)),
     )
@@ -131,6 +139,9 @@ def _export_run(arguments: dict) -> dict:
         "base_id": report.base_id,
         "head_base_id": report.head_base_id,
         "glb_path": report.glb_path,
+        "conformance": report.conformance,
+        "licence_tier": report.licence_tier,
+        "credits_path": report.credits_path,
         "applied": report.applied,
         "unapplied": report.unapplied,
         "flips_body": report.flips_body,

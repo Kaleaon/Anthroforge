@@ -267,6 +267,7 @@ def test_multi_node_glb_anatomy_toggle_and_mcp_species_export(tmp_path):
             "path": str(LIB / "presets" / "alpha.afchar.json"),
             "out": str(glb_with),
             "include_anatomy_layers": True,
+            "allow_study_tier": True,
         },
     )
     assert res_with["ok"] is True
@@ -286,6 +287,7 @@ def test_multi_node_glb_anatomy_toggle_and_mcp_species_export(tmp_path):
             "path": str(LIB / "presets" / "alpha.afchar.json"),
             "out": str(glb_without),
             "include_anatomy_layers": False,
+            "allow_study_tier": True,
             "run_qa": False,
         },
     )

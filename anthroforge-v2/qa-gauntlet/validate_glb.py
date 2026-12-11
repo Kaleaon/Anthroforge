@@ -347,8 +347,64 @@ def _is_recognized_part_bone(name):
     return any(name.startswith(pref) for pref in PART_BONE_PREFIXES)
 
 
+def _unit_face_normals(pos, tris):
+    """Compute unit face normals for triangles ``tris`` over ``pos``."""
+    v0 = pos[tris[:, 0]]
+    cross = np.cross(pos[tris[:, 1]] - v0, pos[tris[:, 2]] - v0)
+    lengths = np.sqrt(np.einsum("ij,ij->i", cross, cross))[:, None]
+    return np.divide(cross, lengths, out=np.zeros_like(cross), where=lengths > 0)
+
+
+def _load_reference_normals(reference):
+    """Load reference unit face normals from a numpy array, ``.npz`` base
+    package, or ``.glb``/``.vrm`` file."""
+    if isinstance(reference, np.ndarray):
+        arr = np.asarray(reference, dtype=np.float64)
+        if arr.ndim != 2 or arr.shape[1] != 3:
+            raise GLBError(f"reference normals must have shape (M, 3), got {arr.shape}")
+        lengths = np.sqrt(np.einsum("ij,ij->i", arr, arr))[:, None]
+        return np.divide(arr, lengths, out=np.zeros_like(arr), where=lengths > 0)
+
+    ref_path = os.fspath(reference)
+    if ref_path.lower().endswith(".npz"):
+        with np.load(ref_path) as data:
+            pos = data["positions"].astype(np.float64)
+            tris = data["triangles"].astype(np.int64)
+        # Frame-1 [x, depth, height] -> glTF [x, height(+Y), depth(+Z)]
+        pos_gltf = pos[:, [0, 2, 1]]
+        return _unit_face_normals(pos_gltf, tris)
+
+    ref_gltf, ref_bin = parse_glb(ref_path)
+    ref_world = world_matrices(ref_gltf)
+    ref_insts = scene_mesh_instances(ref_gltf, ref_world)
+    ref_meshes = ref_gltf.get("meshes", [])
+    # Prefer mesh named "body" if present, else first mesh with triangles.
+    ordered = sorted(
+        enumerate(ref_meshes),
+        key=lambda item: (0 if item[1].get("name") == "body" else 1, item[0]),
+    )
+    for mi, mesh in ordered:
+        mat = ref_insts.get(mi, [(None, np.eye(4))])[0][1]
+        for prim in mesh.get("primitives", []):
+            attrs = prim.get("attributes", {})
+            if "POSITION" not in attrs or prim.get("mode", 4) != 4:
+                continue
+            pos = read_accessor(ref_gltf, ref_bin, attrs["POSITION"]).astype(np.float64)
+            wp = pos @ mat[:3, :3].T + mat[:3, 3]
+            if "indices" in prim:
+                idx = read_accessor(ref_gltf, ref_bin, prim["indices"]).reshape(-1).astype(np.int64)
+                n_tri = len(idx) // 3
+                tris = idx[:n_tri * 3].reshape(-1, 3)
+            else:
+                n_tri = len(pos) // 3
+                tris = np.arange(n_tri * 3, dtype=np.int64).reshape(-1, 3)
+            if len(tris):
+                return _unit_face_normals(wp, tris)
+    raise GLBError(f"reference file {ref_path!r} contains no triangle mesh")
+
+
 # ------------------------------------------------------------------ checks
-def validate(path, role="avatar"):
+def validate(path, role="avatar", reference=None):
     if role not in VALID_ROLES:
         raise ValueError(f"unknown QA role {role!r}; expected one of {VALID_ROLES}")
     rep = {
@@ -357,6 +413,7 @@ def validate(path, role="avatar"):
         "role": role,
         "size_bytes": os.path.getsize(path),
         "parses": False,
+        "blocked": True,
         "error": None,
     }
     try:
@@ -398,6 +455,15 @@ def validate(path, role="avatar"):
     winding_conflicts = 0
     normal_checked = 0
     normal_inverted = 0
+    ref_normals = None
+    ref_checked = 0
+    ref_flipped = 0
+    ref_min_dot = None
+    if reference is not None:
+        try:
+            ref_normals = _load_reference_normals(reference)
+        except Exception as e:
+            accessor_errors.append(f"reference normal load failed: {e}")
 
     world = world_matrices(gltf)
     mesh_instances = scene_mesh_instances(gltf, world)
@@ -489,6 +555,18 @@ def validate(path, role="avatar"):
                         neg_vol_components += cs["negative_volume_components"]
                         signed_volume_m3 += cs["signed_volume_m3"]
                         winding_conflicts += cs["winding_conflicts"]
+                        if (
+                            ref_normals is not None
+                            and ref_checked == 0
+                            and len(tris) == len(ref_normals)
+                        ):
+                            cur_n = _unit_face_normals(wp, tris)
+                            ref_valid = np.einsum("ij,ij->i", ref_normals, ref_normals) > 0.0
+                            if ref_valid.any():
+                                rdots = np.einsum("ij,ij->i", ref_normals[ref_valid], cur_n[ref_valid])
+                                ref_checked = int(ref_valid.sum())
+                                ref_flipped = int((rdots < 0.0).sum())
+                                ref_min_dot = float(rdots.min())
 
     degen_ratio = (degen / total_tris) if total_tris > 0 else 0.0
     inv_nrm_frac = (normal_inverted / normal_checked) if normal_checked > 0 else 0.0
@@ -507,6 +585,12 @@ def validate(path, role="avatar"):
     rep["signed_volume_m3"] = round(float(signed_volume_m3), 6)
     rep["winding_conflicts"] = int(winding_conflicts)
     rep["inverted_normal_fraction"] = round(float(inv_nrm_frac), 4)
+    if reference is not None:
+        rep["reference_checked_faces"] = int(ref_checked)
+        rep["reference_flipped_faces"] = int(ref_flipped)
+        rep["reference_min_normal_dot"] = (
+            round(float(ref_min_dot), 6) if ref_min_dot is not None else None
+        )
     rep["morph_targets_total"] = int(morph_total)
     rep["morph_targets_max_per_primitive"] = int(morph_max)
     if accessor_errors:
@@ -609,7 +693,7 @@ def validate(path, role="avatar"):
 
     st["morphs"] = "ok" if morph_total > 0 else "warn"
     st["textures"] = "fail" if ext > 0 else "ok"
-    if nan_verts > 0 or accessor_errors or degen_ratio > DEGEN_FAIL_RATIO:
+    if nan_verts > 0 or accessor_errors or degen_ratio > DEGEN_FAIL_RATIO or ref_flipped > 0:
         st["geometry"] = "fail"
     elif degen > 0:
         st["geometry"] = "warn"
@@ -626,6 +710,14 @@ def validate(path, role="avatar"):
     upright_ok = True if role != "avatar" else bool(rep.get("upright_y"))
     st["scale"] = "ok" if (rep["scale_flag"] is None and upright_ok) else "warn"
     rep["status"] = st
+    rep["blocked"] = bool(
+        any(v == "fail" for v in st.values())
+        or not rep["parses"]
+        or nan_verts > 0
+        or ext > 0
+        or neg_vol_components > 0
+        or ref_flipped > 0
+    )
     return rep
 
 
@@ -656,6 +748,8 @@ def main():
     ap.add_argument("--max", type=int, default=0, help="cap files (0 = all)")
     ap.add_argument("--role", choices=VALID_ROLES, default="avatar",
                     help="QA role: avatar (default), part (modular socket), or import (external rig)")
+    ap.add_argument("--reference", default=None,
+                    help="Optional reference GLB or base .npz to detect inverted face normals")
     args = ap.parse_args()
 
     base = None
@@ -675,7 +769,7 @@ def main():
     os.makedirs(args.out, exist_ok=True)
     reports = []
     for f in files:
-        rep = validate(f, role=args.role)
+        rep = validate(f, role=args.role, reference=args.reference)
         reports.append(rep)
         if base:
             slug = os.path.relpath(f, base).replace(os.sep, "__")

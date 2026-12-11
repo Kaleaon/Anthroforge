@@ -24,13 +24,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .errors import SchemaError, ValidationError
+from .errors import SLIDER_RANGE, SchemaError, ValidationError
 from .sliders import (
     ClampWarning,
     CouplingRegistry,
     EffectiveVector,
+    ProvenanceSummary,
     SliderRegistry,
     evaluate_effective_vector,
+    resolve_slider_provenance,
 )
 
 FORMAT = "anthroforge.character"
@@ -64,6 +66,7 @@ class ValidationReport:
 
     errors: list[str] = field(default_factory=list)
     warnings: list[ClampWarning] = field(default_factory=list)
+    provenance_summary: ProvenanceSummary | None = None
 
     @property
     def ok(self) -> bool:
@@ -71,7 +74,11 @@ class ValidationReport:
 
     def raise_if_errors(self) -> None:
         if self.errors:
-            raise ValidationError(self)
+            raise ValidationError(
+                self,
+                code=SLIDER_RANGE,
+                recovery="Fix unknown or conflicting sliders in the character record before exporting.",
+            )
 
 
 @dataclass
@@ -249,11 +256,28 @@ class Character:
             rec = registry.find(sid)
             if rec is None:
                 report.errors.append(
-                    f"unknown slider id: {sid!r} (not in the slider registry)"
+                    f"[{SLIDER_RANGE}] unknown slider id: {sid!r} (not in the slider registry)"
                 )
                 continue
             _, warnings = rec.clamp(value)
             report.warnings.extend(warnings)
+            if rec.components and abs(float(value) - rec.default) >= 1e-12:
+                active_components = []
+                for comp_id in rec.components:
+                    if comp_id not in self.sliders:
+                        continue
+                    comp_rec = registry.find(comp_id)
+                    comp_default = comp_rec.default if comp_rec is not None else 0.0
+                    if abs(float(self.sliders[comp_id]) - comp_default) >= 1e-12:
+                        active_components.append(comp_id)
+                if active_components:
+                    joined = ", ".join(active_components)
+                    report.errors.append(
+                        f"[{SLIDER_RANGE}] composite slider {sid!r} cannot be stacked "
+                        f"with its component slider(s): {joined} — remove either the "
+                        f"composite slider or its component(s) to prevent double-stacking folds"
+                    )
+        report.provenance_summary = resolve_slider_provenance(self.sliders, registry)
         return report
 
     def effective_sliders(

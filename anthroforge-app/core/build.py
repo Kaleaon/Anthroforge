@@ -32,7 +32,7 @@ import numpy as np
 
 from .bases import BaseRegistry
 from .character import Character
-from .errors import GeometryError
+from .errors import EXPORT_VALIDATION, LICENCE_TIER, GeometryError, LicenceError
 from .geometry import (
     DEFAULT_FIELD_ORDER,
     DEFAULT_TISSUE_PROFILE,
@@ -47,7 +47,13 @@ from .geometry import (
     signed_volume,
     write_glb,
 )
-from .sliders import CouplingRegistry, SliderRegistry
+from .sliders import (
+    CouplingRegistry,
+    ProvenanceSummary,
+    SliderRegistry,
+    is_attributed_licence,
+    resolve_slider_provenance,
+)
 
 APP_ROOT = Path(__file__).resolve().parent.parent
 WORKSPACE_ROOT = APP_ROOT.parent
@@ -142,6 +148,9 @@ class BuildReport:
     body_volume_m3: float | None = None
     nonfinite_vertices: int = 0
     glb_path: str | None = None
+    conformance: str = "clean"
+    licence_tier: str = "build"
+    credits_path: str | None = None
     qa: dict | None = None                              # qa-gauntlet verdicts
 
     @property
@@ -170,7 +179,12 @@ def _merge_warnings(report, effective) -> list[str]:
     return [w.message for w in (*report.warnings, *effective.warnings)]
 
 
-def run_qa_gauntlet(glb_path: str | Path, *, role: str = "avatar") -> dict | None:
+def run_qa_gauntlet(
+    glb_path: str | Path,
+    *,
+    role: str = "avatar",
+    reference: str | Path | None = None,
+) -> dict | None:
     """Run the QA gauntlet on one GLB and return its verdict summary,
     or None when the gauntlet is not available on this machine."""
     if not QA_GAUNTLET.is_file():
@@ -178,18 +192,20 @@ def run_qa_gauntlet(glb_path: str | Path, *, role: str = "avatar") -> dict | Non
     import tempfile
 
     glb_path = Path(glb_path)
+    cmd = [
+        sys.executable,
+        str(QA_GAUNTLET),
+        str(glb_path),
+        "--role",
+        role,
+    ]
     with tempfile.TemporaryDirectory() as td:
         out_dir = Path(td) / "results"
+        cmd.extend(["--out", str(out_dir)])
+        if reference is not None:
+            cmd.extend(["--reference", str(reference)])
         proc = subprocess.run(
-            [
-                sys.executable,
-                str(QA_GAUNTLET),
-                str(glb_path),
-                "--role",
-                role,
-                "--out",
-                str(out_dir),
-            ],
+            cmd,
             capture_output=True, text=True, timeout=300,
         )
         results = sorted(out_dir.glob("*.qa.json")) if out_dir.is_dir() else []
@@ -201,18 +217,22 @@ def run_qa_gauntlet(glb_path: str | Path, *, role: str = "avatar") -> dict | Non
     # are ok / warn / fail per gate (parse, skin, contract, morphs,
     # textures, geometry, winding, scale). The block list (qa-gauntlet
     # REPORT.md): parse failure, NaN/Inf verts, external texture URIs,
-    # degenerate tris > 0.1%, or negative-volume closed shells.
+    # degenerate tris > 0.1%, reference-normal flips, or negative-volume
+    # closed shells.
     status = data.get("status", {}) if isinstance(data, dict) else {}
     textures = data.get("textures", {}) if isinstance(data, dict) else {}
     neg_vol_comps = int(data.get("negative_volume_components") or 0)
+    ref_flipped = int(data.get("reference_flipped_faces") or 0)
     blocked = (
-        any(v == "fail" for v in status.values())
+        bool(data.get("blocked"))
+        or any(v == "fail" for v in status.values())
         or data.get("parses") is False
         or (data.get("nan_vertices") or 0) > 0
         or (textures.get("external") or 0) > 0
         or neg_vol_comps > 0
+        or ref_flipped > 0
     )
-    return {
+    out = {
         "file": glb_path.name,
         "role": data.get("role", role),
         "status": status,
@@ -229,6 +249,11 @@ def run_qa_gauntlet(glb_path: str | Path, *, role: str = "avatar") -> dict | Non
         "signed_volume_m3": data.get("signed_volume_m3"),
         "blocked": blocked,
     }
+    if reference is not None:
+        out["reference_checked_faces"] = data.get("reference_checked_faces")
+        out["reference_flipped_faces"] = ref_flipped
+        out["reference_min_normal_dot"] = data.get("reference_min_normal_dot")
+    return out
 
 
 def _resolve_head_sliders(
@@ -260,19 +285,114 @@ def _resolve_head_sliders(
     return head_vals, preset_warnings
 
 
+def _write_credits_file(
+    out_path: Path,
+    character: Character,
+    base_record: dict,
+    head_record: dict | None,
+    prov: ProvenanceSummary,
+    conformance: str,
+) -> Path:
+    """Write ``CREDITS.txt`` beside ``out_path`` for study-tier or attributed exports."""
+    credits_path = out_path.parent / "CREDITS.txt"
+    credits_path.parent.mkdir(parents=True, exist_ok=True)
+    lines = [
+        "AnthroForge Export Credits & Provenance",
+        "=======================================",
+        f"Character: {character.name} ({character.id})",
+        f"Export file: {out_path.name}",
+        f"Conformance: {conformance}",
+        f"Licence tier: {prov.tier}",
+    ]
+    if prov.share_alike:
+        lines.append("Share-alike: YES (CC BY-SA terms apply to derivatives)")
+    if prov.tier == "study":
+        lines.append("NOTICE: Contains study-only (internal) morphs — NOT FOR REDISTRIBUTION.")
+    lines.append("")
+    lines.append("Base Meshes:")
+    for rec in (base_record, head_record):
+        if not isinstance(rec, dict) or not rec:
+            continue
+        bprov = rec.get("provenance") or {}
+        bid = rec.get("id", "unknown")
+        blic = bprov.get("licence", "unspecified")
+        bsrc = bprov.get("source", "")
+        lines.append(f"  - {bid}: {blic}" + (f" ({bsrc})" if bsrc else ""))
+    if prov.entries:
+        lines.append("")
+        lines.append("Active Morph Provenance:")
+        for entry in prov.entries:
+            detail = f"  - {entry['slider_id']} [{entry['tier']}]: {entry['licence']}"
+            if entry.get("attribution"):
+                detail += f" — Attribution: {entry['attribution']}"
+            elif entry.get("source"):
+                detail += f" — Source: {entry['source']}"
+            lines.append(detail)
+    credits_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return credits_path
+
+
 def build_character(
     character: Character,
     library: Library,
     *,
     out_path: str | Path,
     belly_variant: str | None = None,
-    strict: bool = False,
+    strict: bool = True,
+    allow_broken: bool = False,
+    allow_study_tier: bool = False,
     run_qa: bool = True,
     include_anatomy_layers: bool = True,
 ) -> BuildReport:
-    """Evaluate a character onto its body and head bases and export a GLB."""
+    """Evaluate a character onto its body and head bases and export a GLB.
+
+    Fail-closed defaults (APP_BLUEPRINT §11.0, §13):
+    - ``strict=True`` blocks GLB creation whenever any face flips, collapses,
+      or produces a non-positive body volume. Pass ``allow_broken=True`` for
+      diagnostic exports (stamps ``asset.extras.conformance = "broken"``).
+    - ``allow_study_tier=False`` blocks GLB creation whenever any active morph
+      carries a ``study`` or ``reference`` licence tier. Pass
+      ``allow_study_tier=True`` to opt into internal study exports (stamps
+      ``conformance = "study"`` and writes ``CREDITS.txt``).
+    """
     report, effective = evaluate_character(character, library)
     report.raise_if_errors()
+
+    # 0. Resolve head sliders and enforce licence-tier gate BEFORE any file write
+    head_id_raw = character.base.get("head", "")
+    head_vals: dict[str, float] = {}
+    preset_head_warnings: list[str] = []
+    loaded_head = None
+    if head_id_raw:
+        loaded_head = library.bases.load(head_id_raw)
+        if loaded_head.is_multi_mesh:
+            head_vals, preset_head_warnings = _resolve_head_sliders(
+                character, effective.sliders, library.sliders
+            )
+
+    prov = resolve_slider_provenance(
+        effective.sliders, library.sliders, head_sliders=head_vals
+    )
+    if prov.reference_sliders:
+        offending = ", ".join(prov.reference_sliders)
+        raise LicenceError(
+            f"[{LICENCE_TIER}] build of character {character.id!r}: reference-tier "
+            f"slider(s) cannot be exported ({offending})",
+            code=LICENCE_TIER,
+            recovery="Remove reference-tier sliders from the character record before exporting.",
+        )
+    if prov.tier == "study" and not allow_study_tier:
+        offending = ", ".join(prov.study_sliders)
+        raise LicenceError(
+            f"[{LICENCE_TIER}] build of character {character.id!r}: clean export "
+            f"rejected because active morph(s) use study-only (internal) licences: "
+            f"{offending}",
+            code=LICENCE_TIER,
+            recovery=(
+                "Pass allow_study_tier=True to export a study-stamped GLB with CREDITS.txt, "
+                "or remove the restricted study-tier sliders for a clean export."
+            ),
+        )
 
     # Read composition field_order & coupling parameters directly from library.couplings
     comp_rec = library.couplings.find_kind("composition_order")
@@ -309,20 +429,13 @@ def build_character(
     instance_warnings = list(body_res.warnings)
 
     # 2. Layered Head Composition & Part Re-Seating
-    head_id_raw = character.base.get("head", "")
     head_base = None
     head_res = None
-    preset_head_warnings: list[str] = []
-    if head_id_raw:
-        loaded_head = library.bases.load(head_id_raw)
-        if loaded_head.is_multi_mesh:
-            head_base = loaded_head
-            head_vals, preset_head_warnings = _resolve_head_sliders(
-                character, effective.sliders, library.sliders
-            )
-            head_res = compose_head_fields(
-                head_base, head_vals, library.sliders, WORKSPACE_ROOT
-            )
+    if loaded_head is not None and loaded_head.is_multi_mesh:
+        head_base = loaded_head
+        head_res = compose_head_fields(
+            head_base, head_vals, library.sliders, WORKSPACE_ROOT
+        )
 
     applied = sorted(set(body_res.applied) | set(head_res.applied if head_res else ()))
     unapplied = sorted(set(body_res.unapplied) | set(head_res.unapplied if head_res else ()))
@@ -334,8 +447,10 @@ def build_character(
             nonfinite_vertices += int((~np.isfinite(hpos).all(axis=1)).sum())
     if nonfinite_vertices:
         raise GeometryError(
-            f"build of character {character.id!r} on base {base.id!r}: "
-            f"{nonfinite_vertices} vertices contain NaN or infinity"
+            f"[{EXPORT_VALIDATION}] build of character {character.id!r} on base {base.id!r}: "
+            f"{nonfinite_vertices} vertices contain NaN or infinity",
+            code=EXPORT_VALIDATION,
+            recovery="Check slider values and target instances for non-finite coordinates.",
         )
     body_rest_m = get_rest_mesh_metrics(base.positions, base.triangles)
     body_def_dmask = degenerate_face_mask(positions, base.triangles)
@@ -366,19 +481,62 @@ def build_character(
         signed_volume(export_positions(positions), body_tris)
         if len(body_tris) else None
     )
-    if strict and (
-        flips_all
+    geometry_broken = bool(
+        flips_body
+        or flips_head
+        or flips_all
         or new_degenerate_faces
         or (body_volume_m3 is not None and body_volume_m3 <= 0.0)
-    ):
+    )
+    if strict and not allow_broken and geometry_broken:
+        offending_str = (
+            ", ".join(f"{sid}={effective.sliders.get(sid, head_vals.get(sid, 0.0)):.3g}" for sid in applied)
+            if applied else "none"
+        )
         raise GeometryError(
-            f"build of character {character.id!r} on base {base.id!r}: "
-            f"geometry gate failed — {flips_all} flipped faces across the full mesh, "
+            f"[{EXPORT_VALIDATION}] build of character {character.id!r} on base {base.id!r}: "
+            f"geometry gate failed — {flips_body} body flips, {flips_all} flipped faces across the full mesh, "
             f"{new_degenerate_faces} newly degenerate faces, "
-            f"body signed volume {body_volume_m3!r} m^3"
+            f"body signed volume {body_volume_m3!r} m^3; active sliders: {offending_str}",
+            code=EXPORT_VALIDATION,
+            recovery=(
+                "Reduce or reset the active sliders into their safe range, or pass "
+                "allow_broken=True to write a diagnostic GLB stamped conformance='broken'."
+            ),
         )
 
-    # 4. Multi-Node GLB Export
+    # 4. Conformance Stamp, Credits File, & Multi-Node GLB Export
+    conformance = "broken" if geometry_broken else ("study" if prov.tier == "study" else "clean")
+    base_attr, base_sa = is_attributed_licence(base.record.get("provenance") if isinstance(base.record, dict) else None)
+    head_attr, head_sa = is_attributed_licence(
+        head_base.record.get("provenance") if (head_base is not None and isinstance(head_base.record, dict)) else None
+    )
+    needs_credits = prov.requires_credits or base_attr or head_attr
+    share_alike = prov.share_alike or base_sa or head_sa
+
+    out_path = Path(out_path)
+    credits_file: Path | None = None
+    if needs_credits:
+        credits_file = _write_credits_file(
+            out_path,
+            character,
+            base.record if isinstance(base.record, dict) else {},
+            head_base.record if (head_base is not None and isinstance(head_base.record, dict)) else None,
+            prov,
+            conformance,
+        )
+
+    asset_extras = {
+        "conformance": conformance,
+        "licence_tier": prov.tier,
+        "character_id": character.id,
+        "base_id": base.id,
+        "study_sliders": list(prov.study_sliders),
+        "attributed_sliders": list(prov.attributed_sliders),
+        "share_alike": share_alike,
+        "credits_file": credits_file.name if credits_file is not None else None,
+    }
+
     head_glb_meshes: dict[str, tuple[np.ndarray, np.ndarray]] | None = None
     head_mount = None
     if head_res is not None and head_base is not None:
@@ -395,8 +553,25 @@ def build_character(
         base.triangles,
         head_meshes=head_glb_meshes,
         head_mount=head_mount,
+        extras=asset_extras,
     )
-    qa = run_qa_gauntlet(glb) if run_qa else None
+    ref_pkg: Path | None = None
+    if isinstance(base.record, dict) and base.record.get("package"):
+        cand = library.bases.folder / str(base.record["package"])
+        if cand.is_file():
+            ref_pkg = cand
+    qa = run_qa_gauntlet(glb, reference=ref_pkg) if run_qa else None
+    if strict and not allow_broken and qa and qa.get("blocked"):
+        try:
+            glb.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise GeometryError(
+            f"[{EXPORT_VALIDATION}] build of character {character.id!r} on base {base.id!r}: "
+            f"post-export QA gauntlet blocked export ({qa.get('status')}); removed broken GLB",
+            code=EXPORT_VALIDATION,
+            recovery="Inspect QA status or pass allow_broken=True to keep diagnostic output.",
+        )
     warnings = _merge_warnings(report, effective) + instance_warnings + preset_head_warnings
     if unapplied:
         warnings.append(
@@ -433,5 +608,8 @@ def build_character(
         body_volume_m3=body_volume_m3,
         nonfinite_vertices=nonfinite_vertices,
         glb_path=str(glb),
+        conformance=conformance,
+        licence_tier=prov.tier,
+        credits_path=str(credits_file) if credits_file is not None else None,
         qa=qa,
     )
