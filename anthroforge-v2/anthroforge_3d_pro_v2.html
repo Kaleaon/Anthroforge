@@ -18,6 +18,7 @@
   <script src="../anthroforge-app/telegram-miniapp/vocabulary.js"></script>
   <script src="../anthroforge-app/telegram-miniapp/presets.js"></script>
   <script src="../anthroforge-app/telegram-miniapp/record.js"></script>
+  <script src="../anthroforge-app/telegram-miniapp/history.js"></script>
   <style>
     :root {
       --bg-deep: #070b14;
@@ -141,7 +142,16 @@
     </div>
 
     <!-- Action Toolbar -->
-    <div class="flex items-center gap-1.5">
+    <div class="flex items-center gap-1.5 flex-wrap">
+      <button id="btn-undo" type="button" disabled class="px-2 py-1 rounded-md text-xs font-medium bg-slate-800 text-slate-200 border border-slate-700 hover:border-amber-400/50 transition opacity-40 cursor-not-allowed" title="Undo (Ctrl+Z / Cmd+Z)">
+        ↩️ Undo
+      </button>
+      <button id="btn-redo" type="button" disabled class="px-2 py-1 rounded-md text-xs font-medium bg-slate-800 text-slate-200 border border-slate-700 hover:border-amber-400/50 transition opacity-40 cursor-not-allowed" title="Redo (Ctrl+Y / Ctrl+Shift+Z)">
+        ↪️ Redo
+      </button>
+      <button id="btn-clear-draft" type="button" class="px-2 py-1 rounded-md text-xs font-medium bg-slate-800 text-rose-300 border border-rose-500/30 hover:border-rose-400/60 transition" title="Clear local autosaved draft and reset character to default">
+        🧹 Reset Draft
+      </button>
       <input type="file" id="file-import-glb" accept=".glb,.gltf,.obj" class="hidden" />
       <button id="btn-import-glb" class="px-2.5 py-1 rounded-md text-xs font-medium bg-emerald-500/15 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-500/25 transition flex items-center gap-1" title="Import external .GLB/.GLTF mesh (e.g. true_furry_rig_version.glb or furry.glb)">
         <span>📂 Load .GLB</span>
@@ -1052,8 +1062,14 @@
       getRigNodes: () => rigNodes,
       boneHierarchy: BONE_HIERARCHY,
       onSelectBone: (boneName) => selectBoneInUI(boneName),
-      onToast: (msg) => showToast(msg)
+      onToast: (msg) => showToast(msg),
+      onStrokeCommit: (reason) => commitHistory(reason || 'sculpt')
     });
+
+    let historyManager = null;
+    function commitHistory(label) {
+      if (historyManager) historyManager.commit(label);
+    }
 
     function initBabylon() {
       const canvas = document.getElementById('renderCanvas');
@@ -2786,6 +2802,7 @@
     function equipPart(partId, targetSlotKey = null) {
       const part = PART_CATALOG.find(p => p.id === partId);
       if (!part) return;
+      commitHistory('before_equip');
 
       if (part.slot === 'arm') {
         if (state.symmetry || !targetSlotKey || targetSlotKey === 'arm') {
@@ -2819,6 +2836,7 @@
       rebuildAvatarGeometry();
       renderPartsGrid();
       renderSocketDropzones();
+      commitHistory('equip_part');
       document.getElementById('status-text').textContent = `Skinned ${part.name} (${part.species})`;
       showToast(`✨ Lofted & 4-Bone Weighted: ${part.name}`);
     }
@@ -2969,6 +2987,7 @@
     function applySpeciesPreset(speciesKey) {
       const preset = SPECIES_PRESETS[speciesKey];
       if (!preset) return;
+      commitHistory('before_preset');
       state.activeSpecies = speciesKey;
       state.characterName = '';
       state.baseBody = preset.baseBody || 'max';
@@ -2990,6 +3009,7 @@
       });
 
       document.getElementById('status-text').textContent = `32-Bone LBS Rig Ready — ${preset.label}`;
+      commitHistory('species_preset');
       showToast(`🧬 Loaded ${preset.label} (${BASE_BODY_PROFILES[state.baseBody].name.split(' ')[0]})`);
     }
 
@@ -3039,19 +3059,48 @@
       document.getElementById('val-sos-curve').textContent = `${state.sos.curve}°`;
       document.getElementById('rng-sos-scrot').value = state.sos.scrot;
       document.getElementById('val-sos-scrot').textContent = state.sos.scrot.toFixed(2) + 'x';
+
+      [
+        { id: 'jaw-open', key: 'jawOpen' },
+        { id: 'ear-perk', key: 'earPerk' },
+        { id: 'wing-spread', key: 'wingSpread' },
+        { id: 'tail-curl', key: 'tailCurl' }
+      ].forEach(d => {
+        const rng = document.getElementById('rng-' + d.id);
+        const val = document.getElementById('val-' + d.id);
+        if (rng) rng.value = state.drivers[d.key];
+        if (val) val.textContent = `${state.drivers[d.key]}%`;
+      });
+
+      const subDBtn = document.getElementById('btn-toggle-smoothing');
+      if (subDBtn) subDBtn.textContent = `✨ SubD Loft: ${state.highSubD ? 'HIGH' : 'BASE'}`;
+      document.querySelectorAll('.species-btn').forEach(btn => {
+        const isCurrent = btn.dataset.species === state.activeSpecies;
+        btn.className = isCurrent
+          ? 'species-btn px-2.5 py-1 rounded-md text-xs font-medium bg-amber-500/20 text-amber-300 border border-amber-400/50 hover:bg-amber-500/30 transition'
+          : 'species-btn px-2.5 py-1 rounded-md text-xs font-medium bg-slate-800/80 text-slate-300 border border-slate-700 hover:border-amber-400/40 transition';
+      });
       sculptController.syncToolbarUI();
     }
 
     function bindUIEvents() {
+      function bindCommitEvents(el, label) {
+        if (!el) return;
+        el.addEventListener('change', () => commitHistory(label));
+        el.addEventListener('pointerup', () => commitHistory(label));
+      }
+
       document.querySelectorAll('.species-btn').forEach(btn => {
         btn.addEventListener('click', () => applySpeciesPreset(btn.dataset.species));
       });
 
       document.querySelectorAll('.base-body-btn').forEach(btn => {
         btn.addEventListener('click', () => {
+          commitHistory('before_base_body');
           state.baseBody = btn.dataset.base;
           updateBaseBodyButtons();
           rebuildAvatarGeometry();
+          commitHistory('base_body');
           const profile = BASE_BODY_PROFILES[state.baseBody];
           document.getElementById('status-text').textContent = `Base Topology: ${profile.name}`;
           showToast(`📐 Applied ${profile.name}`);
@@ -3143,9 +3192,11 @@
       });
 
       document.getElementById('btn-toggle-smoothing').addEventListener('click', (e) => {
+        commitHistory('before_subd');
         state.highSubD = !state.highSubD;
         e.currentTarget.textContent = `✨ SubD Loft: ${state.highSubD ? 'HIGH' : 'BASE'}`;
         rebuildAvatarGeometry();
+        commitHistory('toggle_subd');
       });
 
       document.getElementById('btn-toggle-skeleton').addEventListener('click', (e) => {
@@ -3186,23 +3237,29 @@
       });
 
       ['rx', 'ry', 'rz'].forEach(axis => {
-        document.getElementById('rng-bone-' + axis).addEventListener('input', (e) => {
+        const el = document.getElementById('rng-bone-' + axis);
+        el.addEventListener('input', (e) => {
           const val = parseFloat(e.target.value);
           state.manualBoneOffsets[state.selectedBone][axis] = val;
           document.getElementById('val-bone-' + axis).textContent = `${val}°`;
         });
+        bindCommitEvents(el, 'bone_pose');
       });
 
       document.getElementById('btn-reset-single-bone').addEventListener('click', () => {
+        commitHistory('before_reset_bone');
         state.manualBoneOffsets[state.selectedBone] = { rx: 0, ry: 0, rz: 0 };
         selectBoneInUI(state.selectedBone);
+        commitHistory('reset_bone');
       });
 
       document.getElementById('btn-reset-pose').addEventListener('click', () => {
+        commitHistory('before_reset_pose');
         Object.keys(state.manualBoneOffsets).forEach(k => {
           state.manualBoneOffsets[k] = { rx: 0, ry: 0, rz: 0 };
         });
         selectBoneInUI(state.selectedBone);
+        commitHistory('reset_pose');
         showToast('🦴 Reset all 32 bones to rest pose');
       });
 
@@ -3213,42 +3270,52 @@
         { id: 'tail-curl', key: 'tailCurl' }
       ];
       driverBindings.forEach(d => {
-        document.getElementById('rng-' + d.id).addEventListener('input', (e) => {
+        const el = document.getElementById('rng-' + d.id);
+        el.addEventListener('input', (e) => {
           state.drivers[d.key] = parseFloat(e.target.value);
           document.getElementById('val-' + d.id).textContent = `${state.drivers[d.key]}%`;
         });
+        bindCommitEvents(el, 'driver_' + d.key);
       });
 
       ['width', 'height', 'muzzle-width', 'muzzle-height', 'jaw-width', 'cheek', 'brow'].forEach(k => {
         const key = k === 'muzzle-width' ? 'muzzleWidth' : k === 'muzzle-height' ? 'muzzleHeight' : k === 'jaw-width' ? 'jawWidth' : k;
-        document.getElementById('rng-head-' + k).addEventListener('input', (e) => {
+        const el = document.getElementById('rng-head-' + k);
+        el.addEventListener('input', (e) => {
           state.headShape[key] = parseFloat(e.target.value);
           document.getElementById('val-head-' + k).textContent = state.headShape[key].toFixed(2) + 'x';
           rebuildAvatarGeometry();
         });
+        bindCommitEvents(el, 'head_shape_' + key);
       });
 
       document.getElementById('btn-reset-head-shape').addEventListener('click', () => {
+        commitHistory('before_reset_head_shape');
         state.headShape = { width: 1.0, height: 1.0, muzzleWidth: 1.0, muzzleHeight: 1.0, jawWidth: 1.0, cheek: 1.0, brow: 1.0 };
         syncControlsFromState();
         rebuildAvatarGeometry();
+        commitHistory('reset_head_shape');
       });
 
       ['height', 'torso', 'shoulders', 'muzzle', 'ears', 'limbs', 'tail', 'wings'].forEach(m => {
-        document.getElementById('rng-morph-' + m).addEventListener('input', (e) => {
+        const el = document.getElementById('rng-morph-' + m);
+        el.addEventListener('input', (e) => {
           state.morphs[m] = parseFloat(e.target.value);
           document.getElementById('val-morph-' + m).textContent = state.morphs[m].toFixed(2) + 'x';
           rebuildAvatarGeometry();
         });
+        bindCommitEvents(el, 'morph_' + m);
       });
 
       // BodySlide .OSD Sliders (Samson, Samuel, Samael, Glutes)
       ['samson', 'samuel', 'samael', 'glutes', 'traps', 'meaner'].forEach(k => {
-        document.getElementById('rng-bsd-' + k).addEventListener('input', (e) => {
+        const el = document.getElementById('rng-bsd-' + k);
+        el.addEventListener('input', (e) => {
           state.bodyslide[k] = parseFloat(e.target.value);
           document.getElementById('val-bsd-' + k).textContent = `${state.bodyslide[k]}%`;
           rebuildAvatarGeometry();
         });
+        bindCommitEvents(el, 'bodyslide_' + k);
       });
 
       // SoS / XPMSE Pelvic Chain Controls
@@ -3256,41 +3323,54 @@
         equipPart(e.target.value, 'pelvis');
       });
 
-      document.getElementById('rng-sos-length').addEventListener('input', (e) => {
+      const elSosLen = document.getElementById('rng-sos-length');
+      elSosLen.addEventListener('input', (e) => {
         state.sos.length = parseFloat(e.target.value);
         document.getElementById('val-sos-length').textContent = state.sos.length.toFixed(2) + 'x';
         rebuildAvatarGeometry();
       });
+      bindCommitEvents(elSosLen, 'sos_length');
 
-      document.getElementById('rng-sos-girth').addEventListener('input', (e) => {
+      const elSosGirth = document.getElementById('rng-sos-girth');
+      elSosGirth.addEventListener('input', (e) => {
         state.sos.girth = parseFloat(e.target.value);
         document.getElementById('val-sos-girth').textContent = state.sos.girth.toFixed(2) + 'x';
         rebuildAvatarGeometry();
       });
+      bindCommitEvents(elSosGirth, 'sos_girth');
 
-      document.getElementById('rng-sos-knot').addEventListener('input', (e) => {
+      const elSosKnot = document.getElementById('rng-sos-knot');
+      elSosKnot.addEventListener('input', (e) => {
         state.sos.knot = parseFloat(e.target.value);
         document.getElementById('val-sos-knot').textContent = `${state.sos.knot}%`;
         rebuildAvatarGeometry();
       });
+      bindCommitEvents(elSosKnot, 'sos_knot');
 
-      document.getElementById('rng-sos-lift').addEventListener('input', (e) => {
+      const elSosLift = document.getElementById('rng-sos-lift');
+      elSosLift.addEventListener('input', (e) => {
         state.sos.lift = parseFloat(e.target.value);
         document.getElementById('val-sos-lift').textContent = `${state.sos.lift}°`;
       });
+      bindCommitEvents(elSosLift, 'sos_lift');
 
-      document.getElementById('rng-sos-curve').addEventListener('input', (e) => {
+      const elSosCurve = document.getElementById('rng-sos-curve');
+      elSosCurve.addEventListener('input', (e) => {
         state.sos.curve = parseFloat(e.target.value);
         document.getElementById('val-sos-curve').textContent = `${state.sos.curve}°`;
       });
+      bindCommitEvents(elSosCurve, 'sos_curve');
 
-      document.getElementById('rng-sos-scrot').addEventListener('input', (e) => {
+      const elSosScrot = document.getElementById('rng-sos-scrot');
+      elSosScrot.addEventListener('input', (e) => {
         state.sos.scrot = parseFloat(e.target.value);
         document.getElementById('val-sos-scrot').textContent = state.sos.scrot.toFixed(2) + 'x';
         rebuildAvatarGeometry();
       });
+      bindCommitEvents(elSosScrot, 'sos_scrot');
 
       document.getElementById('btn-reset-morphs').addEventListener('click', () => {
+        commitHistory('before_reset_morphs');
         ['height', 'torso', 'shoulders', 'muzzle', 'ears', 'limbs', 'tail', 'wings'].forEach(m => {
           state.morphs[m] = 1.0;
         });
@@ -3298,19 +3378,24 @@
         state.sos = { length: 1.0, girth: 1.0, knot: 25, lift: 0, curve: 12, scrot: 1.0 };
         syncControlsFromState();
         rebuildAvatarGeometry();
+        commitHistory('reset_morphs');
       });
 
       ['primary', 'secondary', 'accent', 'glow', 'claws'].forEach(k => {
-        document.getElementById('col-' + k).addEventListener('input', (e) => {
+        const el = document.getElementById('col-' + k);
+        el.addEventListener('input', (e) => {
           state.colors[k] = e.target.value;
           document.getElementById('hex-' + k).textContent = e.target.value.toUpperCase();
           rebuildAvatarGeometry();
         });
+        bindCommitEvents(el, 'color_' + k);
       });
 
       document.getElementById('sel-finish').addEventListener('change', (e) => {
+        commitHistory('before_finish');
         state.colors.finish = e.target.value;
         updateMaterialsFromState();
+        commitHistory('finish');
       });
 
       document.getElementById('sel-lighting').addEventListener('change', (e) => {
@@ -3335,6 +3420,7 @@
       });
 
       document.getElementById('btn-randomize').addEventListener('click', () => {
+        commitHistory('before_randomize');
         const pickRandom = (slot) => {
           const list = PART_CATALOG.filter(p => p.slot === slot);
           return list[Math.floor(Math.random() * list.length)].id;
@@ -3363,6 +3449,7 @@
         rebuildAvatarGeometry();
         renderPartsGrid();
         renderSocketDropzones();
+        commitHistory('randomize');
         showToast('🎲 Generated Custom Hybrid Species!');
       });
 
@@ -3453,8 +3540,55 @@
         renderSocketDropzones();
         syncControlsFromState();
         rebuildAvatarGeometry();
+        commitHistory('import_record');
       }
     });
+
+    if (typeof AFHistory !== 'undefined') {
+      historyManager = AFHistory.createHistoryManager({
+        state,
+        storageKey: 'anthroforge.draft.v2',
+        toast: showToast,
+        getName: () => state.characterName || '',
+        setName: (name) => { state.characterName = typeof name === 'string' ? name : ''; },
+        buildRecord: () => recordHelper.buildRecord(),
+        applyRecord: (rec) => recordHelper.applyRecord(rec),
+        onAfterRestore: () => {
+          updateBaseBodyButtons();
+          renderPartsGrid();
+          renderSocketDropzones();
+          syncControlsFromState();
+          selectBoneInUI(state.selectedBone);
+          rebuildAvatarGeometry();
+        },
+        onResetDefault: () => {
+          const def = SPECIES_PRESETS.fennec;
+          state.activeSpecies = 'fennec';
+          state.baseBody = def.baseBody || 'max';
+          state.highSubD = true;
+          state.characterName = '';
+          state.equipped = { ...def.equipped };
+          state.colors = { ...def.colors };
+          state.morphs = { ...def.morphs };
+          state.headShape = { width: 1.0, height: 1.0, muzzleWidth: 1.0, muzzleHeight: 1.0, jawWidth: 1.0, cheek: 1.0, brow: 1.0 };
+          state.headSculpt = {};
+          state.headSculptTiers = { high: {}, base: {} };
+          state.sculptUndo = [];
+          state.bodyslide = { samson: 0, samuel: 0, samael: 0, glutes: 25, traps: 15, meaner: 20 };
+          state.sos = { length: 1.0, girth: 1.0, knot: 25, lift: 0, curve: 12, scrot: 1.0 };
+          state.drivers = { jawOpen: 12, earPerk: 65, wingSpread: 70, tailCurl: 50 };
+          state.coreSliders = {};
+          BONE_HIERARCHY.forEach(b => { state.manualBoneOffsets[b.name] = { rx: 0, ry: 0, rz: 0 }; });
+          updateBaseBodyButtons();
+          renderPartsGrid();
+          renderSocketDropzones();
+          syncControlsFromState();
+          selectBoneInUI(state.selectedBone);
+          rebuildAvatarGeometry();
+        }
+      });
+      window.AFHistoryManager = historyManager;
+    }
 
     window.addEventListener('DOMContentLoaded', () => {
       initBabylon();
@@ -3465,6 +3599,12 @@
       syncControlsFromState();
       bindUIEvents();
       recordHelper.bindImportModal();
+      if (historyManager) {
+        if (!historyManager.restoreDraft()) {
+          historyManager.seed('initial');
+        }
+        historyManager.bindToolbarAndShortcuts();
+      }
     });
   </script>
 </body>

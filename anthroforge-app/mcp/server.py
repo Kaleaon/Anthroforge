@@ -63,7 +63,13 @@ _TOOLS: list[tuple[int, str, bool]] = [
 TOOL_NAMES: list[str] = [name for _, name, _ in _TOOLS]
 MVP_TOOL_NAMES: list[str] = [name for _, name, mvp in _TOOLS if mvp]
 
-_LIVE_TOOLS = frozenset({"validate_character", "export_run"})
+_LIVE_TOOLS = frozenset({
+    "validate_character",
+    "export_run",
+    "character_save",
+    "undo",
+    "redo",
+})
 
 
 def describe_tools() -> list[dict]:
@@ -142,9 +148,52 @@ def _export_run(arguments: dict) -> dict:
     }
 
 
+def _character_save(arguments: dict) -> dict:
+    """#3: atomically save a character record and append to its sidecar journal."""
+    from core.character import Character
+    from core.journal import save_character_with_journal
+
+    path = arguments.get("path")
+    if not path:
+        raise ValueError("character_save needs a 'path' to save the character record")
+    if "character" in arguments:
+        character = Character.from_dict(arguments["character"])
+    elif "source_path" in arguments:
+        character = Character.load(arguments["source_path"])
+    else:
+        raise ValueError("character_save needs a 'character' record or 'source_path'")
+    label = str(arguments.get("label") or "character_save")
+    return save_character_with_journal(character, Path(path), label=label)
+
+
+def _undo(arguments: dict) -> dict:
+    """#28: walk backward in a character's persistent sidecar journal."""
+    from core.journal import undo_character
+
+    path = arguments.get("path")
+    if not path:
+        raise ValueError("undo needs a 'path' to a character record")
+    steps = arguments.get("steps", 1)
+    return undo_character(Path(path), steps=steps)
+
+
+def _redo(arguments: dict) -> dict:
+    """#28: walk forward in a character's persistent sidecar journal."""
+    from core.journal import redo_character
+
+    path = arguments.get("path")
+    if not path:
+        raise ValueError("redo needs a 'path' to a character record")
+    steps = arguments.get("steps", 1)
+    return redo_character(Path(path), steps=steps)
+
+
 _HANDLERS = {
     "validate_character": _validate_character,
     "export_run": _export_run,
+    "character_save": _character_save,
+    "undo": _undo,
+    "redo": _redo,
 }
 
 

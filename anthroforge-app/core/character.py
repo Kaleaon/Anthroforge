@@ -18,7 +18,9 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import secrets
+import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -203,13 +205,37 @@ class Character:
     # -- file I/O -----------------------------------------------------------
 
     def save(self, path: str | Path) -> Path:
-        """Write the record as `.afchar.json` (indent 2, §3.1 order)."""
+        """Write the record as `.afchar.json` atomically (indent 2, §3.1 order).
+
+        Writes to a temporary sibling file in the same directory, flushes and
+        fsyncs it, then swaps it into place with :func:`os.replace` so an
+        interrupted write never corrupts an existing `.afchar.json` file.
+        """
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(
-            json.dumps(self.to_dict(), indent=2, ensure_ascii=False) + "\n",
-            encoding="utf-8",
-        )
+        payload = json.dumps(self.to_dict(), indent=2, ensure_ascii=False) + "\n"
+        tmp_path: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=path.parent,
+                prefix=f".{path.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as tmp:
+                tmp_path = Path(tmp.name)
+                tmp.write(payload)
+                tmp.flush()
+                os.fsync(tmp.fileno())
+            os.replace(tmp_path, path)
+            tmp_path = None
+        finally:
+            if tmp_path is not None:
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
         return path
 
     @classmethod

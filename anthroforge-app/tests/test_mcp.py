@@ -14,7 +14,13 @@ def test_catalogue_shape_unchanged():
     tools = server.describe_tools()
     assert len(tools) == 32  # 28 blueprint rows, some rows name several tools
     live = {t["name"] for t in tools if t["status"] == "live"}
-    assert live == {"validate_character", "export_run"}
+    assert live == {
+        "validate_character",
+        "export_run",
+        "character_save",
+        "undo",
+        "redo",
+    }
     assert set(server.MVP_TOOL_NAMES) <= set(server.TOOL_NAMES)
 
 
@@ -88,6 +94,50 @@ def test_export_run_live(tmp_path):
     assert brand_res["ok"] is True
     assert brand_res["flips_body"] == 0
     assert brand_res["flips_all"] == 0
+
+
+def test_character_save_undo_and_redo_live(tmp_path):
+    from core.character import Character
+    from core.journal import journal_path_for
+
+    char_path = tmp_path / "mcp_hero.afchar.json"
+    v1 = {
+        "format": "anthroforge.character",
+        "version": 1,
+        "id": "chr_00000000000000000000000042",
+        "name": "Hero v1",
+        "sliders": {"body.belly.protrusion": 0.2},
+    }
+    v2 = {
+        "format": "anthroforge.character",
+        "version": 1,
+        "id": "chr_00000000000000000000000042",
+        "name": "Hero v2",
+        "sliders": {"body.belly.protrusion": 0.75},
+    }
+
+    s1 = server.call_tool("character_save", {"path": str(char_path), "character": v1, "label": "v1"})
+    assert s1["ok"] is True
+    assert s1["can_undo"] is False
+    assert char_path.is_file()
+    assert journal_path_for(char_path).is_file()
+
+    s2 = server.call_tool("character_save", {"path": str(char_path), "character": v2, "label": "v2"})
+    assert s2["ok"] is True
+    assert s2["can_undo"] is True
+    assert Character.load(char_path).name == "Hero v2"
+
+    u1 = server.call_tool("undo", {"path": str(char_path)})
+    assert u1["ok"] is True
+    assert u1["changed"] is True
+    assert u1["character"]["name"] == "Hero v1"
+    assert Character.load(char_path).sliders["body.belly.protrusion"] == 0.2
+
+    r1 = server.call_tool("redo", {"path": str(char_path)})
+    assert r1["ok"] is True
+    assert r1["changed"] is True
+    assert r1["character"]["name"] == "Hero v2"
+    assert Character.load(char_path).sliders["body.belly.protrusion"] == 0.75
 
 
 def test_stub_tools_still_raise_loudly():

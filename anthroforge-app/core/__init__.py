@@ -16,6 +16,14 @@ from .errors import (
     UnknownSliderError,
     ValidationError,
 )
+from .journal import (
+    JournalState,
+    journal_path_for,
+    read_journal,
+    redo_character,
+    save_character_with_journal,
+    undo_character,
+)
 from .sharecode import decode as decode_share_code
 from .sharecode import encode as encode_share_code
 from .sliders import ClampWarning, SliderRecord, SliderRegistry
@@ -26,6 +34,7 @@ __all__ = [
     "AnthroForgeError",
     "Character",
     "ClampWarning",
+    "JournalState",
     "SchemaError",
     "ShareCodeError",
     "SliderRecord",
@@ -36,7 +45,12 @@ __all__ = [
     "ValidationReport",
     "decode_share_code",
     "encode_share_code",
+    "journal_path_for",
     "new_character_id",
+    "read_journal",
+    "redo_character",
+    "save_character_with_journal",
+    "undo_character",
     "validate_character_anatomy",
     "validate_part_manifest",
 ]
