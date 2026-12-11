@@ -94,7 +94,7 @@ def _validate_character(arguments: dict) -> dict:
     from core.build import Library, _merge_warnings, evaluate_character
 
     character = _character_from_args(arguments)
-    library = Library.load()
+    library = Library.load_cached()
     report, effective = evaluate_character(character, library)
     return {
         "ok": report.ok,
@@ -116,7 +116,7 @@ def _export_run(arguments: dict) -> dict:
     out = arguments.get("out")
     if not out:
         raise ValueError("export_run needs an 'out' GLB path")
-    library = Library.load()
+    library = Library.load_cached()
     report = build_character(
         character, library,
         out_path=Path(out),
