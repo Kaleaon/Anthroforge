@@ -54,7 +54,12 @@ def test_seed_registry_loads_nineteen_records(registry):
     # the full species-head-spec.md set (sections 3.1 + 5.4) and the
     # brow-study.md brow vector, alongside the seed head.brow.projection
     # - all 37 specced head sliders are now canonical records.
-    assert len(registry) == 110
+    # Modular body-plan pass: + 4 canonical plan/serpent sliders
+    # (plan.foreleg.length, plan.hindleg.length, serpent.length, serpent.girth).
+    assert len(registry) == 114
+    for sid in ("plan.foreleg.length", "plan.hindleg.length",
+                "serpent.length", "serpent.girth"):
+        assert sid in registry
     for sid in SEED_IDS:
         assert sid in registry
     for sid in ("body.build.muscle", "body.build.chest_width",

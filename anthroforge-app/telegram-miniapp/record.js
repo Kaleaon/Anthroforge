@@ -18,6 +18,14 @@
     brow: 1.0
   };
   var VALID_BASE_BODIES = ['max', 'maxine', 'maxwell', 'bara'];
+  var VALID_BODY_PLANS = ['plan.biped', 'plan.quadruped_taur', 'plan.quadruped_feral', 'plan.naga'];
+  var VALID_LEG_STYLES = ['plantigrade', 'digitigrade'];
+  var DEFAULT_PLAN_PARAMS = {
+    'plan.foreleg.length': 1.0,
+    'plan.hindleg.length': 1.0,
+    'serpent.length': 1.0,
+    'serpent.girth': 1.0
+  };
   var SAFE_CHAR_ID = /^[A-Za-z0-9_-]+$/;
 
   function cloneJson(value) {
@@ -54,6 +62,18 @@
     if (!state.coreSliders || typeof state.coreSliders !== 'object' || Array.isArray(state.coreSliders)) {
       state.coreSliders = {};
     }
+    if (typeof state.bodyPlan !== 'string' || VALID_BODY_PLANS.indexOf(state.bodyPlan) < 0) {
+      state.bodyPlan = 'plan.biped';
+    }
+    if (typeof state.legStyle !== 'string' || VALID_LEG_STYLES.indexOf(state.legStyle) < 0) {
+      state.legStyle = 'plantigrade';
+    }
+    if (!state.planParams || typeof state.planParams !== 'object' || Array.isArray(state.planParams)) {
+      state.planParams = cloneJson(DEFAULT_PLAN_PARAMS);
+    }
+    if (!state.planSliders || typeof state.planSliders !== 'object' || Array.isArray(state.planSliders)) {
+      state.planSliders = {};
+    }
 
     function getShareCode() {
       return opts.shareCode || global.AFShareCode || null;
@@ -86,6 +106,16 @@
       // a bodyslide key below overwrites its canonical twin, because
       // the UI's own sliders are the current truth.
       Object.keys(state.coreSliders || {}).forEach(function (k) { sliders[k] = state.coreSliders[k]; });
+      // Active plan-scoped sliders (plan.* / serpent.*) ride as canonical slider keys
+      var activePlan = state.bodyPlan || 'plan.biped';
+      var planParams = state.planParams || {};
+      if (activePlan === 'plan.quadruped_taur' || activePlan === 'plan.quadruped_feral') {
+        if (typeof planParams['plan.foreleg.length'] === 'number') sliders['plan.foreleg.length'] = planParams['plan.foreleg.length'];
+        if (typeof planParams['plan.hindleg.length'] === 'number') sliders['plan.hindleg.length'] = planParams['plan.hindleg.length'];
+      } else if (activePlan === 'plan.naga') {
+        if (typeof planParams['serpent.length'] === 'number') sliders['serpent.length'] = planParams['serpent.length'];
+        if (typeof planParams['serpent.girth'] === 'number') sliders['serpent.girth'] = planParams['serpent.girth'];
+      }
       Object.keys(state.morphs || {}).forEach(function (k) { sliders['morph.' + k] = state.morphs[k]; });
       Object.keys(state.bodyslide || {}).forEach(function (k) { sliders['bodyslide.' + k] = state.bodyslide[k]; });
       Object.keys(state.sos || {}).forEach(function (k) { sliders['sos.' + k] = state.sos[k]; });
@@ -142,6 +172,8 @@
         version: 1,
         id: charId,
         name: name,
+        body_plan: state.bodyPlan || 'plan.biped',
+        leg_style: state.legStyle || 'plantigrade',
         base: { body: state.baseBody || 'max', head: 'web_v2' },
         sliders: sliders,
         species_preset: speciesPreset,
@@ -150,6 +182,9 @@
         materials: { colors: cloneJson(state.colors || {}) },
         identity: identity
       };
+      if (state.planSliders && Object.keys(state.planSliders).length) {
+        raw.plan_sliders = cloneJson(state.planSliders);
+      }
 
       var vocab = getVocabulary();
       if (vocab && typeof vocab.translateRecord === 'function') {
@@ -171,6 +206,17 @@
         storedName = record.name;
         if (typeof opts.setName === 'function') opts.setName(record.name);
       }
+
+      state.bodyPlan = (typeof record.body_plan === 'string' && VALID_BODY_PLANS.indexOf(record.body_plan) >= 0)
+        ? record.body_plan
+        : 'plan.biped';
+      state.legStyle = (typeof record.leg_style === 'string' && VALID_LEG_STYLES.indexOf(record.leg_style) >= 0)
+        ? record.leg_style
+        : 'plantigrade';
+      state.planSliders = (record.plan_sliders && typeof record.plan_sliders === 'object' && !Array.isArray(record.plan_sliders))
+        ? cloneJson(record.plan_sliders)
+        : {};
+      state.planParams = cloneJson(DEFAULT_PLAN_PARAMS);
 
       var sliders = record.sliders || {};
       var identity = record.identity || {};
@@ -228,6 +274,8 @@
           } else {
             core[cid] = sliders[cid];
           }
+        } else if (cid in DEFAULT_PLAN_PARAMS) {
+          state.planParams[cid] = sliders[cid];
         } else {
           core[cid] = sliders[cid];
         }

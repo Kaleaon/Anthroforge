@@ -24,7 +24,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .anatomy import BODY_PLANS, LEG_STYLES
 from .errors import SchemaError, ValidationError
+from .plans import (
+    PLAN_EXCLUDED_SLOTS,
+    PLAN_SCOPED_PREFIXES,
+    PLAN_UNSUPPORTED_SLIDER_PREFIXES,
+)
 from .sliders import (
     ClampWarning,
     CouplingRegistry,
@@ -38,9 +44,13 @@ SCHEMA_VERSION = 1
 SUPPORTED_VERSIONS = frozenset({1})
 
 _TOP_LEVEL_FIELDS = frozenset({
-    "format", "version", "id", "name", "base", "sliders",
-    "species_preset", "parts", "fur", "materials", "identity", "provenance",
+    "format", "version", "id", "name", "body_plan", "leg_style", "base",
+    "sliders", "plan_sliders", "species_preset", "parts", "fur",
+    "materials", "identity", "provenance",
 })
+
+DEFAULT_BODY_PLAN = "plan.biped"
+DEFAULT_LEG_STYLE = "plantigrade"
 
 _DEFAULT_BASE = {"body": "af_body_neutral_v1", "head": "af_head_neutral_v2"}
 
@@ -80,8 +90,11 @@ class Character:
     an absent slider id means the record's default value."""
 
     name: str = "Unnamed"
+    body_plan: str = DEFAULT_BODY_PLAN
+    leg_style: str = DEFAULT_LEG_STYLE
     base: dict = field(default_factory=lambda: dict(_DEFAULT_BASE))
     sliders: dict[str, float] = field(default_factory=dict)
+    plan_sliders: dict[str, dict[str, float]] = field(default_factory=dict)
     species_preset: dict | None = None
     parts: list[dict] = field(default_factory=list)
     fur: dict = field(default_factory=dict)
@@ -95,20 +108,35 @@ class Character:
 
     def to_dict(self, *, include_provenance: bool = True) -> dict:
         """The record as a plain dict, in blueprint §3.1 key order.
-        Share codes use ``include_provenance=False`` (§3.2)."""
+        Share codes use ``include_provenance=False`` (§3.2).
+
+        Default ``plan.biped`` / ``plantigrade`` / empty ``plan_sliders`` are
+        omitted so legacy v1 records round-trip bit-identically; non-default
+        values are always emitted and round-trip losslessly.
+        """
         d: dict[str, Any] = {
             "format": FORMAT,
             "version": self.version,
             "id": self.id,
             "name": self.name,
-            "base": dict(self.base),
-            "sliders": dict(self.sliders),
+        }
+        if self.body_plan != DEFAULT_BODY_PLAN:
+            d["body_plan"] = self.body_plan
+        if self.leg_style != DEFAULT_LEG_STYLE:
+            d["leg_style"] = self.leg_style
+        d["base"] = dict(self.base)
+        d["sliders"] = dict(self.sliders)
+        if self.plan_sliders:
+            d["plan_sliders"] = {
+                pid: dict(vals) for pid, vals in self.plan_sliders.items()
+            }
+        d.update({
             "species_preset": self.species_preset,
             "parts": [dict(p) for p in self.parts],
             "fur": self.fur,
             "materials": self.materials,
             "identity": self.identity,
-        }
+        })
         if include_provenance:
             d["provenance"] = self.provenance
         return d
@@ -140,6 +168,20 @@ class Character:
         if not isinstance(name, str):
             raise SchemaError("field 'name' must be a string")
 
+        body_plan = data.get("body_plan", DEFAULT_BODY_PLAN)
+        if not isinstance(body_plan, str) or body_plan not in BODY_PLANS:
+            raise SchemaError(
+                f"field 'body_plan': unsupported body plan {body_plan!r} "
+                f"(supported: {sorted(BODY_PLANS)})"
+            )
+
+        leg_style = data.get("leg_style", DEFAULT_LEG_STYLE)
+        if not isinstance(leg_style, str) or leg_style not in LEG_STYLES:
+            raise SchemaError(
+                f"field 'leg_style': unsupported leg style {leg_style!r} "
+                f"(supported: {sorted(LEG_STYLES)})"
+            )
+
         base = dict(_DEFAULT_BASE)
         raw_base = data.get("base")
         if raw_base is not None:
@@ -162,6 +204,27 @@ class Character:
                     or not math.isfinite(val):
                 raise SchemaError(f"field 'sliders.{sid}': value must be a finite number")
             sliders[sid] = float(val)
+
+        plan_sliders: dict[str, dict[str, float]] = {}
+        raw_plan_sliders = data.get("plan_sliders", {})
+        if not isinstance(raw_plan_sliders, dict):
+            raise SchemaError("field 'plan_sliders' must be an object mapping plan id -> slider map")
+        for pid, pmap in raw_plan_sliders.items():
+            if not isinstance(pid, str) or pid not in BODY_PLANS:
+                raise SchemaError(
+                    f"field 'plan_sliders.{pid}': unsupported body plan {pid!r} "
+                    f"(supported: {sorted(BODY_PLANS)})"
+                )
+            if not isinstance(pmap, dict):
+                raise SchemaError(f"field 'plan_sliders.{pid}' must be an object mapping slider id -> number")
+            cleaned: dict[str, float] = {}
+            for sid, val in pmap.items():
+                if not isinstance(sid, str) or not sid:
+                    raise SchemaError(f"field 'plan_sliders.{pid}': slider ids must be non-empty strings")
+                if not isinstance(val, (int, float)) or isinstance(val, bool) or not math.isfinite(val):
+                    raise SchemaError(f"field 'plan_sliders.{pid}.{sid}': value must be a finite number")
+                cleaned[sid] = float(val)
+            plan_sliders[pid] = cleaned
 
         species_preset = data.get("species_preset")
         if species_preset is not None and not isinstance(species_preset, dict):
@@ -188,8 +251,11 @@ class Character:
 
         return cls(
             name=name,
+            body_plan=body_plan,
+            leg_style=leg_style,
             base=base,
             sliders=sliders,
+            plan_sliders=plan_sliders,
             species_preset=species_preset,
             parts=parts,
             fur=sections["fur"],
@@ -223,6 +289,105 @@ class Character:
             raise SchemaError(f"character file {path} is not valid JSON: {exc}") from exc
         return cls.from_dict(data)
 
+    # -- plan migration (BODY_PLANS.md §3.6) --------------------------------
+
+    def switch_plan(
+        self,
+        new_plan: str,
+        *,
+        leg_style: str | None = None,
+    ) -> dict[str, Any]:
+        """Migrate this character to ``new_plan`` per BODY_PLANS.md §3.6.
+
+        - Preserves shared sliders (including all ``head.*`` vectors) unchanged.
+        - Stores active plan-scoped / newly-unsupported sliders under
+          ``plan_sliders[old_plan]`` and restores any stored values for
+          ``new_plan``.
+        - Unequips incompatible parts into ``identity['inventory']`` instead of
+          deleting them.
+        """
+        if not isinstance(new_plan, str) or new_plan not in BODY_PLANS:
+            raise SchemaError(
+                f"field 'body_plan': unsupported body plan {new_plan!r} "
+                f"(supported: {sorted(BODY_PLANS)})"
+            )
+        if leg_style is not None:
+            if not isinstance(leg_style, str) or leg_style not in LEG_STYLES:
+                raise SchemaError(
+                    f"field 'leg_style': unsupported leg style {leg_style!r} "
+                    f"(supported: {sorted(LEG_STYLES)})"
+                )
+        old_plan = self.body_plan
+        unsupported_prefixes = PLAN_UNSUPPORTED_SLIDER_PREFIXES.get(new_plan, ())
+
+        # 1. Save outgoing plan-scoped and newly-unsupported sliders under old_plan
+        saved_bucket = dict(self.plan_sliders.get(old_plan) or {})
+        unsupported_moved: list[str] = []
+        for sid in list(self.sliders):
+            is_plan_scoped = sid.startswith(PLAN_SCOPED_PREFIXES)
+            is_newly_unsupported = any(sid.startswith(p) for p in unsupported_prefixes)
+            if is_plan_scoped or is_newly_unsupported:
+                saved_bucket[sid] = self.sliders.pop(sid)
+                if is_newly_unsupported:
+                    unsupported_moved.append(sid)
+        if saved_bucket:
+            self.plan_sliders[old_plan] = saved_bucket
+
+        # 2. Restore stored sliders for new_plan (never overwriting shared head.*)
+        restored_sliders: list[str] = []
+        incoming_bucket = self.plan_sliders.get(new_plan)
+        if incoming_bucket:
+            for sid, val in incoming_bucket.items():
+                if not any(sid.startswith(p) for p in unsupported_prefixes):
+                    self.sliders[sid] = float(val)
+                    restored_sliders.append(sid)
+
+        # 3. Unequip incompatible parts to inventory (never delete user selections)
+        #    and restore compatible parts from inventory if their slot is now free.
+        excluded_slots = PLAN_EXCLUDED_SLOTS.get(new_plan, frozenset())
+        kept_parts: list[dict] = []
+        unequipped_parts: list[dict] = []
+        for entry in self.parts:
+            slot = entry.get("slot", "")
+            if slot in excluded_slots:
+                unequipped_parts.append(dict(entry))
+            else:
+                kept_parts.append(entry)
+
+        occupied_slots = {p.get("slot", "") for p in kept_parts}
+        existing_inv = list(self.identity.get("inventory") or [])
+        restored_parts: list[dict] = []
+        remaining_inv: list[dict] = []
+        for entry in existing_inv:
+            slot = entry.get("slot", "")
+            if slot and slot not in excluded_slots and slot not in occupied_slots:
+                kept_parts.append(dict(entry))
+                restored_parts.append(dict(entry))
+                occupied_slots.add(slot)
+            else:
+                remaining_inv.append(entry)
+
+        remaining_inv.extend(unequipped_parts)
+        self.parts = kept_parts
+        if remaining_inv:
+            self.identity["inventory"] = remaining_inv
+        elif "inventory" in self.identity:
+            self.identity.pop("inventory", None)
+
+        self.body_plan = new_plan
+        if leg_style is not None:
+            self.leg_style = leg_style
+
+        return {
+            "from_plan": old_plan,
+            "to_plan": self.body_plan,
+            "leg_style": self.leg_style,
+            "unequipped_parts": unequipped_parts,
+            "restored_parts": restored_parts,
+            "restored_sliders": sorted(restored_sliders),
+            "unsupported_sliders": sorted(unsupported_moved),
+        }
+
     # -- semantic validation --------------------------------------------------
 
     def validate(
@@ -243,6 +408,10 @@ class Character:
         (see :meth:`effective_sliders`).
         """
         report = ValidationReport()
+        if self.body_plan not in BODY_PLANS:
+            report.errors.append(f"unknown body plan: {self.body_plan!r}")
+        if self.leg_style not in LEG_STYLES:
+            report.errors.append(f"unknown leg style: {self.leg_style!r}")
         if registry is None:
             return report
         for sid, value in self.sliders.items():
@@ -254,6 +423,17 @@ class Character:
                 continue
             _, warnings = rec.clamp(value)
             report.warnings.extend(warnings)
+        for pid, pmap in self.plan_sliders.items():
+            for sid, value in pmap.items():
+                rec = registry.find(sid)
+                if rec is None:
+                    report.errors.append(
+                        f"unknown slider id in plan_sliders[{pid!r}]: {sid!r} "
+                        "(not in the slider registry)"
+                    )
+                    continue
+                _, warnings = rec.clamp(value)
+                report.warnings.extend(warnings)
         return report
 
     def effective_sliders(

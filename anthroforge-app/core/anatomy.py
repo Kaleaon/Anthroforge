@@ -21,6 +21,10 @@ BODY_PLANS = frozenset({
     "plan.quadruped_feral",
     "plan.naga",
 })
+LEG_STYLES = frozenset({
+    "plantigrade",
+    "digitigrade",
+})
 GENITAL_SOCKET = "pelvis.genital"
 GENITAL_CHAIN = ("GenBase", "Gen01", "Gen02", "Gen03", "Gen04")
 GENITAL_REQUIRED_BONES = frozenset((*GENITAL_CHAIN, "GenScrot"))

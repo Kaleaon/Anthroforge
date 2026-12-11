@@ -58,12 +58,15 @@ _TOOLS: list[tuple[int, str, bool]] = [
     (27, "validate_character", True),
     (28, "undo", False),
     (28, "redo", False),
+    # Body plans (BODY_PLANS.md §3.1 / §3.6)
+    (29, "plan_inspect", True),
+    (30, "plan_switch", True),
 ]
 
 TOOL_NAMES: list[str] = [name for _, name, _ in _TOOLS]
 MVP_TOOL_NAMES: list[str] = [name for _, name, mvp in _TOOLS if mvp]
 
-_LIVE_TOOLS = frozenset({"validate_character", "export_run"})
+_LIVE_TOOLS = frozenset({"validate_character", "export_run", "plan_inspect", "plan_switch"})
 
 
 def describe_tools() -> list[dict]:
@@ -98,6 +101,8 @@ def _validate_character(arguments: dict) -> dict:
     report, effective = evaluate_character(character, library)
     return {
         "ok": report.ok,
+        "body_plan": character.body_plan,
+        "leg_style": character.leg_style,
         "errors": report.errors,
         "warnings": _merge_warnings(report, effective),
         "effective_sliders": effective.sliders,
@@ -128,6 +133,8 @@ def _export_run(arguments: dict) -> dict:
     return {
         "ok": report.ok,
         "character_id": report.character_id,
+        "body_plan": report.body_plan,
+        "leg_style": report.leg_style,
         "base_id": report.base_id,
         "head_base_id": report.head_base_id,
         "glb_path": report.glb_path,
@@ -142,9 +149,47 @@ def _export_run(arguments: dict) -> dict:
     }
 
 
+def _plan_inspect(arguments: dict) -> dict:
+    """#29: inspect a body plan record (or list all available plans)."""
+    from core.build import DEFAULT_LIBRARY
+    from core.plans import PlanRegistry
+
+    plans = PlanRegistry(DEFAULT_LIBRARY / "plans")
+    plan_id = arguments.get("plan_id") or arguments.get("body_plan")
+    if plan_id is None and ("character" in arguments or "path" in arguments):
+        plan_id = _character_from_args(arguments).body_plan
+    if plan_id is None:
+        return {
+            "ok": True,
+            "plans": [plans.get(pid).raw for pid in plans.ids()],
+        }
+    rec = plans.get(plan_id)
+    return {
+        "ok": True,
+        "plan": rec.raw,
+    }
+
+
+def _plan_switch(arguments: dict) -> dict:
+    """#30: switch a character record's body plan and/or leg style per BODY_PLANS.md §3.6."""
+    character = _character_from_args(arguments)
+    new_plan = arguments.get("body_plan") or arguments.get("plan_id")
+    if not new_plan:
+        raise ValueError("plan_switch needs a target 'body_plan' (or 'plan_id')")
+    leg_style = arguments.get("leg_style")
+    switch_report = character.switch_plan(new_plan, leg_style=leg_style)
+    return {
+        "ok": True,
+        "character": character.to_dict(),
+        "report": switch_report,
+    }
+
+
 _HANDLERS = {
     "validate_character": _validate_character,
     "export_run": _export_run,
+    "plan_inspect": _plan_inspect,
+    "plan_switch": _plan_switch,
 }
 
 

@@ -275,7 +275,7 @@ def test_all_15_presets_export_upright_outward_with_pbr_material(tmp_path, libra
     import validate_glb as v1
 
     preset_files = sorted((LIB / "presets").glob("*.afchar.json"))
-    assert len(preset_files) == 15
+    assert len(preset_files) == 18
     for pf in preset_files:
         char = Character.load(pf)
         out = tmp_path / f"{pf.stem}.glb"
@@ -283,15 +283,17 @@ def test_all_15_presets_export_upright_outward_with_pbr_material(tmp_path, libra
         assert rep.flips_body == 0
         assert rep.body_volume_m3 is not None and rep.body_volume_m3 > 0.05
         assert rep.qa is not None and rep.qa["blocked"] is False
-        assert rep.qa["up_axis"] == "Y" and rep.qa["upright_y"] is True
         assert rep.qa["negative_volume_components"] == 0
+        if char.body_plan == "plan.biped":
+            assert rep.qa["up_axis"] == "Y" and rep.qa["upright_y"] is True
 
         base = library.bases.load(rep.base_id)
         gltf, binbuf = v1.parse_glb(str(out))
-        nrm = v1.read_accessor(gltf, binbuf, 1)
-        # Staged tissue/power-belly fields curve the abdomen, so navel normal
-        # tilts upward while remaining strongly outward (+Z, never inverted -Z).
-        assert float(nrm[base.navel, 2]) > 0.70
+        if char.body_plan == "plan.biped":
+            nrm = v1.read_accessor(gltf, binbuf, 1)
+            # Staged tissue/power-belly fields curve the abdomen, so navel normal
+            # tilts upward while remaining strongly outward (+Z, never inverted -Z).
+            assert float(nrm[base.navel, 2]) > 0.70
         mats = gltf.get("materials", [])
         assert len(mats) == 1 and mats[0].get("doubleSided") is False
 

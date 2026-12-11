@@ -3,6 +3,8 @@
   "version": 1,
   "id": "chr_preset_sage",
   "name": "Sage",
+  "body_plan": "plan.biped",
+  "leg_style": "plantigrade",
   "base": {
     "body": "af_body_neutral_v1",
     "head": "af_head_neutral_v2"
