@@ -187,7 +187,8 @@ def build_character(
             continue
         variant = belly_variant if sid == "body.belly.protrusion" else None
         fld = load_instance(sid, instance, base.id, base.n_verts,
-                            WORKSPACE_ROOT, variant=variant)
+                            WORKSPACE_ROOT, variant=variant,
+                            source_verts=base.source_n_verts)
         applied_value, cap_warning = fld.clamp(value)
         if cap_warning is not None:
             instance_warnings.append(cap_warning)

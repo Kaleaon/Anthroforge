@@ -63,8 +63,31 @@ def test_export_run_live(tmp_path):
     })
     assert result["ok"] is True
     assert result["flips_body"] == 0
+    assert result["flips_all"] == 0
     assert result["applied"] == ["body.belly.protrusion"]
     assert out_path.is_file() and out_path.stat().st_size > 100_000
+
+    bara_out = tmp_path / "bara.glb"
+    bara_res = server.call_tool("export_run", {
+        "character": {
+            "format": "anthroforge.character", "version": 1,
+            "name": "Bara export check",
+            "sliders": {"body.build.bara_strongman": 1.0},
+        },
+        "out": str(bara_out),
+    })
+    assert bara_res["ok"] is True
+    assert bara_res["flips_body"] == 0
+    assert bara_res["flips_all"] == 0
+
+    brand_out = tmp_path / "brand.glb"
+    brand_res = server.call_tool("export_run", {
+        "path": str(APP / "library" / "presets" / "brand.afchar.json"),
+        "out": str(brand_out),
+    })
+    assert brand_res["ok"] is True
+    assert brand_res["flips_body"] == 0
+    assert brand_res["flips_all"] == 0
 
 
 def test_stub_tools_still_raise_loudly():
