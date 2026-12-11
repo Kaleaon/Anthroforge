@@ -262,6 +262,7 @@
       if (Array.isArray(state.sculptUndo)) {
         state.sculptUndo = [];
       }
+      state.headSculptTiers = { high: {}, base: {} };
 
       if (typeof opts.onAfterApply === 'function') {
         opts.onAfterApply(record);
