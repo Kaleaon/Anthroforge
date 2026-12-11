@@ -58,12 +58,13 @@ _TOOLS: list[tuple[int, str, bool]] = [
     (27, "validate_character", True),
     (28, "undo", False),
     (28, "redo", False),
+    (29, "pose_set", True),
 ]
 
 TOOL_NAMES: list[str] = [name for _, name, _ in _TOOLS]
 MVP_TOOL_NAMES: list[str] = [name for _, name, mvp in _TOOLS if mvp]
 
-_LIVE_TOOLS = frozenset({"validate_character", "export_run"})
+_LIVE_TOOLS = frozenset({"validate_character", "export_run", "pose_set"})
 
 
 def describe_tools() -> list[dict]:
@@ -142,9 +143,72 @@ def _export_run(arguments: dict) -> dict:
     }
 
 
+def _pose_set(arguments: dict) -> dict:
+    """#29: update a character's stance and/or sparse joint rotations,
+    validating through Character.from_dict and returning the updated
+    canonical record + AF1- share code."""
+    from core.character import Character
+    from core.sharecode import encode as encode_share_code
+
+    character = _character_from_args(arguments)
+    existing_pose = dict(character.pose or {})
+    reset = bool(arguments.get("reset", False))
+
+    stance = arguments.get("stance")
+    if stance is None and not reset:
+        stance = existing_pose.get("stance")
+
+    joints: dict[str, list[float]] = {}
+    if not reset and isinstance(existing_pose.get("joints"), dict):
+        for bname, vec in existing_pose["joints"].items():
+            joints[bname] = list(vec)
+
+    incoming_joints = arguments.get("joints")
+    if incoming_joints is not None:
+        if not isinstance(incoming_joints, dict):
+            raise ValueError("pose_set 'joints' must be an object mapping bone name -> [rx, ry, rz]")
+        for bname, vec in incoming_joints.items():
+            if vec is None:
+                joints.pop(bname, None)
+            else:
+                joints[bname] = list(vec) if isinstance(vec, (list, tuple)) else vec
+
+    new_pose: dict = {}
+    if stance is not None:
+        new_pose["stance"] = stance
+    if incoming_joints is not None or joints or stance is not None:
+        new_pose["joints"] = joints
+
+    rec = character.to_dict()
+    if new_pose:
+        rec["pose"] = new_pose
+    else:
+        rec.pop("pose", None)
+
+    updated = Character.from_dict(rec)
+    save_target = arguments.get("save")
+    saved_path = None
+    if save_target is True and "path" in arguments:
+        saved_path = str(updated.save(arguments["path"]))
+    elif isinstance(save_target, (str, Path)) and str(save_target):
+        saved_path = str(updated.save(save_target))
+
+    result = {
+        "ok": True,
+        "character_id": updated.id,
+        "pose": updated.pose,
+        "character": updated.to_dict(),
+        "share_code": encode_share_code(updated),
+    }
+    if saved_path is not None:
+        result["saved_path"] = saved_path
+    return result
+
+
 _HANDLERS = {
     "validate_character": _validate_character,
     "export_run": _export_run,
+    "pose_set": _pose_set,
 }
 
 

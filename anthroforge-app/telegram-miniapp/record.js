@@ -151,6 +151,27 @@
         identity: identity
       };
 
+      var sparseJoints = {};
+      if (state.manualBoneOffsets && typeof state.manualBoneOffsets === 'object') {
+        Object.keys(state.manualBoneOffsets).forEach(function (bname) {
+          var o = state.manualBoneOffsets[bname];
+          if (!o || typeof o !== 'object') return;
+          var rx = Math.round((Number(o.rx) || 0) * 100) / 100;
+          var ry = Math.round((Number(o.ry) || 0) * 100) / 100;
+          var rz = Math.round((Number(o.rz) || 0) * 100) / 100;
+          if (Math.abs(rx) > 1e-4 || Math.abs(ry) > 1e-4 || Math.abs(rz) > 1e-4) {
+            sparseJoints[bname] = [rx, ry, rz];
+          }
+        });
+      }
+      var hasStance = typeof state.animMode === 'string' && state.animMode && state.animMode !== 'idle';
+      if (hasStance || Object.keys(sparseJoints).length > 0) {
+        raw.pose = {
+          stance: (typeof state.animMode === 'string' && state.animMode) ? state.animMode : 'idle',
+          joints: sparseJoints
+        };
+      }
+
       var vocab = getVocabulary();
       if (vocab && typeof vocab.translateRecord === 'function') {
         var translated = vocab.translateRecord(raw);
@@ -261,6 +282,32 @@
                 : {}));
       if (Array.isArray(state.sculptUndo)) {
         state.sculptUndo = [];
+      }
+
+      if (state.manualBoneOffsets && typeof state.manualBoneOffsets === 'object') {
+        Object.keys(state.manualBoneOffsets).forEach(function (bname) {
+          state.manualBoneOffsets[bname] = { rx: 0, ry: 0, rz: 0 };
+        });
+      }
+      if (record.pose && typeof record.pose === 'object' && !Array.isArray(record.pose)) {
+        if (typeof record.pose.stance === 'string' && record.pose.stance) {
+          state.animMode = record.pose.stance;
+        }
+        if (record.pose.joints && typeof record.pose.joints === 'object' && !Array.isArray(record.pose.joints)) {
+          if (!state.manualBoneOffsets || typeof state.manualBoneOffsets !== 'object') {
+            state.manualBoneOffsets = {};
+          }
+          Object.keys(record.pose.joints).forEach(function (bname) {
+            var vec = record.pose.joints[bname];
+            if (Array.isArray(vec) && vec.length === 3) {
+              state.manualBoneOffsets[bname] = {
+                rx: Number(vec[0]) || 0,
+                ry: Number(vec[1]) || 0,
+                rz: Number(vec[2]) || 0
+              };
+            }
+          });
+        }
       }
 
       if (typeof opts.onAfterApply === 'function') {

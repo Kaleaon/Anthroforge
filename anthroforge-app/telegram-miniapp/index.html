@@ -192,7 +192,7 @@
           <h1 class="text-sm font-bold tracking-wider uppercase bg-gradient-to-r from-amber-300 via-amber-400 to-cyan-300 bg-clip-text text-transparent">AnthroForge 3D Pro <span class="text-cyan-300">v2</span></h1>
           <span class="text-[10px] font-mono-code px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">LBS WEIGHTS + SOS/SAM v4.0</span>
         </div>
-        <p class="text-[11px] text-slate-400 hidden sm:block">4-Bone Linear Blend Skinning • BodySlide OSD Morphs • XPMSE/SoS 32-Bone Chain</p>
+        <p class="text-[11px] text-slate-400 hidden sm:block">4-Bone Linear Blend Skinning • BodySlide OSD Morphs • XPMSE/SoS 66-Bone Chain</p>
       </div>
     </div>
 
@@ -216,6 +216,10 @@
       <button id="btn-randomize" class="px-2.5 py-1 rounded-md text-xs font-medium bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 hover:bg-cyan-500/25 transition flex items-center gap-1" title="Randomize Hybrid Species">
         <span>🎲 Hybridize</span>
       </button>
+      <select id="sel-export-pose" class="px-2 py-1 rounded-md text-xs font-medium bg-slate-900 text-slate-200 border border-slate-700 focus:border-amber-400 outline-none" title="Choose whether GLB exports clean Bind Rest Pose or the current Active Stance">
+        <option value="bind" selected>Bind Rest Pose</option>
+        <option value="active">Active Stance</option>
+      </select>
       <button id="btn-export-glb" class="px-2.5 py-1 rounded-md text-xs font-semibold bg-gradient-to-r from-amber-500 to-amber-600 text-slate-950 hover:from-amber-400 hover:to-amber-500 transition shadow-md shadow-amber-500/10">
         Export .GLB
       </button>
@@ -279,7 +283,7 @@
       <div class="p-2.5 border-t border-slate-800/90 bg-[#060a12]/90 shrink-0 hidden sm:block">
         <div class="flex items-center justify-between mb-1.5">
           <span class="text-[10px] font-mono-code uppercase tracking-wider text-cyan-400">Active Rig Sockets (Drop Target)</span>
-          <span id="poly-counter" class="text-[10px] font-mono-code text-emerald-400">36 Bones • 19.8k Verts</span>
+          <span id="poly-counter" class="text-[10px] font-mono-code text-emerald-400">66 Bones • 19.8k Verts</span>
         </div>
         <div id="socket-dropzones" class="grid grid-cols-5 gap-1 text-[10px]">
           <!-- Populated dynamically by JS -->
@@ -291,19 +295,26 @@
     <main id="af-stage" class="flex-1 relative bg-gradient-to-b from-[#0b1325] via-[#080d1a] to-[#050811] flex flex-col overflow-hidden">
       <!-- Top Viewport HUD Overlay -->
       <div class="absolute top-3 left-3 right-3 flex flex-wrap items-center justify-between gap-2 pointer-events-none z-10">
-        <!-- Rig & Animation Bar -->
+        <!-- Stances (t=0) & Test Drive (Loops) Bar -->
         <div class="glass-panel px-2.5 py-1.5 rounded-lg flex flex-wrap items-center gap-1.5 pointer-events-auto shadow-lg">
-          <span class="text-[10px] font-mono-code uppercase text-amber-400 mr-1">Anim State:</span>
+          <span class="text-[10px] font-mono-code uppercase text-cyan-400 mr-0.5">Stances:</span>
+          <button data-anim="tpose" class="anim-btn px-2 py-1 rounded text-xs font-medium bg-slate-800/90 text-slate-300 hover:bg-slate-700 transition">Bind T-Pose</button>
+          <button data-anim="stand" class="anim-btn px-2 py-1 rounded text-xs font-medium bg-slate-800/90 text-slate-300 hover:bg-slate-700 transition">Grounded Stand</button>
+          <button data-anim="combat" class="anim-btn px-2 py-1 rounded text-xs font-medium bg-slate-800/90 text-slate-300 hover:bg-slate-700 transition">Claw Stance</button>
+          <button data-anim="crouch" class="anim-btn px-2 py-1 rounded text-xs font-medium bg-slate-800/90 text-slate-300 hover:bg-slate-700 transition">Prowl Crouch</button>
+          <span class="text-slate-600 mx-0.5">|</span>
+          <span class="text-[10px] font-mono-code uppercase text-amber-400 mr-0.5">Test Drive:</span>
           <button data-anim="idle" class="anim-btn px-2 py-1 rounded text-xs font-medium bg-amber-500 text-slate-950 transition">Idle Breathe</button>
-          <button data-anim="walk" class="anim-btn px-2 py-1 rounded text-xs font-medium bg-slate-800/90 text-slate-300 hover:bg-slate-700 transition">Prolific Walk</button>
+          <button data-anim="walk" class="anim-btn px-2 py-1 rounded text-xs font-medium bg-slate-800/90 text-slate-300 hover:bg-slate-700 transition">Planted Walk</button>
           <button data-anim="hover" class="anim-btn px-2 py-1 rounded text-xs font-medium bg-slate-800/90 text-slate-300 hover:bg-slate-700 transition">Wing Hover</button>
           <button data-anim="tailwag" class="anim-btn px-2 py-1 rounded text-xs font-medium bg-slate-800/90 text-slate-300 hover:bg-slate-700 transition">Happy Wag</button>
-          <button data-anim="combat" class="anim-btn px-2 py-1 rounded text-xs font-medium bg-slate-800/90 text-slate-300 hover:bg-slate-700 transition">Claw Stance</button>
-          <button data-anim="tpose" class="anim-btn px-2 py-1 rounded text-xs font-medium bg-slate-800/90 text-slate-300 hover:bg-slate-700 transition">Bind T-Pose</button>
         </div>
 
         <!-- Viewport Visual Toggles -->
         <div class="glass-panel px-2.5 py-1.5 rounded-lg flex items-center gap-1.5 pointer-events-auto shadow-lg">
+          <button id="btn-toggle-gizmo" class="px-2 py-1 rounded text-xs font-medium bg-amber-500/15 text-amber-300 border border-amber-500/40 hover:bg-amber-500/25 transition" title="Attach 3D RotationGizmo rings to the selected bone (mirrors when L/R Symmetry is ON)">
+            🔄 3D Gizmo: OFF
+          </button>
           <button id="btn-toggle-weights" class="px-2 py-1 rounded text-xs font-medium bg-rose-500/20 text-rose-300 border border-rose-500/40 hover:bg-rose-500/30 transition" title="Visualize 4-Bone Linear Blend Skinning Weights (MatricesWeightsKind) for the Selected Bone">
             🔥 Skin Weights: OFF
           </button>
@@ -356,7 +367,7 @@
         <div class="glass-panel px-3 py-1.5 rounded-lg pointer-events-auto flex items-center gap-3 text-xs">
           <span class="flex items-center gap-1.5 text-slate-300">
             <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
-            <strong id="status-text" class="font-medium text-amber-300">32-Bone LBS Rig Ready — Fennec Fox Preset</strong>
+            <strong id="status-text" class="font-medium text-amber-300">66-Bone LBS Rig Ready — Fennec Fox Preset</strong>
           </span>
           <span class="text-slate-500 hidden sm:inline">|</span>
           <span class="text-slate-400 hidden sm:inline">Toggle 🔥 Skin Weights &amp; click any bone to inspect vertex weights</span>
@@ -413,7 +424,7 @@
       <div id="rtab-content-rig" class="flex-1 overflow-y-auto custom-scroll p-3 space-y-3">
         <div class="bg-slate-900/80 border border-slate-800 rounded-lg p-2.5">
           <div class="flex items-center justify-between mb-2">
-            <label for="sel-bone" class="text-xs font-bold uppercase tracking-wider text-amber-400">Active Rig Bone (32-Joint XPMSE/Bento)</label>
+            <label for="sel-bone" class="text-xs font-bold uppercase tracking-wider text-amber-400">Active Rig Bone (66-Bone XPMSE/Bento)</label>
             <button id="btn-reset-pose" class="text-[11px] px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-cyan-500/30 transition">Reset All Bones</button>
           </div>
           <select id="sel-bone" class="w-full bg-slate-950 border border-slate-700 rounded-md px-2.5 py-1.5 text-xs text-slate-100 font-mono-code focus:border-amber-400 outline-none">
@@ -492,9 +503,45 @@
           </div>
         </div>
 
+        <!-- Hand & Finger Articulation (30 Phalanx Bones) -->
+        <div class="bg-slate-900/80 border border-slate-800 rounded-lg p-2.5 space-y-2">
+          <div class="flex items-center justify-between">
+            <h3 class="text-xs font-bold uppercase tracking-wider text-amber-400">Hand Gestures (30 Finger Bones)</h3>
+            <span class="text-[10px] font-mono-code text-slate-400">L/R Sync</span>
+          </div>
+          <div class="grid grid-cols-5 gap-1">
+            <button type="button" data-hand="open" class="hand-preset-btn py-1 px-1 rounded text-[10px] font-medium bg-slate-800 text-slate-200 border border-slate-700 hover:border-amber-400/50 transition">Open</button>
+            <button type="button" data-hand="relaxed" class="hand-preset-btn py-1 px-1 rounded text-[10px] font-medium bg-slate-800 text-slate-200 border border-slate-700 hover:border-amber-400/50 transition">Relaxed</button>
+            <button type="button" data-hand="fist" class="hand-preset-btn py-1 px-1 rounded text-[10px] font-medium bg-slate-800 text-slate-200 border border-slate-700 hover:border-amber-400/50 transition">Fist</button>
+            <button type="button" data-hand="claw" class="hand-preset-btn py-1 px-1 rounded text-[10px] font-medium bg-slate-800 text-slate-200 border border-slate-700 hover:border-amber-400/50 transition">Claw</button>
+            <button type="button" data-hand="point" class="hand-preset-btn py-1 px-1 rounded text-[10px] font-medium bg-slate-800 text-slate-200 border border-slate-700 hover:border-amber-400/50 transition">Point</button>
+          </div>
+          <div>
+            <div class="flex justify-between text-xs mb-0.5">
+              <span class="text-slate-300">Finger Curl (Index–Pinky)</span>
+              <span id="val-finger-curl" class="font-mono-code text-amber-300">0%</span>
+            </div>
+            <input id="rng-finger-curl" type="range" min="0" max="100" step="1" value="0" class="w-full" />
+          </div>
+          <div>
+            <div class="flex justify-between text-xs mb-0.5">
+              <span class="text-slate-300">Thumb Curl</span>
+              <span id="val-thumb-curl" class="font-mono-code text-amber-300">0%</span>
+            </div>
+            <input id="rng-thumb-curl" type="range" min="0" max="100" step="1" value="0" class="w-full" />
+          </div>
+          <div>
+            <div class="flex justify-between text-xs mb-0.5">
+              <span class="text-slate-300">Finger Spread</span>
+              <span id="val-finger-spread" class="font-mono-code text-amber-300">0%</span>
+            </div>
+            <input id="rng-finger-spread" type="range" min="-30" max="100" step="1" value="0" class="w-full" />
+          </div>
+        </div>
+
         <!-- Interactive Bone Tree Overview -->
         <div class="bg-slate-900/80 border border-slate-800 rounded-lg p-2.5">
-          <h3 class="text-xs font-bold uppercase tracking-wider text-slate-300 mb-2">Hierarchical Joint Tree (36 Bones)</h3>
+          <h3 class="text-xs font-bold uppercase tracking-wider text-slate-300 mb-2">Hierarchical Joint Tree (66 Bones)</h3>
           <div id="bone-tree-list" class="max-h-44 overflow-y-auto custom-scroll space-y-1 text-[11px] font-mono-code">
             <!-- Populated by JS -->
           </div>
@@ -1038,15 +1085,19 @@
       animMode: 'idle',
       animSpeed: 1.0,
       showSkeleton: true,
+      showGizmo: false,
       wireframe: false,
       selectedBone: 'Chest',
       manualBoneOffsets: {},
+      handPose: { fingerCurl: 0, thumbCurl: 0, spread: 0 },
+      bindRootY: 0,
+      legMetrics: null,
       draggedPartId: null,
       importedGlbMeshes: []
     };
 
     // ============================================================================
-    // 3. BABYLON.JS SCENE, 32-BONE XPMSE/BENTO RIG & LINEAR BLEND SKINNING
+    // 3. BABYLON.JS SCENE, 66-BONE XPMSE/BENTO RIG & LINEAR BLEND SKINNING
     // ============================================================================
     let engine, scene, camera, glowLayer;
     let keyLight, rimLight, fillLight, hemiLight;
@@ -1056,8 +1107,16 @@
     const boneVisuals = [];
     let avatarMeshGroup = [];
     let socketDropIndicators = {};
+    let gizmoUtilLayer = null;
+    let rotationGizmo = null;
+    let isExportingGlb = false;
+    let lastAnimElapsed = 0;
+    let lastProcPose = {};
+    let cachedBindBonePositions = null;
+    let lastGeometrySig = null;
+    let lastGeometryHeight = 1.0;
 
-    // 32-Bone Hierarchy combining SL Bento + XPMSE / Schlongs of Skyrim (GenBase, GenScrot, Gen01-04)
+    // 66-Bone Hierarchy combining SL Bento + 30 Hand Phalanges + XPMSE / SoS (GenBase, GenScrot, Gen01-04)
     const BONE_HIERARCHY = [
       { name: 'Root', parent: null, pos: [0, 0, 0] },
       { name: 'Pelvis', parent: 'Root', pos: [0, 1.04, 0] },
@@ -1069,15 +1128,45 @@
       { name: 'Ear_L', parent: 'Head', pos: [0.10, 0.17, -0.02] },
       { name: 'Ear_R', parent: 'Head', pos: [-0.10, 0.17, -0.02] },
 
-      // Left Arm Chain
+      // Left Arm & 15-Bone Hand Phalanx Chain
       { name: 'Shoulder_L', parent: 'Chest', pos: [0.24, 0.19, 0] },
       { name: 'Elbow_L', parent: 'Shoulder_L', pos: [0.24, -0.23, 0] },
       { name: 'Wrist_L', parent: 'Elbow_L', pos: [0.19, -0.23, 0.03] },
+      { name: 'Thumb1_L', parent: 'Wrist_L', pos: [0.015, -0.040, 0.042] },
+      { name: 'Thumb2_L', parent: 'Thumb1_L', pos: [0.008, -0.026, 0.018] },
+      { name: 'Thumb3_L', parent: 'Thumb2_L', pos: [0.004, -0.022, 0.014] },
+      { name: 'Index1_L', parent: 'Wrist_L', pos: [0.030, -0.075, 0.048] },
+      { name: 'Index2_L', parent: 'Index1_L', pos: [0.006, -0.036, 0.004] },
+      { name: 'Index3_L', parent: 'Index2_L', pos: [-0.004, -0.028, 0.004] },
+      { name: 'Middle1_L', parent: 'Wrist_L', pos: [0.030, -0.075, 0.026] },
+      { name: 'Middle2_L', parent: 'Middle1_L', pos: [0.006, -0.038, 0.004] },
+      { name: 'Middle3_L', parent: 'Middle2_L', pos: [-0.004, -0.030, 0.004] },
+      { name: 'Ring1_L', parent: 'Wrist_L', pos: [0.030, -0.075, 0.004] },
+      { name: 'Ring2_L', parent: 'Ring1_L', pos: [0.006, -0.036, 0.004] },
+      { name: 'Ring3_L', parent: 'Ring2_L', pos: [-0.004, -0.028, 0.004] },
+      { name: 'Pinky1_L', parent: 'Wrist_L', pos: [0.030, -0.075, -0.018] },
+      { name: 'Pinky2_L', parent: 'Pinky1_L', pos: [0.006, -0.030, 0.003] },
+      { name: 'Pinky3_L', parent: 'Pinky2_L', pos: [-0.004, -0.024, 0.003] },
 
-      // Right Arm Chain
+      // Right Arm & 15-Bone Hand Phalanx Chain
       { name: 'Shoulder_R', parent: 'Chest', pos: [-0.24, 0.19, 0] },
       { name: 'Elbow_R', parent: 'Shoulder_R', pos: [-0.24, -0.23, 0] },
       { name: 'Wrist_R', parent: 'Elbow_R', pos: [-0.19, -0.23, 0.03] },
+      { name: 'Thumb1_R', parent: 'Wrist_R', pos: [-0.015, -0.040, 0.042] },
+      { name: 'Thumb2_R', parent: 'Thumb1_R', pos: [-0.008, -0.026, 0.018] },
+      { name: 'Thumb3_R', parent: 'Thumb2_R', pos: [-0.004, -0.022, 0.014] },
+      { name: 'Index1_R', parent: 'Wrist_R', pos: [-0.030, -0.075, 0.048] },
+      { name: 'Index2_R', parent: 'Index1_R', pos: [-0.006, -0.036, 0.004] },
+      { name: 'Index3_R', parent: 'Index2_R', pos: [0.004, -0.028, 0.004] },
+      { name: 'Middle1_R', parent: 'Wrist_R', pos: [-0.030, -0.075, 0.026] },
+      { name: 'Middle2_R', parent: 'Middle1_R', pos: [-0.006, -0.038, 0.004] },
+      { name: 'Middle3_R', parent: 'Middle2_R', pos: [0.004, -0.030, 0.004] },
+      { name: 'Ring1_R', parent: 'Wrist_R', pos: [-0.030, -0.075, 0.004] },
+      { name: 'Ring2_R', parent: 'Ring1_R', pos: [-0.006, -0.036, 0.004] },
+      { name: 'Ring3_R', parent: 'Ring2_R', pos: [0.004, -0.028, 0.004] },
+      { name: 'Pinky1_R', parent: 'Wrist_R', pos: [-0.030, -0.075, -0.018] },
+      { name: 'Pinky2_R', parent: 'Pinky1_R', pos: [-0.006, -0.030, 0.003] },
+      { name: 'Pinky3_R', parent: 'Pinky2_R', pos: [0.004, -0.024, 0.003] },
 
       // Left Leg Chain
       { name: 'Hip_L', parent: 'Pelvis', pos: [0.14, -0.05, 0] },
@@ -1112,7 +1201,38 @@
     ];
 
     const BONE_INDEX_MAP = {};
-    BONE_HIERARCHY.forEach((b, idx) => { BONE_INDEX_MAP[b.name] = idx; });
+    const BONE_PARENT_MAP = {};
+    const BONE_CHILDREN_MAP = {};
+    BONE_HIERARCHY.forEach((b, idx) => {
+      BONE_INDEX_MAP[b.name] = idx;
+      if (b.parent) {
+        BONE_PARENT_MAP[b.name] = b.parent;
+        (BONE_CHILDREN_MAP[b.parent] = BONE_CHILDREN_MAP[b.parent] || []).push(b.name);
+      }
+    });
+
+    const FINGER_BONE_RE = /^(Thumb|Index|Middle|Ring|Pinky)[123]_[LR]$/;
+
+    function getMirrorBoneName(boneName) {
+      if (!boneName) return null;
+      if (boneName.endsWith('_L')) return boneName.slice(0, -2) + '_R';
+      if (boneName.endsWith('_R')) return boneName.slice(0, -2) + '_L';
+      if (/^Wing_L\d+$/.test(boneName)) return boneName.replace('Wing_L', 'Wing_R');
+      if (/^Wing_R\d+$/.test(boneName)) return boneName.replace('Wing_R', 'Wing_L');
+      return null;
+    }
+
+    function setBoneManualOffset(boneName, rx, ry, rz, applySymmetry = true) {
+      const clampDeg = v => Math.max(-110, Math.min(110, Math.round(v * 10) / 10));
+      const cRx = clampDeg(rx), cRy = clampDeg(ry), cRz = clampDeg(rz);
+      state.manualBoneOffsets[boneName] = { rx: cRx, ry: cRy, rz: cRz };
+      if (applySymmetry && state.symmetry) {
+        const mirror = getMirrorBoneName(boneName);
+        if (mirror && state.manualBoneOffsets[mirror]) {
+          state.manualBoneOffsets[mirror] = { rx: cRx, ry: -cRy, rz: -cRz };
+        }
+      }
+    }
 
     const materials = {};
 
@@ -1166,6 +1286,7 @@
       createStudioPlatform();
       initMaterials();
       buildSkeletonHierarchy();
+      initRotationGizmo();
       createSocketHighlightRings();
       rebuildAvatarGeometry();
 
@@ -1173,7 +1294,9 @@
 
       let startTime = performance.now();
       scene.registerBeforeRender(() => {
+        if (isExportingGlb) return;
         const elapsed = (performance.now() - startTime) * 0.001 * state.animSpeed;
+        lastAnimElapsed = elapsed;
         updateRigAnimation(elapsed);
       });
 
@@ -1188,10 +1311,58 @@
       // v2 verification handle (console / automated checks)
       window.__AF = { state, rigNodes, BONE_HIERARCHY, sculpt: sculptController, AFSculpt,
         sculptHeadAt, pushSculptUndo, undoSculptStroke, rebuildAvatarGeometry, applySpeciesPreset,
+        updateRigAnimation, getMirrorBoneName, setBoneManualOffset,
         get skeleton() { return avatarSkeleton; },
         get bones() { return avatarBones; },
         get meshes() { return avatarMeshGroup; },
-        get scene() { return scene; } };
+        get scene() { return scene; },
+        get gizmo() { return rotationGizmo; } };
+    }
+
+    function initRotationGizmo() {
+      if (typeof BABYLON.UtilityLayerRenderer === 'undefined' || typeof BABYLON.RotationGizmo === 'undefined') return;
+      gizmoUtilLayer = new BABYLON.UtilityLayerRenderer(scene);
+      rotationGizmo = new BABYLON.RotationGizmo(gizmoUtilLayer);
+      rotationGizmo.updateGizmoRotationToMatchAttachedMesh = true;
+      rotationGizmo.scaleRatio = 0.85;
+      rotationGizmo.attachedNode = null;
+      const syncFromGizmo = () => {
+        const bname = state.selectedBone;
+        const node = rigNodes[bname];
+        if (!node) return;
+        const euler = node.rotationQuaternion ? node.rotationQuaternion.toEulerAngles() : node.rotation;
+        const rad2deg = 180 / Math.PI;
+        const baseProc = lastProcPose[bname] || { x: 0, y: 0, z: 0 };
+        const rx = (euler.x - baseProc.x) * rad2deg;
+        const ry = (euler.y - baseProc.y) * rad2deg;
+        const rz = (euler.z - baseProc.z) * rad2deg;
+        node.rotationQuaternion = null;
+        setBoneManualOffset(bname, rx, ry, rz, true);
+        const off = state.manualBoneOffsets[bname] || { rx: 0, ry: 0, rz: 0 };
+        const rxEl = document.getElementById('rng-bone-rx');
+        const ryEl = document.getElementById('rng-bone-ry');
+        const rzEl = document.getElementById('rng-bone-rz');
+        if (rxEl) rxEl.value = off.rx;
+        if (ryEl) ryEl.value = off.ry;
+        if (rzEl) rzEl.value = off.rz;
+        const vRx = document.getElementById('val-bone-rx');
+        const vRy = document.getElementById('val-bone-ry');
+        const vRz = document.getElementById('val-bone-rz');
+        if (vRx) vRx.textContent = `${off.rx}°`;
+        if (vRy) vRy.textContent = `${off.ry}°`;
+        if (vRz) vRz.textContent = `${off.rz}°`;
+      };
+      [rotationGizmo.xGizmo, rotationGizmo.yGizmo, rotationGizmo.zGizmo].forEach(g => {
+        if (g && g.dragBehavior) {
+          g.dragBehavior.onDragObservable.add(syncFromGizmo);
+          g.dragBehavior.onDragEndObservable.add(syncFromGizmo);
+        }
+      });
+    }
+
+    function updateRotationGizmoAttachment() {
+      if (!rotationGizmo) return;
+      rotationGizmo.attachedNode = (state.showGizmo && rigNodes[state.selectedBone]) ? rigNodes[state.selectedBone] : null;
     }
 
     function createStudioPlatform() {
@@ -1317,8 +1488,9 @@
 
         if (def.name !== 'Root') {
           const isSoSBone = def.name.startsWith('Gen');
+          const isFingerBone = FINGER_BONE_RE.test(def.name);
           const jointMarker = BABYLON.MeshBuilder.CreatePolyhedron('joint_' + def.name, {
-            type: 1, size: isSoSBone ? 0.016 : 0.024
+            type: 1, size: isFingerBone ? 0.008 : (isSoSBone ? 0.016 : 0.024)
           }, scene);
           jointMarker.parent = node;
           jointMarker.material = materials.boneJoint;
@@ -1391,11 +1563,22 @@
       }
     }
 
+    function refreshCachedBindBonePositions() {
+      const list = new Array(BONE_HIERARCHY.length);
+      for (let i = 0; i < BONE_HIERARCHY.length; i++) {
+        const b = BONE_HIERARCHY[i];
+        rigNodes[b.name].computeWorldMatrix(true);
+        list[i] = { name: b.name, idx: i, pos: rigNodes[b.name].getAbsolutePosition().clone() };
+      }
+      cachedBindBonePositions = list;
+    }
+
     /**
      * Computes 4-Bone Linear Blend Skinning buffers (MatricesIndicesKind and MatricesWeightsKind)
      * for every vertex on `mesh` using Gaussian distance falloff to the bone hierarchy.
+     * Optional `allowedBoneNames` scopes candidate lookups (e.g. to a single digit chain) for <16.7ms rebuilds.
      */
-    function computeMeshSkinWeights(mesh, primaryBoneName) {
+    function computeMeshSkinWeights(mesh, primaryBoneName, allowedBoneNames = null) {
       const positions = mesh.getVerticesData(BABYLON.VertexBuffer.PositionKind);
       if (!positions) return;
 
@@ -1403,81 +1586,106 @@
       const matricesIndices = new Float32Array(numVerts * 4);
       const matricesWeights = new Float32Array(numVerts * 4);
 
-      // Compute world positions of all 32 bones in current bind configuration
-      BONE_HIERARCHY.forEach(b => rigNodes[b.name].computeWorldMatrix(true));
-      mesh.computeWorldMatrix(true);
-      const meshWorldMat = mesh.getWorldMatrix();
-
-      // Candidate bones: the mesh's host bone, its parent and
-      // grandparent, and its direct children — the anatomical chain
-      // only. Scoring all 35 bones let weights bleed across
-      // disconnected parts (thighs pulling GenBase, a leg pulling
-      // the opposite leg, ears pulling the head). Siblings and
-      // other branches are never candidates; Root is never scored.
-      const boneWorldPositions = BONE_HIERARCHY.map(b => ({
-        name: b.name,
-        idx: BONE_INDEX_MAP[b.name],
-        pos: rigNodes[b.name].getAbsolutePosition()
-      }));
-      const parentOf = {};
-      const childrenOf = {};
-      BONE_HIERARCHY.forEach(b => {
-        if (b.parent) {
-          parentOf[b.name] = b.parent;
-          (childrenOf[b.parent] = childrenOf[b.parent] || []).push(b.name);
-        }
-      });
-      const candidateNames = new Set([primaryBoneName]);
-      let up = primaryBoneName;
-      for (let i = 0; i < 2 && parentOf[up]; i++) {
-        up = parentOf[up];
-        if (up !== 'Root') candidateNames.add(up);
+      if (!cachedBindBonePositions) refreshCachedBindBonePositions();
+      const boneWorldPositions = cachedBindBonePositions;
+      const isIdentityMat = (
+        !mesh.parent &&
+        mesh.position.x === 0 && mesh.position.y === 0 && mesh.position.z === 0 &&
+        mesh.rotation.x === 0 && mesh.rotation.y === 0 && mesh.rotation.z === 0 &&
+        mesh.scaling.x === 1 && mesh.scaling.y === 1 && mesh.scaling.z === 1
+      );
+      let m = null;
+      if (!isIdentityMat) {
+        mesh.computeWorldMatrix(true);
+        m = mesh.getWorldMatrix().m;
       }
-      (childrenOf[primaryBoneName] || []).forEach(c => candidateNames.add(c));
-      let candidateBones = boneWorldPositions.filter(bw => bw.idx !== 0 && candidateNames.has(bw.name));
-      if (candidateBones.length === 0) candidateBones = boneWorldPositions.slice(1); // unknown primary: fall back to all bones, as before
 
-      // Sigma is in world metres, and the whole bind pose scales with
-      // state.morphs.height (Root scaling) — scale the falloff with
-      // it so tall/short characters keep the same relative falloff.
+      let candidateBones;
+      if (Array.isArray(allowedBoneNames) && allowedBoneNames.length > 0) {
+        const allowedSet = new Set(allowedBoneNames);
+        candidateBones = [];
+        for (let i = 1; i < boneWorldPositions.length; i++) {
+          if (allowedSet.has(boneWorldPositions[i].name)) candidateBones.push(boneWorldPositions[i]);
+        }
+      } else {
+        const candidateNames = new Set([primaryBoneName]);
+        let up = primaryBoneName;
+        for (let i = 0; i < 2 && BONE_PARENT_MAP[up]; i++) {
+          up = BONE_PARENT_MAP[up];
+          if (up !== 'Root') candidateNames.add(up);
+        }
+        (BONE_CHILDREN_MAP[primaryBoneName] || []).forEach(c => {
+          if (!primaryBoneName.startsWith('Wrist_') || !FINGER_BONE_RE.test(c)) {
+            candidateNames.add(c);
+          }
+        });
+        candidateBones = [];
+        for (let i = 1; i < boneWorldPositions.length; i++) {
+          if (candidateNames.has(boneWorldPositions[i].name)) candidateBones.push(boneWorldPositions[i]);
+        }
+      }
+      if (candidateBones.length === 0) candidateBones = boneWorldPositions.slice(1);
+
       const heightScale = state.morphs && state.morphs.height > 0 ? state.morphs.height : 1;
-      const sigma = 0.16 * state.weightFalloffSigma * heightScale;
+      const isFingerChain = FINGER_BONE_RE.test(primaryBoneName) || (Array.isArray(allowedBoneNames) && allowedBoneNames.some(n => FINGER_BONE_RE.test(n)));
+      const sigma = (isFingerChain ? 0.032 : 0.16) * state.weightFalloffSigma * heightScale;
       const twoSigmaSq = 2 * sigma * sigma;
       const primaryIdx = BONE_INDEX_MAP[primaryBoneName] ?? 0;
 
-      for (let v = 0; v < numVerts; v++) {
-        const localPos = new BABYLON.Vector3(positions[v * 3], positions[v * 3 + 1], positions[v * 3 + 2]);
-        const worldPos = BABYLON.Vector3.TransformCoordinates(localPos, meshWorldMat);
+      const nCand = candidateBones.length;
+      const candIdx = new Int32Array(nCand);
+      const candX = new Float32Array(nCand);
+      const candY = new Float32Array(nCand);
+      const candZ = new Float32Array(nCand);
+      for (let c = 0; c < nCand; c++) {
+        candIdx[c] = candidateBones[c].idx;
+        candX[c] = candidateBones[c].pos.x;
+        candY[c] = candidateBones[c].pos.y;
+        candZ[c] = candidateBones[c].pos.z;
+      }
 
-        // Score candidate bones only, by Gaussian kernel + primary
-        // anatomical affinity boost
-        const scores = [];
-        for (const bw of candidateBones) {
-          const dSq = BABYLON.Vector3.DistanceSquared(worldPos, bw.pos);
-          let w = Math.exp(-dSq / twoSigmaSq);
-          if (bw.idx === primaryIdx) w *= 1.85; // Anchor affinity to host anatomical socket
-          scores.push({ idx: bw.idx, w });
+      for (let v = 0; v < numVerts; v++) {
+        const lx = positions[v * 3], ly = positions[v * 3 + 1], lz = positions[v * 3 + 2];
+        let wx, wy, wz;
+        if (isIdentityMat) {
+          wx = lx; wy = ly; wz = lz;
+        } else {
+          wx = lx * m[0] + ly * m[4] + lz * m[8] + m[12];
+          wy = lx * m[1] + ly * m[5] + lz * m[9] + m[13];
+          wz = lx * m[2] + ly * m[6] + lz * m[10] + m[14];
         }
 
-        scores.sort((a, b) => b.w - a.w);
-        const top4 = scores.slice(0, 4);
-        let sumW = 0;
-        for (let k = 0; k < top4.length; k++) sumW += top4[k].w;
-        if (sumW < 1e-6) {
-          matricesIndices[v * 4] = primaryIdx;
-          matricesWeights[v * 4] = 1.0;
-        } else {
-          for (let k = 0; k < 4; k++) {
-            if (k < top4.length) {
-              matricesIndices[v * 4 + k] = top4[k].idx;
-              matricesWeights[v * 4 + k] = top4[k].w / sumW;
-            } else {
-              // Fewer than 4 candidates in this chain — pad with the
-              // primary bone at zero weight (Babylon still wants 4 slots).
-              matricesIndices[v * 4 + k] = primaryIdx;
-              matricesWeights[v * 4 + k] = 0;
-            }
+        let i0 = primaryIdx, i1 = primaryIdx, i2 = primaryIdx, i3 = primaryIdx;
+        let w0 = -1, w1 = -1, w2 = -1, w3 = -1;
+        for (let c = 0; c < nCand; c++) {
+          const dx = wx - candX[c], dy = wy - candY[c], dz = wz - candZ[c];
+          const dSq = dx * dx + dy * dy + dz * dz;
+          let w = Math.exp(-dSq / twoSigmaSq);
+          const bIdx = candIdx[c];
+          if (bIdx === primaryIdx) w *= 1.85;
+          if (w > w0) {
+            w3 = w2; i3 = i2; w2 = w1; i2 = i1; w1 = w0; i1 = i0; w0 = w; i0 = bIdx;
+          } else if (w > w1) {
+            w3 = w2; i3 = i2; w2 = w1; i2 = i1; w1 = w; i1 = bIdx;
+          } else if (w > w2) {
+            w3 = w2; i3 = i2; w2 = w; i2 = bIdx;
+          } else if (w > w3) {
+            w3 = w; i3 = bIdx;
           }
+        }
+        const sumW = (w0 > 0 ? w0 : 0) + (w1 > 0 ? w1 : 0) + (w2 > 0 ? w2 : 0) + (w3 > 0 ? w3 : 0);
+        const o = v * 4;
+        if (sumW < 1e-6) {
+          matricesIndices[o] = primaryIdx; matricesWeights[o] = 1.0;
+          matricesIndices[o + 1] = primaryIdx; matricesWeights[o + 1] = 0;
+          matricesIndices[o + 2] = primaryIdx; matricesWeights[o + 2] = 0;
+          matricesIndices[o + 3] = primaryIdx; matricesWeights[o + 3] = 0;
+        } else {
+          const inv = 1.0 / sumW;
+          matricesIndices[o] = i0; matricesWeights[o] = w0 > 0 ? w0 * inv : 0;
+          matricesIndices[o + 1] = i1; matricesWeights[o + 1] = w1 > 0 ? w1 * inv : 0;
+          matricesIndices[o + 2] = i2; matricesWeights[o + 2] = w2 > 0 ? w2 * inv : 0;
+          matricesIndices[o + 3] = i3; matricesWeights[o + 3] = w3 > 0 ? w3 * inv : 0;
         }
       }
 
@@ -1487,6 +1695,7 @@
       mesh.metadata = mesh.metadata || {};
       mesh.metadata.matricesIndices = matricesIndices;
       mesh.metadata.matricesWeights = matricesWeights;
+      if (allowedBoneNames) mesh.metadata.allowedBones = allowedBoneNames;
     }
 
     /**
@@ -1502,8 +1711,12 @@
       avatarMeshGroup.forEach(mesh => {
         if (!mesh.metadata || !mesh.metadata.coatColors) return;
         if (!state.showWeightHeatmap) {
-          mesh.material = mesh.metadata.defaultMaterial || materials.organicSkin;
-          sculptController.refreshMeshMaskColors(mesh);
+          const defMat = mesh.metadata.defaultMaterial || materials.organicSkin;
+          if (mesh.material !== defMat) mesh.material = defMat;
+          if (mesh.metadata.sculptMask || mesh.metadata.isHeatmapPainted) {
+            mesh.metadata.isHeatmapPainted = false;
+            sculptController.refreshMeshMaskColors(mesh);
+          }
           return;
         }
 
@@ -1533,6 +1746,7 @@
         }
 
         mesh.setVerticesData(BABYLON.VertexBuffer.ColorKind, heatColors, true);
+        mesh.metadata.isHeatmapPainted = true;
         mesh.material = materials.weightHeatmap;
       });
 
@@ -1558,7 +1772,7 @@
       sculptController.undoStroke();
     }
 
-    function attachPartMesh(mesh, boneName, mat) {
+    function attachPartMesh(mesh, boneName, mat, allowedBoneNames = null) {
       // === v2: bake the bind-pose world transform into the vertices, unparent,
       // and bind the mesh to the real Skeleton (below, after weights are computed).
       mesh.parent = rigNodes[boneName];
@@ -1596,7 +1810,7 @@
         }
       }
 
-      computeMeshSkinWeights(mesh, boneName);
+      computeMeshSkinWeights(mesh, boneName, allowedBoneNames);
       if (avatarSkeleton) {
         mesh.skeleton = avatarSkeleton;
         mesh.numBoneInfluencers = 4;
@@ -1614,7 +1828,7 @@
         ...options,
         smoothPasses
       });
-      return attachPartMesh(mesh, boneName, options.material || materials.organicSkin);
+      return attachPartMesh(mesh, boneName, options.material || materials.organicSkin, options.allowedBones || null);
     }
 
     function makeAnatomicalRing(center, rx, rz, steps, modFn) {
@@ -1642,7 +1856,83 @@
     // ============================================================================
     // 6. ANATOMICAL SPECIES, BODYSLIDE (.OSD) & SOS 6-BONE PART BUILDERS
     // ============================================================================
+    function computeGeometrySignature() {
+      const m = state.morphs;
+      const hs = state.headShape || {};
+      const b = state.bodyslide;
+      const s = state.sos;
+      const e = state.equipped;
+      const c = state.colors;
+      return [
+        state.baseBody, state.highSubD ? 1 : 0,
+        e.head, e.ears, e.torso, e.armL, e.armR, e.legL, e.legR, e.wings, e.tail, e.pelvis,
+        m.torso, m.shoulders, m.muzzle, m.ears, m.limbs, m.tail, m.wings,
+        hs.width, hs.height, hs.muzzleWidth, hs.muzzleHeight, hs.jawWidth, hs.cheek, hs.brow,
+        b.samson, b.samuel, b.samael, b.glutes, b.traps, b.meaner,
+        s.length, s.girth, s.knot, s.scrot,
+        c.primary, c.secondary, c.accent, c.glow, c.claws, c.finish,
+        Object.keys(state.headSculpt || {}).length
+      ].join('|');
+    }
+
     function rebuildAvatarGeometry() {
+      if (scene) {
+        scene.blockMaterialDirtyMechanism = true;
+        scene.blockfreeActiveMeshesAndRenderingGroups = true;
+      }
+      try {
+      const geomSig = computeGeometrySignature();
+      const newH = state.morphs.height;
+      if (avatarMeshGroup.length > 0 && lastGeometrySig === geomSig && lastGeometryHeight > 0 && newH > 0) {
+        const ratio = newH / lastGeometryHeight;
+        BONE_HIERARCHY.forEach(def => {
+          const n = rigNodes[def.name];
+          if (!n) return;
+          n.rotation.set(0, 0, 0);
+          n.rotationQuaternion = null;
+          n.scaling.set(1, 1, 1);
+        });
+        rigNodes['Pelvis'].position.set(0, 1.04, 0);
+        rigNodes['Root'].scaling.setAll(newH);
+        rigNodes['Root'].position.set(0, state.bindRootY * ratio, 0);
+        state.bindRootY = rigNodes['Root'].position.y;
+        if (Math.abs(ratio - 1.0) > 1e-7) {
+          for (let i = 0; i < avatarMeshGroup.length; i++) {
+            const m = avatarMeshGroup[i];
+            const pos = m.getVerticesData(BABYLON.VertexBuffer.PositionKind);
+            if (pos) {
+              for (let k = 0; k < pos.length; k++) pos[k] *= ratio;
+              if (typeof m.updateVerticesData === 'function') m.updateVerticesData(BABYLON.VertexBuffer.PositionKind, pos);
+            }
+            if (m.metadata && m.metadata.bindPositions) {
+              const bp = m.metadata.bindPositions;
+              for (let k = 0; k < bp.length; k++) bp[k] *= ratio;
+            }
+            if (typeof m.refreshBoundingInfo === 'function') m.refreshBoundingInfo();
+          }
+          if (state.legMetrics) {
+            ['L', 'R'].forEach(sideKey => {
+              const lm = state.legMetrics[sideKey];
+              if (!lm) return;
+              lm.L1 *= ratio;
+              lm.L2 *= ratio;
+              lm.ankleToFootY *= ratio;
+              lm.ankleToFootZ *= ratio;
+              lm.soleBelowFoot *= ratio;
+              lm.restFootX *= ratio;
+              lm.restFootZ *= ratio;
+              lm.restSoleY *= ratio;
+              lm.legLen *= ratio;
+            });
+          }
+        }
+        lastGeometryHeight = newH;
+        refreshCachedBindBonePositions();
+        refreshSkeletonBindPose();
+        updateRotationGizmoAttachment();
+        return;
+      }
+
       avatarMeshGroup.forEach(m => m.dispose());
       avatarMeshGroup = [];
       sculptController.beginHeadRebuild();
@@ -1659,6 +1949,7 @@
         n.rotationQuaternion = null;
         n.scaling.set(1, 1, 1);
       });
+      rigNodes['Pelvis'].position.set(0, 1.04, 0);
       rigNodes['Root'].scaling.setAll(state.morphs.height);
       rigNodes['Tail_1'].position.z = -0.14;
       rigNodes['Tail_2'].position.z = -0.30 * state.morphs.tail;
@@ -1689,6 +1980,13 @@
       rigNodes['Ankle_R'].position.set(0, -0.32, isDigiR ? -0.16 : -0.02);
       rigNodes['Foot_R'].position.set(0, isDigiR ? -0.24 : -0.27, isDigiR ? 0.14 : 0.08);
 
+      // Compute exact bind-pose sole height so Root shifts soles directly onto y = 0 across all height scales & leg parts
+      const footLocalYL = 1.04 - 0.05 - 0.36 - 0.32 + (isDigiL ? -0.24 : -0.27);
+      const footLocalYR = 1.04 - 0.05 - 0.36 - 0.32 + (isDigiR ? -0.24 : -0.27);
+      const soleLocalOffset = -0.006; // footCushion sphere bottom: 0.028 - 0.068/2
+      const expectedMinSoleY = (Math.min(footLocalYL, footLocalYR) + soleLocalOffset) * state.morphs.height;
+      rigNodes['Root'].position.set(0, -expectedMinSoleY, 0);
+
       // Update XPMSE / SoS 6-Bone Genital Chain Positions based on SoS Length Slider
       const sosLen = state.sos.length;
       rigNodes['GenBase'].position.set(0, -0.08, 0.135 * state.morphs.torso);
@@ -1697,6 +1995,8 @@
       rigNodes['Gen02'].position.set(0, -0.005, 0.055 * sosLen);
       rigNodes['Gen03'].position.set(0, 0.00, 0.055 * sosLen);
       rigNodes['Gen04'].position.set(0, 0.005, 0.045 * sosLen);
+
+      refreshCachedBindBonePositions();
 
       buildTorsoGeometry(state.equipped.torso, base, { samsonBoost, samuelBelly, samaelLean, gluteBoost });
       buildPelvicSoSGeometry(state.equipped.pelvis);
@@ -1709,12 +2009,92 @@
       buildWingsGeometry(state.equipped.wings);
       buildTailGeometry(state.equipped.tail);
 
+      // Measure actual lowest foot vertex Y and apply any residual grounding shift so sole is strictly at y = 0
+      let actualMinY = Infinity;
+      let minYL = Infinity, minYR = Infinity;
+      for (let i = 0; i < avatarMeshGroup.length; i++) {
+        const m = avatarMeshGroup[i];
+        const bname = m.metadata && m.metadata.boneName;
+        if (bname !== 'Foot_L' && bname !== 'Foot_R') continue;
+        const pos = m.getVerticesData(BABYLON.VertexBuffer.PositionKind);
+        if (!pos) continue;
+        let sideMin = Infinity;
+        for (let v = 1; v < pos.length; v += 3) {
+          if (pos[v] < sideMin) sideMin = pos[v];
+        }
+        if (bname === 'Foot_L' && sideMin < minYL) minYL = sideMin;
+        if (bname === 'Foot_R' && sideMin < minYR) minYR = sideMin;
+        if (sideMin < actualMinY) actualMinY = sideMin;
+      }
+      if (Number.isFinite(actualMinY) && Math.abs(actualMinY) > 1e-5) {
+        rigNodes['Root'].position.y -= actualMinY;
+        for (let i = 0; i < avatarMeshGroup.length; i++) {
+          const m = avatarMeshGroup[i];
+          const pos = m.getVerticesData(BABYLON.VertexBuffer.PositionKind);
+          if (!pos) continue;
+          for (let v = 1; v < pos.length; v += 3) pos[v] -= actualMinY;
+          if (m.metadata && m.metadata.bindPositions) {
+            const bp = m.metadata.bindPositions;
+            for (let v = 1; v < bp.length; v += 3) bp[v] -= actualMinY;
+          }
+          if (typeof m.updateVerticesData === 'function') m.updateVerticesData(BABYLON.VertexBuffer.PositionKind, pos);
+          if (typeof m.refreshBoundingInfo === 'function') m.refreshBoundingInfo();
+        }
+        if (Number.isFinite(minYL)) minYL -= actualMinY;
+        if (Number.isFinite(minYR)) minYR -= actualMinY;
+      }
+      state.bindRootY = rigNodes['Root'].position.y;
+      refreshCachedBindBonePositions();
+
+      // Cache per-side leg metrics for 2-bone analytic IK
+      const hS = state.morphs.height;
+      const computeLegSideMetrics = (sideKey, isDigi, measuredMinY) => {
+        const hipPos = rigNodes['Hip_' + sideKey].position;
+        const kneePos = rigNodes['Knee_' + sideKey].position;
+        const anklePos = rigNodes['Ankle_' + sideKey].position;
+        const footPos = rigNodes['Foot_' + sideKey].position;
+        const footWorld = rigNodes['Foot_' + sideKey].getAbsolutePosition();
+        const L1 = Math.hypot(kneePos.y, kneePos.z) * hS;
+        const L2 = Math.hypot(anklePos.y, anklePos.z) * hS;
+        const restTheta1 = Math.atan2(-kneePos.z, -kneePos.y);
+        const restTheta2 = Math.atan2(-anklePos.z, -anklePos.y);
+        const soleBelowFoot = Number.isFinite(measuredMinY) ? (footWorld.y - measuredMinY) : (0.006 * hS);
+        const restFootWorld = footWorld.clone();
+        const legLen = L1 + L2 + Math.hypot(footPos.y, footPos.z) * hS;
+        return {
+          isDigi, L1, L2, restTheta1, restTheta2,
+          ankleToFootY: footPos.y * hS,
+          ankleToFootZ: footPos.z * hS,
+          soleBelowFoot,
+          restFootX: restFootWorld.x,
+          restFootZ: restFootWorld.z,
+          restSoleY: Number.isFinite(measuredMinY) ? measuredMinY : 0,
+          hipLocalX: hipPos.x,
+          hipLocalY: hipPos.y,
+          hipLocalZ: hipPos.z,
+          legLen
+        };
+      };
+      state.legMetrics = {
+        L: computeLegSideMetrics('L', isDigiL, minYL),
+        R: computeLegSideMetrics('R', isDigiR, minYR)
+      };
+      lastGeometrySig = geomSig;
+      lastGeometryHeight = newH;
+
       applyMorphScalers();
       refreshSkeletonBindPose();
       updateMaterialsFromState();
       refreshSkinWeightHeatmapView();
       updateBoneOverlayVisibility();
+      updateRotationGizmoAttachment();
       updatePolyCounter();
+      } finally {
+        if (scene) {
+          scene.blockfreeActiveMeshesAndRenderingGroups = false;
+          scene.blockMaterialDirtyMechanism = false;
+        }
+      }
     }
 
     // === v2: re-derive every Bone's bind + rest matrix from the rig nodes'
@@ -2365,37 +2745,66 @@
         material: armId === 'arm_gryphon' ? materials.claws : materials.accent
       });
 
-      for (let d = 0; d < 4; d++) {
-        const zOff = (d - 1.5) * 0.022 + 0.015;
-        const fingerPts = [
-          new BABYLON.Vector3(s * 0.03, -0.075, zOff),
-          new BABYLON.Vector3(s * 0.038, -0.115, zOff + 0.008),
-          new BABYLON.Vector3(s * 0.032, -0.145, zOff + 0.016)
-        ];
-        const finger = BABYLON.MeshBuilder.CreateTube('finger_' + sideKey + '_' + d, {
-          path: fingerPts,
-          radiusFunction: (idx) => (0.014 - idx * 0.003) * lScale,
-          tessellation: 10,
+      // Articulated 4 fingers (Index, Middle, Ring, Pinky) skinned to 3-phalanx digit chains
+      const fingerSpecs = [
+        { name: 'Index',  zOff:  0.048, len2: 0.036, len3: 0.028, rad: 0.0135 },
+        { name: 'Middle', zOff:  0.026, len2: 0.038, len3: 0.030, rad: 0.0140 },
+        { name: 'Ring',   zOff:  0.004, len2: 0.036, len3: 0.028, rad: 0.0130 },
+        { name: 'Pinky',  zOff: -0.018, len2: 0.030, len3: 0.024, rad: 0.0115 }
+      ];
+      const fingerMat = armId === 'arm_gryphon' ? materials.claws : materials.accent;
+      const wristBone = 'Wrist_' + sideKey;
+
+      fingerSpecs.forEach((fg) => {
+        const b1 = fg.name + '1_' + sideKey;
+        const b2 = fg.name + '2_' + sideKey;
+        const b3 = fg.name + '3_' + sideKey;
+        const digitChain = [wristBone, b1, b2, b3];
+        const p0 = new BABYLON.Vector3(0, 0, 0);
+        const p1 = new BABYLON.Vector3(s * 0.006, -fg.len2, 0.004);
+        const p2 = new BABYLON.Vector3(s * 0.002, -(fg.len2 + fg.len3), 0.008);
+        const p3 = new BABYLON.Vector3(0, -(fg.len2 + fg.len3 + 0.020), 0.010);
+        const finger = BABYLON.MeshBuilder.CreateTube('finger_' + fg.name + '_' + sideKey, {
+          path: [p0, p1, p2, p3],
+          radiusFunction: (idx) => (fg.rad - idx * 0.0020) * lScale,
+          tessellation: 6,
           cap: BABYLON.Mesh.CAP_ALL
         }, scene);
-        attachPartMesh(finger, 'Wrist_' + sideKey, armId === 'arm_gryphon' ? materials.claws : materials.accent);
+        attachPartMesh(finger, b1, fingerMat, digitChain);
 
-        const claw = BABYLON.MeshBuilder.CreateCylinder('handClaw_' + sideKey + '_' + d, {
-          diameterTop: 0.002, diameterBottom: 0.014, height: 0.038, tessellation: 8
+        const claw = BABYLON.MeshBuilder.CreateCylinder('handClaw_' + fg.name + '_' + sideKey, {
+          diameterTop: 0.002, diameterBottom: 0.013 * lScale, height: 0.036, tessellation: 6
         }, scene);
-        claw.position.set(s * 0.030, -0.162, zOff + 0.022);
-        claw.rotation.z = Math.PI - s * 0.18;
-        attachPartMesh(claw, 'Wrist_' + sideKey, materials.claws);
-      }
+        claw.position.set(0, -0.028, 0.004);
+        claw.rotation.z = Math.PI - s * 0.16;
+        attachPartMesh(claw, b3, materials.claws, [b2, b3]);
+      });
 
+      // Articulated 3-phalanx Thumb skinned to Thumb1..3 chain
+      const tb1 = 'Thumb1_' + sideKey;
+      const tb2 = 'Thumb2_' + sideKey;
+      const tb3 = 'Thumb3_' + sideKey;
       const thumbPts = [
-        new BABYLON.Vector3(s * 0.015, -0.045, 0.048),
-        new BABYLON.Vector3(s * 0.022, -0.085, 0.068)
+        new BABYLON.Vector3(0, 0, 0),
+        new BABYLON.Vector3(s * 0.008, -0.026, 0.018),
+        new BABYLON.Vector3(s * 0.012, -0.048, 0.032),
+        new BABYLON.Vector3(s * 0.014, -0.064, 0.042)
       ];
       const thumb = BABYLON.MeshBuilder.CreateTube('thumb_' + sideKey, {
-        path: thumbPts, radius: 0.013 * lScale, tessellation: 10, cap: BABYLON.Mesh.CAP_ALL
+        path: thumbPts,
+        radiusFunction: (idx) => (0.014 - idx * 0.0018) * lScale,
+        tessellation: 6,
+        cap: BABYLON.Mesh.CAP_ALL
       }, scene);
-      attachPartMesh(thumb, 'Wrist_' + sideKey, armId === 'arm_gryphon' ? materials.claws : materials.accent);
+      attachPartMesh(thumb, tb1, fingerMat, [wristBone, tb1, tb2, tb3]);
+
+      const thumbClaw = BABYLON.MeshBuilder.CreateCylinder('thumbClaw_' + sideKey, {
+        diameterTop: 0.002, diameterBottom: 0.012 * lScale, height: 0.028, tessellation: 6
+      }, scene);
+      thumbClaw.position.set(s * 0.003, -0.022, 0.014);
+      thumbClaw.rotation.x = 0.55;
+      thumbClaw.rotation.z = Math.PI - s * 0.18;
+      attachPartMesh(thumbClaw, tb3, materials.claws, [tb2, tb3]);
     }
 
     function buildLegGeometry(legId, sideKey, s, base, samsonBoost) {
@@ -2727,8 +3136,50 @@
     }
 
     // ============================================================================
-    // 8. PROCEDURAL SKELETAL ANIMATION ENGINE + SOS/XPMSE BONE TRANSFORMS
+    // 8. GROUNDED 2-BONE FOOT IK + STANCE PRESETS + PROCEDURAL TEST DRIVE ENGINE
     // ============================================================================
+    function solveLegIK(sideKey, targetSoleY, targetSoleZ, footPitch, pelvisDropY, pelvisPitchX, proc) {
+      if (!state.legMetrics || !state.legMetrics[sideKey]) return;
+      const m = state.legMetrics[sideKey];
+      const hS = state.morphs.height;
+
+      const hipY = state.bindRootY + (1.04 + pelvisDropY + m.hipLocalY) * hS;
+      const hipZ = m.hipLocalZ * hS;
+
+      const footTargetY = targetSoleY + m.soleBelowFoot;
+      const footTargetZ = targetSoleZ;
+
+      const cf = Math.cos(footPitch), sf = Math.sin(footPitch);
+      const afY = m.ankleToFootY * cf - m.ankleToFootZ * sf;
+      const afZ = m.ankleToFootY * sf + m.ankleToFootZ * cf;
+      const ankleTargetY = footTargetY - afY;
+      const ankleTargetZ = footTargetZ - afZ;
+
+      const dy = hipY - ankleTargetY;
+      const dz = ankleTargetZ - hipZ;
+      const rawDist = Math.hypot(dy, dz);
+      const minDist = Math.abs(m.L1 - m.L2) + 0.005;
+      const maxDist = (m.L1 + m.L2) - 0.002;
+      const dist = Math.max(minDist, Math.min(maxDist, rawDist));
+
+      const baseAngle = Math.atan2(-dz, Math.max(1e-4, dy));
+      const cosAlpha = Math.max(-1, Math.min(1, (m.L1 * m.L1 + dist * dist - m.L2 * m.L2) / (2 * m.L1 * dist)));
+      const cosBeta = Math.max(-1, Math.min(1, (m.L1 * m.L1 + m.L2 * m.L2 - dist * dist) / (2 * m.L1 * m.L2)));
+      const alpha = Math.acos(cosAlpha);
+      const beta = Math.acos(cosBeta);
+
+      const worldTheta1 = baseAngle - alpha;
+      const worldTheta2 = worldTheta1 + (Math.PI - beta);
+
+      const hipRotX = worldTheta1 - m.restTheta1 - pelvisPitchX;
+      const kneeRotX = (worldTheta2 - worldTheta1) - (m.restTheta2 - m.restTheta1);
+      const ankleRotX = footPitch - (pelvisPitchX + hipRotX + kneeRotX);
+
+      proc['Hip_' + sideKey].x = hipRotX;
+      proc['Knee_' + sideKey].x = kneeRotX;
+      proc['Ankle_' + sideKey].x = ankleRotX;
+    }
+
     function updateRigAnimation(t) {
       const deg2rad = Math.PI / 180;
       const mode = state.animMode;
@@ -2736,32 +3187,82 @@
       const proc = {};
       BONE_HIERARCHY.forEach(b => { proc[b.name] = { x: 0, y: 0, z: 0 }; });
 
-      const jawRad = (state.drivers.jawOpen / 100) * 0.55;
-      const earRad = ((state.drivers.earPerk - 50) / 50) * 0.45;
-      const wingSpreadRad = ((state.drivers.wingSpread - 50) / 50) * 0.55;
-      const tailCurlRad = ((state.drivers.tailCurl - 50) / 50) * 0.50;
+      rigNodes['Root'].position.set(0, state.bindRootY, 0);
+      rigNodes['Root'].scaling.setAll(state.morphs.height);
+      let pelvisDropY = 0;
 
-      proc['Jaw'].x = jawRad;
-      proc['Ear_L'].x = earRad;
-      proc['Ear_R'].x = earRad;
-      proc['Wing_L1'].y = -wingSpreadRad * 0.5;
-      proc['Wing_R1'].y = wingSpreadRad * 0.5;
-      proc['Wing_L2'].z = wingSpreadRad * 0.4;
-      proc['Wing_R2'].z = -wingSpreadRad * 0.4;
-      proc['Tail_1'].x = tailCurlRad * 0.5;
-      proc['Tail_2'].x = tailCurlRad * 0.6;
-      proc['Tail_3'].x = tailCurlRad * 0.6;
+      if (mode !== 'tpose') {
+        const jawRad = (state.drivers.jawOpen / 100) * 0.55;
+        const earRad = ((state.drivers.earPerk - 50) / 50) * 0.45;
+        const wingSpreadRad = ((state.drivers.wingSpread - 50) / 50) * 0.55;
+        const tailCurlRad = ((state.drivers.tailCurl - 50) / 50) * 0.50;
 
-      // Apply SoS / XPMSE Pelvic Chain Bone Rotations (GenBase pitch + Gen01-04 serial curve)
-      const sosLiftRad = -state.sos.lift * deg2rad;
-      const sosCurveRad = -(state.sos.curve * deg2rad) / 3.0;
-      proc['GenBase'].x = sosLiftRad;
-      proc['Gen01'].x = sosCurveRad * 0.6;
-      proc['Gen02'].x = sosCurveRad;
-      proc['Gen03'].x = sosCurveRad;
-      proc['Gen04'].x = sosCurveRad * 0.8;
+        proc['Jaw'].x = jawRad;
+        proc['Ear_L'].x = earRad;
+        proc['Ear_R'].x = earRad;
+        proc['Wing_L1'].y = -wingSpreadRad * 0.5;
+        proc['Wing_R1'].y = wingSpreadRad * 0.5;
+        proc['Wing_L2'].z = wingSpreadRad * 0.4;
+        proc['Wing_R2'].z = -wingSpreadRad * 0.4;
+        proc['Tail_1'].x = tailCurlRad * 0.5;
+        proc['Tail_2'].x = tailCurlRad * 0.6;
+        proc['Tail_3'].x = tailCurlRad * 0.6;
 
-      if (mode === 'idle') {
+        const sosLiftRad = -state.sos.lift * deg2rad;
+        const sosCurveRad = -(state.sos.curve * deg2rad) / 3.0;
+        proc['GenBase'].x = sosLiftRad;
+        proc['Gen01'].x = sosCurveRad * 0.6;
+        proc['Gen02'].x = sosCurveRad;
+        proc['Gen03'].x = sosCurveRad;
+        proc['Gen04'].x = sosCurveRad * 0.8;
+      }
+
+      const lmL = state.legMetrics && state.legMetrics.L;
+      const lmR = state.legMetrics && state.legMetrics.R;
+      const restZL = lmL ? lmL.restFootZ : 0.08;
+      const restZR = lmR ? lmR.restFootZ : 0.08;
+      const legRatio = lmL ? (lmL.legLen / 0.96) : state.morphs.height;
+
+      if (mode === 'tpose') {
+        // Pure grounded bind T-Pose at t = 0
+      } else if (mode === 'stand') {
+        pelvisDropY = -0.025;
+        proc['Spine1'].x = 0.03;
+        proc['Chest'].x = -0.02;
+        proc['Shoulder_L'].z = -0.22;
+        proc['Shoulder_R'].z = 0.22;
+        proc['Elbow_L'].x = -0.14;
+        proc['Elbow_R'].x = -0.14;
+        solveLegIK('L', 0, restZL + 0.02 * legRatio, 0, pelvisDropY, 0, proc);
+        solveLegIK('R', 0, restZR - 0.02 * legRatio, 0, pelvisDropY, 0, proc);
+      } else if (mode === 'combat') {
+        pelvisDropY = -0.11;
+        proc['Spine1'].x = 0.16;
+        proc['Chest'].y = 0.18;
+        proc['Head'].y = -0.14;
+        proc['Jaw'].x += 0.30;
+        proc['Shoulder_L'].x = -0.55;
+        proc['Elbow_L'].x = -0.65;
+        proc['Shoulder_R'].x = -0.35;
+        proc['Elbow_R'].x = -0.75;
+        solveLegIK('L', 0, restZL + 0.14 * legRatio, 0, pelvisDropY, 0, proc);
+        solveLegIK('R', 0, restZR - 0.14 * legRatio, 0, pelvisDropY, 0, proc);
+      } else if (mode === 'crouch') {
+        pelvisDropY = -0.22;
+        proc['Spine1'].x = 0.28;
+        proc['Chest'].x = 0.12;
+        proc['Head'].x = -0.26;
+        proc['Shoulder_L'].x = -0.45;
+        proc['Shoulder_L'].z = -0.12;
+        proc['Elbow_L'].x = -0.55;
+        proc['Shoulder_R'].x = -0.45;
+        proc['Shoulder_R'].z = 0.12;
+        proc['Elbow_R'].x = -0.55;
+        proc['Tail_1'].x += 0.18;
+        solveLegIK('L', 0, restZL + 0.12 * legRatio, 0, pelvisDropY, 0, proc);
+        solveLegIK('R', 0, restZR - 0.06 * legRatio, 0, pelvisDropY, 0, proc);
+      } else if (mode === 'idle') {
+        pelvisDropY = -0.022 + Math.sin(t * 2.1) * 0.008;
         proc['Spine1'].x = Math.sin(t * 2.1) * 0.03;
         proc['Chest'].x = Math.sin(t * 2.1 - 0.5) * 0.04;
         proc['Head'].y = Math.sin(t * 1.1) * 0.08;
@@ -2777,14 +3278,37 @@
         proc['Wing_R1'].y -= Math.sin(t * 2.1) * 0.08;
         proc['Gen01'].x += Math.sin(t * 2.1) * 0.025;
         proc['Gen02'].x += Math.sin(t * 2.1 - 0.4) * 0.03;
+        solveLegIK('L', 0, restZL, 0, pelvisDropY, 0, proc);
+        solveLegIK('R', 0, restZR, 0, pelvisDropY, 0, proc);
       } else if (mode === 'walk') {
-        const w = t * 4.6;
-        proc['Pelvis'].y = Math.sin(w) * 0.08;
-        proc['Chest'].y = -Math.sin(w) * 0.10;
-        proc['Hip_L'].x = Math.sin(w) * 0.45;
-        proc['Knee_L'].x = Math.max(0, -Math.cos(w) * 0.45);
-        proc['Hip_R'].x = -Math.sin(w) * 0.45;
-        proc['Knee_R'].x = Math.max(0, Math.cos(w) * 0.45);
+        const cycle = (t * 1.15) % 1.0;
+        const w = cycle * Math.PI * 2;
+        const stride = 0.20 * legRatio;
+        const liftH = 0.075 * legRatio;
+
+        const evalFoot = (phase) => {
+          const p = ((phase % 1.0) + 1.0) % 1.0;
+          if (p < 0.55) {
+            const u = p / 0.55;
+            return { zOff: stride * (1 - 2 * u), y: 0, pitch: 0 };
+          } else {
+            const u = (p - 0.55) / 0.45;
+            const s = Math.sin(u * Math.PI);
+            return { zOff: stride * (-1 + 2 * u), y: liftH * s, pitch: 0.16 * s };
+          }
+        };
+        const footL = evalFoot(cycle);
+        const footR = evalFoot(cycle + 0.5);
+
+        const maxStrideSpread = Math.max(Math.abs(footL.zOff), Math.abs(footR.zOff));
+        pelvisDropY = -0.055 - 0.045 * (maxStrideSpread / Math.max(0.01, stride)) + Math.cos(w * 2) * 0.014;
+
+        proc['Pelvis'].y = Math.sin(w) * 0.05;
+        proc['Chest'].y = -Math.sin(w) * 0.09;
+        proc['Spine1'].x = 0.06;
+        solveLegIK('L', footL.y, restZL + footL.zOff, footL.pitch, pelvisDropY, 0, proc);
+        solveLegIK('R', footR.y, restZR + footR.zOff, footR.pitch, pelvisDropY, 0, proc);
+
         proc['Shoulder_L'].x = -Math.sin(w) * 0.35;
         proc['Elbow_L'].x = -0.25 - Math.sin(w) * 0.20;
         proc['Shoulder_R'].x = Math.sin(w) * 0.35;
@@ -2795,6 +3319,7 @@
         proc['Gen02'].x += Math.cos(w * 2) * 0.08;
       } else if (mode === 'hover') {
         const f = t * 5.5;
+        pelvisDropY = 0.06 + Math.sin(f) * 0.03;
         proc['Wing_L1'].y += Math.sin(f) * 0.48;
         proc['Wing_L2'].y += Math.sin(f - 0.6) * 0.38;
         proc['Wing_R1'].y -= Math.sin(f) * 0.48;
@@ -2806,30 +3331,25 @@
         proc['Tail_1'].x += Math.sin(f * 0.5) * 0.15;
       } else if (mode === 'tailwag') {
         const wag = t * 7.5;
+        pelvisDropY = -0.025;
         proc['Tail_1'].y = Math.sin(wag) * 0.42;
         proc['Tail_2'].y = Math.sin(wag - 0.5) * 0.52;
         proc['Tail_3'].y = Math.sin(wag - 1.0) * 0.55;
         proc['Head'].z = Math.sin(wag * 0.5) * 0.09;
         proc['Ear_L'].x += Math.sin(wag) * 0.12;
         proc['Ear_R'].x += Math.cos(wag) * 0.12;
-      } else if (mode === 'combat') {
-        proc['Spine1'].x = 0.18;
-        proc['Chest'].y = 0.22;
-        proc['Head'].y = -0.18;
-        proc['Jaw'].x += 0.35 + Math.sin(t * 4) * 0.08;
-        proc['Shoulder_L'].x = -0.55;
-        proc['Elbow_L'].x = -0.65;
-        proc['Shoulder_R'].x = -0.35;
-        proc['Elbow_R'].x = -0.75;
-        proc['Hip_L'].x = -0.22;
-        proc['Hip_R'].x = 0.18;
-        proc['Tail_1'].y = Math.sin(t * 3.5) * 0.32;
+        solveLegIK('L', 0, restZL, 0, pelvisDropY, 0, proc);
+        solveLegIK('R', 0, restZR, 0, pelvisDropY, 0, proc);
       }
+
+      rigNodes['Pelvis'].position.y = 1.04 + pelvisDropY;
+      lastProcPose = proc;
 
       BONE_HIERARCHY.forEach(def => {
         const node = rigNodes[def.name];
         const manual = state.manualBoneOffsets[def.name] || { rx: 0, ry: 0, rz: 0 };
         const p = proc[def.name];
+        node.rotationQuaternion = null;
         node.rotation.set(
           p.x + manual.rx * deg2rad,
           p.y + manual.ry * deg2rad,
@@ -3032,6 +3552,7 @@
       });
 
       updateBoneOverlayVisibility();
+      updateRotationGizmoAttachment();
       refreshSkinWeightHeatmapView();
     }
 
@@ -3066,7 +3587,7 @@
           : 'species-btn px-2.5 py-1 rounded-md text-xs font-medium bg-slate-800/80 text-slate-300 border border-slate-700 hover:border-amber-400/40 transition';
       });
 
-      document.getElementById('status-text').textContent = `32-Bone LBS Rig Ready — ${preset.label}`;
+      document.getElementById('status-text').textContent = `66-Bone LBS Rig Ready — ${preset.label}`;
       showToast(`🧬 Loaded ${preset.label} (${BASE_BODY_PROFILES[state.baseBody].name.split(' ')[0]})`);
     }
 
@@ -3184,15 +3705,25 @@
         setDragHighlight3D(null, false);
       });
 
+      function syncAnimButtons() {
+        document.querySelectorAll('.anim-btn').forEach(b => {
+          b.className = b.dataset.anim === state.animMode
+            ? 'anim-btn px-2 py-1 rounded text-xs font-medium bg-amber-500 text-slate-950 transition'
+            : 'anim-btn px-2 py-1 rounded text-xs font-medium bg-slate-800/90 text-slate-300 hover:bg-slate-700 transition';
+        });
+      }
+
       document.querySelectorAll('.anim-btn').forEach(btn => {
         btn.addEventListener('click', () => {
           state.animMode = btn.dataset.anim;
-          document.querySelectorAll('.anim-btn').forEach(b => {
-            b.className = b.dataset.anim === state.animMode
-              ? 'anim-btn px-2 py-1 rounded text-xs font-medium bg-amber-500 text-slate-950 transition'
-              : 'anim-btn px-2 py-1 rounded text-xs font-medium bg-slate-800/90 text-slate-300 hover:bg-slate-700 transition';
-          });
+          syncAnimButtons();
         });
+      });
+
+      document.getElementById('btn-toggle-gizmo').addEventListener('click', (e) => {
+        state.showGizmo = !state.showGizmo;
+        e.currentTarget.textContent = `🔄 3D Gizmo: ${state.showGizmo ? 'ON' : 'OFF'}`;
+        updateRotationGizmoAttachment();
       });
 
       document.getElementById('rng-anim-speed').addEventListener('input', (e) => {
@@ -3213,7 +3744,7 @@
         document.getElementById('val-weight-falloff').textContent = state.weightFalloffSigma.toFixed(2) + 'σ';
         avatarMeshGroup.forEach(m => {
           if (m.metadata && m.metadata.boneName) {
-            computeMeshSkinWeights(m, m.metadata.boneName);
+            computeMeshSkinWeights(m, m.metadata.boneName, m.metadata.allowedBones || null);
           }
         });
         refreshSkinWeightHeatmapView();
@@ -3265,13 +3796,16 @@
       ['rx', 'ry', 'rz'].forEach(axis => {
         document.getElementById('rng-bone-' + axis).addEventListener('input', (e) => {
           const val = parseFloat(e.target.value);
-          state.manualBoneOffsets[state.selectedBone][axis] = val;
+          const cur = state.manualBoneOffsets[state.selectedBone] || { rx: 0, ry: 0, rz: 0 };
+          const next = { rx: cur.rx, ry: cur.ry, rz: cur.rz };
+          next[axis] = val;
+          setBoneManualOffset(state.selectedBone, next.rx, next.ry, next.rz, true);
           document.getElementById('val-bone-' + axis).textContent = `${val}°`;
         });
       });
 
       document.getElementById('btn-reset-single-bone').addEventListener('click', () => {
-        state.manualBoneOffsets[state.selectedBone] = { rx: 0, ry: 0, rz: 0 };
+        setBoneManualOffset(state.selectedBone, 0, 0, 0, true);
         selectBoneInUI(state.selectedBone);
       });
 
@@ -3279,8 +3813,86 @@
         Object.keys(state.manualBoneOffsets).forEach(k => {
           state.manualBoneOffsets[k] = { rx: 0, ry: 0, rz: 0 };
         });
+        state.handPose = { fingerCurl: 0, thumbCurl: 0, spread: 0 };
+        ['finger-curl', 'thumb-curl', 'finger-spread'].forEach(id => {
+          const r = document.getElementById('rng-' + id);
+          const v = document.getElementById('val-' + id);
+          if (r) r.value = 0;
+          if (v) v.textContent = '0%';
+        });
         selectBoneInUI(state.selectedBone);
-        showToast('🦴 Reset all 32 bones to rest pose');
+        showToast('🦴 Reset all 66 bones to rest pose');
+      });
+
+      // Hand gesture presets & curl/spread sliders (30 phalanx bones)
+      function applyHandCurlSliders(presetMode = null) {
+        const sides = state.symmetry
+          ? ['L', 'R']
+          : (state.selectedBone.endsWith('_R') ? ['R'] : (state.selectedBone.endsWith('_L') ? ['L'] : ['L', 'R']));
+        const fCurl = state.handPose.fingerCurl / 100;
+        const tCurl = state.handPose.thumbCurl / 100;
+        const spread = state.handPose.spread / 100;
+        const digits = [
+          { name: 'Index',  spreadSign:  1.0 },
+          { name: 'Middle', spreadSign:  0.3 },
+          { name: 'Ring',   spreadSign: -0.3 },
+          { name: 'Pinky',  spreadSign: -1.0 }
+        ];
+        sides.forEach(side => {
+          const s = side === 'L' ? 1 : -1;
+          digits.forEach(d => {
+            let c1 = fCurl * 65, c2 = fCurl * 75, c3 = fCurl * 60;
+            if (presetMode === 'claw') {
+              c1 = -12; c2 = 68; c3 = 72;
+            } else if (presetMode === 'point' && d.name === 'Index') {
+              c1 = 0; c2 = 0; c3 = 0;
+            }
+            const spX = d.spreadSign * spread * 18;
+            setBoneManualOffset(d.name + '1_' + side, spX, 0, -s * c1, false);
+            setBoneManualOffset(d.name + '2_' + side, 0, 0, -s * c2, false);
+            setBoneManualOffset(d.name + '3_' + side, 0, 0, -s * c3, false);
+          });
+          setBoneManualOffset('Thumb1_' + side, tCurl * 28, -s * tCurl * 18, -s * tCurl * 24, false);
+          setBoneManualOffset('Thumb2_' + side, tCurl * 16, 0, -s * tCurl * 38, false);
+          setBoneManualOffset('Thumb3_' + side, tCurl * 10, 0, -s * tCurl * 42, false);
+        });
+        selectBoneInUI(state.selectedBone);
+      }
+
+      const HAND_PRESETS = {
+        open:    { fingerCurl: 0,  thumbCurl: 0,  spread: 35, mode: null },
+        relaxed: { fingerCurl: 28, thumbCurl: 20, spread: 5,  mode: null },
+        fist:    { fingerCurl: 95, thumbCurl: 85, spread: -10, mode: null },
+        claw:    { fingerCurl: 80, thumbCurl: 55, spread: 45, mode: 'claw' },
+        point:   { fingerCurl: 92, thumbCurl: 65, spread: 0,  mode: 'point' }
+      };
+      document.querySelectorAll('.hand-preset-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const p = HAND_PRESETS[btn.dataset.hand];
+          if (!p) return;
+          state.handPose.fingerCurl = p.fingerCurl;
+          state.handPose.thumbCurl = p.thumbCurl;
+          state.handPose.spread = p.spread;
+          document.getElementById('rng-finger-curl').value = p.fingerCurl;
+          document.getElementById('val-finger-curl').textContent = `${p.fingerCurl}%`;
+          document.getElementById('rng-thumb-curl').value = p.thumbCurl;
+          document.getElementById('val-thumb-curl').textContent = `${p.thumbCurl}%`;
+          document.getElementById('rng-finger-spread').value = p.spread;
+          document.getElementById('val-finger-spread').textContent = `${p.spread}%`;
+          applyHandCurlSliders(p.mode);
+        });
+      });
+
+      [
+        { id: 'finger-curl', key: 'fingerCurl' },
+        { id: 'thumb-curl', key: 'thumbCurl' },
+        { id: 'finger-spread', key: 'spread' }
+      ].forEach(b => {
+        document.getElementById('rng-' + b.id).addEventListener('input', (e) => {
+          state.handPose[b.key] = parseFloat(e.target.value);
+          document.getElementById('val-' + b.id).textContent = `${state.handPose[b.key]}%`;
+          applyHandCurlSliders(null);
+        });
       });
 
       const driverBindings = [
@@ -3448,23 +4060,32 @@
           showToast('⚠️ Serializer initializing, please try again');
           return;
         }
-        // === v2 EXPORT: the bone_ TransformNodes ARE the glTF joints (each Bone is
-        // linked to one), so they must be exported — v1's filter luckily kept them
-        // but the meshes carried no skeleton, so the file had no skin at all.
-        // Only visual helpers (joint markers, drop rings, pedestal) are excluded.
         const HELPER_NAMES = new Set(['pedestal', 'pedestalRing', 'innerRing']);
+        const exportPoseMode = (document.getElementById('sel-export-pose') || {}).value || 'bind';
+        isExportingGlb = true;
         try {
-          showToast('📦 Compiling skinned .GLB (36-joint skin)...');
+          if (exportPoseMode === 'bind') {
+            BONE_HIERARCHY.forEach(def => {
+              const node = rigNodes[def.name];
+              if (!node) return;
+              node.rotationQuaternion = null;
+              node.rotation.set(0, 0, 0);
+            });
+            rigNodes['Root'].position.set(0, state.bindRootY, 0);
+            rigNodes['Root'].scaling.setAll(state.morphs.height);
+            rigNodes['Pelvis'].position.set(0, 1.04, 0);
+            BONE_HIERARCHY.forEach(def => rigNodes[def.name].computeWorldMatrix(true));
+            if (avatarSkeleton) avatarSkeleton.prepare();
+          }
+          showToast(`📦 Compiling skinned .GLB (${BONE_HIERARCHY.length}-joint skin, ${exportPoseMode === 'bind' ? 'Bind Rest Pose' : 'Active Stance'})...`);
           const glb = await BABYLON.GLTF2Export.GLBAsync(scene, 'anthroforge_avatar', {
             shouldExportNode: (node) => !node.name.startsWith('joint_') && !node.name.startsWith('dropRing_') && !HELPER_NAMES.has(node.name)
           });
-          // --- Validate the actual binary before downloading: parse the GLB JSON
-          // chunk and prove a skin, its joints, inverse bind matrices, and
-          // JOINTS_0 / WEIGHTS_0 attributes on every avatar primitive survived.
           const files = glb.glTFFiles || {};
           const key = Object.keys(files).find(k => k.toLowerCase().endsWith('.glb'));
           if (!key) throw new Error('serializer produced no .glb file');
           const buf = await files[key].arrayBuffer();
+          window.__lastExportGlbBytes = new Uint8Array(buf);
           const dv = new DataView(buf);
           if (dv.getUint32(0, true) !== 0x46546C67) throw new Error('bad GLB magic');
           const jsonLen = dv.getUint32(12, true);
@@ -3479,20 +4100,25 @@
             prims++;
             if (pr.attributes && pr.attributes.JOINTS_0 !== undefined && pr.attributes.WEIGHTS_0 !== undefined) skinnedPrims++;
           }));
-          // Imported external meshes legitimately stay unskinned; avatar prims must all be skinned.
           checks.push({ name: 'all avatar prims carry JOINTS_0+WEIGHTS_0', ok: skinnedPrims >= avatarMeshGroup.length, detail: `${skinnedPrims}/${prims} prims skinned, ${avatarMeshGroup.length} avatar meshes` });
           const failed = checks.filter(c => !c.ok);
-          // Unity Humanoid candidate mapping for VRChat/Unity/Unreal handoff.
-          // This is a mapping manifest, not a claim that the GLB is upload-ready:
-          // Unity import, Humanoid avatar configuration, expressions and SDK setup
-          // still happen in the target application.
           const humanoidMap = {
             Hips: 'Pelvis', Spine: 'Spine1', Chest: 'Chest', Neck: 'Neck', Head: 'Head',
             LeftUpperArm: 'Shoulder_L', LeftLowerArm: 'Elbow_L', LeftHand: 'Wrist_L',
             RightUpperArm: 'Shoulder_R', RightLowerArm: 'Elbow_R', RightHand: 'Wrist_R',
             LeftUpperLeg: 'Hip_L', LeftLowerLeg: 'Knee_L', LeftFoot: 'Ankle_L', LeftToes: 'Foot_L',
             RightUpperLeg: 'Hip_R', RightLowerLeg: 'Knee_R', RightFoot: 'Ankle_R', RightToes: 'Foot_R',
-            Jaw: 'Jaw'
+            Jaw: 'Jaw',
+            LeftThumbProximal: 'Thumb1_L', LeftThumbIntermediate: 'Thumb2_L', LeftThumbDistal: 'Thumb3_L',
+            LeftIndexProximal: 'Index1_L', LeftIndexIntermediate: 'Index2_L', LeftIndexDistal: 'Index3_L',
+            LeftMiddleProximal: 'Middle1_L', LeftMiddleIntermediate: 'Middle2_L', LeftMiddleDistal: 'Middle3_L',
+            LeftRingProximal: 'Ring1_L', LeftRingIntermediate: 'Ring2_L', LeftRingDistal: 'Ring3_L',
+            LeftLittleProximal: 'Pinky1_L', LeftLittleIntermediate: 'Pinky2_L', LeftLittleDistal: 'Pinky3_L',
+            RightThumbProximal: 'Thumb1_R', RightThumbIntermediate: 'Thumb2_R', RightThumbDistal: 'Thumb3_R',
+            RightIndexProximal: 'Index1_R', RightIndexIntermediate: 'Index2_R', RightIndexDistal: 'Index3_R',
+            RightMiddleProximal: 'Middle1_R', RightMiddleIntermediate: 'Middle2_R', RightMiddleDistal: 'Middle3_R',
+            RightRingProximal: 'Ring1_R', RightRingIntermediate: 'Ring2_R', RightRingDistal: 'Ring3_R',
+            RightLittleProximal: 'Pinky1_R', RightLittleIntermediate: 'Pinky2_R', RightLittleDistal: 'Pinky3_R'
           };
           const rigNames = new Set(BONE_HIERARCHY.map(b => b.name));
           const requiredHumanoid = ['Hips', 'Spine', 'Head', 'LeftUpperArm', 'LeftLowerArm', 'LeftHand',
@@ -3516,7 +4142,9 @@
           const report = {
             file: key, bytes: buf.byteLength, generatedBy: 'AnthroForge 3D Pro v2',
             joints: skins.length ? (skins[0].joints || []).length : 0,
-            checks, pass: failed.length === 0, exportedAtPose: 'current rig pose (bind pose is stored in the skin)',
+            checks, pass: failed.length === 0,
+            exportPoseMode,
+            exportedAtPose: exportPoseMode === 'bind' ? 'Bind Rest Pose (identity non-root rotations)' : 'Active Stance',
             avatarTargets: avatarProfile
           };
           window.__lastExportReport = report;
@@ -3530,8 +4158,8 @@
             profileLink.download = 'anthroforge_avatar_unity_vrchat_profile.json';
             profileLink.click();
             URL.revokeObjectURL(profileUrl);
-            if (statusEl) statusEl.textContent = `✅ Skinned GLB validated • ${report.joints} joints • Unity/VRChat mapping sidecar generated (final SDK setup still required)`;
-            showToast('✅ Exported skinned GLB + Unity/VRChat setup manifest');
+            if (statusEl) statusEl.textContent = `✅ Skinned GLB validated • ${report.joints} joints (${exportPoseMode === 'bind' ? 'Bind Rest Pose' : 'Active Stance'}) • Unity/VRChat mapping sidecar generated`;
+            showToast(`✅ Exported skinned GLB (${exportPoseMode === 'bind' ? 'Bind Rest Pose' : 'Active Stance'})`);
           } else {
             if (statusEl) statusEl.textContent = `⛔ Export FAILED validation — not downloaded: ${failed.map(f => f.name).join('; ')}`;
             showToast('⛔ Export failed validation — see status bar');
@@ -3539,6 +4167,9 @@
         } catch (err) {
           document.getElementById('status-text').textContent = `⛔ Export error: ${err.message || err}`;
           showToast('⛔ Export error — see status bar');
+        } finally {
+          isExportingGlb = false;
+          updateRigAnimation(lastAnimElapsed);
         }
       });
 
@@ -3618,6 +4249,12 @@
           if (typeof renderPartsGrid === 'function') renderPartsGrid();
           if (typeof renderSocketDropzones === 'function') renderSocketDropzones();
           if (typeof syncControlsFromState === 'function') syncControlsFromState();
+          document.querySelectorAll('.anim-btn').forEach(function (b) {
+            b.className = b.dataset.anim === state.animMode
+              ? 'anim-btn px-2 py-1 rounded text-xs font-medium bg-amber-500 text-slate-950 transition'
+              : 'anim-btn px-2 py-1 rounded text-xs font-medium bg-slate-800/90 text-slate-300 hover:bg-slate-700 transition';
+          });
+          if (typeof selectBoneInUI === 'function') selectBoneInUI(state.selectedBone);
           if (typeof rebuildAvatarGeometry === 'function') rebuildAvatarGeometry();
         }
       });

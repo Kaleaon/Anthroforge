@@ -19,10 +19,27 @@ BONE_RENAME = {
     "Root": "Root", "Pelvis": "Hips", "Spine1": "Spine", "Chest": "Chest",
     "Neck": "Neck", "Head": "Head", "Jaw": "Jaw",
     "Shoulder_L": "LeftUpperArm", "Elbow_L": "LeftLowerArm", "Wrist_L": "LeftHand",
+    "Thumb1_L": "LeftThumbProximal", "Thumb2_L": "LeftThumbIntermediate", "Thumb3_L": "LeftThumbDistal",
+    "Index1_L": "LeftIndexProximal", "Index2_L": "LeftIndexIntermediate", "Index3_L": "LeftIndexDistal",
+    "Middle1_L": "LeftMiddleProximal", "Middle2_L": "LeftMiddleIntermediate", "Middle3_L": "LeftMiddleDistal",
+    "Ring1_L": "LeftRingProximal", "Ring2_L": "LeftRingIntermediate", "Ring3_L": "LeftRingDistal",
+    "Pinky1_L": "LeftLittleProximal", "Pinky2_L": "LeftLittleIntermediate", "Pinky3_L": "LeftLittleDistal",
     "Shoulder_R": "RightUpperArm", "Elbow_R": "RightLowerArm", "Wrist_R": "RightHand",
+    "Thumb1_R": "RightThumbProximal", "Thumb2_R": "RightThumbIntermediate", "Thumb3_R": "RightThumbDistal",
+    "Index1_R": "RightIndexProximal", "Index2_R": "RightIndexIntermediate", "Index3_R": "RightIndexDistal",
+    "Middle1_R": "RightMiddleProximal", "Middle2_R": "RightMiddleIntermediate", "Middle3_R": "RightMiddleDistal",
+    "Ring1_R": "RightRingProximal", "Ring2_R": "RightRingIntermediate", "Ring3_R": "RightRingDistal",
+    "Pinky1_R": "RightLittleProximal", "Pinky2_R": "RightLittleIntermediate", "Pinky3_R": "RightLittleDistal",
     "Hip_L": "LeftUpperLeg", "Knee_L": "LeftLowerLeg", "Ankle_L": "LeftFoot", "Foot_L": "LeftToes",
     "Hip_R": "RightUpperLeg", "Knee_R": "RightLowerLeg", "Ankle_R": "RightFoot", "Foot_R": "RightToes",
 }
+REQUIRED_SOURCE_BONES = (
+    "Root", "Pelvis", "Spine1", "Chest", "Neck", "Head", "Jaw",
+    "Shoulder_L", "Elbow_L", "Wrist_L",
+    "Shoulder_R", "Elbow_R", "Wrist_R",
+    "Hip_L", "Knee_L", "Ankle_L", "Foot_L",
+    "Hip_R", "Knee_R", "Ankle_R", "Foot_R",
+)
 REQUIRED_HUMANOID = (
     "Hips", "Spine", "Head", "LeftUpperArm", "LeftLowerArm", "LeftHand",
     "RightUpperArm", "RightLowerArm", "RightHand", "LeftUpperLeg", "LeftLowerLeg",
@@ -57,7 +74,7 @@ def main():
         raise RuntimeError("GLB contains no mesh objects.")
     armature = armatures[0]
     source_names = {b.name for b in armature.data.bones}
-    missing = sorted(set(BONE_RENAME) - source_names)
+    missing = sorted(set(REQUIRED_SOURCE_BONES) - source_names)
     if missing:
         raise RuntimeError("GLB is missing expected AnthroForge rig bones: " + ", ".join(missing))
     # Rename matching vertex groups along with their deform bones.
