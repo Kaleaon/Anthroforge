@@ -90,8 +90,73 @@ def test_export_run_live(tmp_path):
     assert brand_res["flips_all"] == 0
 
 
-def test_stub_tools_still_raise_loudly():
-    with pytest.raises(NotImplementedError, match="stub"):
-        server.call_tool("parts_search", {})
-    with pytest.raises(KeyError, match="unknown MCP tool"):
-        server.call_tool("not_a_tool", {})
+def _assert_error_envelope(result: dict, expected_code: str):
+    assert result["ok"] is False
+    assert "error" in result and isinstance(result["error"], dict)
+    err = result["error"]
+    assert err["code"] == expected_code
+    assert isinstance(err["message"], str) and err["message"]
+    assert isinstance(err["details"], dict)
+    assert isinstance(err["retryable"], bool)
+    assert isinstance(err["suggestion"], str) and err["suggestion"]
+    # Ensure no raw Python traceback leaked across the wire
+    assert "Traceback (most recent call last)" not in err["message"]
+
+
+def test_stub_and_unknown_tools_return_structured_error_envelopes():
+    stub_res = server.call_tool("parts_search", {})
+    _assert_error_envelope(stub_res, "NOT_IMPLEMENTED")
+    assert "stub" in stub_res["error"]["message"]
+    assert stub_res["error"]["details"]["tool"] == "parts_search"
+
+    unknown_res = server.call_tool("not_a_tool", {})
+    _assert_error_envelope(unknown_res, "NOT_FOUND")
+    assert "unknown MCP tool" in unknown_res["error"]["message"]
+    assert unknown_res["error"]["details"]["tool"] == "not_a_tool"
+
+
+def test_missing_arguments_and_bad_records_return_structured_errors(tmp_path):
+    # Missing character/path on validate_character
+    res = server.call_tool("validate_character", {})
+    _assert_error_envelope(res, "BAD_INPUT")
+    assert "character" in res["error"]["message"]
+
+    # Missing 'out' path on export_run
+    res_out = server.call_tool("export_run", {
+        "character": {"format": "anthroforge.character", "version": 1},
+    })
+    _assert_error_envelope(res_out, "BAD_INPUT")
+    assert "out" in res_out["error"]["message"]
+
+    # Malformed schema record
+    res_schema = server.call_tool("validate_character", {
+        "character": {"format": "wrong.format", "version": 1},
+    })
+    _assert_error_envelope(res_schema, "BAD_INPUT")
+    assert "format" in res_schema["error"]["message"]
+
+    # Missing file path
+    res_missing = server.call_tool("validate_character", {
+        "path": str(tmp_path / "does_not_exist.afchar.json"),
+    })
+    _assert_error_envelope(res_missing, "NOT_FOUND")
+
+    # Unknown anatomy part fails validate_character and returns structured error on export_run
+    bad_part_char = {
+        "format": "anthroforge.character",
+        "version": 1,
+        "name": "Missing Horn",
+        "parts": [{"slot": "head.horns", "part": "horns.missing.v1"}],
+    }
+    val_res = server.call_tool("validate_character", {"character": bad_part_char})
+    assert val_res["ok"] is False
+    assert any("horns.missing.v1" in e for e in val_res["errors"])
+
+    exp_res = server.call_tool("export_run", {
+        "character": bad_part_char,
+        "out": str(tmp_path / "should_not_exist.glb"),
+        "run_qa": False,
+    })
+    _assert_error_envelope(exp_res, "EXPORT_VALIDATION")
+    assert any("horns.missing.v1" in e for e in exp_res["error"]["details"]["errors"])
+    assert not (tmp_path / "should_not_exist.glb").exists()

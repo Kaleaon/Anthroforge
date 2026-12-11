@@ -213,6 +213,9 @@
       <button id="btn-import-glb" class="px-2.5 py-1 rounded-md text-xs font-medium bg-emerald-500/15 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-500/25 transition flex items-center gap-1" title="Import external .GLB/.GLTF mesh (e.g. true_furry_rig_version.glb or furry.glb)">
         <span>📂 Load .GLB</span>
       </button>
+      <button id="btn-clear-glb" class="hidden px-2.5 py-1 rounded-md text-xs font-medium bg-rose-500/15 text-rose-300 border border-rose-500/40 hover:bg-rose-500/25 transition flex items-center gap-1" title="Clear imported .GLB preview and restore studio avatar">
+        <span>✕ Clear .GLB</span>
+      </button>
       <button id="btn-randomize" class="px-2.5 py-1 rounded-md text-xs font-medium bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 hover:bg-cyan-500/25 transition flex items-center gap-1" title="Randomize Hybrid Species">
         <span>🎲 Hybridize</span>
       </button>
@@ -1188,6 +1191,8 @@
       // v2 verification handle (console / automated checks)
       window.__AF = { state, rigNodes, BONE_HIERARCHY, sculpt: sculptController, AFSculpt,
         sculptHeadAt, pushSculptUndo, undoSculptStroke, rebuildAvatarGeometry, applySpeciesPreset,
+        importExternalGlbFile, clearImportedGlbPreview,
+        isStudioAvatarVisible: () => avatarMeshGroup.length > 0 && avatarMeshGroup.every(m => m.isVisible !== false),
         get skeleton() { return avatarSkeleton; },
         get bones() { return avatarBones; },
         get meshes() { return avatarMeshGroup; },
@@ -1714,6 +1719,9 @@
       updateMaterialsFromState();
       refreshSkinWeightHeatmapView();
       updateBoneOverlayVisibility();
+      if (state.importedGlbMeshes.length > 0) {
+        setStudioAvatarVisible(false);
+      }
       updatePolyCounter();
     }
 
@@ -2686,6 +2694,28 @@
     // ============================================================================
     // 7. EXTERNAL .GLB / .GLTF CUSTOM MODEL IMPORTER
     // ============================================================================
+    function setStudioAvatarVisible(visible) {
+      avatarMeshGroup.forEach(m => {
+        m.isVisible = visible;
+      });
+    }
+
+    function clearImportedGlbPreview() {
+      state.importedGlbMeshes.forEach(m => {
+        if (m && typeof m.dispose === 'function') m.dispose();
+      });
+      state.importedGlbMeshes = [];
+      setStudioAvatarVisible(true);
+      const clearBtn = document.getElementById('btn-clear-glb');
+      if (clearBtn) clearBtn.classList.add('hidden');
+      const modeLbl = document.getElementById('lbl-mesh-mode');
+      if (modeLbl) modeLbl.textContent = 'Real Skeleton • 4-Bone LBS';
+      const statusEl = document.getElementById('status-text');
+      if (statusEl) statusEl.textContent = 'Restored studio avatar meshes';
+      updatePolyCounter();
+      showToast('✅ Cleared external GLB preview — studio avatar restored');
+    }
+
     function importExternalGlbFile(file) {
       if (!file) return;
       showToast(`📂 Loading ${file.name} into Babylon.js Studio...`);
@@ -2693,12 +2723,20 @@
       const ext = file.name.toLowerCase().endsWith('.gltf') ? '.gltf' : '.glb';
 
       BABYLON.SceneLoader.ImportMeshAsync('', '', url, scene, null, ext).then((result) => {
-        state.importedGlbMeshes.forEach(m => m.dispose());
-        state.importedGlbMeshes = result.meshes;
+        state.importedGlbMeshes.forEach(m => {
+          if (m && typeof m.dispose === 'function') m.dispose();
+        });
+        state.importedGlbMeshes = result.meshes || [];
+        state.importedGlbMeshes.forEach(m => {
+          if (m) m.metadata = Object.assign({}, m.metadata, { importedPreview: true });
+        });
+        setStudioAvatarVisible(false);
+        const clearBtn = document.getElementById('btn-clear-glb');
+        if (clearBtn) clearBtn.classList.remove('hidden');
 
         let min = new BABYLON.Vector3(Infinity, Infinity, Infinity);
         let max = new BABYLON.Vector3(-Infinity, -Infinity, -Infinity);
-        result.meshes.forEach(m => {
+        state.importedGlbMeshes.forEach(m => {
           if (m.getTotalVertices && m.getTotalVertices() > 0) {
             m.computeWorldMatrix(true);
             const b = m.getBoundingInfo().boundingBox;
@@ -2709,19 +2747,24 @@
 
         const height = Math.max(0.01, max.y - min.y);
         const targetScale = 1.82 / height;
-        const rootMesh = result.meshes[0];
+        const rootMesh = state.importedGlbMeshes[0];
         if (rootMesh) {
           rootMesh.scaling.scaleInPlace(targetScale);
           rootMesh.position.y = -min.y * targetScale;
         }
 
-        document.getElementById('lbl-mesh-mode').textContent = `Imported: ${file.name.slice(0, 14)}`;
-        document.getElementById('status-text').textContent = `Loaded External GLB: ${file.name} (${result.meshes.length} meshes)`;
+        const modeLbl = document.getElementById('lbl-mesh-mode');
+        if (modeLbl) modeLbl.textContent = `Preview: ${file.name.slice(0, 14)}`;
+        const statusEl = document.getElementById('status-text');
+        if (statusEl) statusEl.textContent = `Previewing external GLB: ${file.name} (${state.importedGlbMeshes.length} meshes; studio avatar hidden — click Clear .GLB to restore)`;
         updatePolyCounter();
-        showToast(`✅ Imported ${file.name} onto Studio Stage!`);
+        showToast(`✅ Previewing ${file.name} (studio meshes hidden; click Clear .GLB to restore)`);
         URL.revokeObjectURL(url);
       }).catch((err) => {
-        showToast(`⚠️ Could not parse ${file.name}: ${err.message || 'Check format'}`);
+        console.error('[import-glb]', err);
+        const statusEl = document.getElementById('status-text');
+        if (statusEl) statusEl.textContent = `⚠️ Could not preview ${file.name}. Choose a valid .glb or .gltf file and try again.`;
+        showToast(`⚠️ Could not load ${file.name} — choose a valid .glb or .gltf file`);
         URL.revokeObjectURL(url);
       });
     }
@@ -3139,6 +3182,10 @@
       document.getElementById('btn-import-glb').addEventListener('click', () => {
         fileInput.click();
       });
+      const clearGlbBtn = document.getElementById('btn-clear-glb');
+      if (clearGlbBtn) {
+        clearGlbBtn.addEventListener('click', () => clearImportedGlbPreview());
+      }
       fileInput.addEventListener('change', (e) => {
         if (e.target.files && e.target.files[0]) {
           importExternalGlbFile(e.target.files[0]);
@@ -3451,16 +3498,31 @@
         // === v2 EXPORT: the bone_ TransformNodes ARE the glTF joints (each Bone is
         // linked to one), so they must be exported — v1's filter luckily kept them
         // but the meshes carried no skeleton, so the file had no skin at all.
-        // Only visual helpers (joint markers, drop rings, pedestal) are excluded.
+        // Visual helpers (joint markers, drop rings, pedestal) and any imported
+        // external preview meshes are excluded so studio export only writes the
+        // rigged studio avatar.
         const HELPER_NAMES = new Set(['pedestal', 'pedestalRing', 'innerRing']);
+        const importedNodes = new Set(state.importedGlbMeshes || []);
+        const isImportedNode = (node) => {
+          let cur = node;
+          while (cur) {
+            if (importedNodes.has(cur) || (cur.metadata && cur.metadata.importedPreview)) return true;
+            cur = cur.parent;
+          }
+          return false;
+        };
         try {
           showToast('📦 Compiling skinned .GLB (36-joint skin)...');
           const glb = await BABYLON.GLTF2Export.GLBAsync(scene, 'anthroforge_avatar', {
-            shouldExportNode: (node) => !node.name.startsWith('joint_') && !node.name.startsWith('dropRing_') && !HELPER_NAMES.has(node.name)
+            shouldExportNode: (node) =>
+              !isImportedNode(node) &&
+              !node.name.startsWith('joint_') &&
+              !node.name.startsWith('dropRing_') &&
+              !HELPER_NAMES.has(node.name)
           });
           // --- Validate the actual binary before downloading: parse the GLB JSON
           // chunk and prove a skin, its joints, inverse bind matrices, and
-          // JOINTS_0 / WEIGHTS_0 attributes on every avatar primitive survived.
+          // JOINTS_0 / WEIGHTS_0 attributes on every exported studio primitive survived.
           const files = glb.glTFFiles || {};
           const key = Object.keys(files).find(k => k.toLowerCase().endsWith('.glb'));
           if (!key) throw new Error('serializer produced no .glb file');
@@ -3479,8 +3541,8 @@
             prims++;
             if (pr.attributes && pr.attributes.JOINTS_0 !== undefined && pr.attributes.WEIGHTS_0 !== undefined) skinnedPrims++;
           }));
-          // Imported external meshes legitimately stay unskinned; avatar prims must all be skinned.
-          checks.push({ name: 'all avatar prims carry JOINTS_0+WEIGHTS_0', ok: skinnedPrims >= avatarMeshGroup.length, detail: `${skinnedPrims}/${prims} prims skinned, ${avatarMeshGroup.length} avatar meshes` });
+          // Imported external meshes are excluded from studio export; every exported prim must be skinned.
+          checks.push({ name: 'all studio prims carry JOINTS_0+WEIGHTS_0', ok: prims > 0 && skinnedPrims === prims && skinnedPrims >= avatarMeshGroup.length, detail: `${skinnedPrims}/${prims} prims skinned, ${avatarMeshGroup.length} avatar meshes` });
           const failed = checks.filter(c => !c.ok);
           // Unity Humanoid candidate mapping for VRChat/Unity/Unreal handoff.
           // This is a mapping manifest, not a claim that the GLB is upload-ready:
@@ -3533,12 +3595,14 @@
             if (statusEl) statusEl.textContent = `✅ Skinned GLB validated • ${report.joints} joints • Unity/VRChat mapping sidecar generated (final SDK setup still required)`;
             showToast('✅ Exported skinned GLB + Unity/VRChat setup manifest');
           } else {
-            if (statusEl) statusEl.textContent = `⛔ Export FAILED validation — not downloaded: ${failed.map(f => f.name).join('; ')}`;
-            showToast('⛔ Export failed validation — see status bar');
+            if (statusEl) statusEl.textContent = '⛔ Studio GLB export could not be verified — download canceled. Reset the pose or clear any imported preview and try again, or use Save .afchar.json.';
+            showToast('⛔ GLB export blocked — reset pose or save .afchar.json instead');
           }
         } catch (err) {
-          document.getElementById('status-text').textContent = `⛔ Export error: ${err.message || err}`;
-          showToast('⛔ Export error — see status bar');
+          console.error('[export-glb]', err);
+          const statusEl = document.getElementById('status-text');
+          if (statusEl) statusEl.textContent = '⛔ Studio GLB export could not complete. Clear any imported preview or reload the studio and try again, or use Save .afchar.json.';
+          showToast('⛔ GLB export failed — try again or save .afchar.json');
         }
       });
 
@@ -3622,13 +3686,30 @@
         }
       });
 
-      async function buildCode() {
-        var coarseSteps = [2e-4, 5e-4, 1e-3, 2e-3, 5e-3, 1e-2, 2e-2, 5e-2, 1e-1];
-        var code = await AFShareCode.encodeShareCode(recordHelper.buildRecord());
-        for (var i = 0; code.length > 4096 && i < coarseSteps.length; i++) {
-          code = await AFShareCode.encodeShareCode(recordHelper.buildRecord({ step: coarseSteps[i] }));
+      var TELEGRAM_SEND_DATA_LIMIT = 4096;
+
+      function validateBuiltRecord(record) {
+        if (window.AFVocabulary && typeof window.AFVocabulary.validateRecord === 'function') {
+          var check = window.AFVocabulary.validateRecord(record);
+          if (!check.ok) {
+            throw new Error(check.errors.join('; '));
+          }
         }
-        if (code.length > 4096) throw new Error('share code exceeds Telegram sendData limit');
+        return record;
+      }
+
+      async function buildCode(options) {
+        var opts = options || {};
+        var record = validateBuiltRecord(recordHelper.buildRecord());
+        var code = await AFShareCode.encodeShareCode(record);
+        var maxChars = typeof opts.maxChars === 'number' ? opts.maxChars : null;
+        if (maxChars !== null && code.length > maxChars) {
+          var coarseSteps = [2e-4, 5e-4, 1e-3, 2e-3, 5e-3, 1e-2, 2e-2, 5e-2, 1e-1];
+          for (var i = 0; code.length > maxChars && i < coarseSteps.length; i++) {
+            var coarseRec = validateBuiltRecord(recordHelper.buildRecord({ step: coarseSteps[i] }));
+            code = await AFShareCode.encodeShareCode(coarseRec);
+          }
+        }
         return code;
       }
 
@@ -3688,12 +3769,24 @@
             tg.MainButton.onClick(async function () {
               try {
                 tg.MainButton.showProgress(false);
-                var code = await buildCode();
+                var code = await buildCode({ maxChars: TELEGRAM_SEND_DATA_LIMIT });
                 tg.MainButton.hideProgress();
+                if (code.length > TELEGRAM_SEND_DATA_LIMIT) {
+                  var msg = '⚠️ Sculpted share code is ' + code.length + ' chars (Telegram limit is ' + TELEGRAM_SEND_DATA_LIMIT + '). Download .afchar.json with "Save .afchar.json" or use "Copy share code" instead.';
+                  var statusEl = document.getElementById('status-text');
+                  if (statusEl) statusEl.textContent = msg;
+                  var hintEl = document.getElementById('af-save-hint');
+                  if (hintEl) hintEl.textContent = msg;
+                  toast(msg);
+                  return;
+                }
                 tg.sendData(code); /* bot receives web_app_data, saves, replies */
               } catch (err) {
                 tg.MainButton.hideProgress();
-                toast('⛔ Save failed: ' + err.message);
+                var errMsg = '⛔ Save blocked before closing: ' + (err && err.message ? err.message : 'fix invalid sliders and try again');
+                var statusEl = document.getElementById('status-text');
+                if (statusEl) statusEl.textContent = errMsg;
+                toast(errMsg);
               }
             });
           } else {

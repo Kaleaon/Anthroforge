@@ -792,4 +792,74 @@ for (const forbidden of ['AF_VOCABULARY', 'function decodeShareCode', 'AF_PRESET
   assert.ok(!v2Html.includes(forbidden), `v2 HTML must not contain inline ${forbidden}`);
 }
 
+// 16. Web slots carry under identity.equipped while canonical parts stay in parts[].
+assert.deepEqual(canonical.parts, []);
+assert.deepEqual(canonical.identity.equipped, { head: 'head_fennec' });
+assert.deepEqual(miniExport.parts, []);
+assert.equal(miniExport.identity.equipped.head, 'head_wolf');
+assert.equal(v2State.equipped.head, 'head_wolf');
+
+// 17. Unknown imported sliders are quarantined under identity.unmapped_sliders with an inline warning.
+const unknownSliderRec = {
+  ...record,
+  name: 'Future Slider Fox',
+  sliders: {
+    'body.belly.protrusion': 0.4,
+    'body.future_custom_slider': 0.85,
+  },
+};
+const unknownSliderCode = await AFShareCode.encodeShareCode(unknownSliderRec);
+els['af-import-code'].value = unknownSliderCode;
+const quarantinedImport = await modalBinding.runImport();
+assert.equal(quarantinedImport.name, 'Future Slider Fox');
+assert.match(els['af-import-status'].textContent, /⚠️ Imported Future Slider Fox with warning:.*body\.future_custom_slider/);
+const afterQuarantine = v2Helper.buildRecord();
+assert.equal(afterQuarantine.sliders['body.future_custom_slider'], undefined);
+assert.equal(afterQuarantine.identity.unmapped_sliders['body.future_custom_slider'], 0.85);
+assert.equal(AFVocabulary.validateRecord(afterQuarantine).ok, true);
+
+// 18. AFBuildCode blocks unknown sliders inline before encode/sendData, and lifts 4096-char cap for clipboard copy.
+__AF.state.coreSliders['body.not_registered'] = 0.5;
+await assert.rejects(() => app.AFBuildCode(), /unknown slider id: 'body\.not_registered'/);
+delete __AF.state.coreSliders['body.not_registered'];
+
+// Large high-entropy multi-mesh sculpt (>4096 chars) succeeds in AFBuildCode() for clipboard copy.
+const hugeSculpt = {};
+let r2 = 1337;
+const nextR2 = () => { r2 = (r2 * 16807) % 2147483647; return (r2 / 2147483647) * 2 - 1; };
+for (let m = 0; m < 6; m++) {
+  const arr = new Array(500 * 3);
+  for (let i = 0; i < arr.length; i++) arr[i] = nextR2() * 0.25;
+  hugeSculpt[`head_fennec:mesh_${m}`] = arr;
+}
+__AF.state.equipped.head = 'head_fennec';
+__AF.state.headSculpt = hugeSculpt;
+const largeCopyCode = await app.AFBuildCode();
+assert.ok(largeCopyCode.length > 4096, `expected sculpted copy code > 4096 chars, got ${largeCopyCode.length}`);
+const decodedLarge = await AFShareCode.decodeShareCode(largeCopyCode);
+assert.equal(decodedLarge.format, 'anthroforge.character');
+__AF.state.headSculpt = {};
+
+// 19. External GLB preview hides studio avatar meshes and Clear .GLB restores them.
+assert.equal(__AF.isStudioAvatarVisible(), true);
+const mockImportedMesh = new app.BABYLON.Mesh('external_preview_mesh', [0, 0, 0, 1, 1, 0, 0, 2, 0], [0, 1, 2]);
+mockImportedMesh.getBoundingInfo = () => ({
+  boundingBox: {
+    minimumWorld: new app.BABYLON.Vector3(0, 0, 0),
+    maximumWorld: new app.BABYLON.Vector3(1, 2, 1),
+  },
+});
+app.BABYLON.SceneLoader = {
+  ImportMeshAsync: async () => ({ meshes: [mockImportedMesh] }),
+};
+__AF.importExternalGlbFile({ name: 'study_preview.glb' });
+await new Promise((resolve) => setTimeout(resolve, 10));
+assert.equal(__AF.state.importedGlbMeshes.length, 1);
+assert.equal(mockImportedMesh.metadata.importedPreview, true);
+assert.equal(__AF.isStudioAvatarVisible(), false);
+__AF.clearImportedGlbPreview();
+assert.equal(__AF.state.importedGlbMeshes.length, 0);
+assert.equal(mockImportedMesh.disposed, true);
+assert.equal(__AF.isStudioAvatarVisible(), true);
+
 console.log('test_sharecode_js: all checks passed');

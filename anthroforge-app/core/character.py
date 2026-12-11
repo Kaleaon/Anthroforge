@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .anatomy import AnatomyLibrary, validate_character_anatomy
 from .errors import SchemaError, ValidationError
 from .sliders import (
     ClampWarning,
@@ -230,8 +231,11 @@ class Character:
         registry: SliderRegistry | None = None,
         *,
         apply_clamps: bool = True,
+        anatomy_library: AnatomyLibrary | None = None,
+        body_plan: str | None = None,
+        adult_content_enabled: bool | None = None,
     ) -> ValidationReport:
-        """Validate the slider vector against a registry.
+        """Validate the slider vector and equipped anatomy parts.
 
         Unknown slider ids become named errors on the report (the ids
         are kept in the record — rejection means the report fails, not
@@ -241,19 +245,43 @@ class Character:
         for signature compatibility and no longer writes anything
         back; callers that need clamped values clamp a copy
         (see :meth:`effective_sliders`).
+
+        Equipped ``parts`` are validated against ``anatomy_library``
+        (defaulting to an empty :class:`AnatomyLibrary` when omitted)
+        via :func:`validate_character_anatomy` so missing manifests or
+        incompatible body plans are never silently dropped.
         """
         report = ValidationReport()
-        if registry is None:
-            return report
-        for sid, value in self.sliders.items():
-            rec = registry.find(sid)
-            if rec is None:
-                report.errors.append(
-                    f"unknown slider id: {sid!r} (not in the slider registry)"
-                )
-                continue
-            _, warnings = rec.clamp(value)
-            report.warnings.extend(warnings)
+        if registry is not None:
+            for sid, value in self.sliders.items():
+                rec = registry.find(sid)
+                if rec is None:
+                    report.errors.append(
+                        f"unknown slider id: {sid!r} (not in the slider registry)"
+                    )
+                    continue
+                _, warnings = rec.clamp(value)
+                report.warnings.extend(warnings)
+
+        if self.parts or anatomy_library is not None:
+            lib = anatomy_library if anatomy_library is not None else AnatomyLibrary()
+            plan = (
+                body_plan
+                if body_plan is not None
+                else self.identity.get("body_plan", "plan.biped")
+            )
+            if adult_content_enabled is not None:
+                adult = adult_content_enabled
+            else:
+                raw_adult = self.identity.get("adult_content_enabled", False)
+                adult = raw_adult if isinstance(raw_adult, bool) else False
+            anatomy_report = validate_character_anatomy(
+                self.parts,
+                lib,
+                body_plan=plan,
+                adult_content_enabled=adult,
+            )
+            report.errors.extend(anatomy_report.errors)
         return report
 
     def effective_sliders(

@@ -76,6 +76,126 @@ def describe_tools() -> list[dict]:
 
 
 # ---------------------------------------------------------------------------
+# Structured error envelopes (APP_BLUEPRINT §4.6 — no stack traces over wire)
+# ---------------------------------------------------------------------------
+
+def _error_envelope(
+    code: str,
+    message: str,
+    *,
+    details: dict | None = None,
+    retryable: bool = False,
+    suggestion: str = "",
+) -> dict:
+    return {
+        "ok": False,
+        "error": {
+            "code": code,
+            "message": message,
+            "details": dict(details) if details is not None else {},
+            "retryable": bool(retryable),
+            "suggestion": suggestion,
+        },
+    }
+
+
+def _exception_to_envelope(tool_name: str, exc: Exception) -> dict:
+    from core.errors import (
+        AnthroForgeError,
+        BaseRecordError,
+        GeometryError,
+        SchemaError,
+        UnknownSliderError,
+        ValidationError,
+    )
+
+    if isinstance(exc, ValidationError):
+        errors = list(exc.report.errors) if getattr(exc, "report", None) else [str(exc)]
+        has_part_error = any(
+            "parts[" in err or "anatomy" in err or "pelvis.genital" in err or "body plan" in err
+            for err in errors
+        )
+        code = "EXPORT_VALIDATION" if tool_name == "export_run" else (
+            "PART_CONFLICT" if has_part_error else "BAD_INPUT"
+        )
+        return _error_envelope(
+            code,
+            str(exc),
+            details={"tool": tool_name, "errors": errors},
+            retryable=False,
+            suggestion="Fix the reported slider or anatomy part errors and re-run validate_character.",
+        )
+
+    if isinstance(exc, SchemaError):
+        code = "NOT_FOUND" if isinstance(exc.__cause__, FileNotFoundError) else "BAD_INPUT"
+        return _error_envelope(
+            code,
+            str(exc),
+            details={"tool": tool_name, "error_type": "SchemaError"},
+            retryable=False,
+            suggestion="Check the character record schema (format='anthroforge.character', version=1) and file path.",
+        )
+
+    if isinstance(exc, UnknownSliderError):
+        return _error_envelope(
+            "BAD_INPUT",
+            str(exc),
+            details={"tool": tool_name, "error_type": "UnknownSliderError"},
+            retryable=False,
+            suggestion="Use canonical slider IDs registered in library/sliders/.",
+        )
+
+    if isinstance(exc, GeometryError):
+        return _error_envelope(
+            "EXPORT_VALIDATION",
+            str(exc),
+            details={"tool": tool_name, "error_type": "GeometryError"},
+            retryable=False,
+            suggestion="Adjust extreme sliders or set strict=false to inspect geometry warnings.",
+        )
+
+    if isinstance(exc, (BaseRecordError, FileNotFoundError)):
+        return _error_envelope(
+            "NOT_FOUND",
+            str(exc),
+            details={"tool": tool_name, "error_type": type(exc).__name__},
+            retryable=False,
+            suggestion="Verify that the requested base, preset, or file path exists.",
+        )
+
+    if isinstance(exc, AnthroForgeError):
+        return _error_envelope(
+            "BAD_INPUT",
+            str(exc),
+            details={"tool": tool_name, "error_type": type(exc).__name__},
+            retryable=False,
+            suggestion="Check the input record and library definitions for malformed values.",
+        )
+
+    if isinstance(exc, ValueError):
+        suggestion = (
+            "Provide 'character' or 'path' plus an 'out' GLB destination path."
+            if tool_name == "export_run"
+            else "Provide either a 'character' record object or a 'path' to an .afchar.json file."
+        )
+        return _error_envelope(
+            "BAD_INPUT",
+            str(exc),
+            details={"tool": tool_name},
+            retryable=False,
+            suggestion=suggestion,
+        )
+
+    return _error_envelope(
+        "JOB_FAILED",
+        f"Tool {tool_name!r} failed: {exc}",
+        details={"tool": tool_name, "error_type": type(exc).__name__},
+        retryable=False,
+        suggestion="Verify the tool arguments and retry.",
+    )
+
+
+# ---------------------------------------------------------------------------
 # Live handlers — argument marshalling only; all logic is core.build.
 # ---------------------------------------------------------------------------
 
@@ -149,15 +269,39 @@ _HANDLERS = {
 
 
 def call_tool(name: str, arguments: dict | None = None) -> dict:
-    """Dispatch. Live tools delegate to the Core Service; the rest
-    raise until their phase wires them — loudly, never silently."""
+    """Dispatch. Live tools delegate to the Core Service; unknown tools,
+    stubs, bad arguments, and Core errors return structured JSON error
+    envelopes per APP_BLUEPRINT §4.6 without leaking stack traces."""
     if name not in TOOL_NAMES:
-        raise KeyError(f"unknown MCP tool: {name!r}")
+        return _error_envelope(
+            "NOT_FOUND",
+            f"unknown MCP tool: {name!r}",
+            details={"tool": name, "live_tools": sorted(_LIVE_TOOLS)},
+            retryable=False,
+            suggestion="Call describe_tools() for valid tool names; live tools are validate_character and export_run.",
+        )
     handler = _HANDLERS.get(name)
     if handler is None:
-        raise NotImplementedError(
-            f"MCP tool {name!r} is a stub: the stdio transport and Core Service "
-            "handlers land in Phase 1 (APP_BLUEPRINT §15). The Core API it will "
-            "wrap lives in the `core` package."
+        return _error_envelope(
+            "NOT_IMPLEMENTED",
+            (
+                f"MCP tool {name!r} is a stub: the stdio transport and Core Service "
+                "handlers land in Phase 1 (APP_BLUEPRINT §15). The Core API it will "
+                "wrap lives in the `core` package."
+            ),
+            details={"tool": name, "status": "stub", "live_tools": sorted(_LIVE_TOOLS)},
+            retryable=False,
+            suggestion="Use validate_character or export_run, or call the Python `core` package directly.",
         )
-    return handler(arguments or {})
+    if arguments is not None and not isinstance(arguments, dict):
+        return _error_envelope(
+            "BAD_INPUT",
+            "tool arguments must be a JSON object",
+            details={"tool": name, "received_type": type(arguments).__name__},
+            retryable=False,
+            suggestion="Pass a dictionary of named arguments for this tool.",
+        )
+    try:
+        return handler(arguments or {})
+    except Exception as exc:
+        return _exception_to_envelope(name, exc)
