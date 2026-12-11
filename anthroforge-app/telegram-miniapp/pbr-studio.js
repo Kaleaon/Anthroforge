@@ -1965,6 +1965,44 @@
     return mesh;
   }
 
+  function linearizeLoftVertexColors(BABYLON, mesh, material, options) {
+    if (!mesh || !mesh.getVerticesData) return mesh;
+    var opts = options || {};
+    var src = mesh.getVerticesData(BABYLON.VertexBuffer.ColorKind);
+    if (!src || !src.length) return mesh;
+
+    var useSolidMaterialAlbedo = false;
+    if (material && material.albedoColor && opts.useCoatVertexColors !== true) {
+      var ac = material.albedoColor;
+      if (Math.abs(ac.r - 1.0) > 1e-4 || Math.abs(ac.g - 1.0) > 1e-4 || Math.abs(ac.b - 1.0) > 1e-4) {
+        useSolidMaterialAlbedo = true;
+      }
+    }
+
+    var count = Math.floor(src.length / 4);
+    var linear = new Float32Array(count * 4);
+    for (var i = 0; i < count; i++) {
+      if (useSolidMaterialAlbedo) {
+        linear[i * 4] = 1.0;
+        linear[i * 4 + 1] = 1.0;
+        linear[i * 4 + 2] = 1.0;
+        linear[i * 4 + 3] = 1.0;
+      } else {
+        linear[i * 4] = srgbChannelToLinear(src[i * 4]);
+        linear[i * 4 + 1] = srgbChannelToLinear(src[i * 4 + 1]);
+        linear[i * 4 + 2] = srgbChannelToLinear(src[i * 4 + 2]);
+        linear[i * 4 + 3] = src[i * 4 + 3] !== undefined ? src[i * 4 + 3] : 1.0;
+      }
+    }
+    mesh.setVerticesData(BABYLON.VertexBuffer.ColorKind, linear, true);
+    mesh.hasVertexAlpha = false;
+    mesh.metadata = mesh.metadata || {};
+    mesh.metadata.coatColors = linear;
+    mesh.metadata.isClosedFrontsideLoft = true;
+    mesh.metadata.allowCyberBloom = false;
+    return mesh;
+  }
+
   // =========================================================================
   // 7. Composite Eyes (iris_sclera_ball + 1.376 IOR cornea_shell)
   // =========================================================================
@@ -2007,7 +2045,17 @@
       irisBall.position.set(s * eyeX, eyeY, eyeZ);
       irisBall.bakeCurrentTransformIntoVertices();
       ensureMeshTangents(BABYLON, irisBall);
-      irisBall.metadata = { eyeRole: 'iris_sclera_ball', allowCyberBloom: false };
+      irisBall.metadata = {
+        eyeRole: 'iris_sclera_ball',
+        allowCyberBloom: false,
+        eyeSpec: {
+          rx: diamX * 0.5,
+          ry: diamY * 0.5,
+          rz: diamZ * 0.5,
+          rotY: s * yaw,
+          localCenter: new BABYLON.Vector3(s * eyeX, eyeY, eyeZ)
+        }
+      };
       attachFn(irisBall, 'Head', materials.eyeIris);
 
       // 2) Outer 1.376 IOR refractive cornea shell (1.045x radius + slight anterior corneal dome bulge)
@@ -2521,6 +2569,7 @@
     ensureMeshTangents: ensureMeshTangents,
     buildCalibratedLoftGeometry: buildCalibratedLoftGeometry,
     createStudioLoftMesh: createStudioLoftMesh,
+    linearizeLoftVertexColors: linearizeLoftVertexColors,
     buildCompositeEyePair: buildCompositeEyePair,
     mergeSkinnedMeshes: mergeSkinnedMeshes,
     buildExtrudedSkinnedShellMesh: buildExtrudedSkinnedShellMesh,

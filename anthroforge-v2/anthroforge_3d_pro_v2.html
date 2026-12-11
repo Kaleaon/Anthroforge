@@ -12,6 +12,7 @@
   <script src="https://cdn.jsdelivr.net/npm/babylonjs@7.31.2/babylon.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/babylonjs-loaders@7.31.2/babylonjs.loaders.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/babylonjs-serializers@7.31.2/babylonjs.serializers.min.js"></script>
+  <script src="lib/sculpt.js"></script>
   <!-- Shared AnthroForge codec, vocabulary, presets & record helper (serve HTTP from repo root; file:// also works) -->
   <script src="../anthroforge-app/telegram-miniapp/sharecode.js"></script>
   <script src="../anthroforge-app/telegram-miniapp/vocabulary.js"></script>
@@ -480,6 +481,45 @@
           </div>
         </div>
 
+        <!-- Section A2: Anatomical head sculpt controls + Shared Direct Head Sculpt Toolbar -->
+        <div class="bg-slate-900/80 border border-amber-500/30 rounded-lg p-2.5 space-y-2">
+          <div class="flex items-center justify-between">
+            <h3 class="text-xs font-bold uppercase tracking-wider text-amber-300">Head Sculpt — Anatomy</h3>
+            <button id="btn-reset-head-shape" class="text-[11px] px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-amber-300 border border-amber-500/30">Reset Head</button>
+          </div>
+          <p class="text-[10px] text-slate-400">Independent skull, muzzle, jaw and soft-tissue controls. Changes rebuild the head live.</p>
+          <div>
+            <div class="flex justify-between text-xs mb-0.5"><span class="text-slate-300">Cranium width</span><span id="val-head-width" class="font-mono-code text-amber-300">1.00x</span></div>
+            <input id="rng-head-width" type="range" min="0.70" max="1.35" step="0.01" value="1.00" class="w-full" />
+          </div>
+          <div>
+            <div class="flex justify-between text-xs mb-0.5"><span class="text-slate-300">Cranium height</span><span id="val-head-height" class="font-mono-code text-amber-300">1.00x</span></div>
+            <input id="rng-head-height" type="range" min="0.75" max="1.30" step="0.01" value="1.00" class="w-full" />
+          </div>
+          <div>
+            <div class="flex justify-between text-xs mb-0.5"><span class="text-slate-300">Muzzle breadth</span><span id="val-head-muzzle-width" class="font-mono-code text-amber-300">1.00x</span></div>
+            <input id="rng-head-muzzle-width" type="range" min="0.65" max="1.55" step="0.01" value="1.00" class="w-full" />
+          </div>
+          <div>
+            <div class="flex justify-between text-xs mb-0.5"><span class="text-slate-300">Muzzle height / vertical volume</span><span id="val-head-muzzle-height" class="font-mono-code text-amber-300">1.00x</span></div>
+            <input id="rng-head-muzzle-height" type="range" min="0.65" max="1.55" step="0.01" value="1.00" class="w-full" />
+          </div>
+          <div>
+            <div class="flex justify-between text-xs mb-0.5"><span class="text-slate-300">Jaw breadth</span><span id="val-head-jaw-width" class="font-mono-code text-amber-300">1.00x</span></div>
+            <input id="rng-head-jaw-width" type="range" min="0.65" max="1.50" step="0.01" value="1.00" class="w-full" />
+          </div>
+          <div>
+            <div class="flex justify-between text-xs mb-0.5"><span class="text-slate-300">Cheek / masseter fullness</span><span id="val-head-cheek" class="font-mono-code text-amber-300">1.00x</span></div>
+            <input id="rng-head-cheek" type="range" min="0.50" max="1.70" step="0.01" value="1.00" class="w-full" />
+          </div>
+          <div>
+            <div class="flex justify-between text-xs mb-0.5"><span class="text-slate-300">Brow projection</span><span id="val-head-brow" class="font-mono-code text-amber-300">1.00x</span></div>
+            <input id="rng-head-brow" type="range" min="0.50" max="1.80" step="0.01" value="1.00" class="w-full" />
+          </div>
+        </div>
+
+        <div id="sculpt-toolbar-root" class="bg-slate-900/80 border border-cyan-500/30 rounded-lg p-2.5 space-y-2"></div>
+
         <!-- Section B: BodySlide (.OSD) & SAM (Samson / Samuel / Samael) Differential Morphs -->
         <div class="bg-slate-900/80 border border-cyan-500/30 rounded-lg p-2.5 space-y-2">
           <div class="flex items-center justify-between">
@@ -889,6 +929,12 @@
       characterName: '',
       headShape: { width: 1.0, height: 1.0, muzzleWidth: 1.0, muzzleHeight: 1.0, jawWidth: 1.0, cheek: 1.0, brow: 1.0 },
       headSculpt: {},
+      sculptEnabled: false,
+      sculptTool: 'clay_strips',
+      sculptRadius: 0.10,
+      sculptStrength: 0.35,
+      sculptMaskErase: false,
+      sculptUndo: [],
       bodyslide: {
         samson: 0,    // Muscular hypertrophy (.osd differential morph)
         samuel: 0,    // Powerbelly / core mass (.osd differential morph)
@@ -999,6 +1045,19 @@
 
     const materials = {};
 
+    const sculptController = AFSculpt.createStudioController({
+      BABYLON,
+      state,
+      getScene: () => scene,
+      getCamera: () => camera,
+      getCanvas: () => document.getElementById('renderCanvas'),
+      getMeshes: () => avatarMeshGroup,
+      getRigNodes: () => rigNodes,
+      boneHierarchy: BONE_HIERARCHY,
+      onSelectBone: (boneName) => selectBoneInUI(boneName),
+      onToast: (msg) => showToast(msg)
+    });
+
     function initBabylon() {
       const canvas = document.getElementById('renderCanvas');
       engine = new BABYLON.Engine(canvas, true, { preserveDrawingBuffer: true, stencil: true });
@@ -1028,14 +1087,7 @@
       createSocketHighlightRings();
       rebuildAvatarGeometry();
 
-      scene.onPointerObservable.add((pointerInfo) => {
-        if (pointerInfo.type === BABYLON.PointerEventTypes.POINTERDOWN) {
-          const pick = pointerInfo.pickInfo;
-          if (pick && pick.hit && pick.pickedMesh && pick.pickedMesh.metadata && pick.pickedMesh.metadata.boneName) {
-            selectBoneInUI(pick.pickedMesh.metadata.boneName);
-          }
-        }
-      });
+      sculptController.bindPointerHandlers();
 
       let startTime = performance.now();
       scene.registerBeforeRender(() => {
@@ -1052,7 +1104,7 @@
       });
 
       // v2 verification handle (console / automated checks)
-      window.__AF = { state, rigNodes, BONE_HIERARCHY, materials, AFStudioPBR,
+      window.__AF = { state, rigNodes, BONE_HIERARCHY, materials, AFStudioPBR, sculpt: sculptController, AFSculpt,
         get skeleton() { return avatarSkeleton; },
         get bones() { return avatarBones; },
         get meshes() { return avatarMeshGroup; },
@@ -1316,8 +1368,8 @@
         }
         if (!mesh.metadata || !mesh.metadata.coatColors) return;
         if (!state.showWeightHeatmap) {
-          mesh.setVerticesData(BABYLON.VertexBuffer.ColorKind, mesh.metadata.coatColors, true);
           mesh.material = mesh.metadata.defaultMaterial || materials.organicSkin;
+          sculptController.refreshMeshMaskColors(mesh);
           return;
         }
 
@@ -1360,14 +1412,32 @@
       }
     }
 
+    function pushSculptUndo(mesh) {
+      sculptController.pushUndo(mesh);
+    }
+
+    function sculptHeadAt(pick, extraOptions) {
+      return sculptController.applyBrushTick(pick, extraOptions);
+    }
+
+    function undoSculptStroke() {
+      sculptController.undoStroke();
+    }
+
     function attachPartMesh(mesh, boneName, mat) {
       // === v2: bake the bind-pose world transform into the vertices, unparent,
       // and bind the mesh to the real Skeleton (below, after weights are computed).
-      // In v1 the mesh stayed rigidly parented to one node and the computed
-      // skin weights were never used by any skeleton.
       mesh.parent = rigNodes[boneName];
       mesh.computeWorldMatrix(true);
       const bindWorld = mesh.getWorldMatrix().clone();
+      const preBakeInfo = (mesh.metadata && mesh.metadata.eyeSpec)
+        ? {
+            ...mesh.metadata.eyeSpec,
+            worldCenter: mesh.metadata.eyeSpec.localCenter
+              ? BABYLON.Vector3.TransformCoordinates(mesh.metadata.eyeSpec.localCenter, bindWorld)
+              : bindWorld.getTranslation().clone()
+          }
+        : null;
       mesh.parent = null;
       mesh.bakeTransformIntoVertices(bindWorld);
       mesh.position.setAll(0);
@@ -1380,9 +1450,10 @@
       mesh.metadata.defaultMaterial = chosenMat;
       mesh.metadata.allowCyberBloom = !!(chosenMat && chosenMat.metadata && chosenMat.metadata.allowCyberBloom);
       AFStudioPBR.ensureMeshTangents(BABYLON, mesh);
+      sculptController.registerPartOnAttach(mesh, boneName, preBakeInfo);
 
       // Ensure every non-loft mesh has a neutral [1,1,1,1] Coat Color buffer so albedoColor stays exact
-      // while Bone Weight Heatmap Mode can still toggle cleanly
+      // while Bone Weight Heatmap Mode & Mask Preview can still toggle cleanly
       if (!mesh.metadata.coatColors) {
         const pos = mesh.getVerticesData(BABYLON.VertexBuffer.PositionKind);
         if (pos) {
@@ -1411,16 +1482,16 @@
     }
 
     // ============================================================================
-    // 5. ORGANIC CROSS-SECTION RIBBON LOFT ENGINE & TAUBIN/LAPLACIAN SMOOTHER
+    // 5. ORGANIC CROSS-SECTION WELDED LOFT ENGINE (SINGLE-MANIFOLD SHELL)
     // ============================================================================
     function createOrganicLoftMesh(name, rings, boneName, options = {}) {
       const chosenMat = options.material || materials.organicSkin;
       const smoothPasses = state.highSubD ? (options.smoothPasses ?? 2) : 0;
-      const mesh = AFStudioPBR.createStudioLoftMesh(BABYLON, scene, name, rings, state.colors, {
+      const mesh = AFSculpt.createWeldedLoftMesh(BABYLON, scene, name, rings, state.colors, {
         ...options,
-        material: chosenMat,
         smoothPasses
       });
+      AFStudioPBR.linearizeLoftVertexColors(BABYLON, mesh, chosenMat, options);
       return attachPartMesh(mesh, boneName, chosenMat);
     }
 
@@ -1454,6 +1525,7 @@
       avatarMeshGroup = [];
       activeRuffMeshes = [];
       activeTailMeshes = [];
+      sculptController.beginHeadRebuild();
 
       // === v2: geometry is baked in TRUE bind pose. Zero every rig rotation and
       // reset scaling first (the render loop reapplies animation + manual offsets
@@ -1551,6 +1623,7 @@
         bone.updateMatrix(local);
         bone.setRestMatrix(local);
       });
+      sculptController.captureBindPoseMatrices();
     }
 
     function updatePolyCounter() {
@@ -1873,6 +1946,7 @@
           ledEye.position.set(side * 0.095, 0.088, 0.22 * mScale);
           ledEye.rotation.y = side * 0.36;
           ledEye.rotation.z = -side * 0.16;
+          ledEye.metadata = { eyeSpec: { rx: 0.0375, ry: 0.018, rz: 0.0125, rotY: side * 0.36 } };
           attachPartMesh(ledEye, 'Head', materials.glow);
         });
 
@@ -1885,6 +1959,7 @@
         ];
         const ledMouth = BABYLON.MeshBuilder.CreateTube('protoMouthTube', { path: mouthPts, radius: 0.007, tessellation: 10 }, scene);
         attachPartMesh(ledMouth, 'Jaw', materials.glow);
+        sculptController.finalizeHeadGeometry();
         return;
       }
 
@@ -1919,21 +1994,36 @@
           let x = cosT * s.rx;
           let y = sinT * s.ry;
 
+          const hs = state.headShape || {};
+          const skullWidth = hs.width || 1.0;
+          const skullHeight = hs.height || 1.0;
+          const muzzleWidth = hs.muzzleWidth || 1.0;
+          const muzzleHeight = hs.muzzleHeight || 1.0;
+          const cheekFullness = hs.cheek || 1.0;
+          const browProjection = hs.brow || 1.0;
+
           if (s.cheek > 0 && sinT < 0.15 && sinT > -0.75) {
             const ruffShape = Math.pow(Math.abs(cosT), 2);
-            x += Math.sign(cosT) * ruffShape * 0.058 * cheekTuftMul * s.cheek;
-            y -= ruffShape * 0.018 * s.cheek;
+            x += Math.sign(cosT) * ruffShape * 0.058 * cheekTuftMul * s.cheek * cheekFullness;
+            y -= ruffShape * 0.018 * s.cheek * cheekFullness;
           }
 
           if (s.brow > 0 && sinT > 0.45 && Math.abs(cosT) > 0.22 && Math.abs(cosT) < 0.82) {
-            y += (0.022 + (state.bodyslide.meaner / 100) * 0.026) * s.brow * (isDragon ? 1.55 : 1.0);
+            y += ((0.022 + (state.bodyslide.meaner / 100) * 0.026) * s.brow * (isDragon ? 1.55 : 1.0)) * browProjection;
           }
 
           if (s.snout > 0 && sinT < -0.2) {
             y *= (1 - 0.48 * s.snout);
           }
 
-          ring.push(new BABYLON.Vector3(x, s.yOff + y, s.z));
+          const muzzleT = Math.max(0, Math.min(1, (s.snout - 0.05) / 0.95));
+          const muzzleBlend = muzzleT * muzzleT * (3 - 2 * muzzleT);
+          const widthScale = skullWidth * (1 - muzzleBlend) + muzzleWidth * muzzleBlend;
+          const heightScale = skullHeight * (1 - muzzleBlend) + muzzleHeight * muzzleBlend;
+          x *= widthScale;
+          y *= heightScale;
+          const yOffset = 0.085 + (s.yOff - 0.085) * skullHeight;
+          ring.push(new BABYLON.Vector3(x, yOffset + y, s.z));
         }
         return ring;
       });
@@ -1947,8 +2037,11 @@
       });
 
       if (!isGryphon) {
+        const hs = state.headShape || {};
         const nose = BABYLON.MeshBuilder.CreateSphere('rhinarium', {
-          diameterX: 0.058 * snoutWidthMul, diameterY: 0.044, diameterZ: 0.048, segments: 20
+          diameterX: 0.058 * snoutWidthMul * (hs.muzzleWidth || 1.0),
+          diameterY: 0.044 * (hs.muzzleHeight || 1.0),
+          diameterZ: 0.048 * (hs.muzzleWidth || 1.0), segments: 20
         }, scene);
         nose.position.set(0, 0.055, 0.315 * snoutLenMul);
         attachPartMesh(nose, 'Head', materials.noseLeather);
@@ -1962,8 +2055,8 @@
       }
 
       AFStudioPBR.buildCompositeEyePair(BABYLON, scene, {
-        eyeX: 0.078,
-        eyeY: 0.092,
+        eyeX: 0.078 * ((state.headShape && state.headShape.width) || 1.0),
+        eyeY: 0.092 * ((state.headShape && state.headShape.height) || 1.0),
         eyeZ: 0.105,
         diameterX: 0.064,
         diameterY: 0.068,
@@ -1973,12 +2066,13 @@
         attachPartMesh
       });
 
+      const jawWidth = (state.headShape && state.headShape.jawWidth) || 1.0;
       const jawSlices = [
-        { z: -0.02, rx: 0.085 * snoutWidthMul, ry: 0.035, yOff: 0.00 },
-        { z: 0.06 * snoutLenMul, rx: 0.072 * snoutWidthMul, ry: 0.032, yOff: -0.005 },
-        { z: 0.14 * snoutLenMul, rx: 0.054 * snoutWidthMul, ry: 0.026, yOff: -0.004 },
-        { z: 0.20 * snoutLenMul, rx: 0.032 * snoutWidthMul, ry: 0.020, yOff: 0.002 },
-        { z: 0.22 * snoutLenMul, rx: 0.010, ry: 0.010, yOff: 0.005 }
+        { z: -0.02, rx: 0.085 * snoutWidthMul * jawWidth, ry: 0.035, yOff: 0.00 },
+        { z: 0.06 * snoutLenMul, rx: 0.072 * snoutWidthMul * jawWidth, ry: 0.032, yOff: -0.005 },
+        { z: 0.14 * snoutLenMul, rx: 0.054 * snoutWidthMul * jawWidth, ry: 0.026, yOff: -0.004 },
+        { z: 0.20 * snoutLenMul, rx: 0.032 * snoutWidthMul * jawWidth, ry: 0.020, yOff: 0.002 },
+        { z: 0.22 * snoutLenMul, rx: 0.010 * jawWidth, ry: 0.010, yOff: 0.005 }
       ];
       const jawRings = jawSlices.map(s => {
         const ring = [];
@@ -2014,6 +2108,7 @@
           attachPartMesh(fang, 'Jaw', materials.teethEnamel);
         });
       }
+      sculptController.finalizeHeadGeometry();
     }
 
     function buildEarsGeometry(earsId) {
@@ -2892,6 +2987,14 @@
         if (val) val.textContent = Number(state.morphs[m]).toFixed(2) + 'x';
       });
 
+      ['width', 'height', 'muzzleWidth', 'muzzleHeight', 'jawWidth', 'cheek', 'brow'].forEach(k => {
+        const domId = k === 'muzzleWidth' ? 'muzzle-width' : k === 'muzzleHeight' ? 'muzzle-height' : k === 'jawWidth' ? 'jaw-width' : k;
+        const rng = document.getElementById('rng-head-' + domId);
+        const val = document.getElementById('val-head-' + domId);
+        if (rng) rng.value = state.headShape[k];
+        if (val) val.textContent = Number(state.headShape[k]).toFixed(2) + 'x';
+      });
+
       // Sync BodySlide .OSD Sliders
       ['samson', 'samuel', 'samael', 'glutes', 'traps', 'meaner'].forEach(k => {
         const rng = document.getElementById('rng-bsd-' + k);
@@ -2914,6 +3017,7 @@
       document.getElementById('val-sos-curve').textContent = `${state.sos.curve}°`;
       document.getElementById('rng-sos-scrot').value = state.sos.scrot;
       document.getElementById('val-sos-scrot').textContent = state.sos.scrot.toFixed(2) + 'x';
+      sculptController.syncToolbarUI();
     }
 
     function bindUIEvents() {
@@ -2957,6 +3061,8 @@
       document.getElementById('chk-symmetry').addEventListener('change', (e) => {
         state.symmetry = e.target.checked;
       });
+
+      sculptController.mountToolbar(document.getElementById('sculpt-toolbar-root'));
 
       const canvasContainer = document.getElementById('canvas-container');
       const banner = document.getElementById('canvas-drop-banner');
@@ -3084,6 +3190,21 @@
           state.drivers[d.key] = parseFloat(e.target.value);
           document.getElementById('val-' + d.id).textContent = `${state.drivers[d.key]}%`;
         });
+      });
+
+      ['width', 'height', 'muzzle-width', 'muzzle-height', 'jaw-width', 'cheek', 'brow'].forEach(k => {
+        const key = k === 'muzzle-width' ? 'muzzleWidth' : k === 'muzzle-height' ? 'muzzleHeight' : k === 'jaw-width' ? 'jawWidth' : k;
+        document.getElementById('rng-head-' + k).addEventListener('input', (e) => {
+          state.headShape[key] = parseFloat(e.target.value);
+          document.getElementById('val-head-' + k).textContent = state.headShape[key].toFixed(2) + 'x';
+          rebuildAvatarGeometry();
+        });
+      });
+
+      document.getElementById('btn-reset-head-shape').addEventListener('click', () => {
+        state.headShape = { width: 1.0, height: 1.0, muzzleWidth: 1.0, muzzleHeight: 1.0, jawWidth: 1.0, cheek: 1.0, brow: 1.0 };
+        syncControlsFromState();
+        rebuildAvatarGeometry();
       });
 
       ['height', 'torso', 'shoulders', 'muzzle', 'ears', 'limbs', 'tail', 'wings'].forEach(m => {

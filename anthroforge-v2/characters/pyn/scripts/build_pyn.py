@@ -44,20 +44,29 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 PYN = HERE.parent
 V2 = PYN.parent.parent
+WS = V2.parent
 FP = V2 / "first-proof"
 WORK = PYN / "work"
 TG = PYN / "targets"
-APP = V2.parent / "anthroforge-app"
-LEARNED = Path.home() / "workspace/character_assets/learned"
-HIMBO_DIR = (Path.home() / "workspace/character_assets/_himbo_work/"
-             "CalienteTools/BodySlide/ShapeData/HIMBO")
-MPFB_ZIP = Path.home() / "workspace/stick-figure-avatar/photoreal/tools/mpfb2.zip"
+APP = WS / "anthroforge-app"
+LEARNED = WS / "character_assets/learned"
+if not LEARNED.is_dir():
+    LEARNED = Path.home() / "workspace/character_assets/learned"
+HIMBO_DIR = WS / "character_assets/_himbo_work/CalienteTools/BodySlide/ShapeData/HIMBO"
+if not HIMBO_DIR.is_dir():
+    HIMBO_DIR = (Path.home() / "workspace/character_assets/_himbo_work/"
+                 "CalienteTools/BodySlide/ShapeData/HIMBO")
+HIMBO_NIF = HIMBO_DIR / "HIMBO Body - Vanilla.nif"
+MPFB_ZIP = WS / "stick-figure-avatar/photoreal/tools/mpfb2.zip"
+if not MPFB_ZIP.is_file():
+    MPFB_ZIP = Path.home() / "workspace/stick-figure-avatar/photoreal/tools/mpfb2.zip"
+RAW_BODY_MIN = np.array([-0.49627, -0.10154, -0.81676], dtype=np.float64)
+RAW_BODY_MAX = np.array([0.49627, 0.32147, 0.84913], dtype=np.float64)
 
 sys.path.insert(0, str(LEARNED / "tools"))
 sys.path.insert(0, str(V2))
 sys.path.insert(0, str(APP))
 
-from osdparse import load_osd  # noqa: E402
 from body_machinery.axes import torso_params  # noqa: E402
 from body_machinery.labels import (  # noqa: E402
     blend_regions,
@@ -79,6 +88,33 @@ from core.build import Library, evaluate_character  # noqa: E402
 from core.character import Character  # noqa: E402
 from core.geometry import parse_target, write_glb, write_target  # noqa: E402
 
+# When external HIMBO / MPFB source assets are absent (NOT_INCLUDED.md),
+# re-export body-only pyn_composed.glb directly from the shipped
+# targets/body.pyn.target without touching .target or .npz artefacts.
+if not (HIMBO_NIF.is_file() and MPFB_ZIP.is_file()):
+    lib = Library.load(APP / "library")
+    app_base = lib.bases.load("makehuman_hm08")
+    corr = np.load(FP / "work/correspondence.npz")
+    mh_tris = corr["mh_tris"].astype(np.int64)
+    faces_b = mh_tris[np.all(mh_tris < BODY_END, axis=1)]
+    mac = np.load(FP / "work/mh_macro_base.npz")["pos_canonical_m"].astype(np.float64)
+    mh_pos_mac = app_base.positions.copy()
+    mb = mac.copy()
+    for ax in range(3):
+        m0, m1 = mb[:, ax].min(), mb[:, ax].max()
+        mb[:, ax] = RAW_BODY_MIN[ax] + (mb[:, ax] - m0) * (RAW_BODY_MAX[ax] - RAW_BODY_MIN[ax]) / (m1 - m0)
+    mh_pos_mac[:BODY_END] = mb
+    with np.load(WORK / "pyn_fields.npz") as pf:
+        S = float(pf["export_scale"])
+    Dq = parse_target(TG / "body.pyn.target", len(mh_pos_mac))
+    pos_out = (mh_pos_mac + Dq) * S
+    glb_path = PYN / "pyn_composed.glb"
+    write_glb(glb_path, pos_out[:BODY_END], faces_b)
+    print(f"wrote body-only {glb_path} from shipped target (scale {S:.5f})")
+    sys.exit(0)
+
+from osdparse import load_osd  # noqa: E402
+
 # ---------------------------------------------------------- mesh loads
 corr = np.load(FP / "work/correspondence.npz")
 mh_crotch, mh_neck = [float(x) for x in corr["mh_landmarks"]]
@@ -93,8 +129,7 @@ mh_pos_mac = align_macro_base(mh_pos, _mac, BODY_END)
 NB = len(mh_pos)
 FACES_B = mh_tris[np.all(mh_tris < BODY_END, axis=1)]
 
-hi_pos_u = extract_base_positions(
-    (HIMBO_DIR / "HIMBO Body - Vanilla.nif").read_bytes(), 4000)
+hi_pos_u = extract_base_positions(HIMBO_NIF.read_bytes(), 4000)
 assert hi_pos_u is not None and len(hi_pos_u) == 9346, "HIMBO base extract"
 hi_blocks = {b["name"]: b for b in
              load_osd(str(HIMBO_DIR / "HIMBO Body - Vanilla.osd"))["blocks"]}
@@ -278,7 +313,7 @@ h_out = float(pos_out[:, 2].max() - pos_out[:, 2].min())
 print(f"composed height at base scale {h_base:.4f} m -> export scale "
       f"{S:.5f} -> GLB height {h_out:.4f} m")
 GLB = PYN / "pyn_composed.glb"
-write_glb(GLB, pos_out, mh_tris)
+write_glb(GLB, pos_out[:BODY_END], FACES_B)
 print("wrote", GLB)
 
 # ---------------------------------------------------------- grade (bara rulers)

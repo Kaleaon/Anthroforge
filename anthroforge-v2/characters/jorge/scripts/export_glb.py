@@ -8,10 +8,11 @@ scaled by the record export factor x1.39. NO rig, NO skin, NO
 morphs, NO head, NO fur -- a body-shape bake for numeric/visual
 shape work (Joe, Nov 16, 2026).
 
-Axis mapping: canonical (x lateral, y depth, z height) -> glTF
-(x, height, depth); the y/z swap is a reflection, so triangle
-winding is reversed and smooth normals are recomputed from the
-exported geometry -- the file is self-consistent.
+Axis mapping: canonical Frame 1 (x lateral, y depth, z height) -> glTF
+(x, height, depth); Frame 1 already carries one odd axis permutation
+from base.obj without reversing mh_tris, so this second odd swap
+restores outward right-handed winding WITHOUT reversing face indices,
+and smooth outward normals are recomputed from the exported geometry.
 """
 import json
 import struct
@@ -45,7 +46,7 @@ delta = sum(load_target(TG / n) for n in (
     "body.belly.protrusion_terminal_v51.target"))
 
 pos = (Vm[:BODY_END] + delta[:BODY_END]) * SCALE
-faces = Fb[:, [0, 2, 1]].copy()          # winding after axis swap
+faces = Fb.copy()                                 # preserve outward winding after axis swap
 gltf_pos = pos[:, [0, 2, 1]].astype(np.float32)   # (x, height, depth)
 
 # smooth vertex normals from the exported geometry
