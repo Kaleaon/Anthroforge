@@ -27,8 +27,12 @@ from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 
 sys.path.insert(0, str(Path(__file__).parent))
+_CHARS = str(Path(__file__).resolve().parent.parent.parent)
+if _CHARS not in sys.path:
+    sys.path.insert(0, _CHARS)
 import kaleaon_fields as F
 from kaleaon_io import world_co, group_weights
+from common.spatial import SpatialIndex
 
 CHAR = Path(__file__).resolve().parent.parent
 bpy.ops.wm.open_mainfile(filepath=str(CHAR / "work" / "stage6.blend"))
@@ -86,10 +90,11 @@ def seg_dist_u(P, a, b):
 
 
 # ---- mane zone + fade
+tissue_index = SpatialIndex(TW)
 ear_base = {}
 for s in ("L", "R"):
     EW, _ = world_co(objs[f"Ear_{s}"])
-    d = np.sqrt(((EW[:, None, :] - TW[None, :, :]) ** 2).sum(-1)).min(axis=1)
+    d, _ = tissue_index.query(EW)
     ear_base[s] = EW[d < np.percentile(d, 25)].mean(axis=0)
 face = (TW[:, 1] > eye_y - 0.02 * L) & (TW[:, 2] > pal_z + 0.13 * L) \
     & (np.abs(TW[:, 0]) < 0.30 * L)
@@ -155,11 +160,7 @@ vn_s = smooth(vn, 3)
 # Pair each vertex with its mirror partner and average the pair
 # (x component negated) so the field is mirror-exact by construction.
 _mir = TW * np.array([-1.0, 1.0, 1.0])
-_pair = np.zeros(len(TW), dtype=int)
-for _i in range(0, len(TW), 1024):
-    _chunk = _mir[_i:_i + 1024]
-    _d = np.sqrt(((_chunk[:, None, :] - TW[None, :, :]) ** 2).sum(-1))
-    _pair[_i:_i + 1024] = np.argmin(_d, axis=1)
+_, _pair = tissue_index.query(_mir)
 _vn_m = vn_s[_pair] * np.array([-1.0, 1.0, 1.0])
 vn_s = 0.5 * (vn_s + _vn_m)
 vn_s = vn_s / np.maximum(np.linalg.norm(vn_s, axis=1, keepdims=True),

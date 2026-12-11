@@ -26,6 +26,7 @@ Run: HOME=/tmp/af_home xvfb-run blender -b --python build_head.py
 """
 import json
 import math
+import sys
 from pathlib import Path
 
 import bpy
@@ -33,7 +34,11 @@ import numpy as np
 
 HERE = Path(__file__).resolve().parent
 SEN = HERE.parent
-V2 = SEN.parent.parent
+CHARS = SEN.parent
+V2 = CHARS.parent
+if str(CHARS) not in sys.path:
+    sys.path.insert(0, str(CHARS))
+from common.spatial import SpatialIndex  # noqa: E402
 SRC = V2 / "base-head-v3/neutral_base_head_v3.glb"
 WORK = SEN / "work"
 
@@ -255,12 +260,12 @@ HW[:, 1] = hinge[1] + (HW[:, 1] - hinge[1]) * (1.0 + (fj - 1.0) * 0.5)
 set_world(th, HW, HMx)
 
 # ------------------------------------------------------------- ears
+tw_index = SpatialIndex(TW)
 for sname in ("L", "R"):
     ear = objs[f"Ear_{sname}"]
     EW2, EM2 = world_co(ear)
-    # base = ear verts nearest the skull surface (min dist to tissue;
-    # brute force — Blender's python has no scipy, meshes are small)
-    d = np.sqrt(((EW2[:, None, :] - TW[None, :, :]) ** 2).sum(-1)).min(axis=1)
+    # base = ear verts nearest the skull surface (min dist to tissue)
+    d, _ = tw_index.query(EW2)
     base = EW2[d < np.percentile(d, 25)].mean(axis=0)
     tip = EW2[np.argmax(np.linalg.norm(EW2 - base, axis=1))]
     axis = tip - base
