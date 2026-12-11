@@ -4,14 +4,11 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>AnthroForge 3D Pro v2 — Real Skinning, BodySlide OSD &amp; SoS/XPMSE Rig Studio</title>
-  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-  <!-- Babylon.js Core, GLTF/GLB Loaders & Serializers -->
-  <script src="https://cdn.jsdelivr.net/npm/babylonjs@7.31.2/babylon.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/babylonjs-loaders@7.31.2/babylonjs.loaders.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/babylonjs-serializers@7.31.2/babylonjs.serializers.min.js"></script>
+  <script src="lib/tailwind.js"></script>
+  <!-- Babylon.js Core, GLTF/GLB Loaders & Serializers (vendored locally for offline-first operation) -->
+  <script src="lib/babylon.js"></script>
+  <script src="lib/babylonjs.loaders.min.js"></script>
+  <script src="lib/babylonjs.serializers.min.js"></script>
   <script src="lib/sculpt.js"></script>
   <!-- Shared AnthroForge codec, vocabulary, presets & record helper (serve HTTP from repo root; file:// also works) -->
   <script src="../anthroforge-app/telegram-miniapp/sharecode.js"></script>
@@ -33,14 +30,17 @@
     body {
       margin: 0;
       padding: 0;
-      font-family: 'Inter', sans-serif;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
       background-color: var(--bg-deep);
       color: #e2e8f0;
       overflow: hidden;
     }
     .font-mono-code {
-      font-family: 'JetBrains Mono', monospace;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace;
     }
+    .status-dot-loading { background-color: #f59e0b; }
+    .status-dot-ready { background-color: #34d399; }
+    .status-dot-error { background-color: #f43f5e; }
     .glass-panel {
       background: var(--bg-panel);
       backdrop-filter: blur(14px);
@@ -290,8 +290,9 @@
       <div class="absolute bottom-3 left-3 right-3 flex flex-wrap items-center justify-between gap-2 pointer-events-none z-10">
         <div class="glass-panel px-3 py-1.5 rounded-lg pointer-events-auto flex items-center gap-3 text-xs">
           <span class="flex items-center gap-1.5 text-slate-300">
-            <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
-            <strong id="status-text" class="font-medium text-amber-300">32-Bone LBS Rig Ready — Fennec Fox Preset</strong>
+            <span id="status-dot" class="w-2 h-2 rounded-full status-dot-loading animate-pulse"></span>
+            <strong id="status-text" class="font-medium text-amber-300">Initializing 3D Viewport…</strong>
+            <button id="btn-retry-3d" type="button" class="hidden ml-1 px-2 py-0.5 rounded text-[11px] font-semibold bg-rose-500/20 text-rose-300 border border-rose-500/40 hover:bg-rose-500/30 transition">Retry 3D</button>
           </span>
           <span class="text-slate-500 hidden sm:inline">|</span>
           <span class="text-slate-400 hidden sm:inline">Toggle 🔥 Skin Weights &amp; click any bone to inspect vertex weights</span>
@@ -1043,7 +1044,7 @@
     const materials = {};
 
     const sculptController = AFSculpt.createStudioController({
-      BABYLON,
+      BABYLON: typeof BABYLON !== 'undefined' ? BABYLON : null,
       state,
       getScene: () => scene,
       getCamera: () => camera,
@@ -1055,61 +1056,113 @@
       onToast: (msg) => showToast(msg)
     });
 
+    let resizeBound = false;
+
+    function setViewportStatus(mode, text) {
+      const dot = document.getElementById('status-dot');
+      const statusEl = document.getElementById('status-text');
+      const retryBtn = document.getElementById('btn-retry-3d');
+      if (dot) {
+        dot.classList.remove('status-dot-loading', 'status-dot-ready', 'status-dot-error', 'animate-pulse');
+        if (mode === 'ready') {
+          dot.classList.add('status-dot-ready', 'animate-pulse');
+        } else if (mode === 'error') {
+          dot.classList.add('status-dot-error');
+        } else {
+          dot.classList.add('status-dot-loading', 'animate-pulse');
+        }
+      }
+      if (statusEl) {
+        statusEl.classList.remove('text-amber-300', 'text-emerald-300', 'text-rose-300');
+        statusEl.classList.add(mode === 'error' ? 'text-rose-300' : mode === 'ready' ? 'text-emerald-300' : 'text-amber-300');
+        statusEl.textContent = text;
+      }
+      if (retryBtn) {
+        retryBtn.classList.toggle('hidden', mode !== 'error');
+      }
+    }
+
     function initBabylon() {
-      const canvas = document.getElementById('renderCanvas');
-      engine = new BABYLON.Engine(canvas, true, { preserveDrawingBuffer: true, stencil: true });
-      scene = new BABYLON.Scene(engine);
-      scene.clearColor = new BABYLON.Color4(0.03, 0.05, 0.10, 1.0);
+      setViewportStatus('loading', 'Initializing 3D Viewport…');
+      try {
+        if (typeof BABYLON === 'undefined') {
+          throw new Error('Babylon.js library failed to load');
+        }
+        if (engine && typeof engine.dispose === 'function') {
+          try { engine.dispose(); } catch {}
+        }
+        engine = null;
+        scene = null;
 
-      camera = new BABYLON.ArcRotateCamera('cam', Math.PI / 2.22, Math.PI / 2.25, 3.65, new BABYLON.Vector3(0, 1.15, 0), scene);
-      camera.attachControl(canvas, true);
-      camera.minZ = 0.05;
-      camera.lowerRadiusLimit = 0.45;
-      camera.upperRadiusLimit = 8.5;
-      camera.wheelPrecision = 42;
-      camera.panningSensibility = 900;
+        const canvas = document.getElementById('renderCanvas');
+        engine = new BABYLON.Engine(canvas, true, { preserveDrawingBuffer: true, stencil: true });
+        scene = new BABYLON.Scene(engine);
+        scene.clearColor = new BABYLON.Color4(0.03, 0.05, 0.10, 1.0);
 
-      hemiLight = new BABYLON.HemisphericLight('hemi', new BABYLON.Vector3(0, 1, 0), scene);
-      hemiLight.intensity = 0.72;
-      hemiLight.groundColor = new BABYLON.Color3(0.09, 0.13, 0.24);
+        camera = new BABYLON.ArcRotateCamera('cam', Math.PI / 2.22, Math.PI / 2.25, 3.65, new BABYLON.Vector3(0, 1.15, 0), scene);
+        camera.attachControl(canvas, true);
+        camera.minZ = 0.05;
+        camera.lowerRadiusLimit = 0.45;
+        camera.upperRadiusLimit = 8.5;
+        camera.wheelPrecision = 42;
+        camera.panningSensibility = 900;
 
-      keyLight = new BABYLON.DirectionalLight('key', new BABYLON.Vector3(-0.55, -0.75, -0.45), scene);
-      keyLight.position = new BABYLON.Vector3(4, 6, 4);
-      keyLight.intensity = 1.45;
-      keyLight.diffuse = new BABYLON.Color3(1.0, 0.96, 0.88);
+        hemiLight = new BABYLON.HemisphericLight('hemi', new BABYLON.Vector3(0, 1, 0), scene);
+        hemiLight.intensity = 0.72;
+        hemiLight.groundColor = new BABYLON.Color3(0.09, 0.13, 0.24);
 
-      rimLight = new BABYLON.PointLight('rim', new BABYLON.Vector3(-2.6, 2.7, -2.6), scene);
-      rimLight.diffuse = new BABYLON.Color3(0.02, 0.75, 0.90);
-      rimLight.intensity = 1.25;
+        keyLight = new BABYLON.DirectionalLight('key', new BABYLON.Vector3(-0.55, -0.75, -0.45), scene);
+        keyLight.position = new BABYLON.Vector3(4, 6, 4);
+        keyLight.intensity = 1.45;
+        keyLight.diffuse = new BABYLON.Color3(1.0, 0.96, 0.88);
 
-      fillLight = new BABYLON.PointLight('fill', new BABYLON.Vector3(2.6, 1.3, 2.3), scene);
-      fillLight.diffuse = new BABYLON.Color3(0.96, 0.62, 0.08);
-      fillLight.intensity = 0.85;
+        rimLight = new BABYLON.PointLight('rim', new BABYLON.Vector3(-2.6, 2.7, -2.6), scene);
+        rimLight.diffuse = new BABYLON.Color3(0.02, 0.75, 0.90);
+        rimLight.intensity = 1.25;
 
-      glowLayer = new BABYLON.GlowLayer('glow', scene, { blurKernelSize: 32 });
-      glowLayer.intensity = 0.62;
+        fillLight = new BABYLON.PointLight('fill', new BABYLON.Vector3(2.6, 1.3, 2.3), scene);
+        fillLight.diffuse = new BABYLON.Color3(0.96, 0.62, 0.08);
+        fillLight.intensity = 0.85;
 
-      createStudioPlatform();
-      initMaterials();
-      buildSkeletonHierarchy();
-      createSocketHighlightRings();
-      rebuildAvatarGeometry();
+        glowLayer = new BABYLON.GlowLayer('glow', scene, { blurKernelSize: 32 });
+        glowLayer.intensity = 0.62;
 
-      sculptController.bindPointerHandlers();
+        createStudioPlatform();
+        initMaterials();
+        buildSkeletonHierarchy();
+        createSocketHighlightRings();
+        rebuildAvatarGeometry();
 
-      let startTime = performance.now();
-      scene.registerBeforeRender(() => {
-        const elapsed = (performance.now() - startTime) * 0.001 * state.animSpeed;
-        updateRigAnimation(elapsed);
-      });
+        sculptController.bindPointerHandlers();
 
-      engine.runRenderLoop(() => {
-        scene.render();
-      });
+        let startTime = performance.now();
+        scene.registerBeforeRender(() => {
+          const elapsed = (performance.now() - startTime) * 0.001 * state.animSpeed;
+          updateRigAnimation(elapsed);
+        });
 
-      window.addEventListener('resize', () => {
-        engine.resize();
-      });
+        engine.runRenderLoop(() => {
+          scene.render();
+        });
+
+        if (!resizeBound) {
+          resizeBound = true;
+          window.addEventListener('resize', () => {
+            if (engine) engine.resize();
+          });
+        }
+
+        const activePreset = SPECIES_PRESETS[state.activeSpecies];
+        setViewportStatus('ready', `32-Bone LBS Rig Ready — ${activePreset ? activePreset.label : 'Fennec Fox Preset'}`);
+      } catch (err) {
+        if (engine && typeof engine.dispose === 'function') {
+          try { engine.dispose(); } catch {}
+        }
+        engine = null;
+        scene = null;
+        console.error('initBabylon failed:', err);
+        setViewportStatus('error', `3D Viewport Unavailable — ${(err && err.message) || err}`);
+      }
 
       // v2 verification handle (console / automated checks)
       window.__AF = { state, rigNodes, BONE_HIERARCHY, sculpt: sculptController, AFSculpt,
@@ -1189,6 +1242,7 @@
     }
 
     function updateMaterialsFromState() {
+      if (!scene || typeof BABYLON === 'undefined' || !materials.primary) return;
       const c1 = BABYLON.Color3.FromHexString(state.colors.primary);
       const c2 = BABYLON.Color3.FromHexString(state.colors.secondary);
       const c3 = BABYLON.Color3.FromHexString(state.colors.accent);
@@ -1568,6 +1622,7 @@
     // 6. ANATOMICAL SPECIES, BODYSLIDE (.OSD) & SOS 6-BONE PART BUILDERS
     // ============================================================================
     function rebuildAvatarGeometry() {
+      if (!scene) return;
       avatarMeshGroup.forEach(m => m.dispose());
       avatarMeshGroup = [];
       sculptController.beginHeadRebuild();
@@ -2610,6 +2665,10 @@
     // ============================================================================
     function importExternalGlbFile(file) {
       if (!file) return;
+      if (!scene || typeof BABYLON === 'undefined' || !BABYLON.SceneLoader) {
+        showToast('⚠️ 3D viewport is unavailable — cannot import .GLB');
+        return;
+      }
       showToast(`📂 Loading ${file.name} into Babylon.js Studio...`);
       const url = URL.createObjectURL(file);
       const ext = file.name.toLowerCase().endsWith('.gltf') ? '.gltf' : '.glb';
@@ -2989,7 +3048,7 @@
           : 'species-btn px-2.5 py-1 rounded-md text-xs font-medium bg-slate-800/80 text-slate-300 border border-slate-700 hover:border-amber-400/40 transition';
       });
 
-      document.getElementById('status-text').textContent = `32-Bone LBS Rig Ready — ${preset.label}`;
+      if (scene) setViewportStatus('ready', `32-Bone LBS Rig Ready — ${preset.label}`);
       showToast(`🧬 Loaded ${preset.label} (${BASE_BODY_PROFILES[state.baseBody].name.split(' ')[0]})`);
     }
 
@@ -3053,7 +3112,7 @@
           updateBaseBodyButtons();
           rebuildAvatarGeometry();
           const profile = BASE_BODY_PROFILES[state.baseBody];
-          document.getElementById('status-text').textContent = `Base Topology: ${profile.name}`;
+          if (scene) setViewportStatus('ready', `Base Topology: ${profile.name}`);
           showToast(`📐 Applied ${profile.name}`);
         });
       });
@@ -3160,7 +3219,15 @@
         updateMaterialsFromState();
       });
 
+      const retryBtn = document.getElementById('btn-retry-3d');
+      if (retryBtn) {
+        retryBtn.addEventListener('click', () => {
+          initBabylon();
+        });
+      }
+
       document.getElementById('btn-reset-cam').addEventListener('click', () => {
+        if (!camera) return;
         camera.alpha = Math.PI / 2.22;
         camera.beta = Math.PI / 2.25;
         camera.radius = 3.65;
@@ -3314,6 +3381,7 @@
       });
 
       document.getElementById('sel-lighting').addEventListener('change', (e) => {
+        if (!scene || typeof BABYLON === 'undefined') return;
         const mode = e.target.value;
         if (mode === 'cyber') {
           scene.clearColor = new BABYLON.Color4(0.03, 0.05, 0.10, 1.0);
@@ -3367,6 +3435,10 @@
       });
 
       document.getElementById('btn-export-glb').addEventListener('click', async () => {
+        if (typeof BABYLON === 'undefined' || !scene) {
+          showToast('⚠️ 3D viewport is unavailable — .GLB export requires WebGL');
+          return;
+        }
         if (typeof BABYLON.GLTF2Export === 'undefined') {
           showToast('⚠️ Serializer initializing, please try again');
           return;
@@ -3457,7 +3529,6 @@
     });
 
     window.addEventListener('DOMContentLoaded', () => {
-      initBabylon();
       initBoneInspectorUI();
       updateBaseBodyButtons();
       renderPartsGrid();
@@ -3465,6 +3536,7 @@
       syncControlsFromState();
       bindUIEvents();
       recordHelper.bindImportModal();
+      initBabylon();
     });
   </script>
 </body>
