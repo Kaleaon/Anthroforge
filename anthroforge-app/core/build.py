@@ -42,6 +42,7 @@ from .geometry import (
     degenerate_face_mask,
     face_normals,
     get_rest_mesh_metrics,
+    load_instance,
     write_glb,
 )
 from .sliders import CouplingRegistry, SliderRegistry
@@ -160,6 +161,11 @@ def evaluate_character(character: Character, library: Library):
     return report, effective
 
 
+def _merge_warnings(report, effective) -> list[str]:
+    """Merge validation and coupling clamp/advisory warning messages."""
+    return [w.message for w in (*report.warnings, *effective.warnings)]
+
+
 def run_qa_gauntlet(glb_path: str | Path) -> dict | None:
     """Run the QA gauntlet on one GLB and return its verdict summary,
     or None when the gauntlet is not available on this machine."""
@@ -271,6 +277,7 @@ def build_character(
         tissue_profile=tissue_profile,
         wrap_floor_ratio=wrap_floor,
         belly_variant=belly_variant,
+        instance_loader=load_instance,
     )
     positions = body_res.positions
 
@@ -280,13 +287,15 @@ def build_character(
     head_res = None
     preset_head_warnings: list[str] = []
     if head_id_raw:
-        head_base = library.bases.load(head_id_raw)
-        head_vals, preset_head_warnings = _resolve_head_sliders(
-            character, effective.sliders, library.sliders
-        )
-        head_res = compose_head_fields(
-            head_base, head_vals, library.sliders, WORKSPACE_ROOT
-        )
+        loaded_head = library.bases.load(head_id_raw)
+        if loaded_head.is_multi_mesh:
+            head_base = loaded_head
+            head_vals, preset_head_warnings = _resolve_head_sliders(
+                character, effective.sliders, library.sliders
+            )
+            head_res = compose_head_fields(
+                head_base, head_vals, library.sliders, WORKSPACE_ROOT
+            )
 
     applied = sorted(set(body_res.applied) | set(head_res.applied if head_res else ()))
     unapplied = sorted(set(body_res.unapplied) | set(head_res.unapplied if head_res else ()))
@@ -301,12 +310,6 @@ def build_character(
             f"build of character {character.id!r} on base {base.id!r}: "
             f"{nonfinite_vertices} vertices contain NaN or infinity"
         )
-
-    flips_body = count_flips(base.positions, positions, base.triangles, base.body_face_mask)
-    flips_body_all = count_flips(base.positions, positions, base.triangles)
-    flips_head = head_res.flips_surface if head_res is not None else 0
-    flips_all = flips_body_all + (head_res.flips_all if head_res is not None else 0)
-
     body_rest_m = get_rest_mesh_metrics(base.positions, base.triangles)
     body_def_dmask = degenerate_face_mask(positions, base.triangles)
     base_degenerate_faces = body_rest_m["degen_count"]
@@ -322,15 +325,15 @@ def build_character(
         body_rest_m["normals"],
         face_normals(positions, base.triangles),
     )
-    min_body_dot = (
-        float(dots[base.body_face_mask].min())
-        if np.any(base.body_face_mask)
-        else None
-    )
+    body_dots = dots[base.body_face_mask]
+    flips_body = int((body_dots < 0).sum())
+    flips_body_all = int((dots < 0).sum())
+    flips_head = head_res.flips_surface if head_res is not None else 0
+    flips_all = flips_body_all + (head_res.flips_all if head_res is not None else 0)
+    min_body_dot = float(body_dots.min()) if len(body_dots) else None
     min_all_dot = float(dots.min()) if len(dots) else None
     if head_res is not None and min_all_dot is not None:
         min_all_dot = min(min_all_dot, head_res.min_surface_dot)
-
     if strict and (flips_all or new_degenerate_faces):
         raise GeometryError(
             f"build of character {character.id!r} on base {base.id!r}: "
@@ -357,12 +360,7 @@ def build_character(
         head_mount=head_mount,
     )
     qa = run_qa_gauntlet(glb) if run_qa else None
-
-    warnings = (
-        [w.message for w in report.warnings]
-        + [w.message for w in effective.warnings]
-        + preset_head_warnings
-    )
+    warnings = _merge_warnings(report, effective) + preset_head_warnings
     if unapplied:
         warnings.append(
             f"{len(unapplied)} active slider(s) have no geometry instance on "
