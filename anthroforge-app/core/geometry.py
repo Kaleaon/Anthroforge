@@ -43,7 +43,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
 
 import numpy as np
 
@@ -110,7 +109,7 @@ class InstanceField:
     slider_id: str
     base_id: str
     linear: np.ndarray                       # (n_verts, 3) metres
-    sag: Optional[np.ndarray] = None         # gravity component, if coupled
+    sag: np.ndarray | None = None            # gravity component, if coupled
     gamma: float = 2.0
 
     def __post_init__(self) -> None:
@@ -178,7 +177,7 @@ def load_instance(
     n_verts: int,
     workspace_root: str | Path,
     *,
-    variant: Optional[str] = None,
+    variant: str | None = None,
 ) -> InstanceField:
     """Load one record instance entry as an :class:`InstanceField`.
 
@@ -275,7 +274,7 @@ def count_flips(
     base_positions: np.ndarray,
     positions: np.ndarray,
     triangles: np.ndarray,
-    face_mask: Optional[np.ndarray] = None,
+    face_mask: np.ndarray | None = None,
 ) -> int:
     """Fold gate: faces whose normal flipped vs the base pose — the
     hard QA gate every proof in the lineage ships against (0 flips at
@@ -334,7 +333,7 @@ def split_uv_seams(
     triangles: np.ndarray,
     uvs: np.ndarray,
     uv_triangles: np.ndarray,
-    normals: Optional[np.ndarray] = None,
+    normals: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Split canonical vertices along UV seams (and shared-texel mirror folds).
 
@@ -492,16 +491,16 @@ def compute_tangents(
 def build_gltf_material_spec(
     record: "object",
     *,
-    name: Optional[str] = None,
-    base_color_hex: Optional[str] = None,
-    roughness: Optional[float] = None,
-    coat_weight: Optional[float] = None,
-    sheen_tint_hex: Optional[str] = None,
-    anisotropy_strength: Optional[float] = None,
-    anisotropy_rotation_rad: Optional[float] = None,
-    base_color_png: Optional[bytes] = None,
-    metallic_roughness_png: Optional[bytes] = None,
-    normal_png: Optional[bytes] = None,
+    name: str | None = None,
+    base_color_hex: str | None = None,
+    roughness: float | None = None,
+    coat_weight: float | None = None,
+    sheen_tint_hex: str | None = None,
+    anisotropy_strength: float | None = None,
+    anisotropy_rotation_rad: float | None = None,
+    base_color_png: bytes | None = None,
+    metallic_roughness_png: bytes | None = None,
+    normal_png: bytes | None = None,
 ) -> dict:
     """Build a calibrated material descriptor for :func:`write_glb` from a
     :class:`~core.materials.MaterialRecord` and character overrides."""
@@ -616,12 +615,12 @@ def write_glb(
     positions: np.ndarray,
     triangles: np.ndarray,
     *,
-    normals: Optional[np.ndarray] = None,
-    uvs: Optional[np.ndarray] = None,
-    uv_triangles: Optional[np.ndarray] = None,
-    tangents: Optional[np.ndarray] = None,
-    materials: Optional[list[dict]] = None,
-    primitives: Optional[list[dict]] = None,
+    normals: np.ndarray | None = None,
+    uvs: np.ndarray | None = None,
+    uv_triangles: np.ndarray | None = None,
+    tangents: np.ndarray | None = None,
+    materials: list[dict] | None = None,
+    primitives: list[dict] | None = None,
     compute_missing_tangents: bool = True,
 ) -> Path:
     """Write a self-contained binary glTF 2.0 (GLB) file.
@@ -751,7 +750,7 @@ def write_glb(
     accessors: list[dict] = []
     offset = 0
 
-    def _add_buffer_view(raw_bytes: bytes, target: Optional[int] = None) -> int:
+    def _add_buffer_view(raw_bytes: bytes, target: int | None = None) -> int:
         nonlocal offset
         padded = pad4(raw_bytes)
         entry: dict = {
