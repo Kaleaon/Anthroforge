@@ -17,6 +17,9 @@ A base record (``library/bases/<id>.json``, format
 
 from __future__ import annotations
 
+import os
+import stat
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -24,6 +27,52 @@ import numpy as np
 
 from .errors import BaseRecordError
 from .sliders import _load_json_folder
+
+_BASE_CACHE_LOCK = threading.RLock()
+# (resolved_pkg_path, base_id) -> ((st_mtime_ns, st_size), record_dict, BasePackage)
+_BASE_PACKAGE_CACHE: dict[tuple[str, str], tuple[tuple[int, int], dict, "BasePackage"]] = {}
+
+
+def _freeze_array(arr: np.ndarray | None) -> None:
+    if arr is not None:
+        arr.setflags(write=False)
+
+
+def _freeze_base_package(pkg: "BasePackage") -> "BasePackage":
+    """Mark all NumPy arrays owned by a cached BasePackage read-only."""
+    _freeze_array(pkg.positions)
+    _freeze_array(pkg.triangles)
+    for attr in (
+        "macro_weights",
+        "region_weights",
+        "torso_h",
+        "torso_theta",
+        "torso_axis_xy",
+        "torso_mask",
+        "body_edges",
+        "muscle_substrate",
+        "tissue_lin",
+        "tissue_sag",
+        "posture_tilt",
+    ):
+        _freeze_array(getattr(pkg, attr))
+    for mp in pkg.meshes.values():
+        _freeze_array(mp.positions)
+        _freeze_array(mp.triangles)
+        _freeze_array(mp.edges)
+    for gmap in pkg.vertex_groups.values():
+        for arr in gmap.values():
+            _freeze_array(arr)
+    for arr in pkg.layer_maps.values():
+        _freeze_array(arr)
+    _freeze_array(pkg._body_face_mask_cache)
+    return pkg
+
+
+def clear_base_package_cache() -> None:
+    """Clear the shared BasePackage cache (primarily for tests)."""
+    with _BASE_CACHE_LOCK:
+        _BASE_PACKAGE_CACHE.clear()
 
 # Blueprint §3.1 default body and head IDs resolve to canonical base packages.
 BASE_ALIASES = {
@@ -117,7 +166,9 @@ class BasePackage:
         """Faces whose three verts are all body verts (the fold gate's
         domain in the proof lineage: helpers/eyes/teeth excluded)."""
         if self._body_face_mask_cache is None:
-            self._body_face_mask_cache = (self.triangles < self.body_end).all(axis=1)
+            mask = (self.triangles < self.body_end).all(axis=1)
+            mask.setflags(write=False)
+            self._body_face_mask_cache = mask
         return self._body_face_mask_cache
 
 
@@ -144,6 +195,7 @@ class BaseRegistry:
             for alias in rec.get("aliases", ()):
                 self._aliases[str(alias)] = rec["id"]
         self._packages: dict[str, BasePackage] = {}
+        self._package_sigs: dict[str, tuple[int, int]] = {}
 
     def ids(self) -> list[str]:
         return sorted(self._records)
@@ -168,14 +220,27 @@ class BaseRegistry:
         return rec
 
     def load(self, base_id: str) -> BasePackage:
-        """Load (and cache) the geometry package for a base id."""
+        """Load (and cache by .npz mtime+size) the geometry package for a base id."""
         rid = self._resolve_id(base_id)
-        if rid in self._packages:
-            return self._packages[rid]
         rec = self.record(base_id)
         pkg_path = self.folder / rec["package"]
-        if not pkg_path.is_file():
+        try:
+            st = os.stat(pkg_path)
+        except OSError:
+            raise BaseRecordError(f"base {rid!r}: package not found: {pkg_path}") from None
+        if not stat.S_ISREG(st.st_mode):
             raise BaseRecordError(f"base {rid!r}: package not found: {pkg_path}")
+        sig = (st.st_mtime_ns, st.st_size)
+        cache_key = (str(pkg_path.resolve()), rid)
+
+        with _BASE_CACHE_LOCK:
+            if rid in self._packages and self._package_sigs.get(rid) == sig:
+                return self._packages[rid]
+            shared = _BASE_PACKAGE_CACHE.get(cache_key)
+            if shared is not None and shared[0] == sig and shared[1] == rec:
+                self._packages[rid] = shared[2]
+                self._package_sigs[rid] = sig
+                return shared[2]
 
         kind = str(rec.get("kind", "body"))
         try:
@@ -282,5 +347,9 @@ class BaseRegistry:
             layer_maps=layer_maps,
             neck_mount=rec.get("neck_mount"),
         )
-        self._packages[rid] = pkg
+        _freeze_base_package(pkg)
+        with _BASE_CACHE_LOCK:
+            self._packages[rid] = pkg
+            self._package_sigs[rid] = sig
+            _BASE_PACKAGE_CACHE[cache_key] = (sig, rec, pkg)
         return pkg

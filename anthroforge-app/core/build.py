@@ -23,8 +23,10 @@ Pipeline (the composition doctrine, MUSCLE_TISSUE_MODEL.md & APP_BLUEPRINT.md):
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -101,6 +103,37 @@ SPEC_HEAD_SLIDER_MAP: dict[str, str] = {
 
 
 @dataclass
+class _CachedLibraryEntry:
+    sliders_sig: tuple[tuple[str, int, int], ...]
+    sliders: SliderRegistry
+    couplings_sig: tuple[tuple[str, int, int], ...]
+    couplings: CouplingRegistry
+    bases_sig: tuple[tuple[str, int, int], ...]
+    bases: BaseRegistry
+    library: "Library"
+
+
+_LIBRARY_CACHE_LOCK = threading.RLock()
+_LIBRARY_CACHE: dict[str, _CachedLibraryEntry] = {}
+
+
+def _json_folder_signature(folder: Path) -> tuple[tuple[str, int, int], ...] | None:
+    """Return sorted (name, st_mtime_ns, st_size) tuples for *.json files in folder."""
+    try:
+        with os.scandir(folder) as it:
+            entries = []
+            for entry in it:
+                if not entry.name.endswith(".json"):
+                    continue
+                st = entry.stat()
+                entries.append((entry.name, st.st_mtime_ns, st.st_size))
+    except OSError:
+        return None
+    entries.sort(key=lambda item: item[0])
+    return tuple(entries)
+
+
+@dataclass
 class Library:
     """The three registries a build needs, loaded from one library."""
 
@@ -116,6 +149,73 @@ class Library:
             couplings=CouplingRegistry.from_folder(library / "couplings"),
             bases=BaseRegistry(library / "bases"),
         )
+
+    @classmethod
+    def load_cached(cls, library: str | Path = DEFAULT_LIBRARY) -> Library:
+        """Load the library registries, reusing cached registries while the
+        JSON file timestamps and byte sizes in sliders/, couplings/, and bases/
+        are unchanged."""
+        lib_path = Path(library).resolve()
+        cache_key = str(lib_path)
+        sliders_dir = lib_path / "sliders"
+        couplings_dir = lib_path / "couplings"
+        bases_dir = lib_path / "bases"
+
+        with _LIBRARY_CACHE_LOCK:
+            sliders_sig = _json_folder_signature(sliders_dir)
+            couplings_sig = _json_folder_signature(couplings_dir)
+            bases_sig = _json_folder_signature(bases_dir)
+
+            entry = _LIBRARY_CACHE.get(cache_key)
+            if (
+                entry is not None
+                and sliders_sig is not None
+                and couplings_sig is not None
+                and bases_sig is not None
+                and entry.sliders_sig == sliders_sig
+                and entry.couplings_sig == couplings_sig
+                and entry.bases_sig == bases_sig
+            ):
+                return entry.library
+
+            sliders = (
+                entry.sliders
+                if (entry is not None and sliders_sig is not None and entry.sliders_sig == sliders_sig)
+                else SliderRegistry.from_folder(sliders_dir)
+            )
+            couplings = (
+                entry.couplings
+                if (entry is not None and couplings_sig is not None and entry.couplings_sig == couplings_sig)
+                else CouplingRegistry.from_folder(couplings_dir)
+            )
+            bases = (
+                entry.bases
+                if (entry is not None and bases_sig is not None and entry.bases_sig == bases_sig)
+                else BaseRegistry(bases_dir)
+            )
+            # Re-stat after loading if any signature was None (impossible if load succeeded,
+            # but keeps types crisp).
+            sliders_sig = sliders_sig if sliders_sig is not None else (_json_folder_signature(sliders_dir) or ())
+            couplings_sig = couplings_sig if couplings_sig is not None else (_json_folder_signature(couplings_dir) or ())
+            bases_sig = bases_sig if bases_sig is not None else (_json_folder_signature(bases_dir) or ())
+
+            lib = cls(sliders=sliders, couplings=couplings, bases=bases)
+            _LIBRARY_CACHE[cache_key] = _CachedLibraryEntry(
+                sliders_sig=sliders_sig,
+                sliders=sliders,
+                couplings_sig=couplings_sig,
+                couplings=couplings,
+                bases_sig=bases_sig,
+                bases=bases,
+                library=lib,
+            )
+            return lib
+
+    @classmethod
+    def clear_cache(cls) -> None:
+        """Clear the shared Library cache (primarily for tests)."""
+        with _LIBRARY_CACHE_LOCK:
+            _LIBRARY_CACHE.clear()
 
 
 @dataclass
