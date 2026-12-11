@@ -96,7 +96,7 @@ def test_all_blender_scripts_use_native_5_2_apis():
         if _imports_bpy(ast.parse(source, filename=rel)):
             bpy_scripts += 1
             violations.extend(find_blender_5_2_violations(source, rel))
-    assert bpy_scripts >= 228
+    assert bpy_scripts >= 223  # 228 before #27 consolidated duplicate head scripts
     assert violations == []
 
 
