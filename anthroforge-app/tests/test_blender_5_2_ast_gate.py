@@ -76,7 +76,7 @@ def find_blender_5_2_violations(source: str, filename: str = "<script>") -> list
 
 def test_all_python_files_parse_and_have_zero_use_nodes():
     files = _iter_python_files()
-    assert len(files) >= 381
+    assert len(files) >= 377  # 382 before #27 consolidated 9 head scripts into 4 common modules
     use_nodes_hits = []
     for path in files:
         rel = path.relative_to(REPO_ROOT).as_posix()
@@ -96,7 +96,7 @@ def test_all_blender_scripts_use_native_5_2_apis():
         if _imports_bpy(ast.parse(source, filename=rel)):
             bpy_scripts += 1
             violations.extend(find_blender_5_2_violations(source, rel))
-    assert bpy_scripts >= 228
+    assert bpy_scripts >= 223  # 228 before #27 consolidated duplicate head scripts
     assert violations == []
 
 
