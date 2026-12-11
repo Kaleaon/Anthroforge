@@ -104,7 +104,7 @@ def test_both_studios_wire_shared_sculpt_module_and_drop_doubleside_lofts(
     assert "DOUBLESIDE" not in loft_block, (
         f"{html_path.name} createOrganicLoftMesh still contains DOUBLESIDE double-shell ribbon geometry"
     )
-    assert html.count("BABYLON.Mesh.DOUBLESIDE") == 1, (
+    assert html.count("BABYLON.Mesh.DOUBLESIDE") <= 1, (
         f"{html_path.name} has unexpected DOUBLESIDE usage outside dragon wing patagium"
     )
     assert "(point.x - before[k])" not in html, (

@@ -90,26 +90,43 @@ def _character_from_args(arguments: dict):
 
 
 def _validate_character(arguments: dict) -> dict:
-    """#27: validate a character + return its effective vector."""
-    from core.build import Library, _merge_warnings, evaluate_character
+    """#27: validate a character (sliders + anatomy parts) + return its effective vector."""
+    from core.anatomy import validate_character_anatomy
+    from core.build import Library, _character_body_plan, _merge_warnings, evaluate_character
 
     character = _character_from_args(arguments)
     library = Library.load()
-    report, effective = evaluate_character(character, library)
+    adult_enabled = bool(arguments.get("adult_content_enabled", False))
+    body_plan = arguments.get("body_plan")
+    strict_parts = bool(arguments.get("strict_parts", False))
+    report, effective = evaluate_character(
+        character,
+        library,
+        adult_content_enabled=adult_enabled,
+        body_plan=body_plan,
+        strict_parts=strict_parts,
+    )
+    anat = validate_character_anatomy(
+        character.parts,
+        library.anatomy,
+        body_plan=_character_body_plan(character, body_plan),
+        adult_content_enabled=adult_enabled,
+        strict_unknown=strict_parts,
+    )
     return {
         "ok": report.ok,
         "errors": report.errors,
         "warnings": _merge_warnings(report, effective),
         "effective_sliders": effective.sliders,
         "derived": effective.derived,
+        "resolved_parts": anat.resolved_parts,
+        "unapplied_parts": anat.unapplied_parts,
     }
 
 
 def _export_run(arguments: dict) -> dict:
-    """#20: evaluate a character onto its base, export a GLB, and run
-    the QA gauntlet. Arguments: 'character' (record) or 'path'
-    (.afchar.json), 'out' (GLB path), optional 'belly_variant'
-    ('contact'), 'strict' (fold gate raises), 'run_qa' (default true)."""
+    """#20: evaluate a character onto its base, assemble validated parts,
+    export a 36-bone skinned GLB, and run the QA gauntlet."""
     from core.build import Library, build_character
 
     character = _character_from_args(arguments)
@@ -123,6 +140,8 @@ def _export_run(arguments: dict) -> dict:
         belly_variant=arguments.get("belly_variant"),
         strict=bool(arguments.get("strict", False)),
         run_qa=bool(arguments.get("run_qa", True)),
+        adult_content_enabled=bool(arguments.get("adult_content_enabled", False)),
+        body_plan=arguments.get("body_plan"),
     )
     return {
         "ok": report.ok,
@@ -131,6 +150,8 @@ def _export_run(arguments: dict) -> dict:
         "glb_path": report.glb_path,
         "applied": report.applied,
         "unapplied": report.unapplied,
+        "assembled_parts": report.assembled_parts,
+        "unapplied_parts": report.unapplied_parts,
         "flips_body": report.flips_body,
         "flips_all": report.flips_all,
         "derived": report.derived,

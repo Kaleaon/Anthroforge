@@ -5,14 +5,30 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>AnthroForge 3D Pro v2 — Real Skinning, BodySlide OSD &amp; SoS/XPMSE Rig Studio</title>
   <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+  <script>
+    if (typeof window.tailwind === 'undefined') {
+      document.write('<script src="lib/tailwind.js"><\/script>');
+    }
+  </script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-  <!-- Babylon.js Core, GLTF/GLB Loaders & Serializers -->
+  <!-- Babylon.js Core, GLTF/GLB Loaders & Serializers (with local offline fallback) -->
   <script src="https://cdn.jsdelivr.net/npm/babylonjs@7.31.2/babylon.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/babylonjs-loaders@7.31.2/babylonjs.loaders.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/babylonjs-serializers@7.31.2/babylonjs.serializers.min.js"></script>
+  <script>
+    if (typeof window.BABYLON === 'undefined') {
+      document.write('<script src="lib/babylon.js"><\/script>');
+      document.write('<script src="lib/babylonjs.loaders.min.js"><\/script>');
+      document.write('<script src="lib/babylonjs.serializers.min.js"><\/script>');
+    }
+  </script>
   <script src="lib/sculpt.js"></script>
+  <script>window.AF_PACK_BASE_DIR = '../anthroforge-app/telegram-miniapp';</script>
+  <script src="../anthroforge-app/telegram-miniapp/packs/library_bundle.js"></script>
+  <script src="../anthroforge-app/telegram-miniapp/couplings.js"></script>
+  <script src="../anthroforge-app/telegram-miniapp/studio-loader.js"></script>
   <!-- Shared AnthroForge codec, vocabulary, presets & record helper (serve HTTP from repo root; file:// also works) -->
   <script src="../anthroforge-app/telegram-miniapp/sharecode.js"></script>
   <script src="../anthroforge-app/telegram-miniapp/vocabulary.js"></script>
@@ -1531,7 +1547,7 @@
     }
 
     // ============================================================================
-    // 5. ORGANIC CROSS-SECTION WELDED LOFT ENGINE (SINGLE-MANIFOLD SHELL)
+    // 5. SHARED STATIC WEB-PACK LOADER BRIDGE (studio-loader.js + couplings.js + AFSculpt)
     // ============================================================================
     function createOrganicLoftMesh(name, rings, boneName, options = {}) {
       const smoothPasses = state.highSubD ? (options.smoothPasses ?? 2) : 0;
@@ -1542,109 +1558,49 @@
       return attachPartMesh(mesh, boneName, options.material || materials.organicSkin);
     }
 
-    function makeAnatomicalRing(center, rx, rz, steps, modFn) {
-      const ring = [];
-      for (let i = 0; i < steps; i++) {
-        const theta = (i / steps) * Math.PI * 2;
-        const cosT = Math.cos(theta);
-        const sinT = Math.sin(theta);
-        let x = cosT * rx;
-        let z = sinT * rz;
-        let yOff = 0;
-        if (modFn) {
-          const m = modFn(theta, cosT, sinT);
-          x *= (m.scaleX ?? 1);
-          z *= (m.scaleZ ?? 1);
-          x += (m.addX ?? 0);
-          z += (m.addZ ?? 0);
-          yOff += (m.addY ?? 0);
-        }
-        ring.push(new BABYLON.Vector3(center.x + x, center.y + yOff, center.z + z));
-      }
-      return ring;
+    let studioLoaderReady = false;
+
+    function ensureStudioLoaderInit() {
+      if (studioLoaderReady || !window.AFStudioLoader) return;
+      studioLoaderReady = true;
+      window.AFStudioLoader.init({
+        state,
+        scene,
+        camera,
+        materials,
+        rigNodes,
+        avatarSkeleton,
+        BONE_HIERARCHY,
+        BASE_BODY_PROFILES,
+        PART_CATALOG,
+        sculptController,
+        onBeginHeadRebuild: () => sculptController.beginHeadRebuild(),
+        onFinalizeHeadGeometry: () => sculptController.finalizeHeadGeometry(),
+        getAvatarMeshes: () => avatarMeshGroup,
+        setAvatarMeshes: (next) => { avatarMeshGroup = next; },
+        attachPartMesh,
+        refreshSkeletonBindPose,
+        updateMaterialsFromState,
+        refreshSkinWeightHeatmapView,
+        updateBoneOverlayVisibility,
+        updatePolyCounter,
+        renderSocketDropzones,
+        showToast
+      });
     }
 
-    // ============================================================================
-    // 6. ANATOMICAL SPECIES, BODYSLIDE (.OSD) & SOS 6-BONE PART BUILDERS
-    // ============================================================================
     function rebuildAvatarGeometry() {
-      avatarMeshGroup.forEach(m => m.dispose());
-      avatarMeshGroup = [];
-      sculptController.beginHeadRebuild();
-
-      // === v2: geometry is baked in TRUE bind pose. Zero every rig rotation and
-      // reset scaling first (the render loop reapplies animation + manual offsets
-      // every frame), and apply the bind-affecting morphs (root height scale, tail
-      // chain lengths) BEFORE building, so baked vertices and the skeleton's bind
-      // pose agree exactly.
-      BONE_HIERARCHY.forEach(def => {
-        const n = rigNodes[def.name];
-        if (!n) return;
-        n.rotation.set(0, 0, 0);
-        n.rotationQuaternion = null;
-        n.scaling.set(1, 1, 1);
-      });
-      rigNodes['Root'].scaling.setAll(state.morphs.height);
-      rigNodes['Tail_1'].position.z = -0.14;
-      rigNodes['Tail_2'].position.z = -0.30 * state.morphs.tail;
-      rigNodes['Tail_3'].position.z = -0.32 * state.morphs.tail;
-
-      const base = BASE_BODY_PROFILES[state.baseBody] || BASE_BODY_PROFILES.max;
-      // Apply SAM / BodySlide (.osd) differential morph multipliers
-      const samsonBoost = (state.bodyslide.samson / 100) * 0.28;
-      const samuelBelly = (state.bodyslide.samuel / 100) * 0.34;
-      const samaelLean = (state.bodyslide.samael / 100) * 0.22;
-      const gluteBoost = (state.bodyslide.glutes / 100) * 0.65;
-
-      const sScale = state.morphs.shoulders * (base.shoulderWidth + samsonBoost - samaelLean * 0.3);
-      const hScale = base.hipWidth + samuelBelly * 0.25;
-
-      rigNodes['Shoulder_L'].position.set(0.21 * sScale, 0.20, 0);
-      rigNodes['Shoulder_R'].position.set(-0.21 * sScale, 0.20, 0);
-      rigNodes['Hip_L'].position.set(0.135 * hScale, -0.05, 0);
-      rigNodes['Hip_R'].position.set(-0.135 * hScale, -0.05, 0);
-
-      const isDigiL = state.equipped.legL !== 'leg_plantigrade';
-      const isDigiR = state.equipped.legR !== 'leg_plantigrade';
-      rigNodes['Knee_L'].position.set(0.01, -0.36, isDigiL ? 0.10 : 0.02);
-      rigNodes['Ankle_L'].position.set(0, -0.32, isDigiL ? -0.16 : -0.02);
-      rigNodes['Foot_L'].position.set(0, isDigiL ? -0.24 : -0.27, isDigiL ? 0.14 : 0.08);
-
-      rigNodes['Knee_R'].position.set(-0.01, -0.36, isDigiR ? 0.10 : 0.02);
-      rigNodes['Ankle_R'].position.set(0, -0.32, isDigiR ? -0.16 : -0.02);
-      rigNodes['Foot_R'].position.set(0, isDigiR ? -0.24 : -0.27, isDigiR ? 0.14 : 0.08);
-
-      // Update XPMSE / SoS 6-Bone Genital Chain Positions based on SoS Length Slider
-      const sosLen = state.sos.length;
-      rigNodes['GenBase'].position.set(0, -0.08, 0.135 * state.morphs.torso);
-      rigNodes['GenScrot'].position.set(0, -0.04 * state.sos.scrot, 0.01);
-      rigNodes['Gen01'].position.set(0, 0.005, 0.03 * sosLen);
-      rigNodes['Gen02'].position.set(0, -0.005, 0.055 * sosLen);
-      rigNodes['Gen03'].position.set(0, 0.00, 0.055 * sosLen);
-      rigNodes['Gen04'].position.set(0, 0.005, 0.045 * sosLen);
-
-      buildTorsoGeometry(state.equipped.torso, base, { samsonBoost, samuelBelly, samaelLean, gluteBoost });
-      buildPelvicSoSGeometry(state.equipped.pelvis);
-      buildHeadGeometry(state.equipped.head);
-      buildEarsGeometry(state.equipped.ears);
-      buildArmGeometry(state.equipped.armL, 'L', 1, base, samsonBoost);
-      buildArmGeometry(state.equipped.armR, 'R', -1, base, samsonBoost);
-      buildLegGeometry(state.equipped.legL, 'L', 1, base, samsonBoost);
-      buildLegGeometry(state.equipped.legR, 'R', -1, base, samsonBoost);
-      buildWingsGeometry(state.equipped.wings);
-      buildTailGeometry(state.equipped.tail);
-
-      applyMorphScalers();
-      refreshSkeletonBindPose();
-      updateMaterialsFromState();
-      refreshSkinWeightHeatmapView();
-      updateBoneOverlayVisibility();
-      updatePolyCounter();
+      if (!window.AFStudioLoader) return;
+      if (!studioLoaderReady) {
+        ensureStudioLoaderInit();
+        return;
+      }
+      window.AFStudioLoader.buildAvatar();
     }
 
     // === v2: re-derive every Bone's bind + rest matrix from the rig nodes'
-    // current (bind-pose) local transforms, so morph-driven joint moves made
-    // during rebuild become the new bind pose for skinning and export.
+    // current (bind-pose) local transforms, so canonical rig positions become
+    // the exact bind pose for skinning and glTF export.
     function refreshSkeletonBindPose() {
       if (!avatarSkeleton) return;
       BONE_HIERARCHY.forEach(def => {
@@ -1670,928 +1626,6 @@
       if (el) {
         el.textContent = `${BONE_HIERARCHY.length} Bones • ${(totalVerts / 1000).toFixed(1)}k Verts • Skinned`;
       }
-    }
-
-    function buildTorsoGeometry(torsoId, base, bsd) {
-      const steps = state.highSubD ? 36 : 22;
-      const tScale = state.morphs.torso * (base.chestDepth + bsd.samsonBoost * 0.5);
-      const sScale = state.morphs.shoulders * (base.shoulderWidth + bsd.samsonBoost - bsd.samaelLean * 0.3);
-      const waistMul = Math.max(0.52, base.waistTaper + bsd.samuelBelly * 0.55 - bsd.samaelLean * 0.45);
-      const hScale = base.hipWidth + bsd.samuelBelly * 0.20;
-      const pec = (base.pecMass + bsd.samsonBoost * 1.4) * (torsoId === 'torso_athletic' || torsoId === 'torso_dragon' ? 1.25 : 1.0);
-      const gluteProj = base.gluteProjection + bsd.gluteBoost;
-
-      // 1) Lower Pelvis & Iliac / Gluteal Loft (bound to Pelvis bone)
-      const pelvisSlices = [
-        { y: -0.14, rx: 0.04, rz: 0.05, zOff: -0.01, glute: 0.0 },
-        { y: -0.11, rx: 0.15 * hScale, rz: 0.12 * tScale, zOff: -0.01, glute: 0.25 },
-        { y: -0.06, rx: 0.20 * hScale, rz: 0.145 * tScale, zOff: -0.015, glute: 0.85 },
-        { y: 0.00,  rx: 0.21 * hScale, rz: 0.15 * tScale, zOff: -0.01, glute: 1.00 },
-        { y: 0.07,  rx: 0.195 * hScale, rz: 0.14 * tScale, zOff: 0.00, glute: 0.55 },
-        { y: 0.14,  rx: 0.175 * waistMul, rz: 0.13 * tScale, zOff: 0.005, glute: 0.15 },
-        { y: 0.22,  rx: 0.165 * waistMul, rz: 0.125 * tScale, zOff: 0.01, glute: 0.0 }
-      ];
-
-      const pelvisRings = pelvisSlices.map(s => makeAnatomicalRing(
-        new BABYLON.Vector3(0, s.y, s.zOff),
-        s.rx,
-        s.rz,
-        steps,
-        (theta, cosT, sinT) => {
-          const backCheek = sinT < 0 ? Math.pow(Math.sin(theta * 2), 2) * (-sinT) * 0.055 * gluteProj * s.glute : 0;
-          const gluteCleft = (sinT < -0.5 && Math.abs(cosT) < 0.35) ? 0.020 * s.glute : 0;
-          return { addZ: -backCheek + gluteCleft };
-        }
-      ));
-      createOrganicLoftMesh('pelvisLoft', pelvisRings, 'Pelvis', {
-        ventralCountershade: true, maxZ: 0.15, ventralWidth: 0.13
-      });
-
-      // 2) Mid-Torso / Abdominal Obliques Loft (bound to Spine1, with Samuel belly & Samael abs .osd morphs)
-      const spineSlices = [
-        { y: -0.03, rx: 0.168 * waistMul, rz: 0.126 * tScale, zOff: 0.01, belly: 0.5 },
-        { y: 0.05,  rx: 0.162 * waistMul, rz: 0.125 * tScale, zOff: 0.012, belly: 1.0 },
-        { y: 0.13,  rx: 0.176 * waistMul, rz: 0.135 * tScale, zOff: 0.012, belly: 0.7 },
-        { y: 0.21,  rx: 0.198 * sScale, rz: 0.150 * tScale, zOff: 0.010, belly: 0.2 },
-        { y: 0.30,  rx: 0.220 * sScale, rz: 0.165 * tScale, zOff: 0.008, belly: 0.0 }
-      ];
-      const spineRings = spineSlices.map((s, idx) => makeAnatomicalRing(
-        new BABYLON.Vector3(0, s.y, s.zOff),
-        s.rx,
-        s.rz,
-        steps,
-        (theta, cosT, sinT) => {
-          const frontGroove = (sinT > 0.65 && Math.abs(cosT) < 0.28) ? -0.014 * (1 + bsd.samaelLean * 2) : 0;
-          const spineGroove = (sinT < -0.70 && Math.abs(cosT) < 0.25) ? 0.014 : 0;
-          const absRipple = sinT > 0.3 ? Math.sin(idx * 1.6) * 0.007 * (1 + bsd.samsonBoost * 2) : 0;
-          const samuelCurve = sinT > 0 ? Math.pow(sinT, 1.5) * 0.095 * bsd.samuelBelly * s.belly : 0;
-          return { addZ: frontGroove + spineGroove + absRipple + samuelCurve };
-        }
-      ));
-      createOrganicLoftMesh('abdomenLoft', spineRings, 'Spine1', {
-        ventralCountershade: true, maxZ: 0.16, ventralWidth: 0.13
-      });
-
-      // 3) Upper Thoracic Chest, Pectoral Shelf, Traps & Neck Collar Loft (bound to Chest)
-      const chestSlices = [
-        { y: -0.03, rx: 0.215 * sScale, rz: 0.162 * tScale, zOff: 0.006, pecFactor: 0.25 },
-        { y: 0.04,  rx: 0.238 * sScale, rz: 0.182 * tScale, zOff: 0.012, pecFactor: 0.90 },
-        { y: 0.11,  rx: 0.255 * sScale, rz: 0.192 * tScale, zOff: 0.015, pecFactor: 1.00 },
-        { y: 0.18,  rx: 0.262 * sScale, rz: 0.180 * tScale, zOff: 0.010, pecFactor: 0.65 },
-        { y: 0.24,  rx: 0.225 * sScale, rz: 0.148 * tScale, zOff: 0.005, pecFactor: 0.20 },
-        { y: 0.29,  rx: 0.145, rz: 0.122, zOff: 0.005, pecFactor: 0.0 },
-        { y: 0.34,  rx: 0.108, rz: 0.105, zOff: 0.008, pecFactor: 0.0 }
-      ];
-      const chestRings = chestSlices.map(s => makeAnatomicalRing(
-        new BABYLON.Vector3(0, s.y, s.zOff),
-        s.rx,
-        s.rz,
-        steps,
-        (theta, cosT, sinT) => {
-          let pecBulge = 0;
-          if (sinT > 0.15) {
-            const lobe = Math.sin(Math.abs(cosT) * Math.PI) * sinT;
-            pecBulge = lobe * 0.068 * pec * s.pecFactor;
-            if (Math.abs(cosT) < 0.22) {
-              pecBulge -= (0.22 - Math.abs(cosT)) * 0.085 * pec * s.pecFactor;
-            }
-          }
-          const trapHump = (sinT < -0.35 && s.y > 0.12) ? (-sinT) * 0.055 * (state.bodyslide.traps / 100) : 0;
-          const latFlare = ((Math.abs(cosT) > 0.65 && sinT < 0.2) ? 0.020 * sScale * s.pecFactor : 0) + trapHump * 0.4;
-          return { addZ: pecBulge - trapHump, addX: Math.sign(cosT) * latFlare, addY: trapHump * 0.45 };
-        }
-      ));
-      createOrganicLoftMesh('chestLoft', chestRings, 'Chest', {
-        ventralCountershade: torsoId !== 'torso_protogen',
-        maxZ: 0.19,
-        ventralWidth: 0.15,
-        material: torsoId === 'torso_protogen' ? materials.accent : materials.organicSkin
-      });
-
-      if (torsoId === 'torso_lithe' || torsoId === 'torso_athletic' || torsoId === 'torso_gryphon') {
-        const ruffSlices = [
-          { y: 0.04, r: 0.05, z: 0.17 * tScale },
-          { y: 0.11, r: 0.15 * sScale, z: 0.18 * tScale },
-          { y: 0.19, r: 0.19 * sScale, z: 0.16 * tScale },
-          { y: 0.26, r: 0.16 * sScale, z: 0.12 * tScale },
-          { y: 0.31, r: 0.11, z: 0.06 }
-        ];
-        const ruffRings = ruffSlices.map((s, rIdx) => makeAnatomicalRing(
-          new BABYLON.Vector3(0, s.y, s.z * 0.35),
-          s.r,
-          s.z * 0.68,
-          steps,
-          (theta, cosT, sinT) => {
-            const furWave = Math.cos(theta * 8 + rIdx) * 0.016 * (sinT > 0 ? 1.4 : 0.5);
-            return { addX: cosT * furWave, addZ: sinT * furWave };
-          }
-        ));
-        createOrganicLoftMesh('chestRuffLoft', ruffRings, 'Chest', {
-          material: materials.secondary, smoothPasses: 1
-        });
-      } else if (torsoId === 'torso_protogen') {
-        const coreRing = BABYLON.MeshBuilder.CreateTorus('cyberCoreRing', { diameter: 0.17, thickness: 0.026, tessellation: 32 }, scene);
-        coreRing.rotation.x = Math.PI / 2;
-        coreRing.position.set(0, 0.14, 0.195 * tScale);
-        attachPartMesh(coreRing, 'Chest', materials.claws);
-
-        const coreGem = BABYLON.MeshBuilder.CreateSphere('cyberCoreGem', { diameterX: 0.11, diameterY: 0.11, diameterZ: 0.05, segments: 16 }, scene);
-        coreGem.position.set(0, 0.14, 0.20 * tScale);
-        attachPartMesh(coreGem, 'Chest', materials.glow);
-      }
-
-      // 4) Cylindrical Muscular Neck Loft (bound to Neck)
-      const neckSlices = [
-        { y: -0.02, rx: 0.112, rz: 0.108, zOff: 0.0 },
-        { y: 0.06,  rx: 0.098, rz: 0.096, zOff: 0.005 },
-        { y: 0.14,  rx: 0.095, rz: 0.095, zOff: 0.010 },
-        { y: 0.20,  rx: 0.102, rz: 0.102, zOff: 0.012 }
-      ];
-      const neckRings = neckSlices.map(s => makeAnatomicalRing(
-        new BABYLON.Vector3(0, s.y, s.zOff), s.rx, s.rz, steps
-      ));
-      createOrganicLoftMesh('neckLoft', neckRings, 'Neck', {
-        ventralCountershade: true, maxZ: 0.10, ventralWidth: 0.08
-      });
-    }
-
-    // 6B. SOS / XPMSE 6-BONE PELVIC & ANATOMICAL ADDON BUILDER (GenBase, GenScrot, Gen01-04)
-    function buildPelvicSoSGeometry(pelvisId) {
-      if (!pelvisId || pelvisId === 'pelvis_smooth') return;
-
-      const girth = state.sos.girth;
-      const len = state.sos.length;
-      const knotRatio = (state.sos.knot / 100) * 0.65;
-      const scrotScale = state.sos.scrot;
-      const steps = 22;
-
-      // 1) Base / Scrotal Pouch Volume weighted to GenScrot / GenBase
-      if (pelvisId === 'pelvis_bulge') {
-        const bulgeSlices = [
-          { y: -0.06, rx: 0.045 * girth, rz: 0.035 * girth, zOff: -0.01 },
-          { y: -0.02, rx: 0.075 * girth, rz: 0.062 * girth, zOff: 0.015 },
-          { y: 0.03,  rx: 0.072 * girth, rz: 0.055 * girth, zOff: 0.010 },
-          { y: 0.06,  rx: 0.040 * girth, rz: 0.028 * girth, zOff: 0.00 }
-        ];
-        const bulgeRings = bulgeSlices.map(s => makeAnatomicalRing(
-          new BABYLON.Vector3(0, s.y, s.zOff), s.rx, s.rz, steps
-        ));
-        createOrganicLoftMesh('pelvicBulgeLoft', bulgeRings, 'GenBase', {
-          material: materials.secondary, smoothPasses: 1
-        });
-        return;
-      }
-
-      // Twin Scrotal Lobes weighted to GenScrot bone
-      const scrotSlices = [
-        { y: -0.055 * scrotScale, rx: 0.025 * scrotScale, rz: 0.022 * scrotScale },
-        { y: -0.032 * scrotScale, rx: 0.054 * scrotScale, rz: 0.044 * scrotScale },
-        { y: -0.005 * scrotScale, rx: 0.048 * scrotScale, rz: 0.040 * scrotScale },
-        { y: 0.015 * scrotScale,  rx: 0.025 * scrotScale, rz: 0.022 * scrotScale }
-      ];
-      const scrotRings = scrotSlices.map(s => makeAnatomicalRing(
-        new BABYLON.Vector3(0, s.y, 0),
-        s.rx,
-        s.rz,
-        steps,
-        (theta, cosT) => {
-          // Median raphe cleft between left and right lobes
-          const cleft = Math.abs(cosT) < 0.25 ? -0.008 * scrotScale : 0;
-          return { addZ: cleft };
-        }
-      ));
-      createOrganicLoftMesh('sosScrotLoft', scrotRings, 'GenScrot', {
-        material: materials.accent, smoothPasses: 1
-      });
-
-      // Outer Dermal Sheath Base weighted to GenBase
-      const sheathRings = [
-        makeAnatomicalRing(new BABYLON.Vector3(0, 0, -0.01), 0.048 * girth, 0.048 * girth, 18),
-        makeAnatomicalRing(new BABYLON.Vector3(0, 0.005, 0.035), 0.042 * girth, 0.042 * girth, 18),
-        makeAnatomicalRing(new BABYLON.Vector3(0, 0.005, 0.055), 0.032 * girth, 0.032 * girth, 18)
-      ];
-      createOrganicLoftMesh('sosSheathLoft', sheathRings, 'GenBase', {
-        material: materials.organicSkin, smoothPasses: 1
-      });
-
-      // 4 Serial Articulated Segments along Gen01 -> Gen02 -> Gen03 -> Gen04
-      const isCanine = pelvisId === 'pelvis_canine';
-      const isDraconic = pelvisId === 'pelvis_draconic';
-      const isEquine = pelvisId === 'pelvis_equine';
-      const genBones = ['Gen01', 'Gen02', 'Gen03', 'Gen04'];
-
-      genBones.forEach((bName, segIdx) => {
-        const segRings = [];
-        const subSteps = 5;
-        for (let k = 0; k < subSteps; k++) {
-          const uLocal = k / (subSteps - 1);
-          const uGlobal = (segIdx + uLocal) / 4.0; // 0.0 at base -> 1.0 at tip
-
-          // Species-specific radial profile + SoS Base/Knot swell slider
-          let rProfile = 0.032 * girth;
-          if (isCanine) {
-            // Bulbus glandis knot swell around uGlobal in [0.15, 0.45] + tapered tip
-            const knotBell = Math.exp(-Math.pow((uGlobal - 0.28) / 0.14, 2)) * knotRatio;
-            rProfile = 0.030 * girth * (1.0 + knotBell - Math.pow(uGlobal, 1.8) * 0.68);
-          } else if (isDraconic) {
-            // Ribbed draconic taper with cordate ridge
-            const ribWave = Math.sin(uGlobal * Math.PI * 8) * 0.004 * girth;
-            rProfile = 0.032 * girth * (1.0 + (1 - uGlobal) * knotRatio * 0.5 - uGlobal * 0.72) + ribWave;
-          } else if (isEquine) {
-            // Medial ring around uGlobal=0.55 + flared glans at uGlobal=0.88
-            const medialRing = Math.exp(-Math.pow((uGlobal - 0.52) / 0.08, 2)) * 0.22;
-            const flareTip = Math.exp(-Math.pow((uGlobal - 0.88) / 0.10, 2)) * (0.28 + knotRatio * 0.4);
-            rProfile = 0.028 * girth * (0.92 + medialRing + flareTip - (uGlobal > 0.94 ? (uGlobal - 0.94) * 12 : 0));
-          }
-
-          const r = Math.max(0.004, rProfile);
-          const cz = uLocal * 0.055 * len;
-          segRings.push(makeAnatomicalRing(
-            new BABYLON.Vector3(0, 0, cz),
-            r,
-            r * 1.05,
-            steps,
-            (theta, cosT, sinT) => {
-              const dorsalRidge = (isDraconic && sinT > 0.6) ? 0.006 * girth : 0;
-              return { addY: dorsalRidge };
-            }
-          ));
-        }
-
-        createOrganicLoftMesh('sosShaftSeg_' + segIdx, segRings, bName, {
-          material: isDraconic ? materials.claws : materials.secondary,
-          smoothPasses: 1
-        });
-      });
-    }
-
-    function buildHeadGeometry(headId) {
-      const steps = state.highSubD ? 36 : 24;
-      const mScale = state.morphs.muzzle || 1.0;
-
-      if (headId === 'head_protogen') {
-        const visorSlices = [
-          { z: -0.17, rx: 0.05, ry: 0.05, yOff: 0.08 },
-          { z: -0.12, rx: 0.15, ry: 0.14, yOff: 0.09 },
-          { z: -0.02, rx: 0.175, ry: 0.155, yOff: 0.085 },
-          { z: 0.09 * mScale, rx: 0.155, ry: 0.135, yOff: 0.065 },
-          { z: 0.20 * mScale, rx: 0.120, ry: 0.105, yOff: 0.045 },
-          { z: 0.30 * mScale, rx: 0.075, ry: 0.068, yOff: 0.032 },
-          { z: 0.34 * mScale, rx: 0.020, ry: 0.020, yOff: 0.028 }
-        ];
-        const visorRings = visorSlices.map(s => {
-          const ring = [];
-          for (let i = 0; i < steps; i++) {
-            const theta = (i / steps) * Math.PI * 2;
-            ring.push(new BABYLON.Vector3(Math.cos(theta) * s.rx, s.yOff + Math.sin(theta) * s.ry, s.z));
-          }
-          return ring;
-        });
-        createOrganicLoftMesh('protoVisorLoft', visorRings, 'Head', { material: materials.visorGlass, smoothPasses: 2 });
-
-        const cowlSlices = [
-          { z: -0.18, rx: 0.08, ry: 0.08, yOff: 0.09 },
-          { z: -0.10, rx: 0.175, ry: 0.165, yOff: 0.10 },
-          { z: 0.01,  rx: 0.182, ry: 0.162, yOff: 0.11 },
-          { z: 0.06,  rx: 0.155, ry: 0.120, yOff: 0.13 }
-        ];
-        const cowlRings = cowlSlices.map(s => {
-          const ring = [];
-          for (let i = 0; i < steps; i++) {
-            const theta = (i / steps) * Math.PI * 2;
-            ring.push(new BABYLON.Vector3(Math.cos(theta) * s.rx, s.yOff + Math.sin(theta) * s.ry, s.z));
-          }
-          return ring;
-        });
-        createOrganicLoftMesh('protoCowlLoft', cowlRings, 'Head', { material: materials.accent });
-
-        [-1, 1].forEach(side => {
-          const cheekPod = BABYLON.MeshBuilder.CreateCylinder('protoCheek_' + side, { diameter: 0.10, height: 0.035, tessellation: 16 }, scene);
-          cheekPod.rotation.z = Math.PI / 2;
-          cheekPod.position.set(side * 0.165, 0.055, 0.02);
-          attachPartMesh(cheekPod, 'Head', materials.glow);
-
-          const ledEye = BABYLON.MeshBuilder.CreateSphere('protoEye_' + side, { diameterX: 0.075, diameterY: 0.036, diameterZ: 0.025, segments: 12 }, scene);
-          ledEye.position.set(side * 0.095, 0.088, 0.22 * mScale);
-          ledEye.rotation.y = side * 0.36;
-          ledEye.rotation.z = -side * 0.16;
-          ledEye.metadata = { eyeSpec: { rx: 0.0375, ry: 0.018, rz: 0.0125, rotY: side * 0.36 } };
-          attachPartMesh(ledEye, 'Head', materials.glow);
-        });
-
-        const mouthPts = [
-          new BABYLON.Vector3(-0.07, 0.025, 0.25 * mScale),
-          new BABYLON.Vector3(-0.035, 0.010, 0.29 * mScale),
-          new BABYLON.Vector3(0.0, 0.024, 0.305 * mScale),
-          new BABYLON.Vector3(0.035, 0.010, 0.29 * mScale),
-          new BABYLON.Vector3(0.07, 0.025, 0.25 * mScale)
-        ];
-        const ledMouth = BABYLON.MeshBuilder.CreateTube('protoMouthTube', { path: mouthPts, radius: 0.007, tessellation: 10 }, scene);
-        attachPartMesh(ledMouth, 'Jaw', materials.glow);
-        sculptController.finalizeHeadGeometry();
-        return;
-      }
-
-      const isFennec = headId === 'head_fennec';
-      const isLeopard = headId === 'head_leopard';
-      const isDragon = headId === 'head_dragon';
-      const isGryphon = headId === 'head_gryphon';
-
-      const snoutWidthMul = isFennec ? 0.78 : (isLeopard ? 1.12 : (isGryphon ? 0.65 : 1.0));
-      const snoutLenMul = (isLeopard ? 0.80 : (isDragon ? 1.18 : 1.0)) * mScale;
-      const cheekTuftMul = isFennec ? 1.32 : (isLeopard ? 1.18 : (isDragon ? 0.75 : 1.05));
-
-      const headSlices = [
-        { z: -0.17, rx: 0.05, ry: 0.05, yOff: 0.08, cheek: 0.0, brow: 0.0, snout: 0.0 },
-        { z: -0.13, rx: 0.135, ry: 0.130, yOff: 0.085, cheek: 0.15, brow: 0.0, snout: 0.0 },
-        { z: -0.06, rx: 0.168, ry: 0.152, yOff: 0.088, cheek: 0.65, brow: 0.2, snout: 0.0 },
-        { z: 0.01,  rx: 0.172, ry: 0.150, yOff: 0.085, cheek: 1.00, brow: 0.6, snout: 0.0 },
-        { z: 0.07,  rx: 0.148, ry: 0.132, yOff: 0.080, cheek: 0.55, brow: 1.0, snout: 0.15 },
-        { z: 0.12 * snoutLenMul, rx: 0.095 * snoutWidthMul, ry: 0.072, yOff: 0.058, cheek: 0.1, brow: 0.2, snout: 0.6 },
-        { z: 0.19 * snoutLenMul, rx: 0.078 * snoutWidthMul, ry: 0.058, yOff: 0.052, cheek: 0.0, brow: 0.0, snout: 0.9 },
-        { z: 0.26 * snoutLenMul, rx: 0.062 * snoutWidthMul, ry: 0.048, yOff: 0.046, cheek: 0.0, brow: 0.0, snout: 1.0 },
-        { z: 0.31 * snoutLenMul, rx: 0.040 * snoutWidthMul, ry: 0.035, yOff: isGryphon ? 0.018 : 0.044, cheek: 0.0, brow: 0.0, snout: 0.8 },
-        { z: 0.33 * snoutLenMul, rx: 0.012, ry: 0.012, yOff: isGryphon ? 0.002 : 0.042, cheek: 0.0, brow: 0.0, snout: 0.0 }
-      ];
-
-      const headRings = headSlices.map(s => {
-        const ring = [];
-        for (let i = 0; i < steps; i++) {
-          const theta = (i / steps) * Math.PI * 2;
-          const cosT = Math.cos(theta);
-          const sinT = Math.sin(theta);
-          let x = cosT * s.rx;
-          let y = sinT * s.ry;
-
-          const hs = state.headShape || {};
-          const skullWidth = hs.width || 1.0;
-          const skullHeight = hs.height || 1.0;
-          const muzzleWidth = hs.muzzleWidth || 1.0;
-          const muzzleHeight = hs.muzzleHeight || 1.0;
-          const cheekFullness = hs.cheek || 1.0;
-          const browProjection = hs.brow || 1.0;
-
-          if (s.cheek > 0 && sinT < 0.15 && sinT > -0.75) {
-            const ruffShape = Math.pow(Math.abs(cosT), 2) * (1 + Math.cos(theta * 6) * 0.22);
-            x += Math.sign(cosT) * ruffShape * 0.058 * cheekTuftMul * s.cheek * cheekFullness;
-            y -= ruffShape * 0.018 * s.cheek * cheekFullness;
-          }
-
-          if (s.brow > 0 && sinT > 0.45 && Math.abs(cosT) > 0.22 && Math.abs(cosT) < 0.82) {
-            y += ((0.022 + (state.bodyslide.meaner / 100) * 0.026) * s.brow * (isDragon ? 1.55 : 1.0)) * browProjection;
-          }
-
-          if (s.snout > 0 && sinT < -0.2) {
-            y *= (1 - 0.48 * s.snout);
-          }
-
-          const muzzleT = Math.max(0, Math.min(1, (s.snout - 0.05) / 0.95));
-          const muzzleBlend = muzzleT * muzzleT * (3 - 2 * muzzleT);
-          const widthScale = skullWidth * (1 - muzzleBlend) + muzzleWidth * muzzleBlend;
-          const heightScale = skullHeight * (1 - muzzleBlend) + muzzleHeight * muzzleBlend;
-          x *= widthScale;
-          y *= heightScale;
-          const yOffset = 0.085 + (s.yOff - 0.085) * skullHeight;
-          ring.push(new BABYLON.Vector3(x, yOffset + y, s.z));
-        }
-        return ring;
-      });
-
-      createOrganicLoftMesh('headSnoutLoft', headRings, 'Head', {
-        undersideCountershade: true,
-        tipAccentStart: isGryphon ? 0.45 : 0.82,
-        tipUseSecondary: !isGryphon,
-        material: materials.organicSkin,
-        smoothPasses: 2
-      });
-
-      if (!isGryphon) {
-        const hs = state.headShape || {};
-        const nose = BABYLON.MeshBuilder.CreateSphere('rhinarium', {
-          diameterX: 0.058 * snoutWidthMul * (hs.muzzleWidth || 1.0),
-          diameterY: 0.044 * (hs.muzzleHeight || 1.0),
-          diameterZ: 0.048 * (hs.muzzleWidth || 1.0), segments: 20
-        }, scene);
-        nose.position.set(0, 0.055, 0.315 * snoutLenMul);
-        attachPartMesh(nose, 'Head', isDragon ? materials.claws : materials.accent);
-      } else {
-        const beakTip = BABYLON.MeshBuilder.CreateCylinder('beakHook', {
-          diameterTop: 0.004, diameterBottom: 0.065, height: 0.09, tessellation: 14
-        }, scene);
-        beakTip.rotation.x = Math.PI * 0.78;
-        beakTip.position.set(0, 0.01, 0.31 * snoutLenMul);
-        attachPartMesh(beakTip, 'Head', materials.claws);
-      }
-
-      [-1, 1].forEach(side => {
-        const eyeBall = BABYLON.MeshBuilder.CreateSphere('eyeIris_' + side, {
-          diameterX: 0.064, diameterY: 0.068, diameterZ: 0.052, segments: 16
-        }, scene);
-        eyeBall.position.set(side * 0.078 * ((state.headShape && state.headShape.width) || 1.0), 0.092 * ((state.headShape && state.headShape.height) || 1.0), 0.105);
-        eyeBall.rotation.y = side * 0.25;
-        eyeBall.metadata = { eyeSpec: { rx: 0.032, ry: 0.034, rz: 0.026, rotY: side * 0.25 } };
-        attachPartMesh(eyeBall, 'Head', materials.glow);
-
-        const pupil = BABYLON.MeshBuilder.CreateSphere('eyePupil_' + side, {
-          diameterX: (isDragon || isLeopard) ? 0.018 : 0.032,
-          diameterY: 0.046,
-          diameterZ: 0.022,
-          segments: 12
-        }, scene);
-        pupil.position.set(side * 0.083 * ((state.headShape && state.headShape.width) || 1.0), 0.092 * ((state.headShape && state.headShape.height) || 1.0), 0.126);
-        pupil.rotation.y = side * 0.25;
-        attachPartMesh(pupil, 'Head', materials.accent);
-      });
-
-      const jawWidth = (state.headShape && state.headShape.jawWidth) || 1.0;
-      const jawSlices = [
-        { z: -0.02, rx: 0.085 * snoutWidthMul * jawWidth, ry: 0.035, yOff: 0.00 },
-        { z: 0.06 * snoutLenMul, rx: 0.072 * snoutWidthMul * jawWidth, ry: 0.032, yOff: -0.005 },
-        { z: 0.14 * snoutLenMul, rx: 0.054 * snoutWidthMul * jawWidth, ry: 0.026, yOff: -0.004 },
-        { z: 0.20 * snoutLenMul, rx: 0.032 * snoutWidthMul * jawWidth, ry: 0.020, yOff: 0.002 },
-        { z: 0.22 * snoutLenMul, rx: 0.010 * jawWidth, ry: 0.010, yOff: 0.005 }
-      ];
-      const jawRings = jawSlices.map(s => {
-        const ring = [];
-        for (let i = 0; i < 20; i++) {
-          const theta = (i / 20) * Math.PI * 2;
-          const sinT = Math.sin(theta);
-          const yVal = sinT > 0 ? sinT * s.ry * 0.45 : sinT * s.ry;
-          ring.push(new BABYLON.Vector3(Math.cos(theta) * s.rx, s.yOff + yVal, s.z));
-        }
-        return ring;
-      });
-      createOrganicLoftMesh('mandibleLoft', jawRings, 'Jaw', {
-        material: isGryphon ? materials.claws : materials.secondary, smoothPasses: 1
-      });
-
-      if (!isGryphon) {
-        [-1, 1].forEach(side => {
-          const fang = BABYLON.MeshBuilder.CreateCylinder('lowerFang_' + side, {
-            diameterTop: 0.002, diameterBottom: 0.014, height: 0.032, tessellation: 10
-          }, scene);
-          fang.position.set(side * 0.032 * snoutWidthMul, 0.016, 0.16 * snoutLenMul);
-          attachPartMesh(fang, 'Jaw', materials.claws);
-        });
-      }
-      sculptController.finalizeHeadGeometry();
-    }
-
-    function buildEarsGeometry(earsId) {
-      const eScale = state.morphs.ears || 1.0;
-      const steps = 24;
-
-      ['L', 'R'].forEach(sideKey => {
-        const s = sideKey === 'L' ? 1 : -1;
-        const boneName = 'Ear_' + sideKey;
-
-        if (earsId === 'ears_dragon') {
-          const hornRings = [];
-          const numStations = 12;
-          for (let k = 0; k < numStations; k++) {
-            const t = k / (numStations - 1);
-            const r = (1 - t * 0.92) * 0.048 * eScale * (1 + Math.sin(k * 2.5) * 0.08);
-            const cy = t * 0.34 * eScale;
-            const cz = -t * 0.24 * eScale + Math.sin(t * Math.PI) * 0.04;
-            const cx = s * (0.02 + Math.pow(t, 1.4) * 0.11 * eScale);
-            hornRings.push(makeAnatomicalRing(new BABYLON.Vector3(cx, cy, cz), r, r, 18));
-          }
-          createOrganicLoftMesh('dragonHornLoft_' + sideKey, hornRings, boneName, {
-            material: materials.claws, smoothPasses: 0
-          });
-          return;
-        }
-
-        const isFennec = earsId === 'ears_fennec';
-        const isLeopard = earsId === 'ears_leopard';
-        const isProto = earsId === 'ears_protogen';
-        const earHeight = (isFennec ? 0.38 : (isLeopard ? 0.14 : 0.25)) * eScale;
-        const earWidth = (isFennec ? 0.095 : (isLeopard ? 0.068 : 0.065)) * eScale;
-
-        const earSlices = [
-          { t: 0.00, w: earWidth * 0.72, d: 0.040 },
-          { t: 0.20, w: earWidth * 1.05, d: 0.045 },
-          { t: 0.45, w: earWidth * 1.12, d: 0.042 },
-          { t: 0.72, w: earWidth * (isLeopard ? 0.92 : 0.68), d: 0.032 },
-          { t: 0.92, w: earWidth * (isLeopard ? 0.55 : 0.24), d: 0.018 },
-          { t: 1.00, w: 0.006, d: 0.006 }
-        ];
-
-        const earRings = earSlices.map(sl => {
-          const cy = sl.t * earHeight;
-          const cx = s * sl.t * earHeight * 0.26;
-          const cz = -sl.t * 0.04;
-          return makeAnatomicalRing(
-            new BABYLON.Vector3(cx, cy, cz),
-            sl.w,
-            sl.d,
-            steps,
-            (theta, cosT, sinT) => {
-              const cupDepth = (sinT > 0.15 && sl.t > 0.1 && sl.t < 0.9)
-                ? -Math.sin(theta) * sl.d * 1.15
-                : 0;
-              return { addZ: cupDepth };
-            }
-          );
-        });
-
-        createOrganicLoftMesh('pinnaLoft_' + sideKey, earRings, boneName, {
-          ventralCountershade: true,
-          maxZ: 0.04,
-          ventralWidth: earWidth * 1.5,
-          tipAccentStart: 0.68,
-          material: isProto ? materials.accent : materials.organicSkin,
-          smoothPasses: 1
-        });
-      });
-    }
-
-    function buildArmGeometry(armId, sideKey, s, base, samsonBoost) {
-      const steps = state.highSubD ? 26 : 18;
-      const lScale = (state.morphs.limbs || 1.0) * (base.armMass + samsonBoost * 0.8) * (armId === 'arm_muscular' ? 1.24 : 1.0);
-      const isCyber = armId === 'arm_cyber';
-      const armMat = isCyber ? materials.accent : materials.organicSkin;
-
-      const upperArmRings = [];
-      const uStations = [
-        { t: 0.00, r: 0.082 * lScale, bicep: 0.2 },
-        { t: 0.22, r: 0.088 * lScale, bicep: 0.8 },
-        { t: 0.52, r: 0.076 * lScale, bicep: 1.0 },
-        { t: 0.82, r: 0.062 * lScale, bicep: 0.4 },
-        { t: 1.00, r: 0.056 * lScale, bicep: 0.1 }
-      ];
-      uStations.forEach(st => {
-        const cx = s * st.t * 0.24;
-        const cy = -st.t * 0.23;
-        upperArmRings.push(makeAnatomicalRing(
-          new BABYLON.Vector3(cx, cy, 0),
-          st.r,
-          st.r * 1.06,
-          steps,
-          (theta, cosT, sinT) => {
-            const bicepPeak = sinT > 0.2 ? sinT * 0.020 * lScale * st.bicep : 0;
-            return { addZ: bicepPeak };
-          }
-        ));
-      });
-      createOrganicLoftMesh('upperArmLoft_' + sideKey, upperArmRings, 'Shoulder_' + sideKey, {
-        material: armMat, smoothPasses: 1
-      });
-
-      const forearmRings = [];
-      const fStations = [
-        { t: 0.00, r: 0.058 * lScale, tuft: 0.0 },
-        { t: 0.25, r: 0.066 * lScale, tuft: 0.5 },
-        { t: 0.58, r: 0.054 * lScale, tuft: 1.0 },
-        { t: 0.85, r: 0.044 * lScale, tuft: 0.4 },
-        { t: 1.00, r: 0.042 * lScale, tuft: 0.0 }
-      ];
-      fStations.forEach(st => {
-        const cx = s * st.t * 0.19;
-        const cy = -st.t * 0.23;
-        const cz = st.t * 0.03;
-        forearmRings.push(makeAnatomicalRing(
-          new BABYLON.Vector3(cx, cy, cz),
-          st.r,
-          st.r * 1.05,
-          steps,
-          (theta, cosT, sinT) => {
-            const fringe = (sinT < -0.5 && !isCyber) ? (-sinT) * 0.018 * st.tuft : 0;
-            return { addZ: -fringe };
-          }
-        ));
-      });
-      createOrganicLoftMesh('forearmLoft_' + sideKey, forearmRings, 'Elbow_' + sideKey, {
-        tipAccentStart: 0.55,
-        material: armMat,
-        smoothPasses: 1
-      });
-
-      if (isCyber) {
-        const cuff = BABYLON.MeshBuilder.CreateTorus('cyberWristCuff_' + sideKey, {
-          diameter: 0.105 * lScale, thickness: 0.018, tessellation: 24
-        }, scene);
-        attachPartMesh(cuff, 'Wrist_' + sideKey, materials.glow);
-      }
-
-      const palmSlices = [
-        { y: 0.01, rx: 0.042 * lScale, rz: 0.032 },
-        { y: -0.03, rx: 0.054 * lScale, rz: 0.036 },
-        { y: -0.07, rx: 0.052 * lScale, rz: 0.030 },
-        { y: -0.09, rx: 0.040 * lScale, rz: 0.020 }
-      ];
-      const palmRings = palmSlices.map(sl => makeAnatomicalRing(
-        new BABYLON.Vector3(s * 0.02, sl.y, 0.015), sl.rx, sl.rz, 18
-      ));
-      createOrganicLoftMesh('handPalmLoft_' + sideKey, palmRings, 'Wrist_' + sideKey, {
-        material: armId === 'arm_gryphon' ? materials.claws : materials.accent
-      });
-
-      for (let d = 0; d < 4; d++) {
-        const zOff = (d - 1.5) * 0.022 + 0.015;
-        const fingerPts = [
-          new BABYLON.Vector3(s * 0.03, -0.075, zOff),
-          new BABYLON.Vector3(s * 0.038, -0.115, zOff + 0.008),
-          new BABYLON.Vector3(s * 0.032, -0.145, zOff + 0.016)
-        ];
-        const finger = BABYLON.MeshBuilder.CreateTube('finger_' + sideKey + '_' + d, {
-          path: fingerPts,
-          radiusFunction: (idx) => (0.014 - idx * 0.003) * lScale,
-          tessellation: 10,
-          cap: BABYLON.Mesh.CAP_ALL
-        }, scene);
-        attachPartMesh(finger, 'Wrist_' + sideKey, armId === 'arm_gryphon' ? materials.claws : materials.accent);
-
-        const claw = BABYLON.MeshBuilder.CreateCylinder('handClaw_' + sideKey + '_' + d, {
-          diameterTop: 0.002, diameterBottom: 0.014, height: 0.038, tessellation: 8
-        }, scene);
-        claw.position.set(s * 0.030, -0.162, zOff + 0.022);
-        claw.rotation.z = Math.PI - s * 0.18;
-        attachPartMesh(claw, 'Wrist_' + sideKey, materials.claws);
-      }
-
-      const thumbPts = [
-        new BABYLON.Vector3(s * 0.015, -0.045, 0.048),
-        new BABYLON.Vector3(s * 0.022, -0.085, 0.068)
-      ];
-      const thumb = BABYLON.MeshBuilder.CreateTube('thumb_' + sideKey, {
-        path: thumbPts, radius: 0.013 * lScale, tessellation: 10, cap: BABYLON.Mesh.CAP_ALL
-      }, scene);
-      attachPartMesh(thumb, 'Wrist_' + sideKey, armId === 'arm_gryphon' ? materials.claws : materials.accent);
-    }
-
-    function buildLegGeometry(legId, sideKey, s, base, samsonBoost) {
-      const steps = state.highSubD ? 28 : 18;
-      const lScale = (state.morphs.limbs || 1.0) * (base.thighMass + samsonBoost * 0.7);
-      const cScale = (state.morphs.limbs || 1.0) * (base.calfMass + samsonBoost * 0.5);
-      const isDigi = legId !== 'leg_plantigrade';
-      const isCyber = legId === 'leg_cyber';
-      const legMat = isCyber ? materials.accent : materials.organicSkin;
-
-      const thighRings = [];
-      const tStations = [
-        { t: 0.00, rx: 0.115 * lScale, rz: 0.125 * lScale, quad: 0.3 },
-        { t: 0.25, rx: 0.122 * lScale, rz: 0.132 * lScale, quad: 0.9 },
-        { t: 0.55, rx: 0.104 * lScale, rz: 0.112 * lScale, quad: 1.0 },
-        { t: 0.85, rx: 0.076 * lScale, rz: 0.080 * lScale, quad: 0.4 },
-        { t: 1.00, rx: 0.068 * lScale, rz: 0.072 * lScale, quad: 0.1 }
-      ];
-      tStations.forEach(st => {
-        const cx = s * st.t * 0.01;
-        const cy = -st.t * 0.36;
-        const cz = st.t * (isDigi ? 0.10 : 0.02);
-        thighRings.push(makeAnatomicalRing(
-          new BABYLON.Vector3(cx, cy, cz),
-          st.rx,
-          st.rz,
-          steps,
-          (theta, cosT, sinT) => {
-            const quadSweep = sinT > 0.2 ? sinT * 0.024 * lScale * st.quad : 0;
-            return { addZ: quadSweep };
-          }
-        ));
-      });
-      createOrganicLoftMesh('thighLoft_' + sideKey, thighRings, 'Hip_' + sideKey, {
-        ventralCountershade: !isCyber,
-        maxZ: 0.14,
-        ventralWidth: 0.12,
-        material: legMat,
-        smoothPasses: 1
-      });
-
-      const calfRings = [];
-      const cStations = [
-        { t: 0.00, rx: 0.068 * cScale, rz: 0.072 * cScale, gastro: 0.2 },
-        { t: 0.30, rx: 0.078 * cScale, rz: 0.086 * cScale, gastro: 1.0 },
-        { t: 0.62, rx: 0.058 * cScale, rz: 0.064 * cScale, gastro: 0.6 },
-        { t: 0.88, rx: 0.044 * cScale, rz: 0.048 * cScale, gastro: 0.2 },
-        { t: 1.00, rx: 0.042 * cScale, rz: 0.046 * cScale, gastro: 0.1 }
-      ];
-      cStations.forEach(st => {
-        const cy = -st.t * 0.32;
-        const cz = -st.t * (isDigi ? 0.16 : 0.02);
-        calfRings.push(makeAnatomicalRing(
-          new BABYLON.Vector3(0, cy, cz),
-          st.rx,
-          st.rz,
-          steps,
-          (theta, cosT, sinT) => {
-            const calfBulge = sinT < -0.2 ? (-sinT) * 0.026 * cScale * st.gastro : 0;
-            return { addZ: -calfBulge };
-          }
-        ));
-      });
-      createOrganicLoftMesh('calfLoft_' + sideKey, calfRings, 'Knee_' + sideKey, {
-        tipAccentStart: isDigi ? 0.70 : 0.55,
-        material: legMat,
-        smoothPasses: 1
-      });
-
-      const hockRings = [];
-      const hStations = [
-        { t: 0.00, rx: 0.044 * cScale, rz: 0.050 * cScale },
-        { t: 0.35, rx: 0.038 * cScale, rz: 0.042 * cScale },
-        { t: 0.75, rx: 0.042 * cScale, rz: 0.045 * cScale },
-        { t: 1.00, rx: 0.048 * cScale, rz: 0.052 * cScale }
-      ];
-      hStations.forEach(st => {
-        const cy = -st.t * (isDigi ? 0.24 : 0.27);
-        const cz = st.t * (isDigi ? 0.14 : 0.08);
-        hockRings.push(makeAnatomicalRing(new BABYLON.Vector3(0, cy, cz), st.rx, st.rz, 20));
-      });
-      createOrganicLoftMesh('tarsusLoft_' + sideKey, hockRings, 'Ankle_' + sideKey, {
-        material: legId === 'leg_gryphon' ? materials.claws : materials.accent,
-        smoothPasses: 1
-      });
-
-      const footBase = BABYLON.MeshBuilder.CreateSphere('footCushion_' + sideKey, {
-        diameterX: 0.115 * cScale, diameterY: 0.068, diameterZ: 0.15, segments: 16
-      }, scene);
-      footBase.position.set(0, 0.028, 0.035);
-      attachPartMesh(footBase, 'Foot_' + sideKey, legId === 'leg_gryphon' ? materials.claws : materials.accent);
-
-      for (let t = 0; t < 4; t++) {
-        const xOff = (t - 1.5) * 0.028 * cScale;
-        const zFwd = (1.5 - Math.abs(t - 1.5)) * 0.015;
-        const toeBean = BABYLON.MeshBuilder.CreateSphere('toeDigit_' + sideKey + '_' + t, {
-          diameterX: 0.034 * cScale, diameterY: 0.050, diameterZ: 0.075, segments: 12
-        }, scene);
-        toeBean.position.set(xOff, 0.024, 0.095 + zFwd);
-        attachPartMesh(toeBean, 'Foot_' + sideKey, legId === 'leg_gryphon' ? materials.claws : materials.secondary);
-
-        const talon = BABYLON.MeshBuilder.CreateCylinder('footClaw_' + sideKey + '_' + t, {
-          diameterTop: 0.002, diameterBottom: 0.018, height: 0.048, tessellation: 10
-        }, scene);
-        talon.rotation.x = Math.PI / 2 + 0.18;
-        talon.position.set(xOff, 0.020, 0.142 + zFwd);
-        attachPartMesh(talon, 'Foot_' + sideKey, materials.claws);
-      }
-    }
-
-    function buildWingsGeometry(wingsId) {
-      if (wingsId === 'wing_none') return;
-      const wScale = state.morphs.wings || 1.0;
-
-      ['L', 'R'].forEach(sideKey => {
-        const s = sideKey === 'L' ? 1 : -1;
-        const b1 = 'Wing_' + sideKey + '1';
-        const b2 = 'Wing_' + sideKey + '2';
-
-        const armPath = [
-          new BABYLON.Vector3(0, 0, 0),
-          new BABYLON.Vector3(s * 0.22 * wScale, 0.13 * wScale, -0.04),
-          new BABYLON.Vector3(s * 0.42 * wScale, 0.20 * wScale, -0.08)
-        ];
-        const wingArm = BABYLON.MeshBuilder.CreateTube('wingArm_' + sideKey, {
-          path: armPath,
-          radiusFunction: (i) => (0.038 - i * 0.006) * wScale,
-          tessellation: 14,
-          cap: BABYLON.Mesh.CAP_ALL
-        }, scene);
-        attachPartMesh(wingArm, b1, wingsId === 'wing_holo' ? materials.accent : materials.organicSkin);
-
-        const outerPath = [
-          new BABYLON.Vector3(0, 0, 0),
-          new BABYLON.Vector3(s * 0.32 * wScale, 0.12 * wScale, -0.03),
-          new BABYLON.Vector3(s * 0.68 * wScale, -0.04 * wScale, -0.06)
-        ];
-        const wingOuter = BABYLON.MeshBuilder.CreateTube('wingOuter_' + sideKey, {
-          path: outerPath,
-          radiusFunction: (i) => (0.028 - i * 0.008) * wScale,
-          tessellation: 14,
-          cap: BABYLON.Mesh.CAP_ALL
-        }, scene);
-        attachPartMesh(wingOuter, b2, wingsId === 'wing_holo' ? materials.claws : materials.organicSkin);
-
-        if (wingsId === 'wing_dragon') {
-          const fingerTips = [
-            new BABYLON.Vector3(s * 0.68 * wScale, -0.05 * wScale, -0.06),
-            new BABYLON.Vector3(s * 0.56 * wScale, -0.36 * wScale, -0.07),
-            new BABYLON.Vector3(s * 0.34 * wScale, -0.48 * wScale, -0.08),
-            new BABYLON.Vector3(s * 0.08 * wScale, -0.44 * wScale, -0.07)
-          ];
-          const webPaths = [];
-          fingerTips.forEach((tip, idx) => {
-            const strutPts = [];
-            for (let k = 0; k <= 8; k++) {
-              const u = k / 8;
-              const p = BABYLON.Vector3.Lerp(new BABYLON.Vector3(0, 0, 0), tip, u);
-              p.z -= Math.sin(u * Math.PI) * 0.035;
-              strutPts.push(p);
-            }
-            webPaths.push(strutPts);
-            const fingerTube = BABYLON.MeshBuilder.CreateTube('dragonFinger_' + sideKey + '_' + idx, {
-              path: strutPts, radius: 0.011 * wScale, tessellation: 8
-            }, scene);
-            attachPartMesh(fingerTube, b2, materials.claws);
-          });
-          const patagium = BABYLON.MeshBuilder.CreateRibbon('patagium_' + sideKey, {
-            pathArray: webPaths, sideOrientation: BABYLON.Mesh.DOUBLESIDE
-          }, scene);
-          attachPartMesh(patagium, b2, materials.wingMembrane);
-        } else {
-          for (let f = 0; f < 10; f++) {
-            const u = f / 9;
-            const rootX = s * (0.04 + u * 0.60) * wScale;
-            const rootY = (0.02 + Math.sin(u * Math.PI) * 0.08 - u * 0.05) * wScale;
-            const featherLen = (0.48 - Math.abs(u - 0.35) * 0.32) * wScale;
-
-            const feather = BABYLON.MeshBuilder.CreateSphere('wingPinion_' + sideKey + '_' + f, {
-              diameterX: 0.085 * wScale,
-              diameterY: featherLen,
-              diameterZ: 0.016,
-              segments: 12
-            }, scene);
-            feather.position.set(rootX + s * u * 0.08 * wScale, rootY - featherLen * 0.42, -0.045 - f * 0.002);
-            feather.rotation.z = s * (0.15 + u * 0.65);
-            const fMat = wingsId === 'wing_holo' ? materials.glow : (f % 2 === 0 ? materials.secondary : materials.organicSkin);
-            attachPartMesh(feather, b2, fMat);
-          }
-        }
-      });
-    }
-
-    function buildTailGeometry(tailId) {
-      if (tailId === 'tail_none') return;
-      const tScale = state.morphs.tail || 1.0;
-      const steps = state.highSubD ? 28 : 18;
-
-      if (tailId === 'tail_gryphon') {
-        for (let f = -3; f <= 3; f++) {
-          const plume = BABYLON.MeshBuilder.CreateSphere('gryphTailFeather_' + f, {
-            diameterX: 0.095, diameterY: 0.018, diameterZ: 0.62 * tScale, segments: 14
-          }, scene);
-          plume.rotation.y = f * 0.14;
-          plume.rotation.x = -0.18;
-          plume.position.set(f * 0.045, -0.04, -0.28 * tScale);
-          attachPartMesh(plume, 'Tail_1', Math.abs(f) % 2 === 0 ? materials.secondary : materials.organicSkin);
-        }
-        return;
-      }
-
-      const isFennec = tailId === 'tail_fennec';
-      const isLeopard = tailId === 'tail_leopard';
-      const isDragon = tailId === 'tail_dragon';
-      const isCyber = tailId === 'tail_cyber';
-
-      const maxRadius = isFennec ? 0.145 : (isLeopard ? 0.068 : (isDragon ? 0.095 : 0.105));
-      const segBones = ['Tail_1', 'Tail_2', 'Tail_3'];
-
-      segBones.forEach((boneName, segIdx) => {
-        const rings = [];
-        const localSteps = 7;
-        for (let k = 0; k < localSteps; k++) {
-          const uLocal = k / (localSteps - 1);
-          const uGlobal = (segIdx + uLocal) / 3.0;
-
-          let profile = Math.sin(uGlobal * Math.PI);
-          if (isFennec) {
-            profile = 0.35 + Math.sin(uGlobal * Math.PI) * 0.85 * (1 - Math.pow(uGlobal, 3) * 0.65);
-          } else if (isLeopard) {
-            profile = 0.65 + Math.sin(uGlobal * Math.PI * 0.85) * 0.25;
-            if (uGlobal > 0.88) profile *= (1 - (uGlobal - 0.88) / 0.12);
-          } else if (isDragon || isCyber) {
-            profile = Math.max(0.06, 1.0 - uGlobal * 0.88);
-          } else {
-            profile = 0.40 + Math.sin(uGlobal * Math.PI) * 0.68;
-          }
-
-          const r = Math.max(0.008, maxRadius * profile);
-          const cz = -uLocal * 0.33 * tScale;
-          const cy = Math.sin(uGlobal * Math.PI * 1.5) * 0.02;
-
-          rings.push(makeAnatomicalRing(
-            new BABYLON.Vector3(0, cy, cz),
-            r,
-            r,
-            steps,
-            (theta, cosT, sinT) => {
-              let modR = 0;
-              if (isDragon && sinT > 0.75) {
-                modR = 0.035 * (1 - uGlobal * 0.5);
-              } else if (!isCyber && !isDragon) {
-                modR = Math.cos(theta * 7 + uGlobal * 6) * r * 0.08;
-              }
-              return { addX: cosT * modR, addY: sinT * modR };
-            }
-          ));
-        }
-
-        createOrganicLoftMesh('tailSegLoft_' + segIdx, rings, boneName, {
-          undersideCountershade: !isCyber,
-          tipAccentStart: segIdx === 2 ? 0.15 : 1.1,
-          tipUseSecondary: isFennec,
-          material: isCyber ? (segIdx === 2 ? materials.glow : materials.accent) : materials.organicSkin,
-          smoothPasses: 1
-        });
-      });
-    }
-
-    function applyMorphScalers() {
-      rigNodes['Root'].scaling.setAll(state.morphs.height);
-      rigNodes['Tail_1'].position.z = -0.14;
-      rigNodes['Tail_2'].position.z = -0.30 * state.morphs.tail;
-      rigNodes['Tail_3'].position.z = -0.32 * state.morphs.tail;
     }
 
     function updateBoneOverlayVisibility() {
@@ -2774,6 +1808,9 @@
     }
 
     function isPartEquipped(part) {
+      if (part.isToggleAccessory) {
+        return !!(state.accessories && state.accessories[part.slot]);
+      }
       if (part.slot === 'arm') {
         return state.equipped.armL === part.id || state.equipped.armR === part.id;
       }
@@ -2783,7 +1820,7 @@
       return state.equipped[part.slot] === part.id;
     }
 
-    function equipPart(partId, targetSlotKey = null) {
+    function _applyEquipPartCore(partId, targetSlotKey = null) {
       const part = PART_CATALOG.find(p => p.id === partId);
       if (!part) return;
 
@@ -2819,8 +1856,16 @@
       rebuildAvatarGeometry();
       renderPartsGrid();
       renderSocketDropzones();
-      document.getElementById('status-text').textContent = `Skinned ${part.name} (${part.species})`;
-      showToast(`✨ Lofted & 4-Bone Weighted: ${part.name}`);
+      document.getElementById('status-text').textContent = `Equipped ${part.name} (${part.badge})`;
+      showToast(`✨ Equipped: ${part.name}`);
+    }
+
+    function equipPart(partId, targetSlotKey = null) {
+      if (window.AFStudioLoader) {
+        window.AFStudioLoader.handleEquipPart(partId, targetSlotKey, _applyEquipPartCore);
+        return;
+      }
+      _applyEquipPartCore(partId, targetSlotKey);
     }
 
     function setDragHighlight3D(partId, active) {
@@ -2877,6 +1922,7 @@
 
         grid.appendChild(card);
       });
+      if (window.AFStudioLoader) window.AFStudioLoader.decoratePartCardsDom();
     }
 
     function renderSocketDropzones() {
@@ -2972,9 +2018,10 @@
       state.activeSpecies = speciesKey;
       state.characterName = '';
       state.baseBody = preset.baseBody || 'max';
-      state.equipped = { ...preset.equipped, pelvis: state.equipped.pelvis || 'pelvis_smooth' };
+      state.equipped = { ...preset.equipped, pelvis: (!state.adultContentEnabled && window.AFStudioLoader && AFStudioLoader.isPartAdultOnly(state.equipped.pelvis)) ? 'pelvis_smooth' : (state.equipped.pelvis || 'pelvis_smooth') };
       state.colors = { ...preset.colors };
       state.morphs = { ...preset.morphs };
+      if (window.AFStudioLoader) AFStudioLoader.applySpeciesAccessories(speciesKey);
 
       syncControlsFromState();
       updateBaseBodyButtons();
@@ -3039,6 +2086,7 @@
       document.getElementById('val-sos-curve').textContent = `${state.sos.curve}°`;
       document.getElementById('rng-sos-scrot').value = state.sos.scrot;
       document.getElementById('val-sos-scrot').textContent = state.sos.scrot.toFixed(2) + 'x';
+      if (window.AFStudioLoader) window.AFStudioLoader.syncCanonicalControlsFromState();
       sculptController.syncToolbarUI();
     }
 
@@ -3135,7 +2183,7 @@
         state.weightFalloffSigma = parseFloat(e.target.value);
         document.getElementById('val-weight-falloff').textContent = state.weightFalloffSigma.toFixed(2) + 'σ';
         avatarMeshGroup.forEach(m => {
-          if (m.metadata && m.metadata.boneName) {
+          if (m.metadata && m.metadata.boneName && !m.metadata.authoredPack) {
             computeMeshSkinWeights(m, m.metadata.boneName);
           }
         });
@@ -3163,8 +2211,8 @@
       document.getElementById('btn-reset-cam').addEventListener('click', () => {
         camera.alpha = Math.PI / 2.22;
         camera.beta = Math.PI / 2.25;
-        camera.radius = 3.65;
-        camera.target.set(0, 1.15, 0);
+        camera.radius = 2.95;
+        camera.target.set(0, 0.92, 0);
       });
 
       document.querySelectorAll('.rtab-btn').forEach(btn => {
@@ -3238,16 +2286,16 @@
         document.getElementById('rng-morph-' + m).addEventListener('input', (e) => {
           state.morphs[m] = parseFloat(e.target.value);
           document.getElementById('val-morph-' + m).textContent = state.morphs[m].toFixed(2) + 'x';
-          rebuildAvatarGeometry();
+          if (window.AFStudioLoader) window.AFStudioLoader.applyLiveSliders();
         });
       });
 
-      // BodySlide .OSD Sliders (Samson, Samuel, Samael, Glutes)
+      // BodySlide .OSD Sliders — live coupled morph target influences (zero mesh rebuilds)
       ['samson', 'samuel', 'samael', 'glutes', 'traps', 'meaner'].forEach(k => {
         document.getElementById('rng-bsd-' + k).addEventListener('input', (e) => {
           state.bodyslide[k] = parseFloat(e.target.value);
           document.getElementById('val-bsd-' + k).textContent = `${state.bodyslide[k]}%`;
-          rebuildAvatarGeometry();
+          if (window.AFStudioLoader) window.AFStudioLoader.applyLiveSliders();
         });
       });
 
@@ -3296,15 +2344,16 @@
         });
         state.bodyslide = { samson: 0, samuel: 0, samael: 0, glutes: 25, traps: 15, meaner: 20 };
         state.sos = { length: 1.0, girth: 1.0, knot: 25, lift: 0, curve: 12, scrot: 1.0 };
+        state.coreSliders = {};
         syncControlsFromState();
-        rebuildAvatarGeometry();
+        if (window.AFStudioLoader) window.AFStudioLoader.applyLiveSliders();
       });
 
       ['primary', 'secondary', 'accent', 'glow', 'claws'].forEach(k => {
         document.getElementById('col-' + k).addEventListener('input', (e) => {
           state.colors[k] = e.target.value;
           document.getElementById('hex-' + k).textContent = e.target.value.toUpperCase();
-          rebuildAvatarGeometry();
+          if (window.AFStudioLoader) window.AFStudioLoader.applyLiveColors();
         });
       });
 
@@ -3336,7 +2385,7 @@
 
       document.getElementById('btn-randomize').addEventListener('click', () => {
         const pickRandom = (slot) => {
-          const list = PART_CATALOG.filter(p => p.slot === slot);
+          const list = PART_CATALOG.filter(p => p.slot === slot && !p.isToggleAccessory && (!p.adultOnly || state.adultContentEnabled));
           return list[Math.floor(Math.random() * list.length)].id;
         };
         const bases = ['max', 'maxine', 'maxwell', 'bara'];
