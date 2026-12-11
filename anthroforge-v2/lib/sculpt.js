@@ -1094,9 +1094,23 @@
       lastProgBindPoint: null
     };
 
+    function ensureBoneCapacity() {
+      var needed = Math.max(1, boneHierarchy.length);
+      if (needed > numBones) {
+        numBones = needed;
+        invBindMatrices = new Float32Array(numBones * 16);
+        boneSkinMatrices = new Float32Array(numBones * 16);
+      }
+      boneIndexMap = {};
+      for (var bi = 0; bi < boneHierarchy.length; bi++) {
+        boneIndexMap[boneHierarchy[bi].name] = bi;
+      }
+    }
+
     function captureBindPoseMatrices() {
       var rigNodes = getRigNodes ? getRigNodes() : null;
       if (!rigNodes) return;
+      ensureBoneCapacity();
       for (var i = 0; i < boneHierarchy.length; i++) {
         var node = rigNodes[boneHierarchy[i].name];
         if (!node) continue;
@@ -1110,6 +1124,7 @@
     function updateBoneSkinMatrices() {
       var rigNodes = getRigNodes ? getRigNodes() : null;
       if (!rigNodes) return boneSkinMatrices;
+      ensureBoneCapacity();
       for (var i = 0; i < boneHierarchy.length; i++) {
         var node = rigNodes[boneHierarchy[i].name];
         var dst = boneSkinMatrices.subarray(i * 16, (i + 1) * 16);

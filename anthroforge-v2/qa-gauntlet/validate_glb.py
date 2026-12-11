@@ -49,6 +49,61 @@ CONTRACT_BONES = [
 ]
 assert len(CONTRACT_BONES) == 36
 
+# Plan-aware bone contracts (BODY_PLANS.md §3.2 & §3.3).
+PLAN_CONTRACTS = {
+    "plan.biped": CONTRACT_BONES,
+    "plan.biped_digitigrade": CONTRACT_BONES + ["Hock_L", "Hock_R"],
+    "plan.quadruped_taur": [
+        "Root", "Pelvis", "Spine1", "Chest", "Neck", "Head", "Jaw",
+        "Ear_L", "Ear_R",
+        "Shoulder_L", "Elbow_L", "Wrist_L",
+        "Shoulder_R", "Elbow_R", "Wrist_R",
+        "BarrelRoot", "Barrel1", "Barrel2", "RearPelvis",
+        "ForeHip_L", "ForeKnee_L", "ForeAnkle_L", "ForeFoot_L",
+        "ForeHip_R", "ForeKnee_R", "ForeAnkle_R", "ForeFoot_R",
+        "HindHip_L", "HindKnee_L", "HindHock_L", "HindFoot_L",
+        "HindHip_R", "HindKnee_R", "HindHock_R", "HindFoot_R",
+        "Wing_L1", "Wing_L2", "Wing_R1", "Wing_R2",
+        "Tail_1", "Tail_2", "Tail_3",
+        "GenBase", "GenScrot", "Gen01", "Gen02", "Gen03", "Gen04",
+    ],
+    "plan.quadruped_feral": [
+        "Root", "Pelvis", "Spine1", "Chest", "Neck", "Head", "Jaw",
+        "Ear_L", "Ear_R",
+        "ForeHip_L", "ForeKnee_L", "ForeAnkle_L", "ForeFoot_L",
+        "ForeHip_R", "ForeKnee_R", "ForeAnkle_R", "ForeFoot_R",
+        "HindHip_L", "HindKnee_L", "HindHock_L", "HindFoot_L",
+        "HindHip_R", "HindKnee_R", "HindHock_R", "HindFoot_R",
+        "Wing_L1", "Wing_L2", "Wing_R1", "Wing_R2",
+        "Tail_1", "Tail_2", "Tail_3",
+        "GenBase", "GenScrot", "Gen01", "Gen02", "Gen03", "Gen04",
+    ],
+    "plan.naga": [
+        "Root", "Pelvis", "Spine1", "Chest", "Neck", "Head", "Jaw",
+        "Ear_L", "Ear_R",
+        "Shoulder_L", "Elbow_L", "Wrist_L",
+        "Shoulder_R", "Elbow_R", "Wrist_R",
+        "Wing_L1", "Wing_L2", "Wing_R1", "Wing_R2",
+        "Serpent_1", "Serpent_2", "Serpent_3", "Serpent_4",
+        "Serpent_5", "Serpent_6", "Serpent_7", "Serpent_8",
+        "GenBase", "GenScrot", "Gen01", "Gen02", "Gen03", "Gen04",
+    ],
+}
+
+
+def detect_plan_contract(jnames):
+    """Return ``(plan_key, expected_bones)`` best matching the skin's joints."""
+    jset = set(jnames)
+    if "Serpent_1" in jset:
+        return "plan.naga", PLAN_CONTRACTS["plan.naga"]
+    if "BarrelRoot" in jset:
+        return "plan.quadruped_taur", PLAN_CONTRACTS["plan.quadruped_taur"]
+    if "ForeHip_L" in jset or "HindHip_L" in jset:
+        return "plan.quadruped_feral", PLAN_CONTRACTS["plan.quadruped_feral"]
+    if "Hock_L" in jset or "Hock_R" in jset:
+        return "plan.biped_digitigrade", PLAN_CONTRACTS["plan.biped_digitigrade"]
+    return "plan.biped", CONTRACT_BONES
+
 VALID_ROLES = ("avatar", "part", "import")
 DEGEN_FAIL_RATIO = 0.001  # > 0.1% degenerate triangles = fail; <= 0.1% = warn
 
@@ -60,6 +115,7 @@ PART_BONE_PREFIXES = (
     "Thumb", "Index", "Middle", "Ring", "Pinky",
     "Hip", "Thigh", "Knee", "Shin", "Ankle", "Hock", "Metatarsus",
     "Foot", "Toe", "Dewclaw", "Claw",
+    "Barrel", "RearPelvis", "Fore", "Hind", "Serpent",
     "Wing", "Tail", "Shaft", "Sac", "Teat", "Gen", "Sheath", "Pouch",
     "Udder", "Breast", "Fin", "Tentacle", "Crest", "Mane", "CC_Base_",
 )
@@ -553,16 +609,19 @@ def validate(path, role="avatar"):
         joints = sk.get("joints", [])
         jnames = [node_names[j] if j < len(node_names) else None for j in joints]
         part_rec = [n for n in jnames if _is_recognized_part_bone(n)]
+        detected_plan, expected_bones = detect_plan_contract(jnames)
         entry = {
             "index": si,
             "joint_count": len(joints),
             "joint_names": jnames,
             "has_inverse_bind_matrices": "inverseBindMatrices" in sk,
+            "detected_plan": detected_plan,
+            "contract_expected": len(expected_bones),
         }
-        matches = [n for n in CONTRACT_BONES if n in jnames]
+        matches = [n for n in expected_bones if n in jnames]
         entry["contract_matched"] = len(matches)
-        entry["contract_missing"] = [n for n in CONTRACT_BONES if n not in jnames]
-        entry["contract_extra"] = [n for n in jnames if n not in CONTRACT_BONES]
+        entry["contract_missing"] = [n for n in expected_bones if n not in jnames]
+        entry["contract_extra"] = [n for n in jnames if n not in expected_bones]
         entry["part_recognized_joints"] = len(part_rec)
         if best is None or (len(matches), len(part_rec)) > (
             best["contract_matched"], best["part_recognized_joints"]
@@ -570,8 +629,9 @@ def validate(path, role="avatar"):
             best = entry
     if best is not None:
         skin_rep.update(best)
+        expected_count = best["contract_expected"]
         skin_rep["contract_full_match"] = (
-            best["contract_matched"] == 36 and best["joint_count"] == 36)
+            best["contract_matched"] == expected_count and best["joint_count"] == expected_count)
     rep["skin"] = skin_rep
     rep["primitives_with_joints"] = prims_with_joints
     rep["primitives_with_weights"] = prims_with_weights
@@ -600,9 +660,11 @@ def validate(path, role="avatar"):
     elif role == "import":
         st["contract"] = "ok" if skin_rep.get("contract_full_match") else "warn"
     else:  # avatar
+        expected_count = skin_rep.get("contract_expected", 36)
+        warn_floor = max(1, int(expected_count * 0.8))
         if skin_rep.get("contract_full_match"):
             st["contract"] = "ok"
-        elif skin_rep.get("contract_matched", 0) >= 30:
+        elif skin_rep.get("contract_matched", 0) >= warn_floor:
             st["contract"] = "warn"
         else:
             st["contract"] = "fail"

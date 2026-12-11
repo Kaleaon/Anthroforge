@@ -36,6 +36,7 @@ from .errors import GeometryError
 from .geometry import (
     DEFAULT_FIELD_ORDER,
     DEFAULT_TISSUE_PROFILE,
+    build_plan_lower_body,
     compose_body_fields,
     compose_head_fields,
     count_flips,
@@ -47,6 +48,7 @@ from .geometry import (
     signed_volume,
     write_glb,
 )
+from .plans import PlanRegistry
 from .sliders import CouplingRegistry, SliderRegistry
 
 APP_ROOT = Path(__file__).resolve().parent.parent
@@ -102,11 +104,16 @@ SPEC_HEAD_SLIDER_MAP: dict[str, str] = {
 
 @dataclass
 class Library:
-    """The three registries a build needs, loaded from one library."""
+    """The registries a build needs, loaded from one library.
+
+    ``plans`` is strictly lazy (zero file opens on construction) so default
+    ``plan.biped`` builds never pay extra I/O.
+    """
 
     sliders: SliderRegistry
     couplings: CouplingRegistry
     bases: BaseRegistry
+    plans: PlanRegistry = field(default_factory=lambda: PlanRegistry(DEFAULT_LIBRARY / "plans"))
 
     @classmethod
     def load(cls, library: str | Path = DEFAULT_LIBRARY) -> Library:
@@ -115,6 +122,7 @@ class Library:
             sliders=SliderRegistry.from_folder(library / "sliders"),
             couplings=CouplingRegistry.from_folder(library / "couplings"),
             bases=BaseRegistry(library / "bases"),
+            plans=PlanRegistry(library / "plans"),
         )
 
 
@@ -125,6 +133,8 @@ class BuildReport:
     character_id: str
     base_id: str
     effective_sliders: dict[str, float]
+    body_plan: str = "plan.biped"
+    leg_style: str = "plantigrade"
     head_base_id: str | None = None
     field_order: list[str] = field(default_factory=list)
     derived: dict[str, float] = field(default_factory=dict)
@@ -327,6 +337,27 @@ def build_character(
     applied = sorted(set(body_res.applied) | set(head_res.applied if head_res else ()))
     unapplied = sorted(set(body_res.unapplied) | set(head_res.unapplied if head_res else ()))
 
+    # 2b. Modular Body-Plan Lower Body & Per-Plan Slider Instance Lookup
+    # Default plan.biped takes the fast path with zero extra file opens.
+    body_plan = character.body_plan
+    leg_style = character.leg_style
+    extra_plan_meshes: dict[str, tuple[np.ndarray, np.ndarray]] | None = None
+    plan_applied: set[str] = set()
+    plan_info: dict | None = None
+    if body_plan != "plan.biped":
+        library.plans.get(body_plan)
+        plan_slider_vals: dict[str, float] = {}
+        for sid, val in effective.sliders.items():
+            rec = library.sliders.find(sid)
+            if rec is not None and rec.plan_instance_for(body_plan) is not None:
+                plan_slider_vals[sid] = float(val)
+                plan_applied.add(sid)
+        plan_info = build_plan_lower_body(body_plan, leg_style, plan_slider_vals)
+        extra_plan_meshes = plan_info["meshes"]
+        if plan_applied:
+            applied = sorted(set(applied) | plan_applied)
+            unapplied = [sid for sid in unapplied if sid not in plan_applied]
+
     # 3. Finite, Fold, & Degenerate-Face Gates (body + head)
     nonfinite_vertices = int((~np.isfinite(positions).all(axis=1)).sum())
     if head_res is not None:
@@ -387,14 +418,39 @@ def build_character(
             if mp.role == "anatomy" and not include_anatomy_layers:
                 continue
             head_glb_meshes[mname] = (head_res.meshes[mname], mp.triangles)
-        head_mount = head_base.neck_mount
+        head_mount = dict(head_base.neck_mount) if isinstance(head_base.neck_mount, dict) else head_base.neck_mount
+
+    export_body_positions = positions
+    export_body_triangles = base.triangles
+    include_body = True
+    if plan_info is not None:
+        if body_plan == "plan.quadruped_feral":
+            include_body = False
+            if plan_info.get("head_mount_override") is not None:
+                head_mount = plan_info["head_mount_override"]
+        else:
+            # Keep hm08 upper torso (above pelvis junction) seated onto the modular lower body
+            upper_mask = positions[:, 2] >= 0.88
+            upper_face_mask = upper_mask[base.triangles].all(axis=1)
+            if upper_face_mask.any():
+                export_body_triangles = base.triangles[upper_face_mask]
+            offset_y = float(plan_info.get("torso_offset_y", 0.0))
+            if abs(offset_y) > 1e-6:
+                export_body_positions = positions.copy()
+                export_body_positions[:, 2] += offset_y
+                if isinstance(head_mount, dict) and "translation" in head_mount:
+                    t = list(head_mount["translation"])
+                    t[2] = float(t[2]) + offset_y
+                    head_mount["translation"] = t
 
     glb = write_glb(
         out_path,
-        positions,
-        base.triangles,
+        export_body_positions,
+        export_body_triangles,
         head_meshes=head_glb_meshes,
         head_mount=head_mount,
+        extra_meshes=extra_plan_meshes,
+        include_body=include_body,
     )
     qa = run_qa_gauntlet(glb) if run_qa else None
     warnings = _merge_warnings(report, effective) + instance_warnings + preset_head_warnings
@@ -415,6 +471,8 @@ def build_character(
     return BuildReport(
         character_id=character.id,
         base_id=base.id,
+        body_plan=body_plan,
+        leg_style=leg_style,
         head_base_id=head_base.id if head_base is not None else None,
         field_order=field_order,
         effective_sliders=dict(effective.sliders),

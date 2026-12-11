@@ -1,0 +1,33 @@
+{
+  "format": "anthroforge.character",
+  "version": 1,
+  "id": "chr_preset_centaur_taur",
+  "name": "Equine Centaur (Taur)",
+  "body_plan": "plan.quadruped_taur",
+  "leg_style": "plantigrade",
+  "base": {
+    "body": "af_body_neutral_v1",
+    "head": "af_head_neutral_v2"
+  },
+  "sliders": {
+    "body.muscle": 0.65,
+    "body.torso.mass": 0.55,
+    "body.himbo.torso_width": 0.65,
+    "plan.foreleg.length": 1.05,
+    "plan.hindleg.length": 1.0
+  },
+  "species_preset": {
+    "preset_id": "centaur_taur",
+    "species": "equine (centaur taur)",
+    "head_sliders": {}
+  },
+  "parts": [],
+  "fur": {
+    "profile": "species.clydesdale.coat"
+  },
+  "materials": {},
+  "identity": {},
+  "provenance": {
+    "source": "anthroforge-v2/BODY_PLANS.md"
+  }
+}

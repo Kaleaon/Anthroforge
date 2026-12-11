@@ -1869,6 +1869,283 @@ def _validate_and_prepare_mesh(
     return pos, vn, idx
 
 
+def _closed_loft_tube(
+    centers: np.ndarray,
+    radii_x: np.ndarray,
+    radii_y: np.ndarray,
+    *,
+    sides: int = 16,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Build a watertight, outward-wound closed lofted tube in glTF Y-up coords."""
+    centers = np.asarray(centers, dtype=np.float64)
+    rx = np.asarray(radii_x, dtype=np.float64)
+    ry = np.asarray(radii_y, dtype=np.float64)
+    m = len(centers)
+    if m < 2:
+        raise GeometryError("_closed_loft_tube requires at least 2 stations")
+
+    # Compute smooth tangents and orthonormal frames via parallel transport.
+    tangents = np.zeros((m, 3), dtype=np.float64)
+    tangents[0] = centers[1] - centers[0]
+    tangents[-1] = centers[-1] - centers[-2]
+    if m > 2:
+        tangents[1:-1] = centers[2:] - centers[:-2]
+    tnorm = np.linalg.norm(tangents, axis=1, keepdims=True)
+    tangents = np.where(tnorm > 1e-12, tangents / np.maximum(tnorm, 1e-12), np.array([0.0, -1.0, 0.0]))
+
+    # Initial reference normal
+    t0 = tangents[0]
+    ref = np.array([1.0, 0.0, 0.0]) if abs(t0[0]) < 0.85 else np.array([0.0, 1.0, 0.0])
+    u = np.cross(t0, ref)
+    u /= max(float(np.linalg.norm(u)), 1e-12)
+    v = np.cross(t0, u)
+    v /= max(float(np.linalg.norm(v)), 1e-12)
+
+    angles = np.linspace(0.0, 2.0 * np.pi, sides, endpoint=False)
+    cos_a = np.cos(angles)
+    sin_a = np.sin(angles)
+
+    rings = np.empty((m, sides, 3), dtype=np.float64)
+    for k in range(m):
+        tk = tangents[k]
+        if k > 0:
+            # Project previous u onto plane orthogonal to tk
+            u_proj = u - np.dot(u, tk) * tk
+            un = float(np.linalg.norm(u_proj))
+            if un > 1e-9:
+                u = u_proj / un
+            else:
+                ref_k = np.array([1.0, 0.0, 0.0]) if abs(tk[0]) < 0.85 else np.array([0.0, 1.0, 0.0])
+                u = np.cross(tk, ref_k)
+                u /= max(float(np.linalg.norm(u)), 1e-12)
+            v = np.cross(tk, u)
+            v /= max(float(np.linalg.norm(v)), 1e-12)
+        rings[k] = (
+            centers[k][None, :]
+            + (rx[k] * cos_a)[:, None] * u[None, :]
+            + (ry[k] * sin_a)[:, None] * v[None, :]
+        )
+
+    start_cap = centers[0] - tangents[0] * max(min(rx[0], ry[0]) * 0.35, 0.005)
+    end_cap = centers[-1] + tangents[-1] * max(min(rx[-1], ry[-1]) * 0.35, 0.005)
+
+    verts = np.vstack([rings.reshape(-1, 3), start_cap[None, :], end_cap[None, :]])
+    start_idx = m * sides
+    end_idx = m * sides + 1
+
+    tris: list[tuple[int, int, int]] = []
+    for k in range(m - 1):
+        b0 = k * sides
+        b1 = (k + 1) * sides
+        for j in range(sides):
+            jn = (j + 1) % sides
+            tris.append((b0 + j, b1 + j, b1 + jn))
+            tris.append((b0 + j, b1 + jn, b0 + jn))
+    for j in range(sides):
+        jn = (j + 1) % sides
+        tris.append((start_idx, j, jn))
+        b_last = (m - 1) * sides
+        tris.append((end_idx, b_last + jn, b_last + j))
+
+    tri_arr = np.asarray(tris, dtype=np.int64)
+    if signed_volume(verts, tri_arr) < 0.0:
+        tri_arr = tri_arr[:, [0, 2, 1]]
+    return verts, tri_arr
+
+
+def build_plan_lower_body(
+    body_plan: str,
+    leg_style: str = "plantigrade",
+    plan_sliders: dict[str, float] | None = None,
+) -> dict[str, Any]:
+    """Build watertight modular lower-body + collar meshes in glTF Y-up space.
+
+    Returns a dict with:
+      - ``meshes``: ``{node_name: (positions_gltf, triangles)}``
+      - ``torso_offset_y``: vertical shift (metres) for hm08 upper body if used
+      - ``head_mount_override``: optional Frame-1 ``{"translation": [x, depth, height]}``
+      - ``ground_y``: minimum Y across all generated plan meshes (0.0)
+      - ``barrel_pitch_rad``: barrel pitch angle for quadruped plans
+    """
+    ps = plan_sliders or {}
+    fore_scale = float(ps.get("plan.foreleg.length", 1.0))
+    hind_scale = float(ps.get("plan.hindleg.length", 1.0))
+    serpent_len = float(ps.get("serpent.length", 1.0))
+    serpent_girth = float(ps.get("serpent.girth", 1.0))
+
+    meshes: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+    barrel_pitch_rad = 0.0
+    torso_offset_y = 0.0
+    head_mount_override: dict[str, Any] | None = None
+
+    if body_plan == "plan.quadruped_taur":
+        fore_drop = 0.96 * fore_scale
+        hind_drop = 0.96 * hind_scale
+        barrel_span = 0.86
+        barrel_pitch_rad = float(np.arctan2(fore_drop - hind_drop, barrel_span))
+        z_front = 0.14
+        z_rear = z_front - barrel_span
+
+        # Fitted barrel collar at the taur pelvis/barrel junction
+        collar_c = np.array([
+            [0.0, fore_drop + 0.12, 0.02],
+            [0.0, fore_drop + 0.04, 0.01],
+            [0.0, fore_drop - 0.05, -0.02],
+        ])
+        meshes["plan_collar"] = _closed_loft_tube(
+            collar_c, np.array([0.19, 0.23, 0.24]), np.array([0.16, 0.21, 0.22]), sides=18
+        )
+
+        # Horizontal equine barrel (pitched between fore_drop and hind_drop)
+        ts = np.linspace(0.0, 1.0, 7)
+        barrel_c = np.stack([
+            np.zeros_like(ts),
+            fore_drop * (1.0 - ts) + hind_drop * ts - 0.02,
+            (z_front + 0.08) * (1.0 - ts) + (z_rear - 0.08) * ts,
+        ], axis=1)
+        barrel_rx = np.array([0.21, 0.25, 0.24, 0.23, 0.24, 0.25, 0.20])
+        barrel_ry = np.array([0.20, 0.26, 0.27, 0.25, 0.25, 0.26, 0.20])
+        meshes["plan_barrel"] = _closed_loft_tube(barrel_c, barrel_rx, barrel_ry, sides=18)
+
+        # Independent foreleg and hindleg pairs grounded at y = 0
+        for side_name, sx in (("L", 0.17), ("R", -0.17)):
+            f_y = np.array([fore_drop - 0.04, fore_drop * 0.62, fore_drop * 0.30, 0.05, 0.018])
+            f_z = np.array([z_front, z_front + 0.02, z_front - 0.01, z_front + 0.02, z_front + 0.03])
+            f_c = np.stack([np.full(5, sx), f_y, f_z], axis=1)
+            f_r = np.array([0.085, 0.062, 0.046, 0.042, 0.050])
+            meshes[f"plan_foreleg_{side_name}"] = _closed_loft_tube(f_c, f_r, f_r, sides=14)
+
+            h_y = np.array([hind_drop - 0.04, hind_drop * 0.64, hind_drop * 0.34, 0.05, 0.018])
+            h_z = np.array([z_rear, z_rear + 0.06, z_rear - 0.07, z_rear - 0.01, z_rear + 0.01])
+            h_c = np.stack([np.full(5, sx), h_y, h_z], axis=1)
+            h_r = np.array([0.095, 0.068, 0.048, 0.044, 0.052])
+            meshes[f"plan_hindleg_{side_name}"] = _closed_loft_tube(h_c, h_r, h_r, sides=14)
+
+        tail_c = np.array([
+            [0.0, hind_drop + 0.02, z_rear - 0.08],
+            [0.0, hind_drop - 0.12, z_rear - 0.26],
+            [0.0, max(0.18, hind_drop - 0.38), z_rear - 0.36],
+        ])
+        meshes["plan_tail"] = _closed_loft_tube(
+            tail_c, np.array([0.048, 0.056, 0.028]), np.array([0.048, 0.056, 0.028]), sides=12
+        )
+        torso_offset_y = fore_drop - 0.96
+
+    elif body_plan == "plan.quadruped_feral":
+        fore_drop = 0.78 * fore_scale
+        hind_drop = 0.78 * hind_scale
+        barrel_span = 0.84
+        barrel_pitch_rad = float(np.arctan2(fore_drop - hind_drop, barrel_span))
+        z_front = 0.42
+        z_rear = z_front - barrel_span
+
+        ts = np.linspace(0.0, 1.0, 7)
+        barrel_c = np.stack([
+            np.zeros_like(ts),
+            fore_drop * (1.0 - ts) + hind_drop * ts,
+            (z_front + 0.06) * (1.0 - ts) + (z_rear - 0.06) * ts,
+        ], axis=1)
+        barrel_rx = np.array([0.19, 0.22, 0.21, 0.18, 0.19, 0.20, 0.16])
+        barrel_ry = np.array([0.19, 0.24, 0.23, 0.19, 0.19, 0.21, 0.16])
+        meshes["plan_barrel"] = _closed_loft_tube(barrel_c, barrel_rx, barrel_ry, sides=18)
+
+        # Horizontal neck collar at forequarters for species head mount
+        neck_c = np.array([
+            [0.0, fore_drop + 0.04, z_front + 0.02],
+            [0.0, fore_drop + 0.14, z_front + 0.14],
+            [0.0, fore_drop + 0.22, z_front + 0.26],
+        ])
+        meshes["plan_collar"] = _closed_loft_tube(
+            neck_c, np.array([0.14, 0.12, 0.105]), np.array([0.15, 0.12, 0.105]), sides=16
+        )
+
+        is_digi = leg_style == "digitigrade"
+        for side_name, sx in (("L", 0.15), ("R", -0.15)):
+            f_y = np.array([fore_drop - 0.03, fore_drop * 0.58, fore_drop * 0.26, 0.04, 0.016])
+            f_z = np.array([z_front, z_front - 0.03, z_front + (0.04 if is_digi else 0.01), z_front + 0.03, z_front + 0.04])
+            f_c = np.stack([np.full(5, sx), f_y, f_z], axis=1)
+            f_r = np.array([0.074, 0.054, 0.042, 0.038, 0.046])
+            meshes[f"plan_foreleg_{side_name}"] = _closed_loft_tube(f_c, f_r, f_r, sides=14)
+
+            h_y = np.array([hind_drop - 0.03, hind_drop * 0.62, hind_drop * 0.30, 0.04, 0.016])
+            h_z = np.array([z_rear, z_rear + 0.07, z_rear - (0.08 if is_digi else 0.03), z_rear - 0.01, z_rear + 0.02])
+            h_c = np.stack([np.full(5, sx), h_y, h_z], axis=1)
+            h_r = np.array([0.084, 0.060, 0.044, 0.040, 0.048])
+            meshes[f"plan_hindleg_{side_name}"] = _closed_loft_tube(h_c, h_r, h_r, sides=14)
+
+        tail_c = np.array([
+            [0.0, hind_drop + 0.02, z_rear - 0.05],
+            [0.0, hind_drop - 0.06, z_rear - 0.30],
+            [0.0, max(0.14, hind_drop - 0.16), z_rear - 0.55],
+        ])
+        meshes["plan_tail"] = _closed_loft_tube(
+            tail_c, np.array([0.052, 0.062, 0.026]), np.array([0.052, 0.062, 0.026]), sides=12
+        )
+        head_mount_override = {"translation": [0.0, z_front + 0.30, fore_drop + 0.24]}
+
+    elif body_plan == "plan.naga":
+        base_rad = 0.165 * serpent_girth
+        total_len = 2.8 * serpent_len
+        pelvis_y = 0.94
+
+        # Fitted pelvic girdle/collar bridging hm08 upper torso to serpent column
+        collar_c = np.array([
+            [0.0, pelvis_y + 0.10, 0.0],
+            [0.0, pelvis_y, 0.0],
+            [0.0, pelvis_y - 0.12, -0.02],
+        ])
+        meshes["plan_collar"] = _closed_loft_tube(
+            collar_c,
+            np.array([0.185, max(0.18, base_rad * 1.06), base_rad * 1.02]),
+            np.array([0.145, max(0.15, base_rad * 0.96), base_rad * 0.96]),
+            sides=20,
+        )
+
+        # Segmented serpent column descending to ventral ground contact at y = 0
+        n_st = 16
+        s_t = np.linspace(0.0, 1.0, n_st)
+        radii = base_rad * (1.0 - 0.80 * (s_t ** 1.25))
+        radii = np.maximum(radii, 0.024)
+        # First 4 stations descend from pelvis_y to ventral contact (y = radii[k]),
+        # remaining stations coil along the ground with y = radii[k] so ventral surface sits at y = 0.
+        y_vals = np.empty(n_st, dtype=np.float64)
+        z_vals = np.empty(n_st, dtype=np.float64)
+        x_vals = np.empty(n_st, dtype=np.float64)
+        for k, t_k in enumerate(s_t):
+            if t_k <= 0.28:
+                u = t_k / 0.28
+                y_vals[k] = pelvis_y * (1.0 - u) + radii[k] * u
+                z_vals[k] = -0.26 * u * serpent_len
+                x_vals[k] = 0.04 * np.sin(u * np.pi)
+            else:
+                u = (t_k - 0.28) / 0.72
+                y_vals[k] = radii[k]
+                z_vals[k] = (-0.26 - 0.62 * total_len * u) * 0.55
+                x_vals[k] = 0.34 * np.sin(u * 2.1 * np.pi) * (1.0 - 0.35 * u)
+        serp_c = np.stack([x_vals, y_vals, z_vals], axis=1)
+        meshes["plan_serpent"] = _closed_loft_tube(serp_c, radii, radii * 0.92, sides=20)
+
+    # Shift all generated plan meshes so the lowest vertex sits at y = 0.0
+    ground_y = 0.0
+    if meshes:
+        min_y = min(float(v[:, 1].min()) for v, _ in meshes.values())
+        if abs(min_y) > 1e-6:
+            shift = np.array([0.0, -min_y, 0.0], dtype=np.float64)
+            meshes = {k: (v + shift, t) for k, (v, t) in meshes.items()}
+            torso_offset_y -= min_y
+            if head_mount_override is not None:
+                head_mount_override["translation"][2] -= min_y
+        ground_y = min(float(v[:, 1].min()) for v, _ in meshes.values())
+
+    return {
+        "meshes": meshes,
+        "torso_offset_y": float(torso_offset_y),
+        "head_mount_override": head_mount_override,
+        "ground_y": float(ground_y),
+        "barrel_pitch_rad": float(barrel_pitch_rad),
+    }
+
+
 def write_glb(
     path: str | Path,
     positions: np.ndarray,
@@ -1876,6 +2153,8 @@ def write_glb(
     *,
     head_meshes: dict[str, tuple[np.ndarray, np.ndarray]] | None = None,
     head_mount: dict[str, Any] | None = None,
+    extra_meshes: dict[str, tuple[np.ndarray, np.ndarray]] | None = None,
+    include_body: bool = True,
 ) -> Path:
     """Write a valid glTF 2.0 binary ``.glb``.
 
@@ -1884,6 +2163,9 @@ def write_glb(
     ``mesh_name -> (positions, triangles)``), writes a multi-node GLB
     containing ``body`` plus ``head_root`` parenting all head surface, part,
     and optional anatomy nodes (``Skull``, ``Muscles``, ``SkullMandible``).
+    When ``extra_meshes`` is provided (mapping ``node_name -> (positions_gltf,
+    triangles)``), appends those modular plan mesh nodes directly in glTF Y-up
+    coordinates.
     """
 
     def pad4(b: bytes) -> bytes:
@@ -1951,9 +2233,18 @@ def write_glb(
         })
         return mesh_idx
 
-    body_mesh_idx = append_mesh_primitive("body", positions, triangles, coord_mode="frame1")
-    nodes.append({"mesh": body_mesh_idx, "name": "body"})
-    scene_roots.append(0)
+    if include_body:
+        body_mesh_idx = append_mesh_primitive("body", positions, triangles, coord_mode="frame1")
+        body_node_idx = len(nodes)
+        nodes.append({"mesh": body_mesh_idx, "name": "body"})
+        scene_roots.append(body_node_idx)
+
+    if extra_meshes:
+        for ename, (epos, etris) in extra_meshes.items():
+            emidx = append_mesh_primitive(ename, epos, etris, coord_mode="gltf")
+            enode_idx = len(nodes)
+            nodes.append({"mesh": emidx, "name": ename})
+            scene_roots.append(enode_idx)
 
     if head_meshes:
         head_root_idx = len(nodes)

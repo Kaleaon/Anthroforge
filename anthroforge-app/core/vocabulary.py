@@ -65,6 +65,26 @@ HEAD_MAP: dict[str, str] = {
     "web_v2": "af_head_neutral_v2",
 }
 
+BODY_PLAN_MAP: dict[str, str] = {
+    "biped": "plan.biped",
+    "plan.biped": "plan.biped",
+    "taur": "plan.quadruped_taur",
+    "centaur": "plan.quadruped_taur",
+    "quadruped_taur": "plan.quadruped_taur",
+    "plan.quadruped_taur": "plan.quadruped_taur",
+    "feral": "plan.quadruped_feral",
+    "quadruped_feral": "plan.quadruped_feral",
+    "plan.quadruped_feral": "plan.quadruped_feral",
+    "naga": "plan.naga",
+    "serpent": "plan.naga",
+    "plan.naga": "plan.naga",
+}
+
+LEG_STYLE_MAP: dict[str, str] = {
+    "plantigrade": "plantigrade",
+    "digitigrade": "digitigrade",
+}
+
 # Web slider id -> (canonical slider id, scale). The web value is
 # multiplied by the scale to give the canonical value. Each entry is
 # an APPROXIMATE bridge (see module docstring): .osd differentials
@@ -135,6 +155,20 @@ def translate_record(record: dict) -> tuple[dict, list[str]]:
         identity_in.setdefault("base_head", web_head)
     out["base"] = base_out
 
+    # -- body_plan / leg_style --------------------------------------------
+    if "body_plan" in record and isinstance(record["body_plan"], str):
+        raw_plan = record["body_plan"]
+        out["body_plan"] = BODY_PLAN_MAP.get(raw_plan, raw_plan)
+    if "leg_style" in record and isinstance(record["leg_style"], str):
+        raw_leg = record["leg_style"]
+        out["leg_style"] = LEG_STYLE_MAP.get(raw_leg, raw_leg)
+    if "plan_sliders" in record and isinstance(record["plan_sliders"], dict):
+        out["plan_sliders"] = {
+            BODY_PLAN_MAP.get(pid, pid): dict(pmap)
+            for pid, pmap in record["plan_sliders"].items()
+            if isinstance(pmap, dict)
+        }
+
     # -- sliders ----------------------------------------------------------
     sliders_out: dict[str, float] = {}
     carried: dict[str, dict[str, float]] = {}
@@ -158,7 +192,7 @@ def translate_record(record: dict) -> tuple[dict, list[str]]:
                     "preserved under identity.unmapped_sliders"
                 )
         else:
-            # Already canonical (body.* / head.* registry ids): pass through.
+            # Already canonical (body.* / head.* / plan.* / serpent.* registry ids): pass through.
             sliders_out[sid] = value
     out["sliders"] = sliders_out
 

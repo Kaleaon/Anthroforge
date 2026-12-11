@@ -18,6 +18,7 @@
   <script src="../anthroforge-app/telegram-miniapp/vocabulary.js"></script>
   <script src="../anthroforge-app/telegram-miniapp/presets.js"></script>
   <script src="../anthroforge-app/telegram-miniapp/record.js"></script>
+  <script src="../anthroforge-app/telegram-miniapp/plan_rigs.js"></script>
   <style>
     :root {
       --bg-deep: #070b14;
@@ -166,6 +167,24 @@
 
     <!-- LEFT PANEL: Drag-and-Drop Modular Part Library & Anatomical Sockets -->
     <aside class="w-full lg:w-80 xl:w-96 glass-panel border-b lg:border-b-0 lg:border-r border-slate-800/80 flex flex-col z-10 max-h-[38vh] lg:max-h-none shrink-0">
+      <!-- Body Plan & Leg Style Architecture Selector -->
+      <div class="p-2.5 border-b border-slate-800/80 bg-slate-900/70 space-y-2">
+        <div class="flex items-center justify-between">
+          <span class="text-[11px] font-bold uppercase tracking-wider text-amber-400">Body Plan Contract</span>
+          <span id="lbl-rig-contract" class="text-[10px] font-mono-code text-cyan-300">plan.biped • plantigrade</span>
+        </div>
+        <div class="grid grid-cols-4 gap-1" id="body-plan-tabs">
+          <button type="button" data-plan="plan.biped" class="body-plan-btn py-1 px-1.5 rounded text-[11px] font-medium bg-amber-500/20 text-amber-200 border border-amber-400/60 transition" title="Upright bipedal humanoid / anthro rig">🧍 Biped</button>
+          <button type="button" data-plan="plan.quadruped_taur" class="body-plan-btn py-1 px-1.5 rounded text-[11px] font-medium bg-slate-800 text-slate-300 border border-slate-700 hover:border-amber-400/40 transition" title="Upright torso on quadruped barrel &amp; 4 legs">🐎 Centaur</button>
+          <button type="button" data-plan="plan.quadruped_feral" class="body-plan-btn py-1 px-1.5 rounded text-[11px] font-medium bg-slate-800 text-slate-300 border border-slate-700 hover:border-amber-400/40 transition" title="Horizontal quadruped spine &amp; 4 grounded limbs">🐺 Feral</button>
+          <button type="button" data-plan="plan.naga" class="body-plan-btn py-1 px-1.5 rounded text-[11px] font-medium bg-slate-800 text-slate-300 border border-slate-700 hover:border-amber-400/40 transition" title="Upright torso with 8-bone serpent coil">🐍 Naga</button>
+        </div>
+        <div class="grid grid-cols-2 gap-1" id="leg-style-tabs">
+          <button type="button" data-leg-style="plantigrade" class="leg-style-btn py-1 px-1.5 rounded text-[10px] font-medium bg-cyan-500/20 text-cyan-200 border border-cyan-400/60 transition" title="Flat-footed 4-bone leg chain (36 bones)">Plantigrade</button>
+          <button type="button" data-leg-style="digitigrade" class="leg-style-btn py-1 px-1.5 rounded text-[10px] font-medium bg-slate-800 text-slate-300 border border-slate-700 hover:border-cyan-400/40 transition" title="Elevated hock 5-bone leg chain (+Hock_L/R, 38 bones)">Digitigrade (+Hock)</button>
+        </div>
+      </div>
+
       <!-- Base Body Architecture Selector (RuthAndRoth Max / Bara / Custom GLB) -->
       <div class="p-2.5 border-b border-slate-800/80 bg-slate-900/60 space-y-2">
         <div class="flex items-center justify-between">
@@ -477,6 +496,42 @@
               <span id="val-morph-wings" class="font-mono-code text-amber-300">1.00x</span>
             </div>
             <input id="rng-morph-wings" type="range" min="0.60" max="1.60" step="0.01" value="1.00" class="w-full" />
+          </div>
+        </div>
+
+        <!-- Section A1b: Body Plan Proportion Sliders -->
+        <div id="plan-sliders-card" class="bg-slate-900/80 border border-cyan-500/30 rounded-lg p-2.5 space-y-2">
+          <div class="flex items-center justify-between">
+            <h3 class="text-xs font-bold uppercase tracking-wider text-cyan-300">Body Plan Proportions</h3>
+            <span id="lbl-plan-slider-scope" class="text-[10px] font-mono-code text-slate-400">plan.biped</span>
+          </div>
+          <div class="plan-slider-row" data-plan-slider="plan.foreleg.length">
+            <div class="flex justify-between text-xs mb-0.5">
+              <span class="text-slate-300">Foreleg Length (Quadruped)</span>
+              <span id="val-plan-foreleg" class="font-mono-code text-cyan-300">1.00x</span>
+            </div>
+            <input id="rng-plan-foreleg" type="range" min="0.70" max="1.35" step="0.01" value="1.00" class="w-full" />
+          </div>
+          <div class="plan-slider-row" data-plan-slider="plan.hindleg.length">
+            <div class="flex justify-between text-xs mb-0.5">
+              <span class="text-slate-300">Hindleg Length (Quadruped)</span>
+              <span id="val-plan-hindleg" class="font-mono-code text-cyan-300">1.00x</span>
+            </div>
+            <input id="rng-plan-hindleg" type="range" min="0.70" max="1.35" step="0.01" value="1.00" class="w-full" />
+          </div>
+          <div class="plan-slider-row" data-plan-slider="serpent.length">
+            <div class="flex justify-between text-xs mb-0.5">
+              <span class="text-slate-300">Serpent Coil Length (Naga)</span>
+              <span id="val-serpent-length" class="font-mono-code text-cyan-300">1.00x</span>
+            </div>
+            <input id="rng-serpent-length" type="range" min="0.60" max="1.80" step="0.01" value="1.00" class="w-full" />
+          </div>
+          <div class="plan-slider-row" data-plan-slider="serpent.girth">
+            <div class="flex justify-between text-xs mb-0.5">
+              <span class="text-slate-300">Serpent Coil Girth (Naga)</span>
+              <span id="val-serpent-girth" class="font-mono-code text-cyan-300">1.00x</span>
+            </div>
+            <input id="rng-serpent-girth" type="range" min="0.65" max="1.55" step="0.01" value="1.00" class="w-full" />
           </div>
         </div>
 
@@ -916,6 +971,11 @@
     // ============================================================================
     const state = {
       activeSpecies: 'fennec',
+      bodyPlan: 'plan.biped',
+      legStyle: SPECIES_PRESETS.fennec.equipped.legL === 'leg_plantigrade' ? 'plantigrade' : 'digitigrade',
+      planParams: { ...AFPlanRigs.DEFAULT_PLAN_PARAMS },
+      planSliders: {},
+      inventory: {},
       baseBody: 'max',
       highSubD: true,
       showWeightHeatmap: false,
@@ -979,66 +1039,22 @@
     const rigNodes = {};
     let avatarSkeleton = null;
     const avatarBones = {};
-    const boneVisuals = [];
+    let boneVisuals = [];
     let avatarMeshGroup = [];
     let socketDropIndicators = {};
+    const skeletonCache = {};
+    let activeRigKey = null;
 
-    // 32-Bone Hierarchy combining SL Bento + XPMSE / Schlongs of Skyrim (GenBase, GenScrot, Gen01-04)
-    const BONE_HIERARCHY = [
-      { name: 'Root', parent: null, pos: [0, 0, 0] },
-      { name: 'Pelvis', parent: 'Root', pos: [0, 1.04, 0] },
-      { name: 'Spine1', parent: 'Pelvis', pos: [0, 0.20, 0] },
-      { name: 'Chest', parent: 'Spine1', pos: [0, 0.28, 0] },
-      { name: 'Neck', parent: 'Chest', pos: [0, 0.30, 0.01] },
-      { name: 'Head', parent: 'Neck', pos: [0, 0.15, 0.02] },
-      { name: 'Jaw', parent: 'Head', pos: [0, -0.03, 0.09] },
-      { name: 'Ear_L', parent: 'Head', pos: [0.10, 0.17, -0.02] },
-      { name: 'Ear_R', parent: 'Head', pos: [-0.10, 0.17, -0.02] },
-
-      // Left Arm Chain
-      { name: 'Shoulder_L', parent: 'Chest', pos: [0.24, 0.19, 0] },
-      { name: 'Elbow_L', parent: 'Shoulder_L', pos: [0.24, -0.23, 0] },
-      { name: 'Wrist_L', parent: 'Elbow_L', pos: [0.19, -0.23, 0.03] },
-
-      // Right Arm Chain
-      { name: 'Shoulder_R', parent: 'Chest', pos: [-0.24, 0.19, 0] },
-      { name: 'Elbow_R', parent: 'Shoulder_R', pos: [-0.24, -0.23, 0] },
-      { name: 'Wrist_R', parent: 'Elbow_R', pos: [-0.19, -0.23, 0.03] },
-
-      // Left Leg Chain
-      { name: 'Hip_L', parent: 'Pelvis', pos: [0.14, -0.05, 0] },
-      { name: 'Knee_L', parent: 'Hip_L', pos: [0.02, -0.37, 0.08] },
-      { name: 'Ankle_L', parent: 'Knee_L', pos: [0.0, -0.33, -0.14] },
-      { name: 'Foot_L', parent: 'Ankle_L', pos: [0.0, -0.25, 0.14] },
-
-      // Right Leg Chain
-      { name: 'Hip_R', parent: 'Pelvis', pos: [-0.14, -0.05, 0] },
-      { name: 'Knee_R', parent: 'Hip_R', pos: [-0.02, -0.37, 0.08] },
-      { name: 'Ankle_R', parent: 'Knee_R', pos: [0.0, -0.33, -0.14] },
-      { name: 'Foot_R', parent: 'Ankle_R', pos: [0.0, -0.25, 0.14] },
-
-      // Dorsal Wing Chains
-      { name: 'Wing_L1', parent: 'Chest', pos: [0.11, 0.16, -0.13] },
-      { name: 'Wing_L2', parent: 'Wing_L1', pos: [0.42, 0.20, -0.08] },
-      { name: 'Wing_R1', parent: 'Chest', pos: [-0.11, 0.16, -0.13] },
-      { name: 'Wing_R2', parent: 'Wing_R1', pos: [-0.42, 0.20, -0.08] },
-
-      // Articulated 3-Segment Tail Chain
-      { name: 'Tail_1', parent: 'Pelvis', pos: [0, -0.02, -0.14] },
-      { name: 'Tail_2', parent: 'Tail_1', pos: [0, -0.04, -0.30] },
-      { name: 'Tail_3', parent: 'Tail_2', pos: [0, 0.03, -0.32] },
-
-      // XPMSE / Schlongs of Skyrim (SoS) 6-Bone Pelvic & Genital Chain
-      { name: 'GenBase', parent: 'Pelvis', pos: [0, -0.08, 0.13] },
-      { name: 'GenScrot', parent: 'GenBase', pos: [0, -0.04, 0.01] },
-      { name: 'Gen01', parent: 'GenBase', pos: [0, 0.01, 0.03] },
-      { name: 'Gen02', parent: 'Gen01', pos: [0, -0.01, 0.06] },
-      { name: 'Gen03', parent: 'Gen02', pos: [0, 0.00, 0.06] },
-      { name: 'Gen04', parent: 'Gen03', pos: [0, 0.01, 0.05] }
-    ];
+    // Active bone hierarchy (mutated in-place when switching bodyPlan / legStyle so
+    // sculptController and all rig consumers stay synced with zero stale references).
+    const BONE_HIERARCHY = AFPlanRigs.getRigHierarchy(state.bodyPlan, state.legStyle);
 
     const BONE_INDEX_MAP = {};
-    BONE_HIERARCHY.forEach((b, idx) => { BONE_INDEX_MAP[b.name] = idx; });
+    function syncBoneIndexMap() {
+      Object.keys(BONE_INDEX_MAP).forEach(k => { delete BONE_INDEX_MAP[k]; });
+      BONE_HIERARCHY.forEach((b, idx) => { BONE_INDEX_MAP[b.name] = idx; });
+    }
+    syncBoneIndexMap();
 
     const materials = {};
 
@@ -1112,11 +1128,22 @@
       });
 
       // v2 verification handle (console / automated checks)
-      window.__AF = { state, rigNodes, BONE_HIERARCHY, sculpt: sculptController, AFSculpt,
+      window.__AF = {
+        state, rigNodes, BONE_HIERARCHY,
+        PLAN_RIGS: AFPlanRigs.PLAN_RIGS,
+        AFPlanRigs,
+        setBodyPlan,
+        setLegStyle,
+        getActiveBoneHierarchy: () => BONE_HIERARCHY,
+        getRigKey: () => activeRigKey,
+        solveGroundContact: () => AFPlanRigs.solveGroundContact(rigNodes, state.bodyPlan, state.legStyle, state.planParams, BASE_BODY_PROFILES[state.baseBody]),
+        skeletonCache,
+        sculpt: sculptController, AFSculpt,
         get skeleton() { return avatarSkeleton; },
         get bones() { return avatarBones; },
         get meshes() { return avatarMeshGroup; },
-        get scene() { return scene; } };
+        get scene() { return scene; }
+      };
     }
 
     function createStudioPlatform() {
@@ -1230,66 +1257,122 @@
       materials.wingMembrane.wireframe = state.wireframe;
     }
 
+    function ensurePlanSkeleton(bodyPlan, legStyle) {
+      const key = AFPlanRigs.getRigKey(bodyPlan, legStyle);
+      if (activeRigKey === key && avatarSkeleton) {
+        return false; // Cache hit: zero skeleton rebuild
+      }
+
+      // Hide previous cached rig's joint visuals & drop rings
+      if (activeRigKey && skeletonCache[activeRigKey]) {
+        const prev = skeletonCache[activeRigKey];
+        prev.boneVisuals.forEach(v => { v.isVisible = false; });
+        Object.values(prev.socketDropIndicators).forEach(r => { r.isVisible = false; });
+      }
+
+      let entry = skeletonCache[key];
+      if (!entry) {
+        const hierarchy = AFPlanRigs.getRigHierarchy(bodyPlan, legStyle);
+        const nodes = {};
+        const visuals = [];
+        const bones = {};
+        const skel = new BABYLON.Skeleton('anthroForgeSkeleton_' + key, 'anthroforge-skeleton-' + key, scene);
+
+        hierarchy.forEach(def => {
+          const node = new BABYLON.TransformNode('bone_' + def.name, scene);
+          if (def.parent && nodes[def.parent]) {
+            node.parent = nodes[def.parent];
+          }
+          node.position = new BABYLON.Vector3(def.pos[0], def.pos[1], def.pos[2]);
+          nodes[def.name] = node;
+
+          if (def.name !== 'Root') {
+            const isSoSBone = def.name.startsWith('Gen');
+            const jointMarker = BABYLON.MeshBuilder.CreatePolyhedron('joint_' + def.name, {
+              type: 1, size: isSoSBone ? 0.016 : 0.024
+            }, scene);
+            jointMarker.parent = node;
+            jointMarker.material = materials.boneJoint;
+            jointMarker.renderingGroupId = 1;
+            jointMarker.metadata = { boneName: def.name };
+            visuals.push(jointMarker);
+          }
+        });
+
+        hierarchy.forEach(def => {
+          const node = nodes[def.name];
+          const local = BABYLON.Matrix.Compose(node.scaling, BABYLON.Quaternion.Identity(), node.position);
+          const bone = new BABYLON.Bone(def.name, skel, def.parent ? bones[def.parent] : null, local, local.clone(), local.clone());
+          bone.linkTransformNode(node);
+          bones[def.name] = bone;
+        });
+
+        // Socket highlight rings bound to bones present in this plan
+        const socketMap = {
+          head: 'Head',
+          ears: 'Head',
+          torso: 'Chest',
+          arm: 'Elbow_L',
+          leg: nodes['Knee_L'] ? 'Knee_L' : (nodes['ForeKnee_L'] ? 'ForeKnee_L' : null),
+          wings: 'Chest',
+          tail: nodes['Tail_1'] ? 'Tail_1' : null,
+          pelvis: 'GenBase'
+        };
+        const ringMat = (scene.getMaterialByName && scene.getMaterialByName('dropRingMat')) || (() => {
+          const m = new BABYLON.StandardMaterial('dropRingMat', scene);
+          m.emissiveColor = new BABYLON.Color3(0.02, 0.88, 1.0);
+          m.disableLighting = true;
+          return m;
+        })();
+        const indicators = {};
+        Object.keys(socketMap).forEach(slot => {
+          const boneName = socketMap[slot];
+          if (!boneName || !nodes[boneName]) return;
+          const ring = BABYLON.MeshBuilder.CreateTorus('dropRing_' + slot, { diameter: 0.42, thickness: 0.02, tessellation: 32 }, scene);
+          ring.parent = nodes[boneName];
+          ring.material = ringMat;
+          ring.isVisible = false;
+          ring.isPickable = false;
+          ring.renderingGroupId = 1;
+          indicators[slot] = ring;
+        });
+
+        entry = { key, hierarchy, rigNodes: nodes, avatarBones: bones, skeleton: skel, boneVisuals: visuals, socketDropIndicators: indicators };
+        skeletonCache[key] = entry;
+      }
+
+      // Swap active references in-place so sculptController & window.__AF stay synchronized
+      BONE_HIERARCHY.splice(0, BONE_HIERARCHY.length, ...entry.hierarchy);
+      syncBoneIndexMap();
+
+      Object.keys(rigNodes).forEach(k => { delete rigNodes[k]; });
+      Object.assign(rigNodes, entry.rigNodes);
+
+      Object.keys(avatarBones).forEach(k => { delete avatarBones[k]; });
+      Object.assign(avatarBones, entry.avatarBones);
+
+      avatarSkeleton = entry.skeleton;
+      boneVisuals = entry.boneVisuals;
+      socketDropIndicators = entry.socketDropIndicators;
+      activeRigKey = key;
+
+      BONE_HIERARCHY.forEach(def => {
+        if (!state.manualBoneOffsets[def.name]) {
+          state.manualBoneOffsets[def.name] = { rx: 0, ry: 0, rz: 0 };
+        }
+      });
+      if (!rigNodes[state.selectedBone]) {
+        state.selectedBone = rigNodes['Chest'] ? 'Chest' : BONE_HIERARCHY[0].name;
+      }
+      return true;
+    }
+
     function buildSkeletonHierarchy() {
-      BONE_HIERARCHY.forEach(def => {
-        const node = new BABYLON.TransformNode('bone_' + def.name, scene);
-        if (def.parent && rigNodes[def.parent]) {
-          node.parent = rigNodes[def.parent];
-        }
-        node.position = new BABYLON.Vector3(def.pos[0], def.pos[1], def.pos[2]);
-        rigNodes[def.name] = node;
-        state.manualBoneOffsets[def.name] = { rx: 0, ry: 0, rz: 0 };
-
-        if (def.name !== 'Root') {
-          const isSoSBone = def.name.startsWith('Gen');
-          const jointMarker = BABYLON.MeshBuilder.CreatePolyhedron('joint_' + def.name, {
-            type: 1, size: isSoSBone ? 0.016 : 0.024
-          }, scene);
-          jointMarker.parent = node;
-          jointMarker.material = materials.boneJoint;
-          jointMarker.renderingGroupId = 1;
-          jointMarker.metadata = { boneName: def.name };
-          boneVisuals.push(jointMarker);
-        }
-      });
-
-      // === v2: REAL SKELETON — one BABYLON.Bone per rig node, linked to it ===
-      // Posing a rig node now drives its Bone; meshes bind to this Skeleton and
-      // deform by true 4-bone linear blend skinning (and export as a glTF skin).
-      avatarSkeleton = new BABYLON.Skeleton('anthroForgeSkeleton', 'anthroforge-skeleton-1', scene);
-      BONE_HIERARCHY.forEach(def => {
-        const node = rigNodes[def.name];
-        const local = BABYLON.Matrix.Compose(node.scaling, BABYLON.Quaternion.Identity(), node.position);
-        const bone = new BABYLON.Bone(def.name, avatarSkeleton, def.parent ? avatarBones[def.parent] : null, local, local.clone(), local.clone());
-        bone.linkTransformNode(node);
-        avatarBones[def.name] = bone;
-      });
+      ensurePlanSkeleton(state.bodyPlan, state.legStyle);
     }
 
     function createSocketHighlightRings() {
-      const socketMap = {
-        head: 'Head',
-        ears: 'Head',
-        torso: 'Chest',
-        arm: 'Elbow_L',
-        leg: 'Knee_L',
-        wings: 'Chest',
-        tail: 'Tail_1',
-        pelvis: 'GenBase'
-      };
-      const ringMat = new BABYLON.StandardMaterial('dropRingMat', scene);
-      ringMat.emissiveColor = new BABYLON.Color3(0.02, 0.88, 1.0);
-      ringMat.disableLighting = true;
-
-      Object.keys(socketMap).forEach(slot => {
-        const ring = BABYLON.MeshBuilder.CreateTorus('dropRing_' + slot, { diameter: 0.42, thickness: 0.02, tessellation: 32 }, scene);
-        ring.parent = rigNodes[socketMap[slot]];
-        ring.material = ringMat;
-        ring.isVisible = false;
-        ring.isPickable = false;
-        ring.renderingGroupId = 1;
-        socketDropIndicators[slot] = ring;
-      });
+      // Handled per cached plan skeleton in ensurePlanSkeleton()
     }
 
     // ============================================================================
@@ -1328,30 +1411,18 @@
       const matricesIndices = new Float32Array(numVerts * 4);
       const matricesWeights = new Float32Array(numVerts * 4);
 
-      // Compute world positions of all 32 bones in current bind configuration
-      BONE_HIERARCHY.forEach(b => rigNodes[b.name].computeWorldMatrix(true));
       mesh.computeWorldMatrix(true);
-      const meshWorldMat = mesh.getWorldMatrix();
+      const m = mesh.getWorldMatrix().m;
 
-      // Candidate bones: the mesh's host bone, its parent and
-      // grandparent, and its direct children — the anatomical chain
-      // only. Scoring all 35 bones let weights bleed across
-      // disconnected parts (thighs pulling GenBase, a leg pulling
-      // the opposite leg, ears pulling the head). Siblings and
-      // other branches are never candidates; Root is never scored.
-      const boneWorldPositions = BONE_HIERARCHY.map(b => ({
-        name: b.name,
-        idx: BONE_INDEX_MAP[b.name],
-        pos: rigNodes[b.name].getAbsolutePosition()
-      }));
       const parentOf = {};
       const childrenOf = {};
-      BONE_HIERARCHY.forEach(b => {
+      for (let i = 0; i < BONE_HIERARCHY.length; i++) {
+        const b = BONE_HIERARCHY[i];
         if (b.parent) {
           parentOf[b.name] = b.parent;
           (childrenOf[b.parent] = childrenOf[b.parent] || []).push(b.name);
         }
-      });
+      }
       const candidateNames = new Set([primaryBoneName]);
       let up = primaryBoneName;
       for (let i = 0; i < 2 && parentOf[up]; i++) {
@@ -1359,50 +1430,90 @@
         if (up !== 'Root') candidateNames.add(up);
       }
       (childrenOf[primaryBoneName] || []).forEach(c => candidateNames.add(c));
-      let candidateBones = boneWorldPositions.filter(bw => bw.idx !== 0 && candidateNames.has(bw.name));
-      if (candidateBones.length === 0) candidateBones = boneWorldPositions.slice(1); // unknown primary: fall back to all bones, as before
 
-      // Sigma is in world metres, and the whole bind pose scales with
-      // state.morphs.height (Root scaling) — scale the falloff with
-      // it so tall/short characters keep the same relative falloff.
+      const candIdx = [];
+      const candX = [];
+      const candY = [];
+      const candZ = [];
+      for (let i = 1; i < BONE_HIERARCHY.length; i++) {
+        const b = BONE_HIERARCHY[i];
+        if (!candidateNames.has(b.name)) continue;
+        const n = rigNodes[b.name];
+        if (!n) continue;
+        n.computeWorldMatrix(true);
+        const p = n.getAbsolutePosition();
+        candIdx.push(i);
+        candX.push(p.x);
+        candY.push(p.y);
+        candZ.push(p.z);
+      }
+      if (candIdx.length === 0) {
+        for (let i = 1; i < BONE_HIERARCHY.length; i++) {
+          const n = rigNodes[BONE_HIERARCHY[i].name];
+          if (!n) continue;
+          n.computeWorldMatrix(true);
+          const p = n.getAbsolutePosition();
+          candIdx.push(i);
+          candX.push(p.x);
+          candY.push(p.y);
+          candZ.push(p.z);
+        }
+      }
+
       const heightScale = state.morphs && state.morphs.height > 0 ? state.morphs.height : 1;
       const sigma = 0.16 * state.weightFalloffSigma * heightScale;
-      const twoSigmaSq = 2 * sigma * sigma;
+      const invTwoSigmaSq = 1.0 / (2 * sigma * sigma);
       const primaryIdx = BONE_INDEX_MAP[primaryBoneName] ?? 0;
+      const cLen = candIdx.length;
+      const m0 = m[0], m1 = m[1], m2 = m[2], m4 = m[4], m5 = m[5], m6 = m[6];
+      const m8 = m[8], m9 = m[9], m10 = m[10], m12 = m[12], m13 = m[13], m14 = m[14];
 
       for (let v = 0; v < numVerts; v++) {
-        const localPos = new BABYLON.Vector3(positions[v * 3], positions[v * 3 + 1], positions[v * 3 + 2]);
-        const worldPos = BABYLON.Vector3.TransformCoordinates(localPos, meshWorldMat);
+        const vx = positions[v * 3];
+        const vy = positions[v * 3 + 1];
+        const vz = positions[v * 3 + 2];
+        const wx = vx * m0 + vy * m4 + vz * m8 + m12;
+        const wy = vx * m1 + vy * m5 + vz * m9 + m13;
+        const wz = vx * m2 + vy * m6 + vz * m10 + m14;
 
-        // Score candidate bones only, by Gaussian kernel + primary
-        // anatomical affinity boost
-        const scores = [];
-        for (const bw of candidateBones) {
-          const dSq = BABYLON.Vector3.DistanceSquared(worldPos, bw.pos);
-          let w = Math.exp(-dSq / twoSigmaSq);
-          if (bw.idx === primaryIdx) w *= 1.85; // Anchor affinity to host anatomical socket
-          scores.push({ idx: bw.idx, w });
-        }
-
-        scores.sort((a, b) => b.w - a.w);
-        const top4 = scores.slice(0, 4);
-        let sumW = 0;
-        for (let k = 0; k < top4.length; k++) sumW += top4[k].w;
-        if (sumW < 1e-6) {
-          matricesIndices[v * 4] = primaryIdx;
-          matricesWeights[v * 4] = 1.0;
-        } else {
-          for (let k = 0; k < 4; k++) {
-            if (k < top4.length) {
-              matricesIndices[v * 4 + k] = top4[k].idx;
-              matricesWeights[v * 4 + k] = top4[k].w / sumW;
-            } else {
-              // Fewer than 4 candidates in this chain — pad with the
-              // primary bone at zero weight (Babylon still wants 4 slots).
-              matricesIndices[v * 4 + k] = primaryIdx;
-              matricesWeights[v * 4 + k] = 0;
-            }
+        let w0 = -1, w1 = -1, w2 = -1, w3 = -1;
+        let i0 = primaryIdx, i1 = primaryIdx, i2 = primaryIdx, i3 = primaryIdx;
+        for (let c = 0; c < cLen; c++) {
+          const dx = wx - candX[c];
+          const dy = wy - candY[c];
+          const dz = wz - candZ[c];
+          let w = Math.exp(-(dx * dx + dy * dy + dz * dz) * invTwoSigmaSq);
+          const idx = candIdx[c];
+          if (idx === primaryIdx) w *= 1.85;
+          if (w > w0) {
+            w3 = w2; i3 = i2; w2 = w1; i2 = i1; w1 = w0; i1 = i0; w0 = w; i0 = idx;
+          } else if (w > w1) {
+            w3 = w2; i3 = i2; w2 = w1; i2 = i1; w1 = w; i1 = idx;
+          } else if (w > w2) {
+            w3 = w2; i3 = i2; w2 = w; i2 = idx;
+          } else if (w > w3) {
+            w3 = w; i3 = idx;
           }
+        }
+        const cw0 = w0 > 0 ? w0 : 0;
+        const cw1 = w1 > 0 ? w1 : 0;
+        const cw2 = w2 > 0 ? w2 : 0;
+        const cw3 = w3 > 0 ? w3 : 0;
+        const sumW = cw0 + cw1 + cw2 + cw3;
+        const base4 = v * 4;
+        if (sumW < 1e-6) {
+          matricesIndices[base4] = primaryIdx;
+          matricesWeights[base4] = 1.0;
+        } else {
+          const invSum = 1.0 / sumW;
+          matricesIndices[base4] = i0;
+          matricesIndices[base4 + 1] = i1;
+          matricesIndices[base4 + 2] = i2;
+          matricesIndices[base4 + 3] = i3;
+          matricesWeights[base4] = cw0 * invSum;
+          matricesWeights[base4 + 1] = cw1 * invSum;
+          matricesWeights[base4 + 2] = cw2 * invSum;
+          matricesWeights[base4 + 3] = cw3 * invSum;
         }
       }
 
@@ -1568,6 +1679,10 @@
     // 6. ANATOMICAL SPECIES, BODYSLIDE (.OSD) & SOS 6-BONE PART BUILDERS
     // ============================================================================
     function rebuildAvatarGeometry() {
+      const rigChanged = ensurePlanSkeleton(state.bodyPlan, state.legStyle);
+      if (rigChanged) {
+        initBoneInspectorUI();
+      }
       avatarMeshGroup.forEach(m => m.dispose());
       avatarMeshGroup = [];
       sculptController.beginHeadRebuild();
@@ -1585,9 +1700,9 @@
         n.scaling.set(1, 1, 1);
       });
       rigNodes['Root'].scaling.setAll(state.morphs.height);
-      rigNodes['Tail_1'].position.z = -0.14;
-      rigNodes['Tail_2'].position.z = -0.30 * state.morphs.tail;
-      rigNodes['Tail_3'].position.z = -0.32 * state.morphs.tail;
+      if (rigNodes['Tail_1']) rigNodes['Tail_1'].position.z = state.bodyPlan === 'plan.biped' ? -0.14 : -0.16;
+      if (rigNodes['Tail_2']) rigNodes['Tail_2'].position.z = -0.30 * state.morphs.tail;
+      if (rigNodes['Tail_3']) rigNodes['Tail_3'].position.z = -0.32 * state.morphs.tail;
 
       const base = BASE_BODY_PROFILES[state.baseBody] || BASE_BODY_PROFILES.max;
       // Apply SAM / BodySlide (.osd) differential morph multipliers
@@ -1595,44 +1710,83 @@
       const samuelBelly = (state.bodyslide.samuel / 100) * 0.34;
       const samaelLean = (state.bodyslide.samael / 100) * 0.22;
       const gluteBoost = (state.bodyslide.glutes / 100) * 0.65;
+      const bsd = { samsonBoost, samuelBelly, samaelLean, gluteBoost };
 
       const sScale = state.morphs.shoulders * (base.shoulderWidth + samsonBoost - samaelLean * 0.3);
       const hScale = base.hipWidth + samuelBelly * 0.25;
 
-      rigNodes['Shoulder_L'].position.set(0.21 * sScale, 0.20, 0);
-      rigNodes['Shoulder_R'].position.set(-0.21 * sScale, 0.20, 0);
-      rigNodes['Hip_L'].position.set(0.135 * hScale, -0.05, 0);
-      rigNodes['Hip_R'].position.set(-0.135 * hScale, -0.05, 0);
+      if (rigNodes['Shoulder_L']) rigNodes['Shoulder_L'].position.set(0.21 * sScale, 0.20, 0);
+      if (rigNodes['Shoulder_R']) rigNodes['Shoulder_R'].position.set(-0.21 * sScale, 0.20, 0);
+      if (rigNodes['Hip_L']) rigNodes['Hip_L'].position.set(0.135 * hScale, -0.05, 0);
+      if (rigNodes['Hip_R']) rigNodes['Hip_R'].position.set(-0.135 * hScale, -0.05, 0);
 
-      const isDigiL = state.equipped.legL !== 'leg_plantigrade';
-      const isDigiR = state.equipped.legR !== 'leg_plantigrade';
-      rigNodes['Knee_L'].position.set(0.01, -0.36, isDigiL ? 0.10 : 0.02);
-      rigNodes['Ankle_L'].position.set(0, -0.32, isDigiL ? -0.16 : -0.02);
-      rigNodes['Foot_L'].position.set(0, isDigiL ? -0.24 : -0.27, isDigiL ? 0.14 : 0.08);
+      // Solve ground contact (pelvis Y, digitigrade hock chain, quadruped barrel pitch, naga coil floor)
+      const contact = AFPlanRigs.solveGroundContact(rigNodes, state.bodyPlan, state.legStyle, state.planParams, base);
 
-      rigNodes['Knee_R'].position.set(-0.01, -0.36, isDigiR ? 0.10 : 0.02);
-      rigNodes['Ankle_R'].position.set(0, -0.32, isDigiR ? -0.16 : -0.02);
-      rigNodes['Foot_R'].position.set(0, isDigiR ? -0.24 : -0.27, isDigiR ? 0.14 : 0.08);
+      // Store bind-pose rotations (e.g. quadruped barrel pitch) so animation adds on top
+      BONE_HIERARCHY.forEach(def => {
+        const n = rigNodes[def.name];
+        def.bindRot = n ? { x: n.rotation.x, y: n.rotation.y, z: n.rotation.z } : { x: 0, y: 0, z: 0 };
+      });
 
       // Update XPMSE / SoS 6-Bone Genital Chain Positions based on SoS Length Slider
       const sosLen = state.sos.length;
-      rigNodes['GenBase'].position.set(0, -0.08, 0.135 * state.morphs.torso);
-      rigNodes['GenScrot'].position.set(0, -0.04 * state.sos.scrot, 0.01);
-      rigNodes['Gen01'].position.set(0, 0.005, 0.03 * sosLen);
-      rigNodes['Gen02'].position.set(0, -0.005, 0.055 * sosLen);
-      rigNodes['Gen03'].position.set(0, 0.00, 0.055 * sosLen);
-      rigNodes['Gen04'].position.set(0, 0.005, 0.045 * sosLen);
+      if (rigNodes['GenBase']) {
+        const genY = (state.bodyPlan === 'plan.quadruped_taur' || state.bodyPlan === 'plan.quadruped_feral') ? -0.12 : -0.08;
+        rigNodes['GenBase'].position.set(0, genY, 0.135 * state.morphs.torso);
+      }
+      if (rigNodes['GenScrot']) rigNodes['GenScrot'].position.set(0, -0.04 * state.sos.scrot, 0.01);
+      if (rigNodes['Gen01']) rigNodes['Gen01'].position.set(0, 0.005, 0.03 * sosLen);
+      if (rigNodes['Gen02']) rigNodes['Gen02'].position.set(0, -0.005, 0.055 * sosLen);
+      if (rigNodes['Gen03']) rigNodes['Gen03'].position.set(0, 0.00, 0.055 * sosLen);
+      if (rigNodes['Gen04']) rigNodes['Gen04'].position.set(0, 0.005, 0.045 * sosLen);
 
-      buildTorsoGeometry(state.equipped.torso, base, { samsonBoost, samuelBelly, samaelLean, gluteBoost });
-      buildPelvicSoSGeometry(state.equipped.pelvis);
-      buildHeadGeometry(state.equipped.head);
-      buildEarsGeometry(state.equipped.ears);
-      buildArmGeometry(state.equipped.armL, 'L', 1, base, samsonBoost);
-      buildArmGeometry(state.equipped.armR, 'R', -1, base, samsonBoost);
-      buildLegGeometry(state.equipped.legL, 'L', 1, base, samsonBoost);
-      buildLegGeometry(state.equipped.legR, 'R', -1, base, samsonBoost);
-      buildWingsGeometry(state.equipped.wings);
-      buildTailGeometry(state.equipped.tail);
+      if (state.bodyPlan === 'plan.quadruped_taur') {
+        buildTorsoGeometry(state.equipped.torso, base, bsd);
+        buildQuadrupedBarrelGeometry(base, bsd);
+        buildHeadGeometry(state.equipped.head);
+        buildEarsGeometry(state.equipped.ears);
+        buildArmGeometry(state.equipped.armL, 'L', 1, base, samsonBoost);
+        buildArmGeometry(state.equipped.armR, 'R', -1, base, samsonBoost);
+        buildQuadrupedLegGeometry('Fore', 'L', 1, state.planParams['plan.foreleg.length'] || 1.0, base, samsonBoost, 'taur');
+        buildQuadrupedLegGeometry('Fore', 'R', -1, state.planParams['plan.foreleg.length'] || 1.0, base, samsonBoost, 'taur');
+        buildQuadrupedLegGeometry('Hind', 'L', 1, state.planParams['plan.hindleg.length'] || 1.0, base, samsonBoost, 'taur');
+        buildQuadrupedLegGeometry('Hind', 'R', -1, state.planParams['plan.hindleg.length'] || 1.0, base, samsonBoost, 'taur');
+        buildWingsGeometry(state.equipped.wings);
+        buildTailGeometry(state.equipped.tail);
+        buildPelvicSoSGeometry(state.equipped.pelvis);
+      } else if (state.bodyPlan === 'plan.quadruped_feral') {
+        buildFeralTrunkGeometry(base, bsd);
+        buildHeadGeometry(state.equipped.head);
+        buildEarsGeometry(state.equipped.ears);
+        buildQuadrupedLegGeometry('Fore', 'L', 1, state.planParams['plan.foreleg.length'] || 1.0, base, samsonBoost, 'feral');
+        buildQuadrupedLegGeometry('Fore', 'R', -1, state.planParams['plan.foreleg.length'] || 1.0, base, samsonBoost, 'feral');
+        buildQuadrupedLegGeometry('Hind', 'L', 1, state.planParams['plan.hindleg.length'] || 1.0, base, samsonBoost, 'feral');
+        buildQuadrupedLegGeometry('Hind', 'R', -1, state.planParams['plan.hindleg.length'] || 1.0, base, samsonBoost, 'feral');
+        buildWingsGeometry(state.equipped.wings);
+        buildTailGeometry(state.equipped.tail);
+        buildPelvicSoSGeometry(state.equipped.pelvis);
+      } else if (state.bodyPlan === 'plan.naga') {
+        buildTorsoGeometry(state.equipped.torso, base, bsd);
+        buildNagaSerpentGeometry(base, bsd, contact);
+        buildHeadGeometry(state.equipped.head);
+        buildEarsGeometry(state.equipped.ears);
+        buildArmGeometry(state.equipped.armL, 'L', 1, base, samsonBoost);
+        buildArmGeometry(state.equipped.armR, 'R', -1, base, samsonBoost);
+        buildWingsGeometry(state.equipped.wings);
+        buildPelvicSoSGeometry(state.equipped.pelvis);
+      } else {
+        buildTorsoGeometry(state.equipped.torso, base, bsd);
+        buildPelvicSoSGeometry(state.equipped.pelvis);
+        buildHeadGeometry(state.equipped.head);
+        buildEarsGeometry(state.equipped.ears);
+        buildArmGeometry(state.equipped.armL, 'L', 1, base, samsonBoost);
+        buildArmGeometry(state.equipped.armR, 'R', -1, base, samsonBoost);
+        buildLegGeometry(state.equipped.legL, 'L', 1, base, samsonBoost);
+        buildLegGeometry(state.equipped.legR, 'R', -1, base, samsonBoost);
+        buildWingsGeometry(state.equipped.wings);
+        buildTailGeometry(state.equipped.tail);
+      }
 
       applyMorphScalers();
       refreshSkeletonBindPose();
@@ -1651,7 +1805,10 @@
         const node = rigNodes[def.name];
         const bone = avatarBones[def.name];
         if (!node || !bone) return;
-        const local = BABYLON.Matrix.Compose(node.scaling, BABYLON.Quaternion.Identity(), node.position);
+        const q = (BABYLON.Quaternion && typeof BABYLON.Quaternion.FromEulerAngles === 'function')
+          ? BABYLON.Quaternion.FromEulerAngles(node.rotation.x, node.rotation.y, node.rotation.z)
+          : (BABYLON.Quaternion ? BABYLON.Quaternion.Identity() : null);
+        const local = BABYLON.Matrix.Compose(node.scaling, q, node.position);
         bone.updateMatrix(local);
         bone.setRestMatrix(local);
       });
@@ -2324,7 +2481,7 @@
       const steps = state.highSubD ? 28 : 18;
       const lScale = (state.morphs.limbs || 1.0) * (base.thighMass + samsonBoost * 0.7);
       const cScale = (state.morphs.limbs || 1.0) * (base.calfMass + samsonBoost * 0.5);
-      const isDigi = legId !== 'leg_plantigrade';
+      const isDigi = state.legStyle === 'digitigrade';
       const isCyber = legId === 'leg_cyber';
       const legMat = isCyber ? materials.accent : materials.organicSkin;
 
@@ -2387,22 +2544,43 @@
         smoothPasses: 1
       });
 
-      const hockRings = [];
-      const hStations = [
-        { t: 0.00, rx: 0.044 * cScale, rz: 0.050 * cScale },
-        { t: 0.35, rx: 0.038 * cScale, rz: 0.042 * cScale },
-        { t: 0.75, rx: 0.042 * cScale, rz: 0.045 * cScale },
-        { t: 1.00, rx: 0.048 * cScale, rz: 0.052 * cScale }
-      ];
-      hStations.forEach(st => {
-        const cy = -st.t * (isDigi ? 0.24 : 0.27);
-        const cz = st.t * (isDigi ? 0.14 : 0.08);
-        hockRings.push(makeAnatomicalRing(new BABYLON.Vector3(0, cy, cz), st.rx, st.rz, 20));
-      });
-      createOrganicLoftMesh('tarsusLoft_' + sideKey, hockRings, 'Ankle_' + sideKey, {
-        material: legId === 'leg_gryphon' ? materials.claws : materials.accent,
-        smoothPasses: 1
-      });
+      if (isDigi && rigNodes['Hock_' + sideKey]) {
+        const upperTarsusRings = [
+          { t: 0.00, rx: 0.044 * cScale, rz: 0.050 * cScale },
+          { t: 0.50, rx: 0.039 * cScale, rz: 0.043 * cScale },
+          { t: 1.00, rx: 0.040 * cScale, rz: 0.044 * cScale }
+        ].map(st => makeAnatomicalRing(new BABYLON.Vector3(0, -st.t * 0.16, st.t * 0.09), st.rx, st.rz, 20));
+        createOrganicLoftMesh('tarsusLoft_' + sideKey, upperTarsusRings, 'Ankle_' + sideKey, {
+          material: legId === 'leg_gryphon' ? materials.claws : materials.accent,
+          smoothPasses: 1
+        });
+        const hockRings = [
+          { t: 0.00, rx: 0.040 * cScale, rz: 0.044 * cScale },
+          { t: 0.55, rx: 0.044 * cScale, rz: 0.047 * cScale },
+          { t: 1.00, rx: 0.048 * cScale, rz: 0.052 * cScale }
+        ].map(st => makeAnatomicalRing(new BABYLON.Vector3(0, -st.t * 0.11, st.t * 0.05), st.rx, st.rz, 20));
+        createOrganicLoftMesh('hockLoft_' + sideKey, hockRings, 'Hock_' + sideKey, {
+          material: legId === 'leg_gryphon' ? materials.claws : materials.accent,
+          smoothPasses: 1
+        });
+      } else {
+        const hockRings = [];
+        const hStations = [
+          { t: 0.00, rx: 0.044 * cScale, rz: 0.050 * cScale },
+          { t: 0.35, rx: 0.038 * cScale, rz: 0.042 * cScale },
+          { t: 0.75, rx: 0.042 * cScale, rz: 0.045 * cScale },
+          { t: 1.00, rx: 0.048 * cScale, rz: 0.052 * cScale }
+        ];
+        hStations.forEach(st => {
+          const cy = -st.t * 0.27;
+          const cz = st.t * 0.08;
+          hockRings.push(makeAnatomicalRing(new BABYLON.Vector3(0, cy, cz), st.rx, st.rz, 20));
+        });
+        createOrganicLoftMesh('tarsusLoft_' + sideKey, hockRings, 'Ankle_' + sideKey, {
+          material: legId === 'leg_gryphon' ? materials.claws : materials.accent,
+          smoothPasses: 1
+        });
+      }
 
       const footBase = BABYLON.MeshBuilder.CreateSphere('footCushion_' + sideKey, {
         diameterX: 0.115 * cScale, diameterY: 0.068, diameterZ: 0.15, segments: 16
@@ -2426,6 +2604,160 @@
         talon.position.set(xOff, 0.020, 0.142 + zFwd);
         attachPartMesh(talon, 'Foot_' + sideKey, materials.claws);
       }
+    }
+
+    function buildQuadrupedBarrelGeometry(base, bsd) {
+      const steps = state.highSubD ? 28 : 18;
+      const tScale = state.morphs.torso * (base.chestDepth + bsd.samsonBoost * 0.45);
+      const barrelSlices = [
+        { z: 0.24, y: 0.02, rx: 0.14 * tScale, ry: 0.13 * tScale },
+        { z: 0.08, y: 0.01, rx: 0.23 * tScale, ry: 0.22 * tScale },
+        { z: -0.14, y: 0.00, rx: 0.245 * tScale, ry: 0.235 * tScale },
+        { z: -0.42, y: -0.01, rx: 0.235 * tScale, ry: 0.225 * tScale },
+        { z: -0.68, y: 0.00, rx: 0.23 * tScale, ry: 0.22 * tScale },
+        { z: -0.88, y: 0.01, rx: 0.22 * tScale, ry: 0.215 * tScale },
+        { z: -1.04, y: 0.00, rx: 0.12 * tScale, ry: 0.13 * tScale }
+      ];
+      const rings = barrelSlices.map(sl => {
+        const ring = [];
+        for (let i = 0; i <= steps; i++) {
+          const theta = (i / steps) * Math.PI * 2;
+          ring.push(new BABYLON.Vector3(Math.cos(theta) * sl.rx, sl.y + Math.sin(theta) * sl.ry, sl.z));
+        }
+        return ring;
+      });
+      createOrganicLoftMesh('taurBarrelLoft', rings, 'BarrelRoot', {
+        ventralCountershade: true, maxZ: 0.26, ventralWidth: 0.22, smoothPasses: 1
+      });
+    }
+
+    function buildFeralTrunkGeometry(base, bsd) {
+      const steps = state.highSubD ? 28 : 18;
+      const tScale = state.morphs.torso * (base.chestDepth + bsd.samsonBoost * 0.45);
+      // Horizontal trunk along +Z from Pelvis (z=0) through Spine1 (z=0.42) to Chest (z=0.84)
+      const slices = [
+        { z: -0.16, y: 0.00, rx: 0.11 * tScale, ry: 0.12 * tScale },
+        { z: 0.00, y: 0.01, rx: 0.19 * tScale, ry: 0.19 * tScale },
+        { z: 0.24, y: 0.00, rx: 0.175 * tScale, ry: 0.17 * tScale },
+        { z: 0.48, y: 0.00, rx: 0.185 * tScale, ry: 0.185 * tScale },
+        { z: 0.72, y: 0.01, rx: 0.215 * tScale, ry: 0.21 * tScale },
+        { z: 0.92, y: 0.02, rx: 0.18 * tScale, ry: 0.18 * tScale },
+        { z: 1.04, y: 0.04, rx: 0.11 * tScale, ry: 0.11 * tScale }
+      ];
+      const rings = slices.map(sl => {
+        const ring = [];
+        for (let i = 0; i <= steps; i++) {
+          const theta = (i / steps) * Math.PI * 2;
+          ring.push(new BABYLON.Vector3(Math.cos(theta) * sl.rx, sl.y + Math.sin(theta) * sl.ry, sl.z));
+        }
+        return ring;
+      });
+      createOrganicLoftMesh('feralTrunkLoft', rings, 'Pelvis', {
+        ventralCountershade: true, maxZ: 1.05, ventralWidth: 0.18, smoothPasses: 1
+      });
+      // Feral neck loft from Chest to Neck/Head
+      const neckRings = [
+        { t: 0.0, r: 0.135 * tScale },
+        { t: 0.5, r: 0.110 * tScale },
+        { t: 1.0, r: 0.095 * tScale }
+      ].map(st => makeAnatomicalRing(new BABYLON.Vector3(0, st.t * 0.18, st.t * 0.24), st.r, st.r, 20));
+      createOrganicLoftMesh('feralNeckLoft', neckRings, 'Chest', {
+        ventralCountershade: true, maxZ: 0.25, ventralWidth: 0.11, smoothPasses: 1
+      });
+    }
+
+    function buildQuadrupedLegGeometry(prefix, sideKey, s, lenScale, base, samsonBoost, mode) {
+      const steps = state.highSubD ? 20 : 14;
+      const lScale = (state.morphs.limbs || 1.0) * (base.thighMass + samsonBoost * 0.45) * (mode === 'feral' ? 0.88 : 0.96);
+      const isHind = prefix === 'Hind';
+      const segA = (mode === 'feral' ? 0.29 : 0.34) * lenScale;
+      const segB = (mode === 'feral' ? 0.28 : 0.32) * lenScale;
+      const segC = (mode === 'feral' ? 0.21 : 0.24) * lenScale;
+      const hipBone = `${prefix}Hip_${sideKey}`;
+      const kneeBone = `${prefix}Knee_${sideKey}`;
+      const midBone = isHind ? `HindHock_${sideKey}` : `ForeAnkle_${sideKey}`;
+      const footBone = `${prefix}Foot_${sideKey}`;
+
+      const upperRings = [0, 0.5, 1.0].map(t =>
+        makeAnatomicalRing(new BABYLON.Vector3(0, -t * segA, t * (isHind ? 0.09 : 0.04)), (0.095 - 0.032 * t) * lScale, (0.105 - 0.035 * t) * lScale, steps)
+      );
+      createOrganicLoftMesh(`${prefix}Upper_${sideKey}`, upperRings, hipBone, { smoothPasses: 1 });
+
+      const midRings = [0, 0.5, 1.0].map(t =>
+        makeAnatomicalRing(new BABYLON.Vector3(0, -t * segB, -t * (isHind ? (mode === 'feral' ? 0.13 : 0.14) : (mode === 'feral' ? 0.04 : 0.03))), (0.062 - 0.020 * t) * lScale, (0.066 - 0.022 * t) * lScale, steps)
+      );
+      createOrganicLoftMesh(`${prefix}Mid_${sideKey}`, midRings, kneeBone, { tipAccentStart: 0.65, smoothPasses: 1 });
+
+      const lowRings = [0, 0.5, 1.0].map(t =>
+        makeAnatomicalRing(new BABYLON.Vector3(0, -t * segC, t * (isHind ? (mode === 'feral' ? 0.06 : 0.07) : (mode === 'feral' ? 0.04 : 0.02))), (0.042 - 0.004 * t) * lScale, (0.046 - 0.004 * t) * lScale, 16)
+      );
+      createOrganicLoftMesh(`${prefix}Low_${sideKey}`, lowRings, midBone, { material: materials.accent, smoothPasses: 1 });
+
+      if (mode === 'taur') {
+        // Equine hoof cylinder: height 0.060 centered at y = 0 => bottom at local y = -0.030 (matches hoofSole = 0.030)
+        const hoof = BABYLON.MeshBuilder.CreateCylinder(`${prefix}Hoof_${sideKey}`, {
+          diameterTop: 0.092 * lScale, diameterBottom: 0.114 * lScale, height: 0.060, tessellation: 18
+        }, scene);
+        hoof.position.set(0, 0.0, 0.01);
+        attachPartMesh(hoof, footBone, materials.claws);
+      } else {
+        // Feral paw cushion: diameterY 0.052 centered at y = 0 => bottom at local y = -0.026 (matches pawSole = 0.026)
+        const paw = BABYLON.MeshBuilder.CreateSphere(`${prefix}Paw_${sideKey}`, {
+          diameterX: 0.105 * lScale, diameterY: 0.052, diameterZ: 0.135, segments: 14
+        }, scene);
+        paw.position.set(0, 0.0, 0.028);
+        attachPartMesh(paw, footBone, materials.accent);
+      }
+    }
+
+    function buildNagaSerpentGeometry(base, bsd, contact) {
+      const steps = state.highSubD ? 28 : 18;
+      const radii = (contact && contact.coilRadii) || [0.145, 0.135, 0.125, 0.112, 0.098, 0.080, 0.058, 0.034];
+      const targets = (contact && contact.coilTargets) || [];
+      const pelvisY = (contact && contact.pelvisY) || 0.88;
+
+      // Build smooth loft in Pelvis-local space spanning Pelvis -> Serpent_1..Serpent_8 -> tip
+      const ctrlPts = [new BABYLON.Vector3(0, -0.06, 0)];
+      const ctrlR = [radii[0] * 1.10];
+      for (let i = 0; i < targets.length; i++) {
+        ctrlPts.push(new BABYLON.Vector3(targets[i][0], targets[i][1] - pelvisY, targets[i][2]));
+        ctrlR.push(radii[i]);
+      }
+      // Tapered tail tip resting on ground
+      if (targets.length > 0) {
+        const last = targets[targets.length - 1];
+        ctrlPts.push(new BABYLON.Vector3(last[0] - 0.16 * (state.planParams['serpent.length'] || 1.0), 0.012 - pelvisY, last[2] + 0.12 * (state.planParams['serpent.length'] || 1.0)));
+        ctrlR.push(0.012);
+      }
+
+      const rings = [];
+      for (let i = 0; i < ctrlPts.length; i++) {
+        const p = ctrlPts[i];
+        const prev = ctrlPts[Math.max(0, i - 1)];
+        const next = ctrlPts[Math.min(ctrlPts.length - 1, i + 1)];
+        const tangent = next.subtract(prev).normalize();
+        let up = new BABYLON.Vector3(0, 1, 0);
+        if (Math.abs(BABYLON.Vector3.Dot(tangent, up)) > 0.92) {
+          up = new BABYLON.Vector3(0, 0, -1);
+        }
+        const right = BABYLON.Vector3.Cross(up, tangent).normalize();
+        const trueUp = BABYLON.Vector3.Cross(tangent, right).normalize();
+        const r = ctrlR[i];
+        const ring = [];
+        for (let k = 0; k <= steps; k++) {
+          const theta = (k / steps) * Math.PI * 2;
+          const vx = right.scale(Math.cos(theta) * r * 1.04);
+          // Slightly flatten ventral underside so serpent coil rests firmly on floor y = 0
+          const sinT = Math.sin(theta);
+          const vyScale = sinT < 0 ? r * 0.96 : r;
+          const vy = trueUp.scale(sinT * vyScale);
+          ring.push(p.add(vx).add(vy));
+        }
+        rings.push(ring);
+      }
+      createOrganicLoftMesh('nagaSerpentLoft', rings, 'Pelvis', {
+        ventralCountershade: true, maxZ: 0.18, ventralWidth: 0.24, smoothPasses: 1
+      });
     }
 
     function buildWingsGeometry(wingsId) {
@@ -2588,10 +2920,10 @@
     }
 
     function applyMorphScalers() {
-      rigNodes['Root'].scaling.setAll(state.morphs.height);
-      rigNodes['Tail_1'].position.z = -0.14;
-      rigNodes['Tail_2'].position.z = -0.30 * state.morphs.tail;
-      rigNodes['Tail_3'].position.z = -0.32 * state.morphs.tail;
+      if (rigNodes['Root']) rigNodes['Root'].scaling.setAll(state.morphs.height);
+      if (rigNodes['Tail_1']) rigNodes['Tail_1'].position.z = state.bodyPlan === 'plan.biped' ? -0.14 : -0.16;
+      if (rigNodes['Tail_2']) rigNodes['Tail_2'].position.z = -0.30 * state.morphs.tail;
+      if (rigNodes['Tail_3']) rigNodes['Tail_3'].position.z = -0.32 * state.morphs.tail;
     }
 
     function updateBoneOverlayVisibility() {
@@ -2657,105 +2989,123 @@
 
       const proc = {};
       BONE_HIERARCHY.forEach(b => { proc[b.name] = { x: 0, y: 0, z: 0 }; });
+      const addP = (name, axis, val) => { if (proc[name]) proc[name][axis] += val; };
+      const setP = (name, axis, val) => { if (proc[name]) proc[name][axis] = val; };
 
       const jawRad = (state.drivers.jawOpen / 100) * 0.55;
       const earRad = ((state.drivers.earPerk - 50) / 50) * 0.45;
       const wingSpreadRad = ((state.drivers.wingSpread - 50) / 50) * 0.55;
       const tailCurlRad = ((state.drivers.tailCurl - 50) / 50) * 0.50;
 
-      proc['Jaw'].x = jawRad;
-      proc['Ear_L'].x = earRad;
-      proc['Ear_R'].x = earRad;
-      proc['Wing_L1'].y = -wingSpreadRad * 0.5;
-      proc['Wing_R1'].y = wingSpreadRad * 0.5;
-      proc['Wing_L2'].z = wingSpreadRad * 0.4;
-      proc['Wing_R2'].z = -wingSpreadRad * 0.4;
-      proc['Tail_1'].x = tailCurlRad * 0.5;
-      proc['Tail_2'].x = tailCurlRad * 0.6;
-      proc['Tail_3'].x = tailCurlRad * 0.6;
+      setP('Jaw', 'x', jawRad);
+      setP('Ear_L', 'x', earRad);
+      setP('Ear_R', 'x', earRad);
+      setP('Wing_L1', 'y', -wingSpreadRad * 0.5);
+      setP('Wing_R1', 'y', wingSpreadRad * 0.5);
+      setP('Wing_L2', 'z', wingSpreadRad * 0.4);
+      setP('Wing_R2', 'z', -wingSpreadRad * 0.4);
+      setP('Tail_1', 'x', tailCurlRad * 0.5);
+      setP('Tail_2', 'x', tailCurlRad * 0.6);
+      setP('Tail_3', 'x', tailCurlRad * 0.6);
 
       // Apply SoS / XPMSE Pelvic Chain Bone Rotations (GenBase pitch + Gen01-04 serial curve)
       const sosLiftRad = -state.sos.lift * deg2rad;
       const sosCurveRad = -(state.sos.curve * deg2rad) / 3.0;
-      proc['GenBase'].x = sosLiftRad;
-      proc['Gen01'].x = sosCurveRad * 0.6;
-      proc['Gen02'].x = sosCurveRad;
-      proc['Gen03'].x = sosCurveRad;
-      proc['Gen04'].x = sosCurveRad * 0.8;
+      setP('GenBase', 'x', sosLiftRad);
+      setP('Gen01', 'x', sosCurveRad * 0.6);
+      setP('Gen02', 'x', sosCurveRad);
+      setP('Gen03', 'x', sosCurveRad);
+      setP('Gen04', 'x', sosCurveRad * 0.8);
 
       if (mode === 'idle') {
-        proc['Spine1'].x = Math.sin(t * 2.1) * 0.03;
-        proc['Chest'].x = Math.sin(t * 2.1 - 0.5) * 0.04;
-        proc['Head'].y = Math.sin(t * 1.1) * 0.08;
-        proc['Head'].z = Math.cos(t * 0.9) * 0.04;
-        proc['Ear_L'].z += Math.sin(t * 3.4) * 0.06;
-        proc['Ear_R'].z -= Math.sin(t * 3.1 + 1.0) * 0.06;
-        proc['Shoulder_L'].z = -0.18 + Math.sin(t * 2.1) * 0.03;
-        proc['Shoulder_R'].z = 0.18 - Math.sin(t * 2.1) * 0.03;
-        proc['Tail_1'].y = Math.sin(t * 2.2) * 0.18;
-        proc['Tail_2'].y = Math.sin(t * 2.2 - 0.6) * 0.25;
-        proc['Tail_3'].y = Math.sin(t * 2.2 - 1.2) * 0.28;
-        proc['Wing_L1'].y += Math.sin(t * 2.1) * 0.08;
-        proc['Wing_R1'].y -= Math.sin(t * 2.1) * 0.08;
-        proc['Gen01'].x += Math.sin(t * 2.1) * 0.025;
-        proc['Gen02'].x += Math.sin(t * 2.1 - 0.4) * 0.03;
+        setP('Spine1', 'x', Math.sin(t * 2.1) * 0.03);
+        setP('Chest', 'x', Math.sin(t * 2.1 - 0.5) * 0.04);
+        setP('Head', 'y', Math.sin(t * 1.1) * 0.08);
+        setP('Head', 'z', Math.cos(t * 0.9) * 0.04);
+        addP('Ear_L', 'z', Math.sin(t * 3.4) * 0.06);
+        addP('Ear_R', 'z', -Math.sin(t * 3.1 + 1.0) * 0.06);
+        setP('Shoulder_L', 'z', -0.18 + Math.sin(t * 2.1) * 0.03);
+        setP('Shoulder_R', 'z', 0.18 - Math.sin(t * 2.1) * 0.03);
+        setP('Tail_1', 'y', Math.sin(t * 2.2) * 0.18);
+        setP('Tail_2', 'y', Math.sin(t * 2.2 - 0.6) * 0.25);
+        setP('Tail_3', 'y', Math.sin(t * 2.2 - 1.2) * 0.28);
+        addP('Wing_L1', 'y', Math.sin(t * 2.1) * 0.08);
+        addP('Wing_R1', 'y', -Math.sin(t * 2.1) * 0.08);
+        addP('Gen01', 'x', Math.sin(t * 2.1) * 0.025);
+        addP('Gen02', 'x', Math.sin(t * 2.1 - 0.4) * 0.03);
+        for (let si = 1; si <= 8; si++) {
+          setP('Serpent_' + si, 'y', Math.sin(t * 1.9 - si * 0.45) * 0.045);
+        }
       } else if (mode === 'walk') {
         const w = t * 4.6;
-        proc['Pelvis'].y = Math.sin(w) * 0.08;
-        proc['Chest'].y = -Math.sin(w) * 0.10;
-        proc['Hip_L'].x = Math.sin(w) * 0.45;
-        proc['Knee_L'].x = Math.max(0, -Math.cos(w) * 0.45);
-        proc['Hip_R'].x = -Math.sin(w) * 0.45;
-        proc['Knee_R'].x = Math.max(0, Math.cos(w) * 0.45);
-        proc['Shoulder_L'].x = -Math.sin(w) * 0.35;
-        proc['Elbow_L'].x = -0.25 - Math.sin(w) * 0.20;
-        proc['Shoulder_R'].x = Math.sin(w) * 0.35;
-        proc['Elbow_R'].x = -0.25 + Math.sin(w) * 0.20;
-        proc['Tail_1'].y = Math.cos(w) * 0.24;
-        proc['Tail_2'].y = Math.cos(w - 0.5) * 0.30;
-        proc['Gen01'].y = Math.sin(w) * 0.10;
-        proc['Gen02'].x += Math.cos(w * 2) * 0.08;
+        setP('Pelvis', 'y', Math.sin(w) * 0.06);
+        setP('Chest', 'y', -Math.sin(w) * 0.08);
+        setP('Hip_L', 'x', Math.sin(w) * 0.45);
+        setP('Knee_L', 'x', Math.max(0, -Math.cos(w) * 0.45));
+        setP('Hip_R', 'x', -Math.sin(w) * 0.45);
+        setP('Knee_R', 'x', Math.max(0, Math.cos(w) * 0.45));
+        setP('ForeHip_L', 'x', Math.sin(w) * 0.36);
+        setP('ForeKnee_L', 'x', Math.max(0, -Math.cos(w) * 0.35));
+        setP('ForeHip_R', 'x', -Math.sin(w) * 0.36);
+        setP('ForeKnee_R', 'x', Math.max(0, Math.cos(w) * 0.35));
+        setP('HindHip_L', 'x', -Math.sin(w) * 0.36);
+        setP('HindKnee_L', 'x', Math.max(0, Math.cos(w) * 0.35));
+        setP('HindHip_R', 'x', Math.sin(w) * 0.36);
+        setP('HindKnee_R', 'x', Math.max(0, -Math.cos(w) * 0.35));
+        setP('Shoulder_L', 'x', -Math.sin(w) * 0.35);
+        setP('Elbow_L', 'x', -0.25 - Math.sin(w) * 0.20);
+        setP('Shoulder_R', 'x', Math.sin(w) * 0.35);
+        setP('Elbow_R', 'x', -0.25 + Math.sin(w) * 0.20);
+        setP('Tail_1', 'y', Math.cos(w) * 0.24);
+        setP('Tail_2', 'y', Math.cos(w - 0.5) * 0.30);
+        setP('Gen01', 'y', Math.sin(w) * 0.10);
+        addP('Gen02', 'x', Math.cos(w * 2) * 0.08);
+        for (let si = 1; si <= 8; si++) {
+          setP('Serpent_' + si, 'y', Math.sin(w - si * 0.55) * 0.12);
+        }
       } else if (mode === 'hover') {
         const f = t * 5.5;
-        proc['Wing_L1'].y += Math.sin(f) * 0.48;
-        proc['Wing_L2'].y += Math.sin(f - 0.6) * 0.38;
-        proc['Wing_R1'].y -= Math.sin(f) * 0.48;
-        proc['Wing_R2'].y -= Math.sin(f - 0.6) * 0.38;
-        proc['Hip_L'].x = 0.22 + Math.sin(f * 0.5) * 0.06;
-        proc['Hip_R'].x = 0.32 - Math.sin(f * 0.5) * 0.06;
-        proc['Shoulder_L'].z = -0.25;
-        proc['Shoulder_R'].z = 0.25;
-        proc['Tail_1'].x += Math.sin(f * 0.5) * 0.15;
+        addP('Wing_L1', 'y', Math.sin(f) * 0.48);
+        addP('Wing_L2', 'y', Math.sin(f - 0.6) * 0.38);
+        addP('Wing_R1', 'y', -Math.sin(f) * 0.48);
+        addP('Wing_R2', 'y', -Math.sin(f - 0.6) * 0.38);
+        setP('Hip_L', 'x', 0.22 + Math.sin(f * 0.5) * 0.06);
+        setP('Hip_R', 'x', 0.32 - Math.sin(f * 0.5) * 0.06);
+        setP('Shoulder_L', 'z', -0.25);
+        setP('Shoulder_R', 'z', 0.25);
+        addP('Tail_1', 'x', Math.sin(f * 0.5) * 0.15);
       } else if (mode === 'tailwag') {
         const wag = t * 7.5;
-        proc['Tail_1'].y = Math.sin(wag) * 0.42;
-        proc['Tail_2'].y = Math.sin(wag - 0.5) * 0.52;
-        proc['Tail_3'].y = Math.sin(wag - 1.0) * 0.55;
-        proc['Head'].z = Math.sin(wag * 0.5) * 0.09;
-        proc['Ear_L'].x += Math.sin(wag) * 0.12;
-        proc['Ear_R'].x += Math.cos(wag) * 0.12;
+        setP('Tail_1', 'y', Math.sin(wag) * 0.42);
+        setP('Tail_2', 'y', Math.sin(wag - 0.5) * 0.52);
+        setP('Tail_3', 'y', Math.sin(wag - 1.0) * 0.55);
+        setP('Head', 'z', Math.sin(wag * 0.5) * 0.09);
+        addP('Ear_L', 'x', Math.sin(wag) * 0.12);
+        addP('Ear_R', 'x', Math.cos(wag) * 0.12);
       } else if (mode === 'combat') {
-        proc['Spine1'].x = 0.18;
-        proc['Chest'].y = 0.22;
-        proc['Head'].y = -0.18;
-        proc['Jaw'].x += 0.35 + Math.sin(t * 4) * 0.08;
-        proc['Shoulder_L'].x = -0.55;
-        proc['Elbow_L'].x = -0.65;
-        proc['Shoulder_R'].x = -0.35;
-        proc['Elbow_R'].x = -0.75;
-        proc['Hip_L'].x = -0.22;
-        proc['Hip_R'].x = 0.18;
-        proc['Tail_1'].y = Math.sin(t * 3.5) * 0.32;
+        setP('Spine1', 'x', 0.18);
+        setP('Chest', 'y', 0.22);
+        setP('Head', 'y', -0.18);
+        addP('Jaw', 'x', 0.35 + Math.sin(t * 4) * 0.08);
+        setP('Shoulder_L', 'x', -0.55);
+        setP('Elbow_L', 'x', -0.65);
+        setP('Shoulder_R', 'x', -0.35);
+        setP('Elbow_R', 'x', -0.75);
+        setP('Hip_L', 'x', -0.22);
+        setP('Hip_R', 'x', 0.18);
+        setP('Tail_1', 'y', Math.sin(t * 3.5) * 0.32);
       }
 
       BONE_HIERARCHY.forEach(def => {
         const node = rigNodes[def.name];
+        if (!node) return;
         const manual = state.manualBoneOffsets[def.name] || { rx: 0, ry: 0, rz: 0 };
         const p = proc[def.name];
+        const b = def.bindRot || { x: 0, y: 0, z: 0 };
         node.rotation.set(
-          p.x + manual.rx * deg2rad,
-          p.y + manual.ry * deg2rad,
-          p.z + manual.rz * deg2rad
+          b.x + p.x + manual.rx * deg2rad,
+          b.y + p.y + manual.ry * deg2rad,
+          b.z + p.z + manual.rz * deg2rad
         );
       });
     }
@@ -2814,6 +3164,10 @@
       if (part.slot === 'pelvis') {
         const sel = document.getElementById('sel-pelvis-addon');
         if (sel) sel.value = part.id;
+      }
+      if (part.slot === 'leg' && state.bodyPlan === 'plan.biped') {
+        state.legStyle = part.id === 'leg_plantigrade' ? 'plantigrade' : 'digitigrade';
+        updateBodyPlanButtons();
       }
 
       rebuildAvatarGeometry();
@@ -2883,7 +3237,8 @@
       const container = document.getElementById('socket-dropzones');
       container.innerHTML = '';
 
-      SOCKET_LABELS.forEach(sock => {
+      const excluded = new Set(AFPlanRigs.getExcludedSlots(state.bodyPlan));
+      SOCKET_LABELS.filter(sock => !excluded.has(sock.key)).forEach(sock => {
         const equippedId = state.equipped[sock.key];
         const part = PART_CATALOG.find(p => p.id === equippedId);
         const slotEl = document.createElement('div');
@@ -2957,6 +3312,89 @@
       refreshSkinWeightHeatmapView();
     }
 
+    function updateBodyPlanButtons() {
+      document.querySelectorAll('.body-plan-btn').forEach(btn => {
+        const active = btn.dataset.plan === state.bodyPlan;
+        btn.className = active
+          ? 'body-plan-btn py-1 px-1.5 rounded text-[11px] font-medium bg-amber-500/20 text-amber-200 border border-amber-400/60 transition'
+          : 'body-plan-btn py-1 px-1.5 rounded text-[11px] font-medium bg-slate-800 text-slate-300 border border-slate-700 hover:border-amber-400/40 transition';
+      });
+      const isBiped = state.bodyPlan === 'plan.biped';
+      document.querySelectorAll('.leg-style-btn').forEach(btn => {
+        const active = btn.dataset.legStyle === state.legStyle;
+        btn.disabled = !isBiped;
+        btn.className = (active && isBiped)
+          ? 'leg-style-btn py-1 px-1.5 rounded text-[10px] font-medium bg-cyan-500/20 text-cyan-200 border border-cyan-400/60 transition'
+          : `leg-style-btn py-1 px-1.5 rounded text-[10px] font-medium bg-slate-800 text-slate-300 border border-slate-700 hover:border-cyan-400/40 transition ${isBiped ? '' : 'opacity-40 cursor-not-allowed'}`;
+      });
+      const lbl = document.getElementById('lbl-rig-contract');
+      if (lbl) lbl.textContent = isBiped ? `${state.bodyPlan} • ${state.legStyle}` : state.bodyPlan;
+      const scopeLbl = document.getElementById('lbl-plan-slider-scope');
+      if (scopeLbl) scopeLbl.textContent = state.bodyPlan;
+
+      document.querySelectorAll('.plan-slider-row').forEach(row => {
+        const sid = row.dataset.planSlider;
+        const supported = AFPlanRigs.isSliderSupported(sid, state.bodyPlan);
+        row.classList.toggle('opacity-40', !supported);
+        const inp = row.querySelector('input[type="range"]');
+        if (inp) inp.disabled = !supported;
+      });
+    }
+
+    function setBodyPlan(newPlan) {
+      if (!newPlan || newPlan === state.bodyPlan) return;
+      // Save current plan's proportion sliders before switching
+      state.planSliders[state.bodyPlan] = { ...state.planParams };
+      // Restore target plan's saved proportion sliders (or defaults)
+      state.planParams = { ...AFPlanRigs.DEFAULT_PLAN_PARAMS, ...(state.planSliders[newPlan] || {}) };
+
+      // Unequip incompatible slots to state.inventory (never delete!) and restore compatible ones
+      const prevExcluded = new Set(AFPlanRigs.getExcludedSlots(state.bodyPlan));
+      const nextExcluded = new Set(AFPlanRigs.getExcludedSlots(newPlan));
+      nextExcluded.forEach(slotKey => {
+        if (state.equipped[slotKey]) {
+          state.inventory[slotKey] = state.equipped[slotKey];
+          delete state.equipped[slotKey];
+        }
+      });
+      prevExcluded.forEach(slotKey => {
+        if (!nextExcluded.has(slotKey) && !state.equipped[slotKey] && state.inventory[slotKey]) {
+          state.equipped[slotKey] = state.inventory[slotKey];
+          delete state.inventory[slotKey];
+        }
+      });
+
+      state.bodyPlan = newPlan;
+      updateBodyPlanButtons();
+      syncControlsFromState();
+      rebuildAvatarGeometry();
+      renderPartsGrid();
+      renderSocketDropzones();
+      const statusEl = document.getElementById('status-text');
+      if (statusEl) statusEl.textContent = `Plan Contract: ${state.bodyPlan} (${BONE_HIERARCHY.length} Bones)`;
+      showToast(`🧬 Switched body plan to ${state.bodyPlan}`);
+    }
+
+    function setLegStyle(newStyle) {
+      const style = newStyle === 'digitigrade' ? 'digitigrade' : 'plantigrade';
+      if (style === state.legStyle && activeRigKey === AFPlanRigs.getRigKey(state.bodyPlan, style)) return;
+      state.legStyle = style;
+      if (state.bodyPlan === 'plan.biped') {
+        if (style === 'plantigrade') {
+          state.equipped.legL = 'leg_plantigrade';
+          state.equipped.legR = 'leg_plantigrade';
+        } else if (state.equipped.legL === 'leg_plantigrade') {
+          state.equipped.legL = 'leg_digitigrade';
+          state.equipped.legR = 'leg_digitigrade';
+        }
+      }
+      updateBodyPlanButtons();
+      rebuildAvatarGeometry();
+      renderPartsGrid();
+      renderSocketDropzones();
+      showToast(`🐾 Leg style: ${style} (${BONE_HIERARCHY.length} bones)`);
+    }
+
     function updateBaseBodyButtons() {
       document.querySelectorAll('.base-body-btn').forEach(btn => {
         const active = btn.dataset.base === state.baseBody;
@@ -3017,6 +3455,22 @@
         if (val) val.textContent = Number(state.headShape[k]).toFixed(2) + 'x';
       });
 
+      // Sync Body Plan Proportion Sliders
+      const planSliderDom = [
+        ['plan.foreleg.length', 'plan-foreleg'],
+        ['plan.hindleg.length', 'plan-hindleg'],
+        ['serpent.length', 'serpent-length'],
+        ['serpent.girth', 'serpent-girth']
+      ];
+      planSliderDom.forEach(([key, domId]) => {
+        const v = Number(state.planParams[key] !== undefined ? state.planParams[key] : 1.0);
+        const rng = document.getElementById('rng-' + domId);
+        const lbl = document.getElementById('val-' + domId);
+        if (rng) rng.value = v;
+        if (lbl) lbl.textContent = v.toFixed(2) + 'x';
+      });
+      updateBodyPlanButtons();
+
       // Sync BodySlide .OSD Sliders
       ['samson', 'samuel', 'samael', 'glutes', 'traps', 'meaner'].forEach(k => {
         const rng = document.getElementById('rng-bsd-' + k);
@@ -3043,6 +3497,31 @@
     }
 
     function bindUIEvents() {
+      document.querySelectorAll('.body-plan-btn').forEach(btn => {
+        btn.addEventListener('click', () => setBodyPlan(btn.dataset.plan));
+      });
+
+      document.querySelectorAll('.leg-style-btn').forEach(btn => {
+        btn.addEventListener('click', () => setLegStyle(btn.dataset.legStyle));
+      });
+
+      [
+        ['plan.foreleg.length', 'plan-foreleg'],
+        ['plan.hindleg.length', 'plan-hindleg'],
+        ['serpent.length', 'serpent-length'],
+        ['serpent.girth', 'serpent-girth']
+      ].forEach(([key, domId]) => {
+        const el = document.getElementById('rng-' + domId);
+        if (!el) return;
+        el.addEventListener('input', (e) => {
+          const val = parseFloat(e.target.value);
+          state.planParams[key] = val;
+          const lbl = document.getElementById('val-' + domId);
+          if (lbl) lbl.textContent = val.toFixed(2) + 'x';
+          rebuildAvatarGeometry();
+        });
+      });
+
       document.querySelectorAll('.species-btn').forEach(btn => {
         btn.addEventListener('click', () => applySpeciesPreset(btn.dataset.species));
       });
@@ -3448,6 +3927,7 @@
       setName: (name) => { state.characterName = typeof name === 'string' ? name : ''; },
       toast: showToast,
       onAfterApply: () => {
+        updateBodyPlanButtons();
         updateBaseBodyButtons();
         renderPartsGrid();
         renderSocketDropzones();
@@ -3459,6 +3939,7 @@
     window.addEventListener('DOMContentLoaded', () => {
       initBabylon();
       initBoneInspectorUI();
+      updateBodyPlanButtons();
       updateBaseBodyButtons();
       renderPartsGrid();
       renderSocketDropzones();

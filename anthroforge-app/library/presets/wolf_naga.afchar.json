@@ -1,0 +1,43 @@
+{
+  "format": "anthroforge.character",
+  "version": 1,
+  "id": "chr_preset_wolf_naga",
+  "name": "Wolf Naga (Cross-Species Hybrid)",
+  "body_plan": "plan.naga",
+  "leg_style": "plantigrade",
+  "base": {
+    "body": "af_body_neutral_v1",
+    "head": "af_head_neutral_v2"
+  },
+  "sliders": {
+    "body.muscle": 0.6,
+    "body.torso.mass": 0.5,
+    "head.brow.projection": -20.0,
+    "serpent.length": 1.15,
+    "serpent.girth": 1.08
+  },
+  "species_preset": {
+    "preset_id": "wolf_naga",
+    "species": "wolf (cross-species naga hybrid)",
+    "head_sliders": {
+      "MuzzleLength": 45,
+      "MuzzleWidth": 15,
+      "MuzzleTaper": 10,
+      "MuzzleDepth": 15,
+      "NoseSize": 10,
+      "CraniumWidth": -25,
+      "EarHeight": 10,
+      "JawDepth": 25,
+      "RuffVolume": 35
+    }
+  },
+  "parts": [],
+  "fur": {
+    "profile": "species.wolf.coat"
+  },
+  "materials": {},
+  "identity": {},
+  "provenance": {
+    "source": "anthroforge-v2/BODY_PLANS.md"
+  }
+}
