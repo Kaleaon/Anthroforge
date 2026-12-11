@@ -7,8 +7,26 @@ applied here to the library layer already).
 """
 
 
+SLIDER_RANGE = "SLIDER_RANGE"
+EXPORT_VALIDATION = "EXPORT_VALIDATION"
+LICENCE_TIER = "LICENCE_TIER"
+
+
 class AnthroForgeError(Exception):
     """Base class for all Core Service errors."""
+
+    default_code: str | None = None
+
+    def __init__(
+        self,
+        message: str = "",
+        *,
+        code: str | None = None,
+        recovery: str | None = None,
+    ):
+        self.code = code if code is not None else self.default_code
+        self.recovery = recovery
+        super().__init__(message)
 
 
 class SchemaError(AnthroForgeError):
@@ -25,10 +43,12 @@ class ValidationError(AnthroForgeError):
     error and warning, not just the first.
     """
 
-    def __init__(self, report):
+    default_code = SLIDER_RANGE
+
+    def __init__(self, report, *, code: str | None = None, recovery: str | None = None):
         self.report = report
         summary = "; ".join(report.errors) if report.errors else "validation failed"
-        super().__init__(summary)
+        super().__init__(summary, code=code, recovery=recovery)
 
 
 class UnknownSliderError(AnthroForgeError):
@@ -57,6 +77,15 @@ class GeometryError(AnthroForgeError):
     """A geometry operation failed: an unreadable .target instance, a
     base/instance vertex-count mismatch, or a failed build gate. The
     message always names the slider / instance / file involved."""
+
+    default_code = EXPORT_VALIDATION
+
+
+class LicenceError(AnthroForgeError):
+    """An export or operation violated licence-tier policy (e.g. attempting
+    to export study-only or reference-tier morphs in clean mode)."""
+
+    default_code = LICENCE_TIER
 
 
 class FurDataError(AnthroForgeError):

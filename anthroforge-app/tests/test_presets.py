@@ -56,7 +56,7 @@ def test_preset_loads_validates_and_roundtrips(stem, cid, tmp_path, library, ind
     assert decoded.to_dict(include_provenance=False) == \
         char.to_dict(include_provenance=False)
     build_rep = build_character(char, library, out_path=tmp_path / f"{stem}.glb",
-                                run_qa=False)
+                                allow_study_tier=True, run_qa=False)
     assert build_rep.flips_body == 0
     assert build_rep.flips_all == 0
     assert build_rep.ok is True

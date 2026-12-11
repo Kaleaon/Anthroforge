@@ -1876,6 +1876,7 @@ def write_glb(
     *,
     head_meshes: dict[str, tuple[np.ndarray, np.ndarray]] | None = None,
     head_mount: dict[str, Any] | None = None,
+    extras: dict[str, Any] | None = None,
 ) -> Path:
     """Write a valid glTF 2.0 binary ``.glb``.
 
@@ -1884,6 +1885,8 @@ def write_glb(
     ``mesh_name -> (positions, triangles)``), writes a multi-node GLB
     containing ``body`` plus ``head_root`` parenting all head surface, part,
     and optional anatomy nodes (``Skull``, ``Muscles``, ``SkullMandible``).
+    When ``extras`` is provided, it is embedded under ``asset.extras``
+    (e.g. conformance and licence provenance metadata).
     """
 
     def pad4(b: bytes) -> bytes:
@@ -1977,8 +1980,11 @@ def write_glb(
             head_root_node["children"].append(child_idx)
 
     bin_blob = b"".join(bin_parts)
+    asset: dict[str, Any] = {"version": "2.0", "generator": "AnthroForge core.geometry"}
+    if extras is not None:
+        asset["extras"] = dict(extras)
     gltf = {
-        "asset": {"version": "2.0", "generator": "AnthroForge core.geometry"},
+        "asset": asset,
         "scene": 0,
         "scenes": [{"nodes": scene_roots}],
         "nodes": nodes,
