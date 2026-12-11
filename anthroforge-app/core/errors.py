@@ -67,3 +67,9 @@ class FurDataError(AnthroForgeError):
 class ShareCodeError(AnthroForgeError):
     """A share code cannot be decoded: bad prefix, bad checksum, or a
     corrupt payload. The message says which."""
+
+
+class ProvenanceError(AnthroForgeError):
+    """An export marked for clean external redistribution attempted to use
+    a study-only deformation field or restricted asset."""
+

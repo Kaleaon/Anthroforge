@@ -47,7 +47,7 @@ assert.deepEqual(await AFShareCode.decodeShareCode(code2), record);
 
 // 3. Python-generated preset codes decode in JS (cross-language proof:
 //    these codes were produced by the Python build script in INDEX.json).
-assert.equal(AFPresets.presets.length, 6);
+assert.equal(AFPresets.presets.length, 15);
 for (const preset of AFPresets.presets) {
   const decoded = await AFShareCode.decodeShareCode(preset.share_code);
   assert.equal(decoded.format, 'anthroforge.character');

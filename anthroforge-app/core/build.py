@@ -32,7 +32,8 @@ import numpy as np
 
 from .bases import BaseRegistry
 from .character import Character
-from .errors import GeometryError
+from .errors import GeometryError, ProvenanceError
+from .fur import FurLibrary
 from .geometry import (
     DEFAULT_FIELD_ORDER,
     DEFAULT_TISSUE_PROFILE,
@@ -46,6 +47,12 @@ from .geometry import (
     load_instance,
     signed_volume,
     write_glb,
+)
+from .rig import (
+    build_fur_layer_mesh,
+    build_socketed_part_mesh,
+    compute_rig_layout,
+    is_adult_part,
 )
 from .sliders import CouplingRegistry, SliderRegistry
 
@@ -102,19 +109,23 @@ SPEC_HEAD_SLIDER_MAP: dict[str, str] = {
 
 @dataclass
 class Library:
-    """The three registries a build needs, loaded from one library."""
+    """The registries a build needs, loaded from one library."""
 
     sliders: SliderRegistry
     couplings: CouplingRegistry
     bases: BaseRegistry
+    fur: FurLibrary | None = None
 
     @classmethod
     def load(cls, library: str | Path = DEFAULT_LIBRARY) -> Library:
         library = Path(library)
+        fur_dir = library / "fur"
+        fur_lib = FurLibrary(fur_dir) if fur_dir.is_dir() else None
         return cls(
             sliders=SliderRegistry.from_folder(library / "sliders"),
             couplings=CouplingRegistry.from_folder(library / "couplings"),
             bases=BaseRegistry(library / "bases"),
+            fur=fur_lib,
         )
 
 
@@ -141,6 +152,11 @@ class BuildReport:
     new_degenerate_faces: int | None = None
     body_volume_m3: float | None = None
     nonfinite_vertices: int = 0
+    export_scale: float = 1.0
+    fur_profile: str | None = None
+    parts_assembled: list[str] = field(default_factory=list)
+    parts_excluded: list[str] = field(default_factory=list)
+    skinned: bool = False
     glb_path: str | None = None
     qa: dict | None = None                              # qa-gauntlet verdicts
 
@@ -260,6 +276,40 @@ def _resolve_head_sliders(
     return head_vals, preset_warnings
 
 
+def _resolve_export_scale(character: Character) -> float:
+    """Resolve uniform physical height scale from character.species_preset."""
+    sp = character.species_preset
+    if isinstance(sp, dict):
+        raw_scale = sp.get("export_scale")
+        if isinstance(raw_scale, (int, float)) and not isinstance(raw_scale, bool) and np.isfinite(raw_scale) and raw_scale > 0:
+            return float(raw_scale)
+        raw_h = sp.get("height_cm")
+        if isinstance(raw_h, (int, float)) and not isinstance(raw_h, bool) and np.isfinite(raw_h) and raw_h > 0:
+            return float(raw_h) / 175.0
+    return 1.0
+
+
+def _check_clean_redistribution_provenance(
+    applied_sliders: list[str],
+    effective_sliders: dict[str, float],
+    slider_registry: SliderRegistry,
+) -> None:
+    """Block study-only deformation fields when exporting for clean external redistribution."""
+    blocked: list[str] = []
+    for sid in applied_sliders:
+        rec = slider_registry.find(sid)
+        if rec is None:
+            continue
+        tier = (rec.licence_tier or "").lower()
+        if "study-only" in tier:
+            blocked.append(f"{sid} ({rec.licence_tier})")
+    if blocked:
+        raise ProvenanceError(
+            "clean external redistribution export blocked: active deformation "
+            f"slider(s) carry study-only provenance: {', '.join(blocked)}"
+        )
+
+
 def build_character(
     character: Character,
     library: Library,
@@ -269,8 +319,12 @@ def build_character(
     strict: bool = False,
     run_qa: bool = True,
     include_anatomy_layers: bool = True,
+    include_skin: bool = True,
+    clean_export: bool = False,
+    adult_content_enabled: bool = False,
 ) -> BuildReport:
-    """Evaluate a character onto its body and head bases and export a GLB."""
+    """Evaluate a character onto its body and head bases, assemble parts/fur/materials/rig,
+    and export a scaled, skinned GLB."""
     report, effective = evaluate_character(character, library)
     report.raise_if_errors()
 
@@ -327,6 +381,10 @@ def build_character(
     applied = sorted(set(body_res.applied) | set(head_res.applied if head_res else ()))
     unapplied = sorted(set(body_res.unapplied) | set(head_res.unapplied if head_res else ()))
 
+    # 2b. Provenance gate for clean external redistribution
+    if clean_export:
+        _check_clean_redistribution_provenance(applied, effective.sliders, library.sliders)
+
     # 3. Finite, Fold, & Degenerate-Face Gates (body + head)
     nonfinite_vertices = int((~np.isfinite(positions).all(axis=1)).sum())
     if head_res is not None:
@@ -378,7 +436,10 @@ def build_character(
             f"body signed volume {body_volume_m3!r} m^3"
         )
 
-    # 4. Multi-Node GLB Export
+    # 4. Physical Height Scale, Equipped Parts (Adult-Gated), Fur Layers, Materials, & Rig
+    export_scale = _resolve_export_scale(character)
+    _, joint_world, _ = compute_rig_layout(export_scale=export_scale)
+
     head_glb_meshes: dict[str, tuple[np.ndarray, np.ndarray]] | None = None
     head_mount = None
     if head_res is not None and head_base is not None:
@@ -389,15 +450,64 @@ def build_character(
             head_glb_meshes[mname] = (head_res.meshes[mname], mp.triangles)
         head_mount = head_base.neck_mount
 
+    assembly_warnings: list[str] = []
+    part_meshes: list[dict] = []
+    parts_assembled: list[str] = []
+    parts_excluded: list[str] = []
+    for entry in character.parts:
+        slot = str(entry.get("slot", ""))
+        part_id = str(entry.get("part", ""))
+        if is_adult_part(slot, part_id) and not adult_content_enabled:
+            parts_excluded.append(f"{slot}:{part_id}")
+            assembly_warnings.append(
+                f"adult anatomy part {part_id!r} on slot {slot!r} excluded "
+                "(enable adult_content_enabled to include in export)"
+            )
+            continue
+        pmesh = build_socketed_part_mesh(slot, part_id, joint_world, export_scale=export_scale)
+        if pmesh is not None:
+            part_meshes.append(pmesh)
+            parts_assembled.append(f"{slot}:{part_id}")
+
+    fur_profile_obj = None
+    fur_profile_id: str | None = None
+    fur_meshes: list[dict] = []
+    if library.fur is not None and isinstance(character.fur, dict) and character.fur.get("profile"):
+        fur_profile_obj = library.fur.profile_for(character.fur)
+        if fur_profile_obj is not None:
+            fur_profile_id = str(character.fur["profile"])
+            body_gltf_scaled = export_positions(positions) * export_scale
+            fmesh = build_fur_layer_mesh(
+                body_gltf_scaled,
+                base.triangles,
+                base.body_end,
+                fur_profile_obj,
+                joint_world,
+                export_scale=export_scale,
+            )
+            if fmesh is not None:
+                fur_meshes.append(fmesh)
+
     glb = write_glb(
         out_path,
         positions,
         base.triangles,
         head_meshes=head_glb_meshes,
         head_mount=head_mount,
+        export_scale=export_scale,
+        include_skin=include_skin,
+        materials_spec=character.materials,
+        fur_profile=fur_profile_obj,
+        part_meshes=part_meshes,
+        fur_meshes=fur_meshes,
     )
     qa = run_qa_gauntlet(glb) if run_qa else None
-    warnings = _merge_warnings(report, effective) + instance_warnings + preset_head_warnings
+    warnings = (
+        _merge_warnings(report, effective)
+        + instance_warnings
+        + preset_head_warnings
+        + assembly_warnings
+    )
     if unapplied:
         warnings.append(
             f"{len(unapplied)} active slider(s) have no geometry instance on "
@@ -432,6 +542,11 @@ def build_character(
         new_degenerate_faces=new_degenerate_faces,
         body_volume_m3=body_volume_m3,
         nonfinite_vertices=nonfinite_vertices,
+        export_scale=export_scale,
+        fur_profile=fur_profile_id,
+        parts_assembled=parts_assembled,
+        parts_excluded=parts_excluded,
+        skinned=include_skin,
         glb_path=str(glb),
         qa=qa,
     )
