@@ -129,9 +129,17 @@ def main() -> None:
     body_tris = base.triangles[mask]
     edges = _body_edges(body_tris)
 
+    RESIDUE_EPS_M = 1e-7  # 0.1 um solver residue threshold
+
+    def _strip_residue(field: np.ndarray) -> np.ndarray:
+        out = np.asarray(field, dtype=np.float64).copy()
+        keep = np.abs(out).max(axis=1) > RESIDUE_EPS_M
+        out[~keep] = 0.0
+        return out
+
     def check(name: str, field: np.ndarray) -> None:
         assert field.shape == (n_verts, 3), (name, field.shape, n_verts)
-        deformed = base.positions + field
+        deformed = base.positions + _strip_residue(field)
         flips = count_flips(base.positions, deformed,
                             base.triangles, mask)
         vol = signed_volume(export_positions(deformed), body_tris)
@@ -145,10 +153,19 @@ def main() -> None:
             )
 
     def pack(slider_id: str, **arrays: np.ndarray) -> str:
+        idx_dtype = np.uint16 if n_verts <= 65535 else np.uint32
+        payload: dict[str, np.ndarray] = {
+            "n_verts": np.array(n_verts, dtype=np.int32),
+            "sparse_format": np.array(1, dtype=np.int32),
+        }
         for arr_name, arr in arrays.items():
             assert arr.shape == (n_verts, 3), (slider_id, arr_name, arr.shape, n_verts)
+            arr64 = np.asarray(arr, dtype=np.float64)
+            nz = np.flatnonzero(np.abs(arr64).max(axis=1) > RESIDUE_EPS_M)
+            payload[f"{arr_name}__idx"] = np.ascontiguousarray(nz, dtype=idx_dtype)
+            payload[f"{arr_name}__val"] = np.ascontiguousarray(arr64[nz], dtype=np.float64)
         fname = f"{slider_id}__makehuman_hm08.npz"
-        np.savez_compressed(OUT / fname, **arrays)
+        np.savez_compressed(OUT / fname, **payload)
         return f"{REL}/{fname}"
 
     patches: dict[str, dict] = {}

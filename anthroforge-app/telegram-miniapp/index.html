@@ -3573,6 +3573,8 @@
   <script src="sharecode.js"></script>
   <script src="vocabulary.js"></script>
   <script src="presets.js"></script>
+  <script src="couplings.js"></script>
+  <script src="canonical_morphs.js"></script>
   <script src="record.js"></script>
   <script>
     /* AnthroForge Mini App bridge: Telegram WebApp integration, character
@@ -3600,6 +3602,18 @@
         if (box) { box.textContent = msg; box.style.opacity = '1'; setTimeout(function () { box.style.opacity = '0'; }, 2600); }
       }
 
+      var canonicalMorphs = (window.AFCanonicalMorphs && typeof AFCanonicalMorphs.createCanonicalMorphController === 'function')
+        ? AFCanonicalMorphs.createCanonicalMorphController({
+            bundleBasePath: 'web-bundles',
+            baseId: 'makehuman_hm08',
+            getScene: function () { return typeof scene !== 'undefined' ? scene : null; },
+            getState: function () { return state; },
+            getProceduralRoot: function () { return typeof avatarRoot !== 'undefined' ? avatarRoot : null; },
+            toast: toast
+          })
+        : null;
+      window.AFCanonicalMorphController = canonicalMorphs;
+
       var recordHelper = AFRecord.createRecordHelper({
         state: state,
         source: function () { return inTelegram ? 'telegram-miniapp' : 'web'; },
@@ -3619,6 +3633,7 @@
           if (typeof renderSocketDropzones === 'function') renderSocketDropzones();
           if (typeof syncControlsFromState === 'function') syncControlsFromState();
           if (typeof rebuildAvatarGeometry === 'function') rebuildAvatarGeometry();
+          if (canonicalMorphs) canonicalMorphs.syncSlidersFromState();
         }
       });
 
@@ -3710,6 +3725,7 @@
 
         // Import AF1- / preset (shared via AFRecord + AFShareCode.decodeShareCode).
         recordHelper.bindImportModal();
+        if (canonicalMorphs) canonicalMorphs.mountPanel();
 
         // Cap effective devicePixelRatio at 2 for mobile GPU perf.
         var tries = 0;
