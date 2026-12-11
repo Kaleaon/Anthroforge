@@ -30,6 +30,11 @@ from pathlib import Path
 
 import numpy as np
 
+from .avatar_pipeline import (
+    VALID_EXPORT_PROFILES,
+    evaluate_export_package,
+    export_avatar_package,
+)
 from .bases import BaseRegistry
 from .character import Character
 from .errors import GeometryError
@@ -143,6 +148,8 @@ class BuildReport:
     nonfinite_vertices: int = 0
     glb_path: str | None = None
     qa: dict | None = None                              # qa-gauntlet verdicts
+    export_profile: str = "glb"
+    export_report: dict | None = None                   # rank & export gate verdict
 
     @property
     def ok(self) -> bool:
@@ -154,6 +161,7 @@ class BuildReport:
             and self.nonfinite_vertices == 0
             and (self.body_volume_m3 is None or self.body_volume_m3 > 0.0)
             and not (self.qa and self.qa.get("blocked"))
+            and not (self.export_report and self.export_report.get("blocked"))
         )
 
 
@@ -269,8 +277,13 @@ def build_character(
     strict: bool = False,
     run_qa: bool = True,
     include_anatomy_layers: bool = True,
+    profile: str = "glb",
 ) -> BuildReport:
-    """Evaluate a character onto its body and head bases and export a GLB."""
+    """Evaluate a character onto its body and head bases and export a GLB/VRM."""
+    if profile not in VALID_EXPORT_PROFILES:
+        raise ValueError(
+            f"Unknown export profile {profile!r}; expected one of {VALID_EXPORT_PROFILES}"
+        )
     report, effective = evaluate_character(character, library)
     report.raise_if_errors()
 
@@ -389,14 +402,27 @@ def build_character(
             head_glb_meshes[mname] = (head_res.meshes[mname], mp.triangles)
         head_mount = head_base.neck_mount
 
-    glb = write_glb(
-        out_path,
-        positions,
-        base.triangles,
-        head_meshes=head_glb_meshes,
-        head_mount=head_mount,
-    )
-    qa = run_qa_gauntlet(glb) if run_qa else None
+    export_report: dict | None = None
+    if profile == "glb":
+        glb = write_glb(
+            out_path,
+            positions,
+            base.triangles,
+            head_meshes=head_glb_meshes,
+            head_mount=head_mount,
+        )
+    else:
+        glb, export_report = export_avatar_package(
+            out_path,
+            positions,
+            base.triangles,
+            profile=profile,
+            head_meshes_zup=head_glb_meshes,
+            head_mount=head_mount,
+            character_name=character.name or character.id,
+            block_on_failure=True,
+        )
+    qa = run_qa_gauntlet(glb) if (run_qa and profile == "glb") else None
     warnings = _merge_warnings(report, effective) + instance_warnings + preset_head_warnings
     if unapplied:
         warnings.append(
@@ -434,4 +460,6 @@ def build_character(
         nonfinite_vertices=nonfinite_vertices,
         glb_path=str(glb),
         qa=qa,
+        export_profile=profile,
+        export_report=export_report,
     )
