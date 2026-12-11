@@ -124,6 +124,8 @@ def _export_run(arguments: dict) -> dict:
         strict=bool(arguments.get("strict", False)),
         run_qa=bool(arguments.get("run_qa", True)),
         include_anatomy_layers=bool(arguments.get("include_anatomy_layers", True)),
+        clean_export=bool(arguments.get("clean_export", False)),
+        adult_content_enabled=bool(arguments.get("adult_content_enabled", False)),
     )
     return {
         "ok": report.ok,
@@ -131,6 +133,11 @@ def _export_run(arguments: dict) -> dict:
         "base_id": report.base_id,
         "head_base_id": report.head_base_id,
         "glb_path": report.glb_path,
+        "export_scale": report.export_scale,
+        "fur_profile": report.fur_profile,
+        "parts_assembled": report.parts_assembled,
+        "parts_excluded": report.parts_excluded,
+        "skinned": report.skinned,
         "applied": report.applied,
         "unapplied": report.unapplied,
         "flips_body": report.flips_body,

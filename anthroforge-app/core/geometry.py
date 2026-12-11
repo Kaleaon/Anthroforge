@@ -1361,21 +1361,49 @@ def compose_body_fields(
                 else:
                     stage_inc += term
 
-            # If power_belly is active via body.belly.pot without body.belly.protrusion,
-            # apply the power_belly core lift + posture tilt increment onto the abdomen.
-            if (
-                "body.belly.protrusion" not in applied_set
-                and abs(float(effective_sliders.get("body.belly.pot", 0.0))) >= 1e-12
-                and (abs(core_share) > 1e-12 or abs(tilt_deg) > 1e-12)
-                and base.posture_tilt is not None
-            ):
-                pot_w = float(effective_sliders["body.belly.pot"])
-                term = (tilt_deg * abs(pot_w)) * base.posture_tilt
-                if stage_inc is None:
-                    stage_inc = term
-                else:
-                    stage_inc += term
-                applied_set.add("body.belly.pot")
+            # If body.belly.protrusion is absent, map general belly preset sliders
+            # (body.belly.pot / body.himbo.torso_belly) onto the base's composite belly
+            # shape (when instanced) plus power_belly posture tilt.
+            if "body.belly.protrusion" not in applied_set:
+                pot_w = float(effective_sliders.get("body.belly.pot", 0.0))
+                tb_w = float(effective_sliders.get("body.himbo.torso_belly", 0.0))
+                belly_drive = max(
+                    0.25 * pot_w if pot_w > 1e-12 else 0.0,
+                    0.22 * tb_w if tb_w > 1e-12 else 0.0,
+                )
+                if belly_drive > 1e-12:
+                    belly_rec = slider_registry.find("body.belly.protrusion") if slider_registry else None
+                    belly_inst = (belly_rec.instances or {}).get(base.id) if belly_rec else None
+                    if belly_inst is not None:
+                        loader = instance_loader or load_instance
+                        bfld = loader(
+                            "body.belly.protrusion", belly_inst, base.id, base.n_verts,
+                            workspace_root, variant=belly_variant, source_verts=base.source_n_verts,
+                        )
+                        bw, _ = bfld.clamp(min(1.0, belly_drive))
+                        d_drape = bfld.at(bw)
+                        if (abs(core_share) > 1e-12 or abs(tilt_deg) > 1e-12) and bfld.sag is not None:
+                            sag_term = (bw ** bfld.gamma) * bfld.sag if bw > 0.0 else 0.0
+                            d_core = bw * bfld.linear + 0.20 * sag_term
+                            routed = drape_share * d_drape + core_share * d_core
+                            if base.posture_tilt is not None and abs(tilt_deg) > 1e-12:
+                                routed = routed + (tilt_deg * bw) * base.posture_tilt
+                            term = routed * rfac[:, None]
+                        else:
+                            term = d_drape * rfac[:, None]
+                        stage_inc = term if stage_inc is None else (stage_inc + term)
+                        if abs(pot_w) >= 1e-12:
+                            applied_set.add("body.belly.pot")
+                        if abs(tb_w) >= 1e-12:
+                            applied_set.add("body.himbo.torso_belly")
+                    elif (
+                        abs(pot_w) >= 1e-12
+                        and (abs(core_share) > 1e-12 or abs(tilt_deg) > 1e-12)
+                        and base.posture_tilt is not None
+                    ):
+                        term = (tilt_deg * abs(pot_w)) * base.posture_tilt
+                        stage_inc = term if stage_inc is None else (stage_inc + term)
+                        applied_set.add("body.belly.pot")
 
         if stage_inc is not None and np.any(stage_inc):
             body_Moved = True
@@ -1876,15 +1904,35 @@ def write_glb(
     *,
     head_meshes: dict[str, tuple[np.ndarray, np.ndarray]] | None = None,
     head_mount: dict[str, Any] | None = None,
+    export_scale: float = 1.0,
+    include_skin: bool = False,
+    materials_spec: dict[str, Any] | None = None,
+    fur_profile: dict[str, Any] | None = None,
+    part_meshes: list[dict[str, Any]] | None = None,
+    fur_meshes: list[dict[str, Any]] | None = None,
+    morph_targets: dict[str, np.ndarray] | None = None,
 ) -> Path:
     """Write a valid glTF 2.0 binary ``.glb``.
 
-    When ``head_meshes`` is omitted, writes the single-node ``body`` GLB
-    expected by legacy callers. When ``head_meshes`` is provided (mapping
-    ``mesh_name -> (positions, triangles)``), writes a multi-node GLB
-    containing ``body`` plus ``head_root`` parenting all head surface, part,
-    and optional anatomy nodes (``Skull``, ``Muscles``, ``SkullMandible``).
+    Backward-compatible with legacy single-node callers (``write_glb(p, pos, tris)``).
+    When ``include_skin=True`` (used by ``core.build.build_character``), writes the
+    full 36-bone AnthroForge skeleton contract (``JOINTS_0``, ``WEIGHTS_0``,
+    ``inverseBindMatrices``), physical ``export_scale``, PBR materials derived from
+    ``materials_spec`` / ``fur_profile``, socketed ``part_meshes``, ``fur_meshes``,
+    and optional float32 ``morph_targets``.
     """
+    from .rig import (
+        BONE_INDEX_36,
+        build_pbr_materials,
+        compute_body_skin_weights,
+        compute_head_mesh_skin_weights,
+        compute_rig_layout,
+        material_index_for_head_mesh,
+    )
+
+    scale = float(export_scale)
+    if not np.isfinite(scale) or scale <= 0.0:
+        raise GeometryError(f"write_glb: export_scale must be a positive finite number, got {export_scale!r}")
 
     def pad4(b: bytes) -> bytes:
         return b + b"\x00" * (-len(b) % 4)
@@ -1895,95 +1943,50 @@ def write_glb(
     meshes: list[dict] = []
     nodes: list[dict] = []
     scene_roots: list[int] = []
+    skins: list[dict] = []
     offset = 0
 
-    def append_mesh_primitive(
-        name: str, p_arr: np.ndarray, t_arr: np.ndarray, *, coord_mode: str = "frame1",
+    def append_buffer_accessor(
+        arr: np.ndarray,
+        component_type: int,
+        acc_type: str,
+        target: int | None = None,
+        *,
+        include_minmax: bool = False,
     ) -> int:
         nonlocal offset
-        pos, vn, idx = _validate_and_prepare_mesh(name, p_arr, t_arr, coord_mode=coord_mode)
-        bv_indices: list[int] = []
-        for arr, target in ((pos, 34962), (vn, 34962), (idx, 34963)):
-            bbytes = arr.tobytes()
-            raw = pad4(bbytes)
-            bv_indices.append(len(views))
-            views.append({
-                "buffer": 0,
-                "byteOffset": offset,
-                "byteLength": len(bbytes),
-                "target": target,
-            })
-            bin_parts.append(raw)
-            offset += len(raw)
+        bbytes = np.ascontiguousarray(arr).tobytes()
+        raw = pad4(bbytes)
+        bv_idx = len(views)
+        bv: dict[str, Any] = {
+            "buffer": 0,
+            "byteOffset": offset,
+            "byteLength": len(bbytes),
+        }
+        if target is not None:
+            bv["target"] = target
+        views.append(bv)
+        bin_parts.append(raw)
+        offset += len(raw)
 
-        acc_pos = len(accessors)
-        accessors.append({
-            "bufferView": bv_indices[0],
-            "componentType": 5126,
-            "count": len(pos),
-            "type": "VEC3",
-            "min": pos.min(axis=0).tolist(),
-            "max": pos.max(axis=0).tolist(),
-        })
-        acc_nrm = len(accessors)
-        accessors.append({
-            "bufferView": bv_indices[1],
-            "componentType": 5126,
-            "count": len(vn),
-            "type": "VEC3",
-        })
         acc_idx = len(accessors)
-        accessors.append({
-            "bufferView": bv_indices[2],
-            "componentType": 5125,
-            "count": int(idx.size),
-            "type": "SCALAR",
-        })
-        mesh_idx = len(meshes)
-        meshes.append({
-            "name": name,
-            "primitives": [{
-                "attributes": {"POSITION": acc_pos, "NORMAL": acc_nrm},
-                "indices": acc_idx,
-                "mode": 4,
-                "material": 0,
-            }],
-        })
-        return mesh_idx
+        acc: dict[str, Any] = {
+            "bufferView": bv_idx,
+            "componentType": component_type,
+            "count": int(len(arr)),
+            "type": acc_type,
+        }
+        if include_minmax and len(arr):
+            acc["min"] = arr.min(axis=0).tolist()
+            acc["max"] = arr.max(axis=0).tolist()
+        accessors.append(acc)
+        return acc_idx
 
-    body_mesh_idx = append_mesh_primitive("body", positions, triangles, coord_mode="frame1")
-    nodes.append({"mesh": body_mesh_idx, "name": "body"})
-    scene_roots.append(0)
-
-    if head_meshes:
-        head_root_idx = len(nodes)
-        head_root_node: dict[str, Any] = {"name": "head_root", "children": []}
-        if head_mount:
-            if "translation" in head_mount:
-                # Convert Frame-1 [x, depth, height] -> glTF [x, height(+Y), depth(+Z)]
-                tx, ty_d, tz_h = (float(x) for x in head_mount["translation"])
-                head_root_node["translation"] = [tx, tz_h, ty_d]
-            if "rotation" in head_mount:
-                head_root_node["rotation"] = [float(x) for x in head_mount["rotation"]]
-            if "scale" in head_mount:
-                head_root_node["scale"] = [float(x) for x in head_mount["scale"]]
-        nodes.append(head_root_node)
-        scene_roots.append(head_root_idx)
-
-        for mname, (hpos, htris) in head_meshes.items():
-            midx = append_mesh_primitive(mname, hpos, htris, coord_mode="blender_zup")
-            child_idx = len(nodes)
-            nodes.append({"mesh": midx, "name": mname})
-            head_root_node["children"].append(child_idx)
-
-    bin_blob = b"".join(bin_parts)
-    gltf = {
-        "asset": {"version": "2.0", "generator": "AnthroForge core.geometry"},
-        "scene": 0,
-        "scenes": [{"nodes": scene_roots}],
-        "nodes": nodes,
-        "meshes": meshes,
-        "materials": [{
+    # Materials
+    if materials_spec or fur_profile or head_meshes or part_meshes or fur_meshes or include_skin:
+        materials_list, mat_map = build_pbr_materials(materials_spec, fur_profile)
+    else:
+        materials_list = [{
             "name": "body",
             "pbrMetallicRoughness": {
                 "baseColorFactor": [0.62, 0.58, 0.55, 1.0],
@@ -1991,11 +1994,219 @@ def write_glb(
                 "roughnessFactor": 0.85,
             },
             "doubleSided": False,
-        }],
+        }]
+        mat_map = {"body": 0}
+
+    joint_world: np.ndarray | None = None
+    skin_idx: int | None = None
+    bone_specs: list[dict[str, Any]] = []
+    ibms: np.ndarray | None = None
+    bone_node_indices: dict[str, int] = {}
+    if include_skin:
+        bone_specs, joint_world, ibms = compute_rig_layout(export_scale=scale)
+        skin_idx = 0
+
+    def append_mesh_primitive(
+        name: str,
+        p_arr: np.ndarray,
+        t_arr: np.ndarray,
+        *,
+        coord_mode: str = "frame1",
+        material_idx: int = 0,
+        joints_arr: np.ndarray | None = None,
+        weights_arr: np.ndarray | None = None,
+        targets_dict: dict[str, np.ndarray] | None = None,
+    ) -> tuple[int, np.ndarray]:
+        pos, vn, idx = _validate_and_prepare_mesh(name, p_arr, t_arr, coord_mode=coord_mode)
+        if scale != 1.0 and coord_mode in ("frame1", "blender_zup"):
+            pos = (pos.astype(np.float64) * scale).astype(np.float32)
+
+        acc_pos = append_buffer_accessor(pos, 5126, "VEC3", target=34962, include_minmax=True)
+        acc_nrm = append_buffer_accessor(vn, 5126, "VEC3", target=34962, include_minmax=False)
+        acc_idx = append_buffer_accessor(idx.reshape(-1), 5125, "SCALAR", target=34963, include_minmax=False)
+
+        attrs: dict[str, int] = {"POSITION": acc_pos, "NORMAL": acc_nrm}
+        if joints_arr is not None and weights_arr is not None:
+            attrs["JOINTS_0"] = append_buffer_accessor(
+                np.ascontiguousarray(joints_arr, dtype=np.uint16), 5123, "VEC4", target=34962,
+            )
+            attrs["WEIGHTS_0"] = append_buffer_accessor(
+                np.ascontiguousarray(weights_arr, dtype=np.float32), 5126, "VEC4", target=34962,
+            )
+
+        prim: dict[str, Any] = {
+            "attributes": attrs,
+            "indices": acc_idx,
+            "mode": 4,
+            "material": material_idx,
+        }
+        target_names: list[str] = []
+        if targets_dict:
+            prim_targets: list[dict[str, int]] = []
+            for tname, tdelta in targets_dict.items():
+                if coord_mode == "frame1":
+                    td = export_positions(tdelta)
+                elif coord_mode == "blender_zup":
+                    td = export_head_positions(tdelta)
+                else:
+                    td = np.asarray(tdelta, dtype=np.float64)
+                if scale != 1.0 and coord_mode in ("frame1", "blender_zup"):
+                    td = td * scale
+                td32 = np.ascontiguousarray(td, dtype=np.float32)
+                acc_t = append_buffer_accessor(td32, 5126, "VEC3", target=34962, include_minmax=True)
+                prim_targets.append({"POSITION": acc_t})
+                target_names.append(tname)
+            prim["targets"] = prim_targets
+
+        mesh_idx = len(meshes)
+        mesh_obj: dict[str, Any] = {"name": name, "primitives": [prim]}
+        if target_names:
+            mesh_obj["weights"] = [0.0] * len(target_names)
+            mesh_obj["extras"] = {"targetNames": target_names}
+        meshes.append(mesh_obj)
+        return mesh_idx, pos
+
+    # 1. Body mesh
+    body_joints = body_weights = None
+    if include_skin and joint_world is not None:
+        body_pos_gltf = export_positions(positions) * scale
+        body_joints, body_weights = compute_body_skin_weights(
+            body_pos_gltf, joint_world, export_scale=scale
+        )
+    body_mesh_idx, _ = append_mesh_primitive(
+        "body",
+        positions,
+        triangles,
+        coord_mode="frame1",
+        material_idx=mat_map.get("body", 0),
+        joints_arr=body_joints,
+        weights_arr=body_weights,
+        targets_dict=morph_targets,
+    )
+    body_node: dict[str, Any] = {"mesh": body_mesh_idx, "name": "body"}
+    if skin_idx is not None:
+        body_node["skin"] = skin_idx
+    body_node_idx = len(nodes)
+    nodes.append(body_node)
+    scene_roots.append(body_node_idx)
+
+    # 2. Head meshes
+    if head_meshes:
+        head_root_idx = len(nodes)
+        head_root_node: dict[str, Any] = {"name": "head_root", "children": []}
+        mount_t = [0.0, 0.0, 0.0]
+        mount_s = [1.0, 1.0, 1.0]
+        if head_mount:
+            if "translation" in head_mount:
+                tx, ty_d, tz_h = (float(x) * scale for x in head_mount["translation"])
+                mount_t = [tx, tz_h, ty_d]
+                head_root_node["translation"] = mount_t
+            if "rotation" in head_mount:
+                head_root_node["rotation"] = [float(x) for x in head_mount["rotation"]]
+            if "scale" in head_mount:
+                mount_s = [float(x) for x in head_mount["scale"]]
+                head_root_node["scale"] = mount_s
+        nodes.append(head_root_node)
+        scene_roots.append(head_root_idx)
+
+        for mname, (hpos, htris) in head_meshes.items():
+            hj = hw = None
+            if include_skin and joint_world is not None:
+                hpos_world = export_head_positions(hpos) * (scale * np.array(mount_s, dtype=np.float64)[None, :]) + np.array(mount_t, dtype=np.float64)[None, :]
+                hj, hw = compute_head_mesh_skin_weights(mname, hpos_world, joint_world, export_scale=scale)
+            mat_i = material_index_for_head_mesh(mname, mat_map) if len(materials_list) > 1 else 0
+            midx, _ = append_mesh_primitive(
+                mname,
+                hpos,
+                htris,
+                coord_mode="blender_zup",
+                material_idx=mat_i,
+                joints_arr=hj,
+                weights_arr=hw,
+            )
+            child_idx = len(nodes)
+            child_node: dict[str, Any] = {"mesh": midx, "name": mname}
+            if skin_idx is not None:
+                child_node["skin"] = skin_idx
+            nodes.append(child_node)
+            head_root_node["children"].append(child_idx)
+
+    # 3. Socketed part meshes (already in glTF world space)
+    for part in (part_meshes or ()):
+        mat_i = mat_map.get(part.get("material", "part_accent"), 0)
+        midx, _ = append_mesh_primitive(
+            part["name"],
+            part["positions"],
+            part["triangles"],
+            coord_mode="gltf",
+            material_idx=mat_i,
+            joints_arr=part.get("joints") if include_skin else None,
+            weights_arr=part.get("weights") if include_skin else None,
+        )
+        pnode: dict[str, Any] = {"mesh": midx, "name": part["name"]}
+        if skin_idx is not None:
+            pnode["skin"] = skin_idx
+        p_idx = len(nodes)
+        nodes.append(pnode)
+        scene_roots.append(p_idx)
+
+    # 4. Fur layer meshes (already in glTF world space)
+    for fur_m in (fur_meshes or ()):
+        mat_i = mat_map.get(fur_m.get("material", "fur_coat"), 0)
+        midx, _ = append_mesh_primitive(
+            fur_m["name"],
+            fur_m["positions"],
+            fur_m["triangles"],
+            coord_mode="gltf",
+            material_idx=mat_i,
+            joints_arr=fur_m.get("joints") if include_skin else None,
+            weights_arr=fur_m.get("weights") if include_skin else None,
+        )
+        fnode: dict[str, Any] = {"mesh": midx, "name": fur_m["name"]}
+        if skin_idx is not None:
+            fnode["skin"] = skin_idx
+        f_idx = len(nodes)
+        nodes.append(fnode)
+        scene_roots.append(f_idx)
+
+    # 5. 36-bone skeleton nodes and skin (emitted after meshes so body POSITION=0, NORMAL=1)
+    if include_skin and ibms is not None:
+        for spec in bone_specs:
+            ni = len(nodes)
+            bone_node_indices[spec["name"]] = ni
+            nodes.append({
+                "name": spec["name"],
+                "translation": spec["translation"],
+            })
+        for spec in bone_specs:
+            parent_name = spec["parent"]
+            if parent_name is not None:
+                p_ni = bone_node_indices[parent_name]
+                nodes[p_ni].setdefault("children", []).append(bone_node_indices[spec["name"]])
+            else:
+                scene_roots.append(bone_node_indices[spec["name"]])
+        ibm_acc = append_buffer_accessor(ibms, 5126, "MAT4", target=None, include_minmax=False)
+        skins.append({
+            "name": "AnthroForgeRig36",
+            "skeleton": bone_node_indices["Root"],
+            "joints": [bone_node_indices[spec["name"]] for spec in bone_specs],
+            "inverseBindMatrices": ibm_acc,
+        })
+
+    bin_blob = b"".join(bin_parts)
+    gltf: dict[str, Any] = {
+        "asset": {"version": "2.0", "generator": "AnthroForge core.geometry"},
+        "scene": 0,
+        "scenes": [{"nodes": scene_roots}],
+        "nodes": nodes,
+        "meshes": meshes,
+        "materials": materials_list,
         "buffers": [{"byteLength": len(bin_blob)}],
         "bufferViews": views,
         "accessors": accessors,
     }
+    if skins:
+        gltf["skins"] = skins
     raw_json = _json.dumps(gltf, separators=(",", ":")).encode("utf-8")
     json_blob = raw_json + b" " * (-len(raw_json) % 4)
     path = Path(path)
@@ -2007,3 +2218,48 @@ def write_glb(
         fh.write(struct.pack("<I4s", len(bin_blob), b"BIN\x00"))
         fh.write(bin_blob)
     return path
+
+
+def export_web_morph_pack_glb(
+    path: str | Path,
+    base: BasePackage,
+    slider_registry: Any,
+    workspace_root: str | Path,
+) -> tuple[Path, list[dict[str, Any]]]:
+    """Emit a compact float32 GLB morph pack for ``base`` containing positions-only
+    morph targets (LIN and, when gravity-coupled, SAG) for every instanced slider
+    on that base (INTEGRATION.md §3.2)."""
+    targets: dict[str, np.ndarray] = {}
+    manifest: list[dict[str, Any]] = []
+    for sid in slider_registry.ids():
+        rec = slider_registry.get(sid)
+        inst = (rec.instances or {}).get(base.id)
+        if inst is None:
+            continue
+        fld = load_instance(
+            sid, inst, base.id, base.n_verts, workspace_root,
+            source_verts=base.source_n_verts,
+        )
+        lin_name = f"{sid}__LIN"
+        targets[lin_name] = fld.linear
+        entry: dict[str, Any] = {
+            "slider_id": sid,
+            "base_id": base.id,
+            "linear_target": lin_name,
+            "sag_target": None,
+            "gamma": float(fld.gamma),
+            "max_value": float(fld.max_value or 1.0),
+        }
+        if fld.sag is not None:
+            sag_name = f"{sid}__SAG"
+            targets[sag_name] = fld.sag
+            entry["sag_target"] = sag_name
+        manifest.append(entry)
+    out = write_glb(
+        path,
+        base.positions,
+        base.triangles,
+        include_skin=True,
+        morph_targets=targets,
+    )
+    return out, manifest

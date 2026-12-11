@@ -17,6 +17,8 @@
   <script src="../anthroforge-app/telegram-miniapp/sharecode.js"></script>
   <script src="../anthroforge-app/telegram-miniapp/vocabulary.js"></script>
   <script src="../anthroforge-app/telegram-miniapp/presets.js"></script>
+  <script src="../anthroforge-app/telegram-miniapp/library_bundle.js"></script>
+  <script src="../anthroforge-app/telegram-miniapp/couplings.js"></script>
   <script src="../anthroforge-app/telegram-miniapp/record.js"></script>
   <style>
     :root {
@@ -138,6 +140,9 @@
       <button id="preset-dragon" data-species="dragon" class="species-btn px-2.5 py-1 rounded-md text-xs font-medium bg-slate-800/80 text-slate-300 border border-slate-700 hover:border-amber-400/40 transition">Solar Dragon</button>
       <button id="preset-gryphon" data-species="gryphon" class="species-btn px-2.5 py-1 rounded-md text-xs font-medium bg-slate-800/80 text-slate-300 border border-slate-700 hover:border-amber-400/40 transition">Avian Gryphon</button>
       <button id="preset-leopard" data-species="leopard" class="species-btn px-2.5 py-1 rounded-md text-xs font-medium bg-slate-800/80 text-slate-300 border border-slate-700 hover:border-amber-400/40 transition">Snow Leopard</button>
+      <select id="sel-canonical-preset" aria-label="Canonical 15-Preset Catalog" class="bg-slate-900 border border-cyan-500/40 rounded-md px-2 py-1 text-xs text-cyan-200 outline-none">
+        <option value="">Canonical Presets (15)…</option>
+      </select>
     </div>
 
     <!-- Action Toolbar -->
@@ -420,7 +425,7 @@
               <span class="text-slate-300">Overall Avatar Stature</span>
               <span id="val-morph-height" class="font-mono-code text-amber-300">1.00x</span>
             </div>
-            <input id="rng-morph-height" type="range" min="0.75" max="1.30" step="0.01" value="1.00" class="w-full" />
+            <input id="rng-morph-height" type="range" min="0.75" max="1.85" step="0.01" value="1.00" class="w-full" />
           </div>
 
           <div>
@@ -547,7 +552,7 @@
               <span class="text-slate-300">Samael (Vascular / Waist Taper)</span>
               <span id="val-bsd-samael" class="font-mono-code text-cyan-300">0%</span>
             </div>
-            <input id="rng-bsd-samael" type="range" min="0" max="100" step="1" value="0" class="w-full" />
+            <input id="rng-bsd-samael" type="range" min="-100" max="100" step="1" value="0" class="w-full" />
           </div>
 
           <div>
@@ -571,15 +576,29 @@
               <span class="text-slate-300">BBW Meaner Snarl &amp; Brow Scowl</span>
               <span id="val-bsd-meaner" class="font-mono-code text-cyan-300">20%</span>
             </div>
-            <input id="rng-bsd-meaner" type="range" min="0" max="100" step="1" value="20" class="w-full" />
+            <input id="rng-bsd-meaner" type="range" min="-50" max="150" step="1" value="20" class="w-full" />
+          </div>
+        </div>
+
+        <!-- Section B2: Canonical Core Sliders, Couplings & Non-geometric Intent Inspector -->
+        <div id="canonical-sliders-panel" class="bg-slate-900/80 border border-indigo-500/30 rounded-lg p-2.5 space-y-2">
+          <div class="flex items-center justify-between">
+            <h3 class="text-xs font-bold uppercase tracking-wider text-indigo-300">Canonical Core Sliders &amp; Couplings</h3>
+            <span id="canonical-coupling-summary" class="text-[9px] font-mono-code text-cyan-300">Tissue 0% • Core 0%</span>
+          </div>
+          <div id="canonical-sliders-list" class="space-y-1 max-h-40 overflow-y-auto custom-scroll text-[11px] text-slate-300">
+            <p class="text-[10px] text-slate-400">Load any of the 15 canonical presets or paste an AF1- share code to inspect active &amp; non-geometric sliders.</p>
           </div>
         </div>
 
         <!-- Section C: SoS / XPMSE 6-Bone Genital & Pelvic Chain Sliders (GenBase, GenScrot, Gen01-04) -->
         <div class="bg-slate-900/80 border border-amber-500/30 rounded-lg p-2.5 space-y-2">
-          <div class="flex items-center justify-between">
-            <h3 class="text-xs font-bold uppercase tracking-wider text-amber-400">SoS / XPMSE Pelvic Chain Sliders</h3>
-            <span class="text-[9px] font-mono-code text-amber-300">GenBase + Gen01..04</span>
+          <div class="flex items-center justify-between gap-2">
+            <h3 class="text-xs font-bold uppercase tracking-wider text-amber-400">Pelvic &amp; Adult Anatomy</h3>
+            <label class="flex items-center gap-1.5 text-[10px] text-amber-200 cursor-pointer select-none">
+              <input id="chk-adult-content" type="checkbox" class="accent-amber-500" />
+              <span>Enable Adult Anatomy</span>
+            </label>
           </div>
 
           <div>
@@ -587,11 +606,13 @@
             <select id="sel-pelvis-addon" class="w-full bg-slate-950 border border-slate-700 rounded px-2 py-1 text-xs text-amber-200 outline-none">
               <option value="pelvis_smooth">Smooth Null Pelvis (SFW Default)</option>
               <option value="pelvis_bulge">Contoured Athletic Bulge / Briefs</option>
-              <option value="pelvis_canine">Anthro Canid/Vulpine Sheath &amp; Knot (SoS 6-Bone)</option>
-              <option value="pelvis_draconic">Draconic Tapered Vent &amp; Ridge (SoS 6-Bone)</option>
-              <option value="pelvis_equine">Feline / Equine Flared Addon (SoS 6-Bone)</option>
+              <option value="pelvis_canine" data-adult-only="true" hidden>Anthro Canid/Vulpine Sheath &amp; Knot (SoS 6-Bone)</option>
+              <option value="pelvis_draconic" data-adult-only="true" hidden>Draconic Tapered Vent &amp; Ridge (SoS 6-Bone)</option>
+              <option value="pelvis_equine" data-adult-only="true" hidden>Feline / Equine Flared Addon (SoS 6-Bone)</option>
             </select>
           </div>
+
+          <div id="sos-adult-sliders" class="space-y-2 hidden">
 
           <div>
             <div class="flex justify-between text-xs mb-0.5">
@@ -639,6 +660,7 @@
               <span id="val-sos-scrot" class="font-mono-code text-amber-300">1.00x</span>
             </div>
             <input id="rng-sos-scrot" type="range" min="0.40" max="1.85" step="0.02" value="1.00" class="w-full" />
+          </div>
           </div>
         </div>
       </div>
@@ -895,6 +917,83 @@
         },
         colors: { primary: '#cbd5e1', secondary: '#ffffff', accent: '#334155', glow: '#34d399', claws: '#e2e8f0', finish: 'fur' },
         morphs: { height: 1.00, torso: 1.02, shoulders: 1.02, muzzle: 0.88, ears: 0.88, limbs: 1.06, tail: 1.48, wings: 1.0 }
+      },
+      bear: {
+        label: 'Titan Bear Preset',
+        baseBody: 'bara',
+        equipped: {
+          head: 'head_wolf', ears: 'ears_leopard', torso: 'torso_athletic',
+          armL: 'arm_muscular', armR: 'arm_muscular', legL: 'leg_plantigrade', legR: 'leg_plantigrade',
+          wings: 'wing_none', tail: 'tail_leopard', pelvis: 'pelvis_smooth'
+        },
+        colors: { primary: '#6b472d', secondary: '#c8a986', accent: '#2e1d12', glow: '#f59e0b', claws: '#d6c4a8', finish: 'fur' },
+        morphs: { height: 1.74, torso: 1.24, shoulders: 1.26, muzzle: 0.96, ears: 0.72, limbs: 1.22, tail: 0.52, wings: 1.0 }
+      },
+      orc: {
+        label: 'Bara Orc Preset',
+        baseBody: 'bara',
+        equipped: {
+          head: 'head_dragon', ears: 'ears_wolf', torso: 'torso_athletic',
+          armL: 'arm_muscular', armR: 'arm_muscular', legL: 'leg_plantigrade', legR: 'leg_plantigrade',
+          wings: 'wing_none', tail: 'tail_none', pelvis: 'pelvis_smooth'
+        },
+        colors: { primary: '#4d6b3c', secondary: '#7a9660', accent: '#24331c', glow: '#f59e0b', claws: '#e7e0c9', finish: 'sleek' },
+        morphs: { height: 1.20, torso: 1.22, shoulders: 1.25, muzzle: 0.82, ears: 0.85, limbs: 1.20, tail: 0.60, wings: 1.0 }
+      },
+      st_bernard: {
+        label: 'St. Bernard Preset',
+        baseBody: 'bara',
+        equipped: {
+          head: 'head_wolf', ears: 'ears_leopard', torso: 'torso_athletic',
+          armL: 'arm_muscular', armR: 'arm_muscular', legL: 'leg_plantigrade', legR: 'leg_plantigrade',
+          wings: 'wing_none', tail: 'tail_wolf', pelvis: 'pelvis_smooth'
+        },
+        colors: { primary: '#9a5b32', secondary: '#f3ede4', accent: '#3d2415', glow: '#f59e0b', claws: '#d6c4a8', finish: 'fur' },
+        morphs: { height: 1.39, torso: 1.20, shoulders: 1.20, muzzle: 1.05, ears: 0.88, limbs: 1.18, tail: 1.10, wings: 1.0 }
+      },
+      clydesdale: {
+        label: 'Clydesdale Equine Preset',
+        baseBody: 'bara',
+        equipped: {
+          head: 'head_wolf', ears: 'ears_wolf', torso: 'torso_athletic',
+          armL: 'arm_muscular', armR: 'arm_muscular', legL: 'leg_digitigrade', legR: 'leg_digitigrade',
+          wings: 'wing_none', tail: 'tail_wolf', pelvis: 'pelvis_smooth'
+        },
+        colors: { primary: '#7a4424', secondary: '#f5f0e8', accent: '#23140c', glow: '#f59e0b', claws: '#2b2420', finish: 'fur' },
+        morphs: { height: 1.57, torso: 1.18, shoulders: 1.20, muzzle: 1.26, ears: 0.96, limbs: 1.18, tail: 1.24, wings: 1.0 }
+      },
+      owl: {
+        label: 'Great Horned Owl Preset',
+        baseBody: 'maxwell',
+        equipped: {
+          head: 'head_gryphon', ears: 'ears_gryphon', torso: 'torso_gryphon',
+          armL: 'arm_gryphon', armR: 'arm_gryphon', legL: 'leg_gryphon', legR: 'leg_gryphon',
+          wings: 'wing_feathered', tail: 'tail_gryphon', pelvis: 'pelvis_smooth'
+        },
+        colors: { primary: '#6f5a47', secondary: '#e8dcc8', accent: '#2c221b', glow: '#fbbf24', claws: '#d4af37', finish: 'fur' },
+        morphs: { height: 0.99, torso: 1.02, shoulders: 1.05, muzzle: 0.85, ears: 1.18, limbs: 0.98, tail: 0.90, wings: 1.22 }
+      },
+      serval: {
+        label: 'Serval Feline Preset',
+        baseBody: 'max',
+        equipped: {
+          head: 'head_leopard', ears: 'ears_fennec', torso: 'torso_lithe',
+          armL: 'arm_paw', armR: 'arm_paw', legL: 'leg_digitigrade', legR: 'leg_digitigrade',
+          wings: 'wing_none', tail: 'tail_leopard', pelvis: 'pelvis_smooth'
+        },
+        colors: { primary: '#d4a359', secondary: '#f8ebd2', accent: '#2b1e12', glow: '#34d399', claws: '#e2e8f0', finish: 'fur' },
+        morphs: { height: 1.05, torso: 0.96, shoulders: 0.98, muzzle: 0.88, ears: 1.30, limbs: 1.06, tail: 1.25, wings: 1.0 }
+      },
+      badger: {
+        label: 'Badger Preset',
+        baseBody: 'bara',
+        equipped: {
+          head: 'head_wolf', ears: 'ears_leopard', torso: 'torso_athletic',
+          armL: 'arm_muscular', armR: 'arm_muscular', legL: 'leg_plantigrade', legR: 'leg_plantigrade',
+          wings: 'wing_none', tail: 'tail_leopard', pelvis: 'pelvis_smooth'
+        },
+        colors: { primary: '#5a5b5e', secondary: '#e8e8e6', accent: '#1d1e21', glow: '#f59e0b', claws: '#d4d0c5', finish: 'fur' },
+        morphs: { height: 1.10, torso: 1.16, shoulders: 1.18, muzzle: 0.98, ears: 0.72, limbs: 1.14, tail: 0.75, wings: 1.0 }
       }
     };
 
@@ -922,6 +1021,8 @@
       weightFalloffSigma: 1.45,
       activeCategory: 'all',
       symmetry: true,
+      adultContentEnabled: false,
+      lastCouplingEval: null,
       equipped: { ...SPECIES_PRESETS.fennec.equipped },
       colors: { ...SPECIES_PRESETS.fennec.colors },
       morphs: { ...SPECIES_PRESETS.fennec.morphs },
@@ -1590,11 +1691,36 @@
       rigNodes['Tail_3'].position.z = -0.32 * state.morphs.tail;
 
       const base = BASE_BODY_PROFILES[state.baseBody] || BASE_BODY_PROFILES.max;
-      // Apply SAM / BodySlide (.osd) differential morph multipliers
-      const samsonBoost = (state.bodyslide.samson / 100) * 0.28;
-      const samuelBelly = (state.bodyslide.samuel / 100) * 0.34;
-      const samaelLean = (state.bodyslide.samael / 100) * 0.22;
-      const gluteBoost = (state.bodyslide.glutes / 100) * 0.65;
+      // Evaluate canonical muscle-to-tissue couplings offline via window.AFCouplings
+      let couplingEval = null;
+      if (window.AFCouplings && typeof window.AFCouplings.evaluateEffectiveVector === 'function') {
+        const rawCanonical = Object.assign({}, state.coreSliders || {});
+        if (state.bodyslide) {
+          if (state.bodyslide.samson) rawCanonical['body.build.muscle'] = Math.max(rawCanonical['body.build.muscle'] || 0, state.bodyslide.samson / 100);
+          if (state.bodyslide.samuel) rawCanonical['body.belly.protrusion'] = Math.max(rawCanonical['body.belly.protrusion'] || 0, state.bodyslide.samuel / 100);
+          if (state.bodyslide.samael) rawCanonical['body.himbo.lean'] = state.bodyslide.samael / 100;
+          if (state.bodyslide.glutes) rawCanonical['body.glutes.size'] = state.bodyslide.glutes / 100;
+          if (state.bodyslide.traps) rawCanonical['body.traps.size'] = state.bodyslide.traps / 100;
+        }
+        couplingEval = window.AFCouplings.evaluateEffectiveVector(rawCanonical, window.AFLibraryBundle);
+        state.lastCouplingEval = couplingEval;
+      }
+      const effSliders = (couplingEval && couplingEval.sliders) || {};
+      const effDerived = (couplingEval && couplingEval.derived) || {};
+      const tissueLevel = Number(effDerived['tissue.level'] || 0);
+      const powerBellyIdx = Number(effDerived['power_belly.index'] || 0);
+      const muscleEff = Math.max(state.bodyslide.samson / 100, Number(effSliders['body.build.muscle'] || 0));
+      const bellyEff = Math.max(state.bodyslide.samuel / 100, Number(effSliders['body.belly.protrusion'] || 0), powerBellyIdx * 0.85, tissueLevel * 0.45);
+      const sumElLive = document.getElementById('canonical-coupling-summary');
+      if (sumElLive) {
+        const csLive = Math.round((Number(effDerived['power_belly.core_share'] || 0)) * 100);
+        sumElLive.textContent = `Tissue ${Math.round(tissueLevel * 100)}% • Core ${csLive}%`;
+      }
+      // Apply SAM / BodySlide (.osd) + coupled muscle/tissue differential morph multipliers
+      const samsonBoost = muscleEff * 0.28 + tissueLevel * 0.08;
+      const samuelBelly = bellyEff * 0.34;
+      const samaelLean = (state.bodyslide.samael / 100) * 0.22 * (1.0 - 0.55 * tissueLevel);
+      const gluteBoost = (state.bodyslide.glutes / 100) * 0.65 + tissueLevel * 0.14;
 
       const sScale = state.morphs.shoulders * (base.shoulderWidth + samsonBoost - samaelLean * 0.3);
       const hScale = base.hipWidth + samuelBelly * 0.25;
@@ -1818,6 +1944,9 @@
     // 6B. SOS / XPMSE 6-BONE PELVIC & ANATOMICAL ADDON BUILDER (GenBase, GenScrot, Gen01-04)
     function buildPelvicSoSGeometry(pelvisId) {
       if (!pelvisId || pelvisId === 'pelvis_smooth') return;
+      if (!state.adultContentEnabled && window.AFRecord && typeof window.AFRecord.isAdultPelvisPart === 'function' && window.AFRecord.isAdultPelvisPart(pelvisId)) {
+        return;
+      }
 
       const girth = state.sos.girth;
       const len = state.sos.length;
@@ -2841,7 +2970,12 @@
       const grid = document.getElementById('parts-grid');
       grid.innerHTML = '';
 
-      const filtered = PART_CATALOG.filter(p => state.activeCategory === 'all' || p.category === state.activeCategory);
+      const filtered = PART_CATALOG.filter(p => {
+        if (!state.adultContentEnabled && window.AFRecord && typeof window.AFRecord.isAdultPelvisPart === 'function' && window.AFRecord.isAdultPelvisPart(p.id)) {
+          return false;
+        }
+        return state.activeCategory === 'all' || p.category === state.activeCategory;
+      });
       filtered.forEach(part => {
         const equipped = isPartEquipped(part);
         const card = document.createElement('div');
@@ -3002,31 +3136,60 @@
       });
       document.getElementById('sel-finish').value = state.colors.finish;
 
+      function clampRangeInput(rng, val) {
+        const num = Number(val);
+        const lo = rng && rng.min !== '' ? Number(rng.min) : -Infinity;
+        const hi = rng && rng.max !== '' ? Number(rng.max) : Infinity;
+        return Math.min(hi, Math.max(lo, isFinite(num) ? num : 0));
+      }
+
       ['height', 'torso', 'shoulders', 'muzzle', 'ears', 'limbs', 'tail', 'wings'].forEach(m => {
         const rng = document.getElementById('rng-morph-' + m);
         const val = document.getElementById('val-morph-' + m);
-        if (rng) rng.value = state.morphs[m];
-        if (val) val.textContent = Number(state.morphs[m]).toFixed(2) + 'x';
+        const clamped = clampRangeInput(rng, state.morphs[m]);
+        if (rng) rng.value = clamped;
+        if (val) val.textContent = clamped.toFixed(2) + 'x';
       });
 
       ['width', 'height', 'muzzleWidth', 'muzzleHeight', 'jawWidth', 'cheek', 'brow'].forEach(k => {
         const domId = k === 'muzzleWidth' ? 'muzzle-width' : k === 'muzzleHeight' ? 'muzzle-height' : k === 'jawWidth' ? 'jaw-width' : k;
         const rng = document.getElementById('rng-head-' + domId);
         const val = document.getElementById('val-head-' + domId);
-        if (rng) rng.value = state.headShape[k];
-        if (val) val.textContent = Number(state.headShape[k]).toFixed(2) + 'x';
+        const clamped = clampRangeInput(rng, state.headShape[k]);
+        if (rng) rng.value = clamped;
+        if (val) val.textContent = clamped.toFixed(2) + 'x';
       });
 
-      // Sync BodySlide .OSD Sliders
+      // Sync BodySlide .OSD Sliders (bidirectional bounds preserved & clamped)
       ['samson', 'samuel', 'samael', 'glutes', 'traps', 'meaner'].forEach(k => {
         const rng = document.getElementById('rng-bsd-' + k);
         const val = document.getElementById('val-bsd-' + k);
-        if (rng) rng.value = state.bodyslide[k];
-        if (val) val.textContent = `${state.bodyslide[k]}%`;
+        const clamped = clampRangeInput(rng, state.bodyslide[k]);
+        if (rng) rng.value = clamped;
+        if (val) val.textContent = `${Math.round(clamped)}%`;
       });
 
-      // Sync SoS Sliders
-      document.getElementById('sel-pelvis-addon').value = state.equipped.pelvis || 'pelvis_smooth';
+      // Sync Adult Content Gating UI
+      const adultChk = document.getElementById('chk-adult-content');
+      if (adultChk) adultChk.checked = !!state.adultContentEnabled;
+      const sosBox = document.getElementById('sos-adult-sliders');
+      if (sosBox) sosBox.classList.toggle('hidden', !state.adultContentEnabled);
+      const pelvisSel = document.getElementById('sel-pelvis-addon');
+      if (pelvisSel) {
+        if (pelvisSel.options) {
+          Array.from(pelvisSel.options).forEach(opt => {
+            if (opt.dataset && opt.dataset.adultOnly === 'true') {
+              opt.hidden = !state.adultContentEnabled;
+              opt.disabled = !state.adultContentEnabled;
+            }
+          });
+        }
+        if (!state.adultContentEnabled && window.AFRecord && window.AFRecord.isAdultPelvisPart(state.equipped.pelvis)) {
+          state.equipped.pelvis = 'pelvis_smooth';
+        }
+        pelvisSel.value = state.equipped.pelvis || 'pelvis_smooth';
+      }
+      renderCanonicalSlidersPanel();
       document.getElementById('rng-sos-length').value = state.sos.length;
       document.getElementById('val-sos-length').textContent = state.sos.length.toFixed(2) + 'x';
       document.getElementById('rng-sos-girth').value = state.sos.girth;
@@ -3040,6 +3203,37 @@
       document.getElementById('rng-sos-scrot').value = state.sos.scrot;
       document.getElementById('val-sos-scrot').textContent = state.sos.scrot.toFixed(2) + 'x';
       sculptController.syncToolbarUI();
+    }
+
+    function renderCanonicalSlidersPanel() {
+      const listEl = document.getElementById('canonical-sliders-list');
+      const sumEl = document.getElementById('canonical-coupling-summary');
+      if (!listEl) return;
+      const derived = (state.lastCouplingEval && state.lastCouplingEval.derived) || {};
+      if (sumEl) {
+        const tl = Math.round((Number(derived['tissue.level'] || 0)) * 100);
+        const cs = Math.round((Number(derived['power_belly.core_share'] || 0)) * 100);
+        sumEl.textContent = `Tissue ${tl}% • Core ${cs}%`;
+      }
+      const core = state.coreSliders || {};
+      const keys = Object.keys(core);
+      if (!keys.length) {
+        listEl.innerHTML = '<p class="text-[10px] text-slate-400">Load any of the 15 canonical presets or paste an AF1- share code to inspect active &amp; non-geometric sliders.</p>';
+        return;
+      }
+      const cls = (window.AFCouplings && typeof window.AFCouplings.classifySliders === 'function')
+        ? window.AFCouplings.classifySliders(core, 'makehuman_hm08', window.AFLibraryBundle)
+        : { active: [], nonGeometric: [] };
+      const rows = cls.active.concat(cls.nonGeometric);
+      listEl.innerHTML = rows.map(item => {
+        const badge = item.nonGeometric
+          ? '<span class="non-geometric-badge px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[9px] font-mono-code">Non-geometric</span>'
+          : '<span class="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[9px] font-mono-code">Active</span>';
+        return `<div class="flex items-center justify-between gap-2 py-0.5 border-b border-slate-800/60">
+          <span class="truncate text-slate-300" title="${item.id}">${item.label}</span>
+          <span class="flex items-center gap-1.5 shrink-0"><span class="font-mono-code text-cyan-300">${Number(item.value).toFixed(2)}</span>${badge}</span>
+        </div>`;
+      }).join('');
     }
 
     function bindUIEvents() {
@@ -3465,6 +3659,21 @@
       syncControlsFromState();
       bindUIEvents();
       recordHelper.bindImportModal();
+      recordHelper.bindCanonicalPresetSelector({ toast: showToast });
+      const adultChk = document.getElementById('chk-adult-content');
+      if (adultChk) {
+        adultChk.addEventListener('change', () => {
+          state.adultContentEnabled = !!adultChk.checked;
+          if (!state.adultContentEnabled && window.AFRecord && window.AFRecord.isAdultPelvisPart(state.equipped.pelvis)) {
+            state.equipped.pelvis = 'pelvis_smooth';
+          }
+          syncControlsFromState();
+          renderPartsGrid();
+          rebuildAvatarGeometry();
+        });
+      }
+      syncControlsFromState();
+      renderPartsGrid();
     });
   </script>
 </body>
