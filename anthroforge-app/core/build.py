@@ -48,6 +48,17 @@ from .geometry import (
     write_glb,
 )
 from .sliders import CouplingRegistry, SliderRegistry
+from .vocabulary import translate_record
+
+SUPPORTED_EXPORT_FORMATS = frozenset({"glb"})
+
+
+@dataclass(frozen=True)
+class TranslationWarning:
+    """One web-to-Core vocabulary translation warning."""
+
+    message: str
+    kind: str = "translation"
 
 APP_ROOT = Path(__file__).resolve().parent.parent
 WORKSPACE_ROOT = APP_ROOT.parent
@@ -143,6 +154,7 @@ class BuildReport:
     nonfinite_vertices: int = 0
     glb_path: str | None = None
     qa: dict | None = None                              # qa-gauntlet verdicts
+    identity: dict = field(default_factory=dict)
 
     @property
     def ok(self) -> bool:
@@ -157,17 +169,61 @@ class BuildReport:
         )
 
 
+def normalize_character(character: Character) -> tuple[Character, list[str]]:
+    """Translate a web-vocabulary character into canonical Core form.
+
+    Already-canonical characters pass through with identical values and
+    zero warnings. The input ``character`` is never mutated.
+    """
+    translated, warnings = translate_record(character.to_dict())
+    return Character.from_dict(translated), warnings
+
+
+def validate_export_format(
+    export_format: str | None = "glb",
+    out_path: str | Path | None = None,
+) -> str:
+    """Validate and normalize an export format before any file is written."""
+    if export_format is None:
+        normalized = "glb"
+    elif isinstance(export_format, str) and export_format.strip():
+        normalized = export_format.strip().lower().lstrip(".")
+    else:
+        raise ValueError("export format must be a non-empty string")
+    if normalized not in SUPPORTED_EXPORT_FORMATS:
+        supported = ", ".join(sorted(SUPPORTED_EXPORT_FORMATS))
+        raise ValueError(
+            f"unsupported export format {export_format!r} (supported: {supported})"
+        )
+    if out_path is not None:
+        suffix = Path(out_path).suffix.lower().lstrip(".")
+        if suffix and suffix not in SUPPORTED_EXPORT_FORMATS:
+            supported = ", ".join(sorted(SUPPORTED_EXPORT_FORMATS))
+            raise ValueError(
+                f"unsupported export file extension '.{suffix}' for {str(out_path)!r} "
+                f"(supported: {supported})"
+            )
+    return normalized
+
+
 def evaluate_character(character: Character, library: Library):
-    """Vector half of the pipeline: validate + couple. Returns
-    (ValidationReport, EffectiveVector)."""
-    report = character.validate(library.sliders)
-    effective = character.effective_sliders(library.sliders, library.couplings)
+    """Vector half of the pipeline: translate web vocabulary + validate + couple.
+    Returns (ValidationReport, EffectiveVector)."""
+    normalized, translation_warnings = normalize_character(character)
+    report = normalized.validate(library.sliders)
+    report.identity = dict(normalized.identity)
+    if translation_warnings:
+        report.warnings.extend(TranslationWarning(message=msg) for msg in translation_warnings)
+    effective = normalized.effective_sliders(library.sliders, library.couplings)
     return report, effective
 
 
 def _merge_warnings(report, effective) -> list[str]:
-    """Merge validation and coupling clamp/advisory warning messages."""
-    return [w.message for w in (*report.warnings, *effective.warnings)]
+    """Merge validation, translation, and coupling clamp/advisory warning messages."""
+    return [
+        w.message if hasattr(w, "message") else str(w)
+        for w in (*report.warnings, *effective.warnings)
+    ]
 
 
 def run_qa_gauntlet(glb_path: str | Path, *, role: str = "avatar") -> dict | None:
@@ -265,14 +321,22 @@ def build_character(
     library: Library,
     *,
     out_path: str | Path,
+    export_format: str = "glb",
     belly_variant: str | None = None,
     strict: bool = False,
     run_qa: bool = True,
     include_anatomy_layers: bool = True,
 ) -> BuildReport:
     """Evaluate a character onto its body and head bases and export a GLB."""
-    report, effective = evaluate_character(character, library)
+    validate_export_format(export_format, out_path)
+    normalized, translation_warnings = normalize_character(character)
+    report = normalized.validate(library.sliders)
+    report.identity = dict(normalized.identity)
+    if translation_warnings:
+        report.warnings.extend(TranslationWarning(message=msg) for msg in translation_warnings)
+    effective = normalized.effective_sliders(library.sliders, library.couplings)
     report.raise_if_errors()
+    character = normalized
 
     # Read composition field_order & coupling parameters directly from library.couplings
     comp_rec = library.couplings.find_kind("composition_order")
@@ -434,4 +498,5 @@ def build_character(
         nonfinite_vertices=nonfinite_vertices,
         glb_path=str(glb),
         qa=qa,
+        identity=dict(character.identity),
     )
