@@ -78,7 +78,7 @@ def send(chat_id, text, reply_markup=None):
 WELCOME = (
     "🦊 *AnthroForge* — the Titan family's avatar creator.\n\n"
     "Build a furry character in the 3D studio: species presets, morph / "
-    "BodySlide / SoS sliders, modular parts. When you tap *Save character* "
+    "BodySlide sliders, modular parts. When you tap *Save character* "
     "in the app, your character lands here as a portable share code.\n\n"
     "Open it with the keyboard button below — that is the launch that "
     "can save back to me. If you open the studio any other way "

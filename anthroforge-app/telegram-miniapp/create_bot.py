@@ -31,7 +31,7 @@ ABOUT_SHORT = (
 ABOUT_LONG = (
     "AnthroForge is the Titan family's avatar creator: a real skinned 3D "
     "studio in a Telegram Mini App. Pick a species preset, sculpt with "
-    "morph / BodySlide / SoS sliders, equip modular parts, then save your "
+    "morph / BodySlide sliders, equip modular parts, then save your "
     "character — it arrives here as a portable AF1- share code you can "
     "re-open, share, or export to GLB.\n\nTap the menu button (or /app) "
     "to open the creator."

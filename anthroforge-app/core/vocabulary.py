@@ -109,13 +109,21 @@ def canonical_to_web_slider(canonical_id: str) -> tuple[str, float] | None:
     return _CANONICAL_TO_WEB.get(canonical_id)
 
 
-def translate_record(record: dict) -> tuple[dict, list[str]]:
+def translate_record(
+    record: dict,
+    *,
+    adult_content_enabled: bool = False,
+) -> tuple[dict, list[str]]:
     """Translate a web-vocabulary character record to canonical Core form.
 
     Takes the record as the web UIs build it (web slider ids, web base
     ids) and returns ``(canonical_record, warnings)``. The input is
     never mutated. A record that is already canonical passes through
     unchanged (and un-warned).
+
+    Adult ``sos.*`` sliders and ``identity.sos`` entries are omitted
+    unless ``adult_content_enabled=True`` so SFW records and share codes
+    never leak adult anatomy data.
     """
     warnings: list[str] = []
     out: dict[str, Any] = dict(record)
@@ -143,7 +151,10 @@ def translate_record(record: dict) -> tuple[dict, list[str]]:
         if sid in SLIDER_MAP:
             canonical_id, scale = SLIDER_MAP[sid]
             sliders_out[canonical_id] = float(value) * scale
-        elif sid.startswith(("morph.", "bodyslide.", "sos.", "driver.")):
+        elif sid.startswith("sos."):
+            if adult_content_enabled:
+                carried.setdefault("sos", {})[sid[len("sos."):]] = value
+        elif sid.startswith(("morph.", "bodyslide.", "driver.")):
             # Web-prefixed id the table does not map.
             placed = False
             for prefix, section in CARRIED_PREFIXES.items():
@@ -164,6 +175,8 @@ def translate_record(record: dict) -> tuple[dict, list[str]]:
 
     # -- carried values live under identity (free-form, preserved) --------
     identity_out: dict = dict(identity_in)
+    if not adult_content_enabled:
+        identity_out.pop("sos", None)
     for section, values in carried.items():
         merged = dict(identity_out.get(section) or {})
         merged.update(values)
