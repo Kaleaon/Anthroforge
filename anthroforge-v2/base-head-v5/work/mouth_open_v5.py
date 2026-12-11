@@ -21,8 +21,11 @@ import numpy as np
 from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 
-V4 = "/home/hatch/workspace/anthroforge-v2/base-head-v4/neutral_base_head_v4.blend"
-V5 = "/home/hatch/workspace/anthroforge-v2/base-head-v5/neutral_base_head_v5.blend"
+from pathlib import Path
+_HERE = Path(__file__).resolve().parent
+_V2 = _HERE.parent.parent
+V4 = str(_V2 / "base-head-v4/neutral_base_head_v4.blend")
+V5 = str(_V2 / "base-head-v5/neutral_base_head_v5.blend")
 OUT = {}
 
 def tris_of(obj, vset=None):
@@ -211,4 +214,4 @@ OUT["lip_part_field_test"] = {"centre_parting_achieved": round(part_gap, 4),
                               "tissue_strip": strip_strain(tis_w, tis_w2, tis_stris),
                               "jaw_strip": strip_strain(jaw_w, jaw_w2, jaw_stris)}
 print(json.dumps(OUT, indent=1))
-json.dump(OUT, open("/home/hatch/workspace/anthroforge-v2/base-head-v5/work/mouth_open_v5.json", "w"), indent=1)
+json.dump(OUT, open(str(_HERE / "mouth_open_v5.json"), "w"), indent=1)

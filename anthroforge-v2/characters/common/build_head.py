@@ -47,12 +47,18 @@ import argparse
 import json
 import math
 import sys
+from collections import defaultdict
 from pathlib import Path
 
+import bmesh
 import bpy
 import numpy as np
 from mathutils import Vector
 from mathutils.bvhtree import BVHTree
+from mathutils.kdtree import KDTree
+
+_V2_ROOT = Path(__file__).resolve().parents[2]
+_DEFAULT_BASE = str(_V2_ROOT / "base-head-v5" / "neutral_base_head_v5.glb")
 
 
 def world_co(o):
@@ -68,6 +74,194 @@ def set_world(o, W, M):
     local = W @ Minv[:3, :3].T + Minv[:3, 3]
     o.data.vertices.foreach_set("co", local.ravel())
     o.data.update()
+
+
+def _detect_lipcage_rows(F):
+    ef = defaultdict(list)
+    adj = defaultdict(set)
+    for fi, (a, b, c) in enumerate(F):
+        if a == b or b == c or c == a:
+            continue
+        for u, v in ((a, b), (b, c), (c, a)):
+            ef[(min(int(u), int(v)), max(int(u), int(v)))].append(fi)
+            adj[int(u)].add(int(v))
+            adj[int(v)].add(int(u))
+    bnd_adj = defaultdict(list)
+    for (u, v), fs in ef.items():
+        if len(fs) == 1:
+            bnd_adj[u].append(v)
+            bnd_adj[v].append(u)
+    seen, loops = set(), []
+    for s in sorted(bnd_adj):
+        if s in seen:
+            continue
+        lp = [s]
+        seen.add(s)
+        prev, cur = -1, s
+        while True:
+            nxt = [x for x in bnd_adj[cur] if x != prev]
+            if not nxt:
+                break
+            w = nxt[0]
+            if w == s or w in seen:
+                break
+            lp.append(w)
+            seen.add(w)
+            prev, cur = cur, w
+        loops.append(lp)
+    if not loops:
+        return None
+    loops.sort(key=len, reverse=True)
+    lp = loops[0]
+    n_lp = len(lp)
+    if n_lp < 95:
+        return None
+    cands = []
+    for i in range(n_lp):
+        arc = [lp[(i + k) % n_lp] for k in range(81)]
+        if len(adj[arc[0]]) <= 3 and len(adj[arc[-1]]) <= 3:
+            d4 = sum(1 for v in arc[1:-1] if len(adj[v]) == 4)
+            if d4 >= 70:
+                cands.append((d4, i, arc))
+    if not cands:
+        return None
+    cands.sort(reverse=True)
+    _, i0, row0 = cands[0]
+    left_col = [lp[(i0 - k) % n_lp] for k in range(5)]
+    right_col = [lp[(i0 + 80 + k) % n_lp] for k in range(5)]
+    rows = [row0]
+    used = set(row0)
+    for r in range(1, 5):
+        prev_r = rows[-1]
+        cur_r = [None] * 81
+        cur_r[0] = left_col[r]
+        cur_r[80] = right_col[r]
+        used.add(cur_r[0])
+        used.add(cur_r[80])
+        for c in range(1, 80):
+            common = (adj[prev_r[c]] & adj[cur_r[c - 1]]) - used
+            if not common:
+                return None
+            v = next(iter(common)) if len(common) == 1 else min(common, key=lambda x: len(adj[x]))
+            cur_r[c] = v
+            used.add(v)
+        rows.append(cur_r)
+    return rows
+
+
+def _unfold_exterior(W_in, o, target_dot=0.06, max_iters=80):
+    tris = np.array([(p.vertices[0], p.vertices[k], p.vertices[k + 1])
+                     for p in o.data.polygons
+                     for k in range(1, len(p.vertices) - 1)], dtype=np.int64)
+    if not len(tris):
+        return W_in
+    rows = _detect_lipcage_rows(tris)
+    cset = {v for r in rows for v in r} if rows else set()
+    pin_cage = {v for r in rows[:3] for v in r} if rows else set()
+    cface = [all(int(v) in cset for v in t) for t in tris] if cset else [False] * len(tris)
+    ef = defaultdict(list)
+    for fi, (a, b, c) in enumerate(tris):
+        if a == b or b == c or c == a:
+            continue
+        for u, v in ((a, b), (b, c), (c, a)):
+            ef[(min(int(u), int(v)), max(int(u), int(v)))].append(fi)
+    bnd = {v for e, fs in ef.items() if len(fs) != 2 for v in e}
+    pins = bnd | pin_cage
+    for ax in range(3):
+        pins.add(int(np.argmax(W_in[:, ax])))
+        pins.add(int(np.argmin(W_in[:, ax])))
+    e0_l, e1_l = [], []
+    v2e = defaultdict(list)
+    for fs in ef.values():
+        if len(fs) == 2 and not (cface[fs[0]] or cface[fs[1]]):
+            ei = len(e0_l)
+            t0, t1 = tris[fs[0]], tris[fs[1]]
+            e0_l.append(t0)
+            e1_l.append(t1)
+            for v in (int(t0[0]), int(t0[1]), int(t0[2]), int(t1[0]), int(t1[1]), int(t1[2])):
+                if not v2e[v] or v2e[v][-1] != ei:
+                    v2e[v].append(ei)
+    if not e0_l:
+        return W_in
+    E0 = np.array(e0_l, dtype=np.int64)
+    E1 = np.array(e1_l, dtype=np.int64)
+    v2e_a = {v: np.array(es, dtype=np.int64) for v, es in v2e.items()}
+
+    def _dots(P, idx=None):
+        a0 = E0 if idx is None else E0[idx]
+        a1 = E1 if idx is None else E1[idx]
+        n0 = np.cross(P[a0[:, 1]] - P[a0[:, 0]], P[a0[:, 2]] - P[a0[:, 0]])
+        n1 = np.cross(P[a1[:, 1]] - P[a1[:, 0]], P[a1[:, 2]] - P[a1[:, 0]])
+        l0 = np.linalg.norm(n0, axis=1)
+        l1 = np.linalg.norm(n1, axis=1)
+        ok = (l0 > 1e-11) & (l1 > 1e-11)
+        return np.where(ok, np.einsum("ij,ij->i", n0, n1) / np.where(ok, l0 * l1, 1.0), -1.0)
+
+    W_out = W_in.copy()
+    if float(_dots(W_out).min()) >= target_dot:
+        return W_out
+    kd = KDTree(len(W_out))
+    for i, p in enumerate(W_out):
+        kd.insert(p, i)
+    kd.balance()
+    mirror = {}
+    for i, p in enumerate(W_out):
+        _, mv, d = kd.find(Vector((-p[0], p[1], p[2])))
+        if d < 5e-3:
+            mirror[i] = mv
+    margin_t = target_dot + 0.06
+    eps = 1e-5
+    for _ in range(max_iters):
+        ds = _dots(W_out)
+        if float(ds.min()) >= target_dot:
+            break
+        bad_ei = np.where(ds < target_dot)[0]
+        bad = set(int(x) for x in E0[bad_ei].ravel()) | set(int(x) for x in E1[bad_ei].ravel())
+        cand = bad - pins
+        for v in list(cand):
+            if v in mirror and mirror[v] not in pins:
+                cand.add(mirror[v])
+        if not cand:
+            break
+
+        def _vloss(vi, pos):
+            old = W_out[vi].copy()
+            W_out[vi] = pos
+            d_loc = _dots(W_out, v2e_a[vi])
+            W_out[vi] = old
+            pen = np.maximum(0.0, margin_t - d_loc)
+            return float(np.dot(pen, pen) + 10.0 * np.sum(d_loc <= -0.999999))
+
+        grad = {}
+        for v in cand:
+            if v not in v2e_a:
+                continue
+            gv = np.zeros(3)
+            for ax in range(3):
+                st = np.zeros(3)
+                st[ax] = eps
+                gv[ax] = (_vloss(v, W_out[v] + st) - _vloss(v, W_out[v] - st)) / (2 * eps)
+            gn = float(np.linalg.norm(gv))
+            if gn > 1e-9:
+                grad[v] = gv / gn * min(0.0006, 0.00025 * gn)
+        for v, dv in grad.items():
+            W_out[v] -= dv
+        done = set()
+        for v in list(grad):
+            if v in done:
+                continue
+            mv = mirror.get(v, v)
+            if mv == v:
+                if abs(W_out[v][0]) < 1e-5:
+                    W_out[v][0] = 0.0
+                done.add(v)
+            elif mv not in pins:
+                m = 0.5 * (W_out[v] + np.array([-W_out[mv][0], W_out[mv][1], W_out[mv][2]])) if mv in grad else W_out[v]
+                W_out[v] = m
+                W_out[mv] = np.array([-m[0], m[1], m[2]])
+                done.add(v)
+                done.add(mv)
+    return W_out
 
 
 def sstep(x, a, b):
@@ -110,6 +304,18 @@ def build_head(char, vector, base, outdir, tongue_scale=1.0,
     bpy.ops.import_scene.gltf(filepath=base_str)
 
     objs = {o.name: o for o in bpy.data.objects if o.type == "MESH"}
+    for _o in objs.values():
+        _bm = bmesh.new()
+        _bm.from_mesh(_o.data)
+        bmesh.ops.remove_doubles(_bm, verts=_bm.verts, dist=1e-5)
+        _bm.to_mesh(_o.data)
+        _bm.free()
+        if _o.data.has_custom_normals:
+            bpy.context.view_layer.objects.active = _o
+            bpy.ops.mesh.customdata_custom_splitnormals_clear()
+        if len(_o.data.polygons):
+            _o.data.polygons.foreach_set("use_smooth", [True] * len(_o.data.polygons))
+        _o.data.update()
     print("head objects:", sorted(objs))
     REQUIRED = ["TissueHead", "Jaw", "TeethUpper", "TeethLower", "Throat",
                 "Ear_L", "Ear_R", "NoseLeather", "Tongue"]
@@ -139,112 +345,105 @@ def build_head(char, vector, base, outdir, tongue_scale=1.0,
     PATH = {}
 
     # ------------------------------------------------------- tissue fields
-    W = TW.copy()
-    y, z, x = W[:, 1], W[:, 2], W[:, 0]
-    muz = sstep(y, eye_y - 0.02 * L, eye_y + 0.10 * L)          # muzzle block
-    cran = 1.0 - sstep(y, eye_y - 0.16 * L, eye_y - 0.02 * L)   # posterior block
-    dome = sstep(z, eye_z + 0.02 * L, eye_z + 0.16 * L) * cran
-    zyg = np.exp(-((y - (eye_y - 0.02 * L)) / (0.10 * L)) ** 2) \
-        * np.exp(-((z - (eye_z - 0.03 * L)) / (0.13 * L)) ** 2)  # zygomatic band
-    brow = np.exp(-((y - (eye_y + 0.015 * L)) / (0.055 * L)) ** 2) \
-        * np.exp(-((z - (eye_z + 0.085 * L)) / (0.045 * L)) ** 2) \
-        * (np.abs(x) < 0.24 * L)
-    stopb = np.exp(-((y - (eye_y - 0.01 * L)) / (0.045 * L)) ** 2) \
-        * sstep(z, eye_z + 0.05 * L, eye_z + 0.14 * L)
-    neckr = (1.0 - sstep(z, pal_z + 0.10 * L, pal_z + 0.24 * L)) \
-        * (1.0 - muz)                                            # cheek/neck ruff zone
+    def _tissue_field_eval(P_in):
+        W_p = P_in.copy()
+        y, z, x = W_p[:, 1], W_p[:, 2], W_p[:, 0]
+        muz = sstep(y, eye_y - 0.02 * L, eye_y + 0.10 * L)          # muzzle block
+        cran = 1.0 - sstep(y, eye_y - 0.16 * L, eye_y - 0.02 * L)   # posterior block
+        dome = sstep(z, eye_z + 0.02 * L, eye_z + 0.16 * L) * cran
+        zyg = np.exp(-((y - (eye_y - 0.02 * L)) / (0.10 * L)) ** 2) \
+            * np.exp(-((z - (eye_z - 0.03 * L)) / (0.13 * L)) ** 2)  # zygomatic band
+        brow = np.exp(-((y - (eye_y + 0.015 * L)) / (0.055 * L)) ** 2) \
+            * np.exp(-((z - (eye_z + 0.085 * L)) / (0.045 * L)) ** 2) \
+            * (1.0 - sstep(np.abs(x), 0.20 * L, 0.28 * L))
+        stopb = np.exp(-((y - (eye_y - 0.01 * L)) / (0.045 * L)) ** 2) \
+            * sstep(z, eye_z + 0.05 * L, eye_z + 0.14 * L)
+        neckr = (1.0 - sstep(z, pal_z + 0.10 * L, pal_z + 0.24 * L)) \
+            * (1.0 - muz)                                            # cheek/neck ruff zone
 
-    # MuzzleLength: muzzle fraction .33, span .20 (proportional on the
-    # anterior block, pivoting at the orbit plane)
+        f_ml_p = ratio_factor(0.33, 0.20, V["MuzzleLength"])
+        W_p[:, 1] = eye_y + (y - eye_y) * (1.0 + (f_ml_p - 1.0) * muz)
+        f_mw_p = ratio_factor(0.17, 0.08, V["MuzzleWidth"])
+        tipw = 0.55 + 0.45 * sstep(y, eye_y, nose_y)
+        W_p[:, 0] = x * (1.0 + (f_mw_p - 1.0) * muz * tipw)
+        tw = 1.0 + (-0.004 * V["MuzzleTaper"]) \
+            * sstep(y, eye_y + 0.05 * L, nose_y - 0.02 * L) * muz
+        W_p[:, 0] = W_p[:, 0] * tw
+        f_md_p = ratio_factor(0.20, 0.10, V["MuzzleDepth"])
+        W_p[:, 2] = pal_z + (z - pal_z) * (1.0 + (f_md_p - 1.0) * muz)
+        f = ratio_factor(0.36, 0.16, V["CraniumWidth"])
+        W_p[:, 0] = W_p[:, 0] * (1.0 + (f - 1.0) * cran * (1.0 - 0.5 * muz))
+        f = ratio_factor(0.31, 0.12, V["CraniumHeight"])
+        W_p[:, 2] = eye_z + (W_p[:, 2] - eye_z) * (1.0 + (f - 1.0) * dome)
+        f_cl_p = ratio_factor(0.62, 0.20, V["CraniumLength"])
+        W_p[:, 1] = np.where(W_p[:, 1] < eye_y,
+                             eye_y + (W_p[:, 1] - eye_y) * (1.0 + (f_cl_p - 1.0) * cran),
+                             W_p[:, 1])
+        f = ratio_factor(0.24, 0.12, V["ForeheadWidth"])
+        fh = np.exp(-((y - (eye_y + 0.01 * L)) / (0.07 * L)) ** 2) \
+            * sstep(z, eye_z, eye_z + 0.10 * L)
+        W_p[:, 0] = W_p[:, 0] * (1.0 + (f - 1.0) * fh)
+        f = ratio_factor(0.58, 0.20, V["CheekWidth"])
+        W_p[:, 0] = W_p[:, 0] * (1.0 + (f - 1.0) * zyg)
+        W_p[:, 2] = W_p[:, 2] - 0.0005 * V["StopAngle"] * L * stopb
+        pitch_ang = math.radians(-0.0625 * V["StopAngle"])
+        ang = pitch_ang * muz
+        ca, sa = np.cos(ang), np.sin(ang)
+        yy = W_p[:, 1] - eye_y
+        zz = W_p[:, 2] - (eye_z + 0.10 * L)
+        W_p[:, 1] = eye_y + yy * ca - zz * sa
+        W_p[:, 2] = (eye_z + 0.10 * L) + yy * sa + zz * ca
+        W_p[:, 1] = W_p[:, 1] + 0.0003 * V["BrowProjection"] * L * brow
+        W_p[:, 2] = eye_z + (W_p[:, 2] - eye_z) * (1.0 + 0.002 * V["BrowThickness"] * brow)
+        sulc = np.exp(-((W_p[:, 2] - (eye_z + 0.135 * L)) / (0.030 * L)) ** 2) \
+            * np.exp(-((W_p[:, 1] - (eye_y + 0.015 * L)) / (0.055 * L)) ** 2) \
+            * (1.0 - sstep(np.abs(W_p[:, 0]), 0.20 * L, 0.28 * L))
+        W_p[:, 2] = W_p[:, 2] - 0.00032 * V["BrowShelf"] * L * sulc
+        W_p[:, 2] = W_p[:, 2] + 0.00028 * V["BrowPosition"] * L * brow
+        W_p[:, 2] = W_p[:, 2] + 0.00016 * V["BrowPadding"] * L * brow
+        W_p[:, 1] = W_p[:, 1] + 0.00008 * V["BrowPadding"] * L * brow
+        med = np.exp(-((np.abs(W_p[:, 0]) - 0.055 * L) / (0.045 * L)) ** 2) \
+            * np.exp(-((W_p[:, 2] - (eye_z + 0.075 * L)) / (0.040 * L)) ** 2) \
+            * np.exp(-((W_p[:, 1] - (eye_y + 0.02 * L)) / (0.05 * L)) ** 2)
+        W_p[:, 2] = W_p[:, 2] - 0.00024 * V["BrowScowl"] * L * med
+        W_p[:, 1] = W_p[:, 1] - 0.00012 * V["BrowScowl"] * L * med
+        rad = W_p[:, :2] - np.array([0.0, eye_y - 0.10 * L])
+        rad = rad / np.maximum(np.linalg.norm(rad, axis=1, keepdims=True), 1e-9)
+        W_p[:, 0] = W_p[:, 0] + 0.0004286 * V["RuffVolume"] * L * neckr * rad[:, 0]
+        W_p[:, 2] = W_p[:, 2] - 0.000257 * V["RuffVolume"] * L * neckr
+        return W_p
+
     f_ml = ratio_factor(0.33, 0.20, V["MuzzleLength"])
-    W[:, 1] = eye_y + (y - eye_y) * (1.0 + (f_ml - 1.0) * muz)
-    PATH["MuzzleLength"] = "full"
-    # MuzzleWidth: rostrum W .17, span .08, canine-weighted
     f_mw = ratio_factor(0.17, 0.08, V["MuzzleWidth"])
-    tipw = 0.55 + 0.45 * sstep(y, eye_y, nose_y)
-    W[:, 0] = x * (1.0 + (f_mw - 1.0) * muz * tipw)
-    PATH["MuzzleWidth"] = "full"
-    # MuzzleTaper: index slider — tip width scale 1 - 0.004*val at the tip
-    # [E map; Sen -40 -> +16% tip width (blunter) reproduces exactly]
-    tw = 1.0 + (-0.004 * V["MuzzleTaper"]) \
-        * sstep(y, eye_y + 0.05 * L, nose_y - 0.02 * L) * muz
-    W[:, 0] = W[:, 0] * tw
-    PATH["MuzzleTaper"] = "partial — index slider, tip-width field [E map]"
-    # MuzzleDepth: rostrum depth .20, span .10, about the palatal line
     f_md = ratio_factor(0.20, 0.10, V["MuzzleDepth"])
-    W[:, 2] = pal_z + (z - pal_z) * (1.0 + (f_md - 1.0) * muz)
-    PATH["MuzzleDepth"] = "full"
-    # CraniumWidth .36/.16 / Height .31/.12 / Length .62/.20
-    f = ratio_factor(0.36, 0.16, V["CraniumWidth"])
-    W[:, 0] = W[:, 0] * (1.0 + (f - 1.0) * cran * (1.0 - 0.5 * muz))
-    PATH["CraniumWidth"] = "full (proportional; dome-shell ruler mismatch noted in v3/v4)"
-    f = ratio_factor(0.31, 0.12, V["CraniumHeight"])
-    W[:, 2] = eye_z + (W[:, 2] - eye_z) * (1.0 + (f - 1.0) * dome)
-    PATH["CraniumHeight"] = "full"
     f_cl = ratio_factor(0.62, 0.20, V["CraniumLength"])
-    W[:, 1] = np.where(W[:, 1] < eye_y,
-                       eye_y + (W[:, 1] - eye_y) * (1.0 + (f_cl - 1.0) * cran),
-                       W[:, 1])
+    PATH["MuzzleLength"] = "full"
+    PATH["MuzzleWidth"] = "full"
+    PATH["MuzzleTaper"] = "partial — index slider, tip-width field [E map]"
+    PATH["MuzzleDepth"] = "full"
+    PATH["CraniumWidth"] = "full (proportional; dome-shell ruler mismatch noted in v3/v4)"
+    PATH["CraniumHeight"] = "full"
     PATH["CraniumLength"] = "full"
-    # ForeheadWidth: frontal W .24, span .12, forehead band
-    f = ratio_factor(0.24, 0.12, V["ForeheadWidth"])
-    fh = np.exp(-((y - (eye_y + 0.01 * L)) / (0.07 * L)) ** 2) \
-        * sstep(z, eye_z, eye_z + 0.10 * L)
-    W[:, 0] = W[:, 0] * (1.0 + (f - 1.0) * fh)
     PATH["ForeheadWidth"] = "full"
-    # CheekWidth: ZB .58, span .20, zygomatic band
-    f = ratio_factor(0.58, 0.20, V["CheekWidth"])
-    W[:, 0] = W[:, 0] * (1.0 + (f - 1.0) * zyg)
     PATH["CheekWidth"] = "full"
-    # StopAngle: index slider — dorsal stop dip 0.0005*val*L + muzzle-block
-    # pitch -0.0625 deg/unit about the stop point [E map; Sen +40 ->
-    # 0.020 L dip and -2.5 deg pitch, reproducing his shipped field]
-    W[:, 2] = W[:, 2] - 0.0005 * V["StopAngle"] * L * stopb
-    pitch_ang = math.radians(-0.0625 * V["StopAngle"])
-    ang = pitch_ang
-    ca, sa = math.cos(ang), math.sin(ang)
-    yy = W[:, 1] - eye_y
-    zz = W[:, 2] - (eye_z + 0.10 * L)
-    rot = muz > 0.5
-    W[rot, 1] = eye_y + yy[rot] * ca - zz[rot] * sa
-    W[rot, 2] = (eye_z + 0.10 * L) + yy[rot] * sa + zz[rot] * ca
     PATH["StopAngle"] = "partial — index slider, dip+pitch field [E map]"
-    # Brow vector (band fields on tissue; no separate skull-layer mesh in
-    # the GLB — same scope as Sen)
-    W[:, 1] = W[:, 1] + 0.0003 * V["BrowProjection"] * L * brow
     PATH["BrowProjection"] = "partial — tissue-band field [E map: 0.0003 L/unit]"
-    W[:, 2] = eye_z + (W[:, 2] - eye_z) * (1.0 + 0.002 * V["BrowThickness"] * brow)
     PATH["BrowThickness"] = "partial — band thinning field [E map: 0.002/unit]"
     PATH["BrowContinuity"] = "none — no torus components exist on a non-hominin head to split/merge"
-    sulc = np.exp(-((W[:, 2] - (eye_z + 0.135 * L)) / (0.030 * L)) ** 2) \
-        * np.exp(-((W[:, 1] - (eye_y + 0.015 * L)) / (0.055 * L)) ** 2) \
-        * (np.abs(W[:, 0]) < 0.24 * L)
-    W[:, 2] = W[:, 2] - 0.00032 * V["BrowShelf"] * L * sulc
     PATH["BrowShelf"] = "partial — sulcus dip field [E map: 0.00032 L/unit]"
-    W[:, 2] = W[:, 2] + 0.00028 * V["BrowPosition"] * L * brow
     PATH["BrowPosition"] = "partial — brow-line shift field [E map: 0.00028 L/unit]"
-    W[:, 2] = W[:, 2] + 0.00016 * V["BrowPadding"] * L * brow
-    W[:, 1] = W[:, 1] + 0.00008 * V["BrowPadding"] * L * brow
     PATH["BrowPadding"] = "partial — band swell field [E map]"
-    med = np.exp(-((np.abs(W[:, 0]) - 0.055 * L) / (0.045 * L)) ** 2) \
-        * np.exp(-((W[:, 2] - (eye_z + 0.075 * L)) / (0.040 * L)) ** 2) \
-        * np.exp(-((W[:, 1] - (eye_y + 0.02 * L)) / (0.05 * L)) ** 2)
-    W[:, 2] = W[:, 2] - 0.00024 * V["BrowScowl"] * L * med
-    W[:, 1] = W[:, 1] - 0.00012 * V["BrowScowl"] * L * med
     PATH["BrowScowl"] = "partial — baked medial depression; expression system owns the live slider"
-    # RuffVolume: soft-tissue swell in the cheek/neck zone, radial
-    # [E map per unit; Sen +70 -> 0.030 L x / -0.018 L z reproduces]
-    rad = W[:, :2] - np.array([0.0, eye_y - 0.10 * L])
-    rad = rad / np.maximum(np.linalg.norm(rad, axis=1, keepdims=True), 1e-9)
-    W[:, 0] = W[:, 0] + 0.0004286 * V["RuffVolume"] * L * neckr * rad[:, 0]
-    W[:, 2] = W[:, 2] - 0.000257 * V["RuffVolume"] * L * neckr
     PATH["RuffVolume"] = "partial — tissue swell only; the ruff proper is the head fur groom (not built)"
+
+    W = _unfold_exterior(_tissue_field_eval(TW), tis, target_dot=0.06)
     set_world(tis, W, TM)
     TW2, _ = world_co(tis)   # deformed tissue (ear seating, below)
 
     # ------------------------------------------------------------- jaw
     jaw = objs["Jaw"]
-    JW, JM = world_co(jaw)
+    JW0, JM = world_co(jaw)
+    JW = JW0.copy()
     jy, jz, jx = JW[:, 1], JW[:, 2], JW[:, 0]
     post = sstep(jy, eye_y - 0.05 * L, eye_y - 0.22 * L)   # posterior (ramus) weight
     f_jd = ratio_factor(0.28, 0.12, V["JawDepth"])
@@ -256,6 +455,7 @@ def build_head(char, vector, base, outdir, tongue_scale=1.0,
     f_jl = ratio_factor(0.74, 0.10, V["JawLength"])
     JW[:, 1] = hinge[1] + (jy - hinge[1]) * f_jl
     PATH["JawLength"] = "full"
+    JW = _unfold_exterior(JW, jaw, target_dot=0.06)
     set_world(jaw, JW, JM)
 
     # teeth — v4 split arcades (replaces Sen's fused-slab handling):
@@ -566,9 +766,18 @@ def build_head(char, vector, base, outdir, tongue_scale=1.0,
     (WORK / "head_measure.json").write_text(json.dumps(report, indent=1))
 
     # ------------------------------------------------------------- export
+    for _o in bpy.data.objects:
+        if _o.type == "MESH":
+            if _o.data.has_custom_normals:
+                bpy.context.view_layer.objects.active = _o
+                bpy.ops.mesh.customdata_custom_splitnormals_clear()
+            if len(_o.data.polygons):
+                _o.data.polygons.foreach_set("use_smooth", [True] * len(_o.data.polygons))
+            _o.data.update()
     bpy.ops.object.select_all(action="SELECT")
     bpy.ops.export_scene.gltf(filepath=str(OUT / f"{CHAR}_head.glb"),
-                              export_format="GLB", use_selection=True)
+                              export_format="GLB", use_selection=True,
+                              export_normals=True)
     bpy.ops.wm.save_as_mainfile(filepath=str(OUT / f"{CHAR}_head.blend"))
     print("HEAD BUILD DONE", CHAR)
     return report
@@ -584,7 +793,7 @@ def parse_args(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--char", required=True)
     ap.add_argument("--vector", required=True)
-    ap.add_argument("--base", required=True)
+    ap.add_argument("--base", default=_DEFAULT_BASE)
     ap.add_argument("--outdir", required=True)
     ap.add_argument("--tongue-scale", type=float, default=1.0)
     return ap.parse_args(argv)

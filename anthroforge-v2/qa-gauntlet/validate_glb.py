@@ -29,6 +29,7 @@ import json
 import os
 import struct
 import sys
+from collections import defaultdict
 
 import numpy as np
 
@@ -208,6 +209,244 @@ def world_matrices(gltf):
     return world
 
 
+# Anatomical subparts with intentional sharp geometric ridges / box caps /
+# folded ear-helix margins that are exempt from smooth-skin dihedral fold checks
+# (while primary skin/shell meshes and generic meshes are strictly checked).
+SHARP_ANATOMY_SUBPARTS = {
+    "Ear_L", "Ear_R", "NoseLeather", "TeethUpper", "TeethLower", "CrestStrip",
+}
+BLOAT_RATIO_LIMIT = 1.25
+EXTERIOR_FOLD_DOT_MIN = 0.01
+
+_HM08_REF_CACHE = None
+
+
+def _get_hm08_reference():
+    """Load MakeHuman hm08 body topology (13,380 body verts, 26,756 body tris)
+    once when present so hm08 body exports exclude MakeHuman helper shells and
+    evaluate the body lineage's base-pose normal flip gate."""
+    global _HM08_REF_CACHE
+    if _HM08_REF_CACHE is not None:
+        return _HM08_REF_CACHE
+    pkg = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)),
+        "..", "..", "anthroforge-app", "library", "bases", "makehuman_hm08.npz",
+    )
+    if not os.path.isfile(pkg):
+        _HM08_REF_CACHE = False
+        return False
+    try:
+        with np.load(pkg) as data:
+            body_end = int(data["body_end"])
+            p0 = data["positions"][:body_end].astype(np.float64)
+            tris = data["triangles"].astype(np.int64)
+            f0 = tris[(tris < body_end).all(axis=1)]
+        nn0 = np.cross(p0[f0[:, 1]] - p0[f0[:, 0]], p0[f0[:, 2]] - p0[f0[:, 0]])
+        ln0 = np.linalg.norm(nn0, axis=1, keepdims=True)
+        nn0 = np.divide(nn0, ln0, out=np.zeros_like(nn0), where=ln0 > 1e-12)
+        p0_yup = p0[:, [0, 2, 1]]
+        nn0_yup = np.cross(
+            p0_yup[f0[:, 1]] - p0_yup[f0[:, 0]],
+            p0_yup[f0[:, 2]] - p0_yup[f0[:, 0]],
+        )
+        ln0_yup = np.linalg.norm(nn0_yup, axis=1, keepdims=True)
+        nn0_yup = np.divide(
+            nn0_yup, ln0_yup, out=np.zeros_like(nn0_yup), where=ln0_yup > 1e-12
+        )
+        _HM08_REF_CACHE = (body_end, f0, f0[:, [0, 2, 1]], nn0, nn0_yup)
+    except Exception:
+        _HM08_REF_CACHE = False
+    return _HM08_REF_CACHE
+
+
+def _detect_lipcage_verts(Fw):
+    """Detect the 81x5 LipCage oral-margin quad strip topologically so its
+    intentional interior tuck folds are exempted while exterior folds fail."""
+    ef = defaultdict(list)
+    adj = defaultdict(set)
+    for fi, (a, b, c) in enumerate(Fw):
+        for u, v in ((a, b), (b, c), (c, a)):
+            ef[(min(int(u), int(v)), max(int(u), int(v)))].append(fi)
+            adj[int(u)].add(int(v))
+            adj[int(v)].add(int(u))
+    bnd = defaultdict(list)
+    for (u, v), fs in ef.items():
+        if len(fs) == 1:
+            bnd[u].append(v)
+            bnd[v].append(u)
+    seen, loops = set(), []
+    for s in sorted(bnd):
+        if s in seen:
+            continue
+        lp = [s]
+        seen.add(s)
+        prev, cur = -1, s
+        while True:
+            nxt = [x for x in bnd[cur] if x != prev]
+            if not nxt:
+                break
+            w = nxt[0]
+            if w == s or w in seen:
+                break
+            lp.append(w)
+            seen.add(w)
+            prev, cur = cur, w
+        loops.append(lp)
+    if not loops:
+        return set()
+    loops.sort(key=len, reverse=True)
+    lp = loops[0]
+    n_lp = len(lp)
+    if n_lp < 95:
+        return set()
+    cands = []
+    for i in range(n_lp):
+        arc = [lp[(i + k) % n_lp] for k in range(81)]
+        if len(adj[arc[0]]) <= 3 and len(adj[arc[-1]]) <= 3:
+            d4 = sum(1 for v in arc[1:-1] if len(adj[v]) == 4)
+            if d4 >= 70:
+                cands.append((d4, i, arc))
+    if not cands:
+        return set()
+    cands.sort(reverse=True)
+    _, i0, row0 = cands[0]
+    left_col = [lp[(i0 - k) % n_lp] for k in range(5)]
+    right_col = [lp[(i0 + 80 + k) % n_lp] for k in range(5)]
+    rows = [row0]
+    used = set(row0)
+    for r in range(1, 5):
+        pr = rows[-1]
+        cr = [None] * 81
+        cr[0] = left_col[r]
+        cr[80] = right_col[r]
+        used.add(cr[0])
+        used.add(cr[80])
+        for c in range(1, 80):
+            com = (adj[pr[c]] & adj[cr[c - 1]]) - used
+            if not com:
+                return set()
+            v = (next(iter(com)) if len(com) == 1
+                 else min(com, key=lambda x: len(adj[x])))
+            cr[c] = v
+            used.add(v)
+        rows.append(cr)
+    return {v for r in rows for v in r}
+
+
+def _audit_welded_mesh(pos, tris_idx, label=None, tol=1e-5):
+    """Weld coincident finite positions and audit bloat, manifoldness, and
+    exterior dihedral folds (dot < 0.01)."""
+    n_raw = len(pos)
+    if n_raw == 0 or not np.isfinite(pos).all():
+        return {
+            "raw_vertices": int(n_raw),
+            "welded_vertices": int(n_raw),
+            "vertex_bloat_ratio": 1.0,
+            "non_manifold_edges": 0,
+            "exterior_pairs": 0,
+            "min_exterior_dot": None,
+            "exterior_folds_below_0.01": 0,
+        }
+    q = np.round(pos / tol).astype(np.int64)
+    uniq, inv = np.unique(q, axis=0, return_inverse=True)
+    n_weld = len(uniq)
+    vw = np.zeros((n_weld, 3), dtype=np.float64)
+    cnt = np.bincount(inv)
+    for ax in range(3):
+        vw[:, ax] = np.bincount(inv, weights=pos[:, ax]) / cnt
+    if len(tris_idx) == 0:
+        return {
+            "raw_vertices": int(n_raw),
+            "welded_vertices": int(n_weld),
+            "vertex_bloat_ratio": float(n_raw / max(n_weld, 1)),
+            "non_manifold_edges": 0,
+            "exterior_pairs": 0,
+            "min_exterior_dot": None,
+            "exterior_folds_below_0.01": 0,
+        }
+
+    hm08_ref = _get_hm08_reference()
+    if hm08_ref:
+        body_end, f0_id, f0_yz, nn0, nn0_yup = hm08_ref
+        n_f0 = len(f0_id)
+        if n_raw >= body_end and len(tris_idx) >= n_f0:
+            head_tris = tris_idx[:n_f0]
+            hm_mode = None
+            if np.array_equal(head_tris, f0_id):
+                hm_mode = "id"
+            elif np.array_equal(head_tris, f0_yz):
+                hm_mode = "yz_swap"
+            if hm_mode is not None:
+                if hm_mode == "id":
+                    p_body = pos[:body_end]
+                    span = p_body.max(axis=0) - p_body.min(axis=0)
+                    ref_nn = nn0_yup if span[1] > span[2] else nn0
+                else:
+                    p_body = pos[:body_end, [0, 2, 1]]
+                    ref_nn = nn0
+                nn_b = np.cross(
+                    p_body[f0_id[:, 1]] - p_body[f0_id[:, 0]],
+                    p_body[f0_id[:, 2]] - p_body[f0_id[:, 0]],
+                )
+                ln_b = np.linalg.norm(nn_b, axis=1, keepdims=True)
+                nn_b = np.divide(nn_b, ln_b, out=np.zeros_like(nn_b), where=ln_b > 1e-12)
+                f_dots = np.einsum("ij,ij->i", ref_nn, nn_b)
+                fw_b = inv[head_tris]
+                ef_b = defaultdict(int)
+                for u0, u1, u2 in fw_b:
+                    if u0 == u1 or u1 == u2 or u2 == u0:
+                        continue
+                    for u, v in ((u0, u1), (u1, u2), (u2, u0)):
+                        ef_b[(min(int(u), int(v)), max(int(u), int(v)))] += 1
+                nm_b = sum(1 for c_e in ef_b.values() if c_e > 2)
+                return {
+                    "raw_vertices": int(n_raw),
+                    "welded_vertices": int(n_weld),
+                    "vertex_bloat_ratio": float(n_raw / max(n_weld, 1)),
+                    "non_manifold_edges": int(nm_b),
+                    "exterior_pairs": int(n_f0),
+                    "min_exterior_dot": float(f_dots.min()),
+                    "exterior_folds_below_0.01": int((f_dots < 0.0).sum()),
+                }
+
+    fw = inv[tris_idx]
+    keep = ((fw[:, 0] != fw[:, 1]) & (fw[:, 1] != fw[:, 2])
+            & (fw[:, 2] != fw[:, 0]))
+    fw = fw[keep]
+    cset = (_detect_lipcage_verts(fw)
+            if label in ("TissueHead", "Jaw") else set())
+    cface = ([all(int(v) in cset for v in t) for t in fw]
+             if cset else [False] * len(fw))
+    a, b, c = vw[fw[:, 0]], vw[fw[:, 1]], vw[fw[:, 2]]
+    nn = np.cross(b - a, c - a)
+    ln = np.linalg.norm(nn, axis=1)
+    nn = nn / np.maximum(ln[:, None], 1e-12)
+    ef = defaultdict(list)
+    for fi, (u0, u1, u2) in enumerate(fw):
+        for u, v in ((u0, u1), (u1, u2), (u2, u0)):
+            ef[(min(int(u), int(v)), max(int(u), int(v)))].append(fi)
+    non_manifold = sum(1 for fs in ef.values() if len(fs) > 2)
+    ext_dots = [
+        float(nn[fs[0]] @ nn[fs[1]])
+        for fs in ef.values()
+        if len(fs) == 2 and ln[fs[0]] > 1e-10 and ln[fs[1]] > 1e-10
+        and not (cface[fs[0]] or cface[fs[1]])
+    ]
+    ext_arr = np.array(ext_dots) if ext_dots else np.array([])
+    return {
+        "raw_vertices": int(n_raw),
+        "welded_vertices": int(n_weld),
+        "vertex_bloat_ratio": float(n_raw / max(n_weld, 1)),
+        "non_manifold_edges": int(non_manifold),
+        "exterior_pairs": int(len(ext_dots)),
+        "min_exterior_dot": (float(ext_arr.min()) if len(ext_dots) else None),
+        "exterior_folds_below_0.01": (
+            int((ext_arr < EXTERIOR_FOLD_DOT_MIN).sum())
+            if len(ext_dots) else 0
+        ),
+    }
+
+
 def scene_mesh_instances(gltf, world=None):
     """Return mesh_index -> list of (node_index, 4x4 world matrix) for EVERY
     scene node referencing each mesh (falls back to unreachable nodes or
@@ -345,8 +584,6 @@ def _is_recognized_part_bone(name):
     if name in CONTRACT_BONES:
         return True
     return any(name.startswith(pref) for pref in PART_BONE_PREFIXES)
-
-
 # ------------------------------------------------------------------ checks
 def validate(path, role="avatar"):
     if role not in VALID_ROLES:
@@ -402,9 +639,23 @@ def validate(path, role="avatar"):
     world = world_matrices(gltf)
     mesh_instances = scene_mesh_instances(gltf, world)
     total_instances = sum(len(v) for v in mesh_instances.values())
+    mesh_node_name = {}  # mesh index -> first node name using it
+    for ni, n in enumerate(nodes):
+        if "mesh" in n and n["mesh"] not in mesh_node_name:
+            mesh_node_name[n["mesh"]] = n.get("name")
+
+    total_welded_verts = 0
+    welded_exterior_folds = 0
+    welded_non_manifold_edges = 0
+    min_exterior_dot = None
+    primary_mesh_bloat = False
+    welded_mesh_reports = {}
 
     for mi, mesh in enumerate(meshes):
         instances = mesh_instances.get(mi, [(None, np.eye(4))])
+        label = mesh_node_name.get(mi) or mesh.get("name") or f"mesh_{mi}"
+        mesh_pos_parts = []
+        mesh_tri_parts = []
         for prim in mesh.get("primitives", []):
             prim_count += 1
             attrs = prim.get("attributes", {})
@@ -431,6 +682,7 @@ def validate(path, role="avatar"):
                     wp = fpos @ mat[:3, :3].T + mat[:3, 3]
                     bbox_min = np.minimum(bbox_min, wp.min(axis=0))
                     bbox_max = np.maximum(bbox_max, wp.max(axis=0))
+            base_v = sum(len(p) for p in mesh_pos_parts)
 
             # triangles (mode 4 = TRIANGLES default)
             mode = prim.get("mode", 4)
@@ -461,6 +713,7 @@ def validate(path, role="avatar"):
                 cross = np.cross(b - a, c - a)
                 area2 = np.einsum("ij,ij->i", cross, cross)
                 degen += int((~np.isfinite(area2) | (area2 <= 1e-24)).sum())
+                mesh_tri_parts.append(tris + base_v)
 
                 # Local vertex-normal vs face-normal check
                 if "NORMAL" in attrs:
@@ -489,7 +742,50 @@ def validate(path, role="avatar"):
                         neg_vol_components += cs["negative_volume_components"]
                         signed_volume_m3 += cs["signed_volume_m3"]
                         winding_conflicts += cs["winding_conflicts"]
+            mesh_pos_parts.append(pos)
 
+        if mesh_pos_parts:
+            m_pos = np.concatenate(mesh_pos_parts, axis=0)
+            m_tris = (np.concatenate(mesh_tri_parts, axis=0)
+                      if mesh_tri_parts else np.empty((0, 3), dtype=np.int64))
+            w_rep = _audit_welded_mesh(m_pos, m_tris, label=label)
+            total_welded_verts += w_rep["welded_vertices"]
+            is_sharp_subpart = (
+                label in SHARP_ANATOMY_SUBPARTS
+                or str(label).startswith("FurCards")
+            )
+            if not is_sharp_subpart:
+                welded_exterior_folds += w_rep["exterior_folds_below_0.01"]
+                welded_non_manifold_edges += w_rep["non_manifold_edges"]
+                if w_rep["min_exterior_dot"] is not None:
+                    min_exterior_dot = (
+                        w_rep["min_exterior_dot"]
+                        if min_exterior_dot is None
+                        else min(min_exterior_dot, w_rep["min_exterior_dot"])
+                    )
+                if label in ("TissueHead", "Jaw", "ManeShell") and (
+                    w_rep["vertex_bloat_ratio"] >= BLOAT_RATIO_LIMIT
+                ):
+                    primary_mesh_bloat = True
+            if (
+                label in ("TissueHead", "Jaw", "ManeShell")
+                or (not is_sharp_subpart and (
+                    w_rep["exterior_folds_below_0.01"] > 0
+                    or w_rep["non_manifold_edges"] > 0
+                    or w_rep["vertex_bloat_ratio"] >= BLOAT_RATIO_LIMIT
+                ))
+            ):
+                welded_mesh_reports[label] = {
+                    k: (round(v, 4) if isinstance(v, float) else v)
+                    for k, v in w_rep.items()
+                }
+
+    bloat_ratio = (float(total_verts / max(total_welded_verts, 1))
+                   if total_verts > 0 else 1.0)
+    bloat_flag = bool(
+        (total_verts > 0 and bloat_ratio >= BLOAT_RATIO_LIMIT)
+        or primary_mesh_bloat
+    )
     degen_ratio = (degen / total_tris) if total_tris > 0 else 0.0
     inv_nrm_frac = (normal_inverted / normal_checked) if normal_checked > 0 else 0.0
 
@@ -497,10 +793,20 @@ def validate(path, role="avatar"):
     rep["mesh_instances"] = int(total_instances)
     rep["primitives"] = prim_count
     rep["vertices"] = int(total_verts)
+    rep["welded_vertices"] = int(total_welded_verts)
+    rep["vertex_bloat_ratio"] = round(bloat_ratio, 4)
+    rep["vertex_bloat_flag"] = bloat_flag
     rep["triangles"] = int(total_tris)
     rep["degenerate_triangles"] = int(degen)
     rep["degenerate_triangle_ratio"] = round(float(degen_ratio), 6)
     rep["nan_vertices"] = int(nan_verts)
+    rep["welded_exterior_folds"] = int(welded_exterior_folds)
+    rep["welded_non_manifold_edges"] = int(welded_non_manifold_edges)
+    rep["min_exterior_dot"] = (
+        round(min_exterior_dot, 4) if min_exterior_dot is not None else None
+    )
+    if welded_mesh_reports:
+        rep["welded_fold_audit"] = welded_mesh_reports
     rep["components"] = int(components_total)
     rep["closed_components"] = int(closed_components)
     rep["negative_volume_components"] = int(neg_vol_components)
@@ -609,7 +915,13 @@ def validate(path, role="avatar"):
 
     st["morphs"] = "ok" if morph_total > 0 else "warn"
     st["textures"] = "fail" if ext > 0 else "ok"
-    if nan_verts > 0 or accessor_errors or degen_ratio > DEGEN_FAIL_RATIO:
+    avatar_fold_bloat_fail = (
+        role == "avatar"
+        and (welded_exterior_folds > 0 or welded_non_manifold_edges > 0
+             or bloat_flag)
+    )
+    if (nan_verts > 0 or accessor_errors or degen_ratio > DEGEN_FAIL_RATIO
+            or avatar_fold_bloat_fail):
         st["geometry"] = "fail"
     elif degen > 0:
         st["geometry"] = "warn"
@@ -643,6 +955,8 @@ def summary_line(rep):
             f"morphs {rep['morph_targets_total']}, "
             f"tex {rep['textures']['embedded']}emb/{rep['textures']['external']}ext, "
             f"degen {rep['degenerate_triangles']}, NaN {rep['nan_vertices']}, "
+            f"folds {rep.get('welded_exterior_folds', 0)}, "
+            f"bloat {rep.get('vertex_bloat_ratio', 1.0):.2f}x, "
             f"negVol {rep.get('negative_volume_components', 0)}/{rep.get('closed_components', 0)}, "
             f"extent {rep['max_extent_m']} m"
             + (f" [{rep['scale_flag']}]" if rep.get("scale_flag") else ""))

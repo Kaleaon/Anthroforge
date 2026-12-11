@@ -40,7 +40,7 @@ if str(CHARS) not in sys.path:
 from common.build_head import build_head  # noqa: E402
 
 DEFAULT_VECTOR = HERE / "sen_vector.json"
-DEFAULT_BASE = V2 / "base-head-v4" / "neutral_base_head_v4.glb"
+DEFAULT_BASE = V2 / "base-head-v5" / "neutral_base_head_v5.glb"
 BUILD_DRIVER = (
     "characters/sen/scripts/build_sen_head.py — "
     "corrected batch builder (common/build_head.py) + tongue x1.3 step"
@@ -67,7 +67,6 @@ def main(argv=None):
     )
     print("SEN HEAD REBUILD DONE (corrected builder + tongue x1.3)")
     return report
-
 
 if __name__ == "__main__":
     main()
