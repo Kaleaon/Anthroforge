@@ -163,7 +163,7 @@ def test_strict_build_checks_the_entire_mesh_fold_gate(tmp_path, library, monkey
     monkeypatch.setattr(
         build,
         "load_instance",
-        lambda sid, inst, bid, n_verts, ws, variant=None: InstanceField(sid, bid, linear),
+        lambda sid, inst, bid, n_verts, ws, variant=None, source_verts=None: InstanceField(sid, bid, linear),
     )
     char = Character(name="Full mesh gate", sliders={"body.belly.protrusion": 1.0})
     non_strict = build_character(
