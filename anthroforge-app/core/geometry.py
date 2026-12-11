@@ -1978,7 +1978,14 @@ def write_glb(
 
     bin_blob = b"".join(bin_parts)
     gltf = {
-        "asset": {"version": "2.0", "generator": "AnthroForge core.geometry"},
+        "asset": {
+            "version": "2.0",
+            "generator": "AnthroForge core.geometry",
+            "extras": {
+                "rigged": False,
+                "rig_status": "unskinned_static_mesh",
+            },
+        },
         "scene": 0,
         "scenes": [{"nodes": scene_roots}],
         "nodes": nodes,

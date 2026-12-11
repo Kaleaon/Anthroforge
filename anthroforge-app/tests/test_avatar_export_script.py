@@ -38,3 +38,348 @@ def test_vrchat_export_does_not_claim_sdk_readiness():
     source = SCRIPT.read_text(encoding="utf-8")
     assert "fbx_written_unity_import_validation_required" in source
     assert "VRChat SDK build and performance validation" in source
+
+
+# ---------------------------------------------------------------------------
+# End-to-end contract tests against validate_glb.py and export_unity_fbx.py
+# ---------------------------------------------------------------------------
+
+import importlib.util
+import json
+import struct
+import sys
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+VALIDATE_GLB_PATH = REPO_ROOT / "anthroforge-v2" / "qa-gauntlet" / "validate_glb.py"
+
+
+def _load_module(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _write_skinned_contract_glb(path: Path, joint_names: list[str]) -> Path:
+    """Write a minimal valid skinned glTF 2.0 GLB with the given joint names."""
+    def pad4(b: bytes) -> bytes:
+        return b + b"\x00" * (-len(b) % 4)
+
+    # Closed outward-wound unit tetrahedron (extent ~1.0 m so scale check passes).
+    pos = np.array([
+        [0.0, 0.0, 0.0],
+        [0.0, 1.2, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0],
+    ], dtype=np.float32)
+    nrm = np.array([
+        [-0.57735, -0.57735, -0.57735],
+        [0.0, 1.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0],
+    ], dtype=np.float32)
+    idx = np.array([
+        0, 2, 1,
+        0, 1, 3,
+        0, 3, 2,
+        1, 2, 3,
+    ], dtype=np.uint32)
+    joints_0 = np.zeros((len(pos), 4), dtype=np.uint16)
+    weights_0 = np.zeros((len(pos), 4), dtype=np.float32)
+    weights_0[:, 0] = 1.0
+    ibms = np.repeat(np.eye(4, dtype=np.float32)[None, :, :], len(joint_names), axis=0)
+
+    bin_parts: list[bytes] = []
+    views: list[dict] = []
+    offset = 0
+
+    def add_view(arr: np.ndarray, target: int | None = None) -> int:
+        nonlocal offset
+        raw = arr.tobytes()
+        padded = pad4(raw)
+        bv_idx = len(views)
+        entry = {"buffer": 0, "byteOffset": offset, "byteLength": len(raw)}
+        if target is not None:
+            entry["target"] = target
+        views.append(entry)
+        bin_parts.append(padded)
+        offset += len(padded)
+        return bv_idx
+
+    bv_pos = add_view(pos, 34962)
+    bv_nrm = add_view(nrm, 34962)
+    bv_idx = add_view(idx, 34963)
+    bv_jnt = add_view(joints_0, 34962)
+    bv_wgt = add_view(weights_0, 34962)
+    bv_ibm = add_view(ibms, None)
+
+    accessors = [
+        {
+            "bufferView": bv_pos, "componentType": 5126, "count": len(pos), "type": "VEC3",
+            "min": pos.min(axis=0).tolist(), "max": pos.max(axis=0).tolist(),
+        },
+        {"bufferView": bv_nrm, "componentType": 5126, "count": len(nrm), "type": "VEC3"},
+        {"bufferView": bv_idx, "componentType": 5125, "count": int(idx.size), "type": "SCALAR"},
+        {"bufferView": bv_jnt, "componentType": 5123, "count": len(pos), "type": "VEC4"},
+        {"bufferView": bv_wgt, "componentType": 5126, "count": len(pos), "type": "VEC4"},
+        {"bufferView": bv_ibm, "componentType": 5126, "count": len(joint_names), "type": "MAT4"},
+    ]
+
+    # Node 0 is the skinned mesh; nodes 1..N are the skeleton joints.
+    nodes = [{"name": "avatar_body", "mesh": 0, "skin": 0}]
+    joint_indices = []
+    for name in joint_names:
+        joint_indices.append(len(nodes))
+        nodes.append({"name": name})
+
+    bin_blob = b"".join(bin_parts)
+    gltf = {
+        "asset": {"version": "2.0", "generator": "AnthroForge test fixture"},
+        "scene": 0,
+        "scenes": [{"nodes": [0, joint_indices[0]]}],
+        "nodes": nodes,
+        "meshes": [{
+            "name": "avatar_body",
+            "primitives": [{
+                "attributes": {
+                    "POSITION": 0,
+                    "NORMAL": 1,
+                    "JOINTS_0": 3,
+                    "WEIGHTS_0": 4,
+                },
+                "indices": 2,
+                "mode": 4,
+            }],
+        }],
+        "skins": [{
+            "name": "anthroForgeSkeleton",
+            "joints": joint_indices,
+            "inverseBindMatrices": 5,
+        }],
+        "buffers": [{"byteLength": len(bin_blob)}],
+        "bufferViews": views,
+        "accessors": accessors,
+    }
+    raw_json = json.dumps(gltf, separators=(",", ":")).encode("utf-8")
+    json_blob = raw_json + b" " * (-len(raw_json) % 4)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("wb") as fh:
+        fh.write(struct.pack("<4sII", b"glTF", 2, 12 + 8 + len(json_blob) + 8 + len(bin_blob)))
+        fh.write(struct.pack("<I4s", len(json_blob), b"JSON"))
+        fh.write(json_blob)
+        fh.write(struct.pack("<I4s", len(bin_blob), b"BIN\x00"))
+        fh.write(bin_blob)
+    return path
+
+
+class _NamedCollection(list):
+    def get(self, name: str):
+        for item in self:
+            if item.name == name:
+                return item
+        return None
+
+
+class _FakeObject:
+    def __init__(self, name: str, obj_type: str, *, bones: list[str] | None = None, vgroups: list[str] | None = None):
+        self.name = name
+        self.type = obj_type
+        self.selected = False
+        self.data = SimpleNamespace(
+            bones=_NamedCollection([SimpleNamespace(name=b) for b in (bones or [])])
+        )
+        self.vertex_groups = _NamedCollection([SimpleNamespace(name=g) for g in (vgroups or [])])
+
+    def select_set(self, state: bool):
+        self.selected = bool(state)
+
+
+def _make_fake_bpy(export_mod):
+    """Build a minimal GLB-backed bpy stub to execute export_unity_fbx.main()."""
+    scene_objects: list[_FakeObject] = []
+    view_layer = SimpleNamespace(objects=SimpleNamespace(active=None))
+    exported_calls: list[dict] = []
+
+    def select_all(action="SELECT"):
+        for obj in scene_objects:
+            obj.selected = (action == "SELECT")
+
+    def delete(use_global=False):
+        scene_objects.clear()
+
+    def import_gltf(filepath: str):
+        gltf = export_mod.read_glb_json(Path(filepath))
+        assert gltf is not None, f"Fixture {filepath} is not a valid GLB"
+        nodes = gltf.get("nodes", [])
+        skins = gltf.get("skins", [])
+        all_joint_names: list[str] = []
+        for idx, skin in enumerate(skins):
+            jnames = [nodes[j]["name"] for j in skin.get("joints", []) if j < len(nodes)]
+            all_joint_names = jnames
+            scene_objects.append(_FakeObject(skin.get("name", f"Armature_{idx}"), "ARMATURE", bones=jnames))
+        for idx, mesh in enumerate(gltf.get("meshes", [])):
+            scene_objects.append(_FakeObject(mesh.get("name", f"Mesh_{idx}"), "MESH", vgroups=list(all_joint_names)))
+
+    def export_fbx(**kwargs):
+        out_path = Path(kwargs["filepath"])
+        out_path.write_bytes(b"Kaydara FBX Binary  \x00\x1a\x00")
+        exported_calls.append(kwargs)
+
+    fake_bpy = SimpleNamespace(
+        context=SimpleNamespace(
+            scene=SimpleNamespace(objects=scene_objects),
+            view_layer=view_layer,
+        ),
+        ops=SimpleNamespace(
+            object=SimpleNamespace(select_all=select_all, delete=delete),
+            import_scene=SimpleNamespace(gltf=import_gltf),
+            export_scene=SimpleNamespace(fbx=export_fbx),
+        ),
+    )
+    return fake_bpy, scene_objects, exported_calls
+
+
+def test_canonical_36_bone_glb_passes_validate_glb_and_unity_fbx(tmp_path, monkeypatch):
+    validate_glb = _load_module("validate_glb", VALIDATE_GLB_PATH)
+    export_mod = _load_module("export_unity_fbx", SCRIPT)
+
+    glb_path = _write_skinned_contract_glb(tmp_path / "canonical.glb", list(validate_glb.CONTRACT_BONES))
+    qa = validate_glb.validate(str(glb_path), role="avatar")
+    assert qa["parses"] is True
+    assert qa["status"]["skin"] == "ok"
+    assert qa["status"]["contract"] == "ok"
+    assert qa["skin"]["contract_full_match"] is True
+    assert qa["skin"]["contract_matched"] == 36
+    assert qa["skin"]["contract_missing"] == []
+    assert qa["skin"]["contract_extra"] == []
+
+    fake_bpy, scene_objects, exported_calls = _make_fake_bpy(export_mod)
+    out_fbx = tmp_path / "canonical_vrchat.fbx"
+    monkeypatch.setattr(export_mod, "bpy", fake_bpy)
+    monkeypatch.setattr(
+        sys, "argv",
+        ["blender", "--", "--input", str(glb_path), "--output", str(out_fbx), "--profile", "vrchat"],
+    )
+    export_mod.main()
+
+    assert out_fbx.is_file()
+    assert len(exported_calls) == 1
+    report = json.loads(out_fbx.with_suffix(".fbx.avatar-report.json").read_text(encoding="utf-8"))
+    assert report["missing_humanoid_bones"] == []
+    assert report["legacy_bone_prefix_stripped"] is False
+    assert report["bone_count"] == 36
+
+    armature = next(o for o in scene_objects if o.type == "ARMATURE")
+    mesh = next(o for o in scene_objects if o.type == "MESH")
+    bone_names = {b.name for b in armature.data.bones}
+    vgroup_names = {g.name for g in mesh.vertex_groups}
+    assert set(export_mod.REQUIRED_HUMANOID).issubset(bone_names)
+    assert set(export_mod.REQUIRED_HUMANOID).issubset(vgroup_names)
+    assert "Tail_1" in bone_names and "Ear_L" in bone_names
+
+
+def test_legacy_bone_prefixed_glb_rejected_by_qa_but_normalized_by_fbx_sidecar(tmp_path, monkeypatch):
+    validate_glb = _load_module("validate_glb", VALIDATE_GLB_PATH)
+    export_mod = _load_module("export_unity_fbx", SCRIPT)
+
+    legacy_joints = [f"bone_{name}" for name in validate_glb.CONTRACT_BONES]
+    glb_path = _write_skinned_contract_glb(tmp_path / "legacy_bone_prefix.glb", legacy_joints)
+    qa = validate_glb.validate(str(glb_path), role="avatar")
+    assert qa["parses"] is True
+    assert qa["status"]["contract"] == "fail"
+    assert qa["skin"]["contract_matched"] == 0
+
+    fake_bpy, scene_objects, exported_calls = _make_fake_bpy(export_mod)
+    out_fbx = tmp_path / "legacy_vrchat.fbx"
+    monkeypatch.setattr(export_mod, "bpy", fake_bpy)
+    monkeypatch.setattr(
+        sys, "argv",
+        ["blender", "--", "--input", str(glb_path), "--output", str(out_fbx), "--profile", "vrchat"],
+    )
+    export_mod.main()
+
+    assert out_fbx.is_file()
+    assert len(exported_calls) == 1
+    report = json.loads(out_fbx.with_suffix(".fbx.avatar-report.json").read_text(encoding="utf-8"))
+    assert report["missing_humanoid_bones"] == []
+    assert report["legacy_bone_prefix_stripped"] is True
+    assert report["bone_count"] == 36
+
+    armature = next(o for o in scene_objects if o.type == "ARMATURE")
+    mesh = next(o for o in scene_objects if o.type == "MESH")
+    bone_names = {b.name for b in armature.data.bones}
+    vgroup_names = {g.name for g in mesh.vertex_groups}
+    assert not any(n.startswith("bone_") for n in bone_names)
+    assert not any(n.startswith("bone_") for n in vgroup_names)
+    assert set(export_mod.REQUIRED_HUMANOID).issubset(bone_names)
+    assert "Tail_1" in bone_names
+
+
+def test_unskinned_core_glb_marks_rigged_false_and_fails_fbx_with_recovery_guidance(tmp_path, monkeypatch):
+    from core.geometry import write_glb
+
+    validate_glb = _load_module("validate_glb", VALIDATE_GLB_PATH)
+    export_mod = _load_module("export_unity_fbx", SCRIPT)
+
+    pos = np.array([
+        [0.0, 0.0, 0.0],
+        [0.0, 0.0, 1.2],
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+    ], dtype=np.float64)
+    tris = np.array([[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]], dtype=np.int32)
+    core_glb = write_glb(tmp_path / "core_static.glb", pos, tris)
+
+    gltf_json = export_mod.read_glb_json(core_glb)
+    assert gltf_json is not None
+    assert gltf_json["asset"]["extras"]["rigged"] is False
+
+    qa = validate_glb.validate(str(core_glb), role="avatar")
+    assert qa["parses"] is True
+    assert qa["status"]["skin"] == "warn"
+    assert qa["status"]["contract"] == "n/a"
+
+    fake_bpy, _, _ = _make_fake_bpy(export_mod)
+    out_fbx = tmp_path / "core_static_vrchat.fbx"
+    monkeypatch.setattr(export_mod, "bpy", fake_bpy)
+    monkeypatch.setattr(
+        sys, "argv",
+        ["blender", "--", "--input", str(core_glb), "--output", str(out_fbx), "--profile", "vrchat"],
+    )
+    with pytest.raises(RuntimeError, match="unskinned static mesh from AnthroForge Core.*rigged=false"):
+        export_mod.main()
+
+
+def test_mcp_export_run_warns_that_core_glb_is_unskinned(tmp_path):
+    from mcp import server
+
+    out_path = tmp_path / "mcp_core.glb"
+    res = server.call_tool("export_run", {
+        "character": {
+            "format": "anthroforge.character", "version": 1,
+            "name": "Unskinned warning check",
+            "sliders": {"body.belly.protrusion": 0.5},
+        },
+        "out": str(out_path),
+        "run_qa": False,
+    })
+    assert res["ok"] is True
+    assert res["rigged"] is False
+    assert any("unskinned static geometry" in w and "rigged=false" in w for w in res["warnings"])
+
+
+def test_web_exporters_emit_canonical_transform_nodes_and_preserve_joint_markers():
+    for rel in (
+        "anthroforge-v2/anthroforge_3d_pro_v2.html",
+        "anthroforge-app/telegram-miniapp/index.html",
+    ):
+        html = (REPO_ROOT / rel).read_text(encoding="utf-8")
+        assert "new BABYLON.TransformNode(def.name, scene)" in html
+        assert "new BABYLON.TransformNode('bone_' + def.name, scene)" not in html
+        assert "'joint_' + def.name" in html
+        assert "canonical joint names match BONE_HIERARCHY" in html
+
