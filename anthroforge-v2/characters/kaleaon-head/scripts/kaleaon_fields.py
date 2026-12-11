@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Kaleaon head Phase 2 - shared field machinery.
 
-Ports characters/pyn/scripts/build_head.py (the corrected sona builder:
+Ports characters/common/build_head.py (the corrected sona builder:
 proportional-from-neutral convention, side from part position, metric
 teeth follow, ear seat by material-point delta) into per-object field
 functions so the staged Kaleaon build can apply layer-appropriate
@@ -21,13 +21,16 @@ muzzle retracts ~0.05 L under it, so the nose is carried by the same
 material-point seat delta the builder already uses for ears).
 """
 import math
+import sys
+from pathlib import Path
 
 import numpy as np
 
+V2 = Path(__file__).resolve().parents[3]
+if str(V2) not in sys.path:
+    sys.path.insert(0, str(V2))
 
-def sstep(x, a, b):
-    t = np.clip((np.asarray(x, float) - a) / (b - a), 0.0, 1.0)
-    return t * t * (3.0 - 2.0 * t)
+from body_machinery.axes import sstep
 
 
 def ratio_factor(neutral, span, val):

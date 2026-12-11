@@ -170,5 +170,5 @@
   "tongue_max_forward_vs_jaw_front": -0.15847772359848022,
   "note": "Sen 1.3x tongue direction applied on co-deformed v6 tongue and seated inside lingual corridor (0 BVH overlaps across 0/-10/-20/-30 deg)."
  },
- "build_driver": "characters/sen/scripts/build_sen_head.py \u2014 v6 generic builder (pyn/scripts/build_head.py) + tongue x1.3 lingual-seated step"
+ "build_driver": "characters/sen/scripts/build_sen_head.py \u2014 v6 generic builder (common/build_head.py) + tongue x1.3 lingual-seated step"
 }
