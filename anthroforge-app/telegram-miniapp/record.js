@@ -79,6 +79,8 @@
     var storedSpeciesKey = null;
     var storedFur = {};
     var storedUnmappedSliders = null;
+    var storedCanonicalParts = [];
+    var lastWarnings = [];
 
     function buildRecord(sculptOptions) {
       var sliders = {};
@@ -94,6 +96,11 @@
       var parts = Object.keys(state.equipped || {}).map(function (slot) {
         return { slot: slot, part: state.equipped[slot] };
       });
+      if (Array.isArray(storedCanonicalParts) && storedCanonicalParts.length) {
+        storedCanonicalParts.forEach(function (entry) {
+          parts.push(cloneJson(entry));
+        });
+      }
 
       var rawName = typeof opts.getName === 'function' ? opts.getName() : storedName;
       var name = (typeof rawName === 'string' && rawName.trim())
@@ -160,10 +167,11 @@
       return raw;
     }
 
-    function applyRecord(record) {
+    function applyRecord(record, applyOpts) {
       if (!record || record.format !== 'anthroforge.character') {
         throw new Error('not an AnthroForge character record');
       }
+      lastWarnings = [];
       if (typeof record.id === 'string' && SAFE_CHAR_ID.test(record.id)) {
         charId = record.id;
       }
@@ -217,6 +225,7 @@
       }
       var vocab = getVocabulary();
       var core = {};
+      var unknownImported = [];
       Object.keys(sliders).forEach(function (cid) {
         var inv = (vocab && typeof vocab.canonicalToWebSlider === 'function')
           ? vocab.canonicalToWebSlider(cid)
@@ -228,11 +237,23 @@
           } else {
             core[cid] = sliders[cid];
           }
+        } else if (vocab && typeof vocab.isCanonicalSlider === 'function' && !vocab.isCanonicalSlider(cid)) {
+          if (!storedUnmappedSliders) storedUnmappedSliders = {};
+          storedUnmappedSliders[cid] = sliders[cid];
+          unknownImported.push(cid);
         } else {
           core[cid] = sliders[cid];
         }
       });
       state.coreSliders = core;
+      if (unknownImported.length) {
+        var warnMsg = 'Quarantined ' + unknownImported.length +
+          ' unknown slider(s) under identity.unmapped_sliders: ' + unknownImported.join(', ');
+        lastWarnings.push(warnMsg);
+        if (!(applyOpts && applyOpts.silentToast) && typeof opts.toast === 'function') {
+          opts.toast('⚠️ ' + warnMsg);
+        }
+      }
 
       if (identity.base_body && VALID_BASE_BODIES.indexOf(identity.base_body) >= 0) {
         state.baseBody = identity.base_body;
@@ -244,9 +265,24 @@
         });
       }
 
+      if (identity.equipped && typeof identity.equipped === 'object' && !Array.isArray(identity.equipped) && state.equipped) {
+        Object.keys(identity.equipped).forEach(function (slot) {
+          if (slot in state.equipped && typeof identity.equipped[slot] === 'string' && identity.equipped[slot]) {
+            state.equipped[slot] = identity.equipped[slot];
+          }
+        });
+      }
+      storedCanonicalParts = [];
       (record.parts || []).forEach(function (entry) {
-        if (entry && entry.slot && entry.part && state.equipped && entry.slot in state.equipped) {
+        if (!entry || typeof entry !== 'object') return;
+        var isWebSlot = vocab && typeof vocab.isWebEquippedSlot === 'function'
+          ? vocab.isWebEquippedSlot(entry.slot)
+          : (state.equipped && entry.slot in state.equipped);
+        if (entry.slot && entry.part && state.equipped && entry.slot in state.equipped) {
           state.equipped[entry.slot] = entry.part;
+        }
+        if (!isWebSlot) {
+          storedCanonicalParts.push(cloneJson(entry));
         }
       });
 
@@ -303,13 +339,21 @@
             throw new Error('share-code codec not loaded');
           }
           var record = await sc.decodeShareCode(code);
-          applyRecord(record);
+          applyRecord(record, { silentToast: true });
           var label = record.name || 'character';
-          if (importStatus) {
-            importStatus.textContent = '✅ Imported ' + label +
-              ' — ' + Object.keys(record.sliders || {}).length + ' sliders.';
+          var warnings = lastWarnings.slice();
+          if (warnings.length) {
+            if (importStatus) {
+              importStatus.textContent = '⚠️ Imported ' + label + ' with warning: ' + warnings.join('; ');
+            }
+            if (typeof toastFn === 'function') toastFn('⚠️ Imported ' + label + ' — ' + warnings[0]);
+          } else {
+            if (importStatus) {
+              importStatus.textContent = '✅ Imported ' + label +
+                ' — ' + Object.keys(record.sliders || {}).length + ' sliders.';
+            }
+            if (typeof toastFn === 'function') toastFn('✅ Imported ' + label);
           }
-          if (typeof toastFn === 'function') toastFn('✅ Imported ' + label);
           if (importModal && importModal.classList) {
             setTimeout(function () { importModal.classList.add('hidden'); }, 900);
           }
@@ -343,7 +387,8 @@
       buildRecord: buildRecord,
       applyRecord: applyRecord,
       bindImportModal: bindImportModal,
-      getCharacterId: function () { return charId; }
+      getCharacterId: function () { return charId; },
+      getLastWarnings: function () { return lastWarnings.slice(); }
     };
   }
 

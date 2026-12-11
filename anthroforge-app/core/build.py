@@ -30,6 +30,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .anatomy import AnatomyLibrary
 from .bases import BaseRegistry
 from .character import Character
 from .errors import GeometryError
@@ -102,19 +103,27 @@ SPEC_HEAD_SLIDER_MAP: dict[str, str] = {
 
 @dataclass
 class Library:
-    """The three registries a build needs, loaded from one library."""
+    """The registries a build needs, loaded from one library."""
 
     sliders: SliderRegistry
     couplings: CouplingRegistry
     bases: BaseRegistry
+    anatomy: AnatomyLibrary = field(default_factory=AnatomyLibrary)
 
     @classmethod
     def load(cls, library: str | Path = DEFAULT_LIBRARY) -> Library:
         library = Path(library)
+        parts_dir = library / "parts"
+        anatomy = (
+            AnatomyLibrary.from_folder(parts_dir)
+            if parts_dir.is_dir()
+            else AnatomyLibrary()
+        )
         return cls(
             sliders=SliderRegistry.from_folder(library / "sliders"),
             couplings=CouplingRegistry.from_folder(library / "couplings"),
             bases=BaseRegistry(library / "bases"),
+            anatomy=anatomy,
         )
 
 
@@ -160,14 +169,17 @@ class BuildReport:
 def evaluate_character(character: Character, library: Library):
     """Vector half of the pipeline: validate + couple. Returns
     (ValidationReport, EffectiveVector)."""
-    report = character.validate(library.sliders)
+    report = character.validate(library.sliders, anatomy_library=library.anatomy)
     effective = character.effective_sliders(library.sliders, library.couplings)
     return report, effective
 
 
 def _merge_warnings(report, effective) -> list[str]:
     """Merge validation and coupling clamp/advisory warning messages."""
-    return [w.message for w in (*report.warnings, *effective.warnings)]
+    return [
+        w.message if hasattr(w, "message") else str(w)
+        for w in (*report.warnings, *effective.warnings)
+    ]
 
 
 def run_qa_gauntlet(glb_path: str | Path, *, role: str = "avatar") -> dict | None:

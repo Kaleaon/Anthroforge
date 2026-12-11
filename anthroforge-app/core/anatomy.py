@@ -252,8 +252,9 @@ def validate_character_anatomy(
             continue
         manifest = library.get(part_id)
         if manifest is None:
-            if slot == GENITAL_SOCKET:
-                result.errors.append(f"parts[{index}]: unknown anatomy part {part_id!r}")
+            result.errors.append(
+                f"parts[{index}]: unknown anatomy part {part_id!r} for socket {slot!r}"
+            )
             continue
         if slot not in manifest.get("sockets", []):
             result.errors.append(

@@ -22,6 +22,7 @@ from core.vocabulary import (
     CARRIED_PREFIXES,
     HEAD_MAP,
     SLIDER_MAP,
+    WEB_EQUIPPED_SLOTS,
     canonical_to_web_slider,
     translate_record,
 )
@@ -77,6 +78,18 @@ def test_morph_sos_driver_carried_not_mapped():
     assert out["identity"]["sos"] == {"length": 1.0, "knot": 25}
     assert out["identity"]["drivers"] == {"jawOpen": 12}
     assert not any(k.startswith(("morph.", "sos.", "driver.")) for k in out["sliders"])
+
+
+def test_web_equipped_slots_move_to_identity_and_canonical_parts_stay():
+    rec = web_record(parts=[
+        {"slot": "head", "part": "head_fennec"},
+        {"slot": "tail", "part": "tail_fennec"},
+        {"slot": "pelvis.genital", "part": "anatomy.genital.canid.v1"},
+    ])
+    out, warnings = translate_record(rec)
+    assert warnings == []
+    assert out["identity"]["equipped"] == {"head": "head_fennec", "tail": "tail_fennec"}
+    assert out["parts"] == [{"slot": "pelvis.genital", "part": "anatomy.genital.canid.v1"}]
 
 
 def test_unknown_slider_preserved_and_warned():
@@ -159,8 +172,18 @@ def test_js_twin_matches_python_table():
     assert js["base_body_map"] == BASE_BODY_MAP
     assert js["head_map"] == HEAD_MAP
     assert js["carried_prefixes"] == CARRIED_PREFIXES
+    assert tuple(js["web_equipped_slots"]) == WEB_EQUIPPED_SLOTS
     js_sliders = {k: tuple(v) for k, v in js["slider_map"].items()}
     assert js_sliders == SLIDER_MAP
+
+
+def test_js_canonical_sliders_match_library_registry():
+    js = _load_js_table()
+    expected = sorted(
+        json.loads(p.read_text(encoding="utf-8"))["id"]
+        for p in (ROOT / "library" / "sliders").glob("*.json")
+    )
+    assert js["canonical_sliders"] == expected
 
 
 SHARED_SCRIPTS = ("sharecode.js", "vocabulary.js", "presets.js", "record.js")
