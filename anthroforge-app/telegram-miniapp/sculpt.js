@@ -246,7 +246,9 @@
       workRings = nextRings;
     }
 
-    var totalVerts = numRings * ringLen;
+    var capEnds = !!opts.capEnds;
+    var sideVerts = numRings * ringLen;
+    var totalVerts = sideVerts + (capEnds ? 2 : 0);
     var positions = new Float32Array(totalVerts * 3);
     var uvs = new Float32Array(totalVerts * 2);
     var ringCentroids = new Float32Array(numRings * 3);
@@ -268,8 +270,27 @@
       ringCentroids[ri * 3 + 2] = cz / ringLen;
     }
 
+    var startCapIdx = sideVerts;
+    var endCapIdx = sideVerts + 1;
+    if (capEnds) {
+      positions[startCapIdx * 3] = ringCentroids[0];
+      positions[startCapIdx * 3 + 1] = ringCentroids[1];
+      positions[startCapIdx * 3 + 2] = ringCentroids[2];
+      uvs[startCapIdx * 2] = 0.5;
+      uvs[startCapIdx * 2 + 1] = 0.0;
+
+      var lastRingOff = (numRings - 1) * 3;
+      positions[endCapIdx * 3] = ringCentroids[lastRingOff];
+      positions[endCapIdx * 3 + 1] = ringCentroids[lastRingOff + 1];
+      positions[endCapIdx * 3 + 2] = ringCentroids[lastRingOff + 2];
+      uvs[endCapIdx * 2] = 0.5;
+      uvs[endCapIdx * 2 + 1] = 1.0;
+    }
+
     // Welded single-manifold triangulation with X-mirrored quad diagonals
-    var indices = new Uint32Array((numRings - 1) * ringLen * 6);
+    var sideIndexCount = (numRings - 1) * ringLen * 6;
+    var capIndexCount = capEnds ? ringLen * 6 : 0;
+    var indices = new Uint32Array(sideIndexCount + capIndexCount);
     var ptr = 0;
     for (var si = 0; si < numRings - 1; si++) {
       for (var sj = 0; sj < ringLen; sj++) {
@@ -292,12 +313,31 @@
       }
     }
 
+    if (capEnds) {
+      // Match the side-strip half-edge winding: ring 0 side uses (v00 -> v01) or (v01 -> v00),
+      // so cap ring 0 traverses (v00, v01, startCapIdx) and ring N-1 traverses (v11, v10, endCapIdx).
+      // Any global radial flip below reverses both sides and caps consistently.
+      var lastRingStart = (numRings - 1) * ringLen;
+      for (var cj = 0; cj < ringLen; cj++) {
+        var cjNext = (cj + 1) % ringLen;
+        indices[ptr++] = cj;
+        indices[ptr++] = cjNext;
+        indices[ptr++] = startCapIdx;
+      }
+      for (var ej = 0; ej < ringLen; ej++) {
+        var ejNext = (ej + 1) % ringLen;
+        indices[ptr++] = lastRingStart + ejNext;
+        indices[ptr++] = lastRingStart + ej;
+        indices[ptr++] = endCapIdx;
+      }
+    }
+
     var normals = new Float32Array(totalVerts * 3);
     computeNormalsInto(positions, indices, normals);
 
     // Guarantee outward-pointing normals across all vertical/horizontal/inverted lofts
     var radialDot = 0;
-    for (var rv = 0; rv < totalVerts; rv++) {
+    for (var rv = 0; rv < sideVerts; rv++) {
       var rGroup = Math.floor(rv / ringLen);
       var rx = positions[rv * 3] - ringCentroids[rGroup * 3];
       var ry = positions[rv * 3 + 1] - ringCentroids[rGroup * 3 + 1];
@@ -324,7 +364,7 @@
       var px = positions[vi * 3];
       var py = positions[vi * 3 + 1];
       var pz = positions[vi * 3 + 2];
-      var ringIdx = Math.floor(vi / ringLen);
+      var ringIdx = vi < sideVerts ? Math.floor(vi / ringLen) : (vi === startCapIdx ? 0 : numRings - 1);
       var vNorm = ringIdx / Math.max(1, numRings - 1);
 
       var cr = cPrimary.r, cg = cPrimary.g, cb = cPrimary.b;

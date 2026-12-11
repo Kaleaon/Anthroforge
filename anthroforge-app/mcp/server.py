@@ -106,31 +106,75 @@ def _validate_character(arguments: dict) -> dict:
 
 
 def _export_run(arguments: dict) -> dict:
-    """#20: evaluate a character onto its base, export a GLB, and run
-    the QA gauntlet. Arguments: 'character' (record) or 'path'
-    (.afchar.json), 'out' (GLB path), optional 'belly_variant'
-    ('contact'), 'strict' (fold gate raises), 'run_qa' (default true)."""
-    from core.build import Library, build_character
+    """#20: evaluate a character onto its base, route requested format
+    (``glb`` or ``stl``) and print profile explicitly, and run QA.
+    Arguments: 'character' (record) or 'path' (.afchar.json), 'out' (output path),
+    optional 'format' ('glb'|'stl', default 'glb'), 'profile'
+    ('miniature_30mm'|'miniature_34mm'|'wearable'), 'include_base',
+    'separate_base', 'base_out', 'base_diameter_mm', 'base_height_mm',
+    'strength_pass', 'min_wall_mm', 'target_height_mm', 'belly_variant',
+    'strict', 'run_qa', 'include_anatomy_layers'."""
+    from core.build import (
+        SUPPORTED_EXPORT_FORMATS,
+        Library,
+        build_character,
+        export_character_stl,
+    )
 
     character = _character_from_args(arguments)
     out = arguments.get("out")
     if not out:
-        raise ValueError("export_run needs an 'out' GLB path")
+        raise ValueError("export_run needs an 'out' output path")
+    raw_format = arguments.get("format", "glb")
+    if not isinstance(raw_format, str) or not raw_format.strip():
+        raise ValueError("export_run 'format' must be a non-empty string (supported: glb, stl)")
+    fmt = raw_format.strip().lower()
+    if fmt not in SUPPORTED_EXPORT_FORMATS:
+        supported = ", ".join(sorted(SUPPORTED_EXPORT_FORMATS))
+        raise ValueError(
+            f"unsupported export format {raw_format!r}; supported formats: {supported}"
+        )
+
     library = Library.load()
-    report = build_character(
-        character, library,
-        out_path=Path(out),
-        belly_variant=arguments.get("belly_variant"),
-        strict=bool(arguments.get("strict", False)),
-        run_qa=bool(arguments.get("run_qa", True)),
-        include_anatomy_layers=bool(arguments.get("include_anatomy_layers", True)),
-    )
+    if fmt == "stl":
+        report = export_character_stl(
+            character,
+            library,
+            out_path=Path(out),
+            profile=arguments.get("profile"),
+            belly_variant=arguments.get("belly_variant"),
+            strict=bool(arguments.get("strict", False)),
+            include_base=arguments.get("include_base"),
+            separate_base=bool(arguments.get("separate_base", False)),
+            base_out_path=Path(arguments["base_out"]) if arguments.get("base_out") else None,
+            base_diameter_mm=arguments.get("base_diameter_mm"),
+            base_height_mm=arguments.get("base_height_mm"),
+            strength_pass=bool(arguments.get("strength_pass", False)),
+            min_wall_mm=arguments.get("min_wall_mm"),
+            target_height_mm=arguments.get("target_height_mm"),
+            parts_root=arguments.get("parts_root"),
+            part_meshes=arguments.get("part_meshes"),
+            include_head=bool(arguments.get("include_head", True)),
+        )
+    else:
+        report = build_character(
+            character, library,
+            out_path=Path(out),
+            belly_variant=arguments.get("belly_variant"),
+            strict=bool(arguments.get("strict", False)),
+            run_qa=bool(arguments.get("run_qa", True)),
+            include_anatomy_layers=bool(arguments.get("include_anatomy_layers", True)),
+        )
     return {
         "ok": report.ok,
+        "format": report.export_format,
+        "profile": report.print_profile,
         "character_id": report.character_id,
         "base_id": report.base_id,
         "head_base_id": report.head_base_id,
         "glb_path": report.glb_path,
+        "stl_path": report.stl_path,
+        "base_stl_path": report.base_stl_path,
         "applied": report.applied,
         "unapplied": report.unapplied,
         "flips_body": report.flips_body,
@@ -139,6 +183,7 @@ def _export_run(arguments: dict) -> dict:
         "derived": report.derived,
         "warnings": report.warnings,
         "qa": report.qa,
+        "print_qa": report.print_qa,
     }
 
 
