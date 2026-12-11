@@ -7,7 +7,6 @@ frame), every component solo and composed."""
 import sys
 from pathlib import Path
 
-import numpy as np
 
 V2 = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(V2 / "hyper/scripts"))

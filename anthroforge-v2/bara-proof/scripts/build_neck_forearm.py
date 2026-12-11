@@ -133,7 +133,7 @@ _mh_body_mask = np.zeros(NB, bool)
 _mh_body_mask[:BODY_END] = True
 mh_lab = label_mesh(mh_pos_mac, mh_crotch, mh_neck, _mh_body_mask)
 h_mh, th_mh, r_mh, ax_mh, _, _, _ = torso_params(
-    mh_pos_mac, mh_crotch, mh_neck, "hm08")
+    mh_pos_mac, mh_crotch, mh_neck)
 
 
 def grade(pos, lmts):

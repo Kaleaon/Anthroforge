@@ -17,11 +17,13 @@ from __future__ import annotations
 
 import json
 import math
+from collections.abc import Iterable
 from dataclasses import dataclass, field
+from itertools import pairwise
 from pathlib import Path
-from typing import Any, Iterable, Optional
+from typing import Any, Callable
 
-from .errors import SliderRecordError, UnknownSliderError
+from .errors import CouplingRecordError, SliderRecordError, UnknownSliderError
 
 
 @dataclass(frozen=True)
@@ -47,11 +49,11 @@ class SliderRecord:
     range_min: float = -1.0
     range_max: float = 1.0
     default: float = 0.0
-    safe_min: Optional[float] = None
-    safe_max: Optional[float] = None
+    safe_min: float | None = None
+    safe_max: float | None = None
     units: str = "normalised"
     endpoint_anchor: str = ""
-    symmetry: Optional[str] = None
+    symmetry: str | None = None
     provenance: dict = field(default_factory=dict)
     instances: dict = field(default_factory=dict)
     raw: dict = field(default_factory=dict, repr=False)
@@ -59,7 +61,7 @@ class SliderRecord:
     # -- construction -----------------------------------------------------
 
     @classmethod
-    def from_dict(cls, data: Any, *, source: str = "<record>") -> "SliderRecord":
+    def from_dict(cls, data: Any, *, source: str = "<record>") -> SliderRecord:
         def fail(msg: str) -> SliderRecordError:
             return SliderRecordError(f"{source}: {msg}")
 
@@ -160,47 +162,65 @@ class SliderRecord:
         return v, []
 
     @property
-    def licence_tier(self) -> Optional[str]:
+    def licence_tier(self) -> str | None:
         """Provenance licence string, e.g. 'study-only (internal)'."""
         lic = self.provenance.get("licence")
         return lic if isinstance(lic, str) else None
+
+
+def _index_records(records: Iterable, kind: str, error_cls: type[Exception]) -> dict:
+    indexed = {}
+    for rec in records:
+        if rec.id in indexed:
+            raise error_cls(f"duplicate {kind} id {rec.id!r}")
+        indexed[rec.id] = rec
+    return indexed
+
+
+def _load_json_folder(
+    folder: str | Path,
+    kind: str,
+    error_cls: type[Exception],
+    parse: Callable[[dict[str, Any], Path], Any],
+    *,
+    record_id: Callable[[Any], Any] = lambda rec: rec.id,
+    stem_note: str = "",
+) -> list:
+    folder = Path(folder)
+    if not folder.is_dir():
+        raise error_cls(f"{kind} folder not found: {folder}")
+    records = []
+    for path in sorted(folder.glob("*.json")):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise error_cls(f"{path}: unreadable JSON ({exc})") from exc
+        if not isinstance(data, dict):
+            raise error_cls(f"{path}: {kind} record must be a JSON object")
+        rec = parse(data, path)
+        rid = record_id(rec)
+        if path.stem != rid:
+            raise error_cls(
+                f"{path}: filename stem {path.stem!r} does not match "
+                f"record id {rid!r}{stem_note}"
+            )
+        records.append(rec)
+    return records
 
 
 class SliderRegistry:
     """All canonical slider records loaded from one folder."""
 
     def __init__(self, records: Iterable[SliderRecord] = ()):
-        self._records: dict[str, SliderRecord] = {}
-        for rec in records:
-            if rec.id in self._records:
-                raise SliderRecordError(f"duplicate slider id {rec.id!r}")
-            self._records[rec.id] = rec
+        self._records: dict[str, SliderRecord] = _index_records(records, "slider", SliderRecordError)
 
     @classmethod
-    def from_folder(cls, folder: str | Path) -> "SliderRegistry":
-        folder = Path(folder)
-        if not folder.is_dir():
-            raise SliderRecordError(f"slider folder not found: {folder}")
-        records: list[SliderRecord] = []
-        seen: dict[str, Path] = {}
-        for path in sorted(folder.glob("*.json")):
-            try:
-                data = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError) as exc:
-                raise SliderRecordError(f"{path}: unreadable JSON ({exc})") from exc
-            rec = SliderRecord.from_dict(data, source=str(path))
-            if path.stem != rec.id:
-                raise SliderRecordError(
-                    f"{path}: filename stem {path.stem!r} does not match "
-                    f"record id {rec.id!r} (blueprint §3.6 names records <id>.json)"
-                )
-            if rec.id in seen:
-                raise SliderRecordError(
-                    f"{path}: duplicate slider id {rec.id!r} (first seen in {seen[rec.id]})"
-                )
-            seen[rec.id] = path
-            records.append(rec)
-        return cls(records)
+    def from_folder(cls, folder: str | Path) -> SliderRegistry:
+        return cls(_load_json_folder(
+            folder, "slider", SliderRecordError,
+            lambda data, path: SliderRecord.from_dict(data, source=str(path)),
+            stem_note=" (blueprint §3.6 names records <id>.json)",
+        ))
 
     # -- lookup -----------------------------------------------------------
 
@@ -213,7 +233,7 @@ class SliderRegistry:
     def ids(self) -> list[str]:
         return sorted(self._records)
 
-    def find(self, slider_id: str) -> Optional[SliderRecord]:
+    def find(self, slider_id: str) -> SliderRecord | None:
         return self._records.get(slider_id)
 
     def get(self, slider_id: str) -> SliderRecord:
@@ -248,8 +268,6 @@ class SliderRegistry:
 # ride along on the result for the geometry layer.
 # ---------------------------------------------------------------------------
 
-from .errors import CouplingRecordError  # noqa: E402  (section import)
-
 PIPELINE_STAGES = ("authoring", "distribution", "muscle", "tissue")
 
 _COUPLING_KINDS = frozenset({
@@ -273,7 +291,7 @@ def _interp(anchors: list, x: float) -> float:
         return pts[0][1]
     if x >= pts[-1][0]:
         return pts[-1][1]
-    for (x0, y0), (x1, y1) in zip(pts, pts[1:]):
+    for (x0, y0), (x1, y1) in pairwise(pts):
         if x0 <= x <= x1:
             if x1 == x0:
                 return y1
@@ -295,7 +313,7 @@ class CouplingRecord:
     raw: dict = field(default_factory=dict, repr=False)
 
     @classmethod
-    def from_dict(cls, data: Any, *, source: str = "<record>") -> "CouplingRecord":
+    def from_dict(cls, data: Any, *, source: str = "<record>") -> CouplingRecord:
         def fail(msg: str) -> CouplingRecordError:
             return CouplingRecordError(f"{source}: {msg}")
 
@@ -326,31 +344,14 @@ class CouplingRegistry:
     """All coupling records loaded from one folder (library/couplings/)."""
 
     def __init__(self, records: Iterable[CouplingRecord] = ()):
-        self._records: dict[str, CouplingRecord] = {}
-        for rec in records:
-            if rec.id in self._records:
-                raise CouplingRecordError(f"duplicate coupling id {rec.id!r}")
-            self._records[rec.id] = rec
+        self._records: dict[str, CouplingRecord] = _index_records(records, "coupling", CouplingRecordError)
 
     @classmethod
-    def from_folder(cls, folder: str | Path) -> "CouplingRegistry":
-        folder = Path(folder)
-        if not folder.is_dir():
-            raise CouplingRecordError(f"coupling folder not found: {folder}")
-        records: list[CouplingRecord] = []
-        for path in sorted(folder.glob("*.json")):
-            try:
-                data = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError) as exc:
-                raise CouplingRecordError(f"{path}: unreadable JSON ({exc})") from exc
-            rec = CouplingRecord.from_dict(data, source=str(path))
-            if path.stem != rec.id:
-                raise CouplingRecordError(
-                    f"{path}: filename stem {path.stem!r} does not match "
-                    f"record id {rec.id!r}"
-                )
-            records.append(rec)
-        return cls(records)
+    def from_folder(cls, folder: str | Path) -> CouplingRegistry:
+        return cls(_load_json_folder(
+            folder, "coupling", CouplingRecordError,
+            lambda data, path: CouplingRecord.from_dict(data, source=str(path)),
+        ))
 
     def __len__(self) -> int:
         return len(self._records)
@@ -361,7 +362,7 @@ class CouplingRegistry:
     def by_stage(self, stage: str) -> list[CouplingRecord]:
         return [r for r in self._records.values() if r.stage == stage]
 
-    def find_kind(self, kind: str) -> Optional[CouplingRecord]:
+    def find_kind(self, kind: str) -> CouplingRecord | None:
         for rec in self._records.values():
             if rec.kind == kind:
                 return rec
@@ -391,7 +392,6 @@ class _Eval:
         self.dist_muscle: dict[str, float] = {}
         self.region_to_macro: dict[str, str] = {}
         self.tissue: dict[str, float] = {}
-        self.tissue_level: float = 0.0
 
     def value(self, slider_id: str) -> float:
         """Current working value, falling back to the record default."""
@@ -442,7 +442,6 @@ def _apply_regional_tissue(ctx: _Eval, rec: CouplingRecord) -> None:
                 num += float(w) * ctx.sliders[sid]
                 den += float(w)
         level = num / den if den else 0.0
-    ctx.tissue_level = level
     ctx.derived["tissue.level"] = level
     profile = p["profiles"][p.get("default_profile", "lifter")]
     for region, weight in profile.items():

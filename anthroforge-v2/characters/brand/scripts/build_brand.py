@@ -65,7 +65,7 @@ from body_machinery.osd import (  # noqa: E402
 )
 from body_machinery.repair import flipped  # noqa: E402
 from core.build import (Library, build_character, evaluate_character,  # noqa: E402
-                        run_qa_gauntlet, WORKSPACE_ROOT)
+                        WORKSPACE_ROOT)
 from core.character import Character             # noqa: E402
 from core import geometry                        # noqa: E402
 

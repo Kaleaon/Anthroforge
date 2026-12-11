@@ -72,7 +72,7 @@ def thigh_band(V):
     return thigh & zleg & (np.abs(V[:, 0]) < 0.16)
 
 
-def crossings(V, Fb, delta):
+def crossings(V, delta):
     band = thigh_band(V)
     P = V + delta
     return int(((V[band, 0] > 0) & (P[band, 0] < 0)).sum()

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Kaleaon head Phase 2 - shared field machinery.
 
-Ports characters/pyn/scripts/build_head.py (the corrected sona builder:
+Ports characters/common/build_head.py (the corrected sona builder:
 proportional-from-neutral convention, side from part position, metric
 teeth follow, ear seat by material-point delta) into per-object field
 functions so the staged Kaleaon build can apply layer-appropriate
@@ -162,7 +162,7 @@ def tissue_fields(W, V, LM):
     eye_y, eye_z, pal_z = LM["eye_y"], LM["eye_z"], LM["pal_z"]
     nose_y = LM["nose_y"]
     y, z, x = W[:, 1].copy(), W[:, 2].copy(), W[:, 0].copy()
-    muz, cran = M["muz"], M["cran"]
+    muz = M["muz"]
     zyg, stopb, neckr = M["zyg"], M["stopb"], M["neckr"]
     # MuzzleLength
     f_ml = ratio_factor(0.33, 0.20, V["MuzzleLength"])
