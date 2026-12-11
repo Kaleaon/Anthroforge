@@ -21,6 +21,7 @@ from core.vocabulary import (
     BASE_BODY_MAP,
     CARRIED_PREFIXES,
     HEAD_MAP,
+    SLIDER_BOUNDS,
     SLIDER_MAP,
     canonical_to_web_slider,
     translate_record,
@@ -161,6 +162,33 @@ def test_js_twin_matches_python_table():
     assert js["carried_prefixes"] == CARRIED_PREFIXES
     js_sliders = {k: tuple(v) for k, v in js["slider_map"].items()}
     assert js_sliders == SLIDER_MAP
+    assert js["slider_bounds"] == SLIDER_BOUNDS
+
+
+def test_slider_bounds_match_registry_and_bipolar_translation():
+    registry = SliderRegistry.from_folder(ROOT / "library" / "sliders")
+    assert set(SLIDER_BOUNDS.keys()) == set(SLIDER_MAP.keys())
+    for web_id, (canonical_id, _scale) in SLIDER_MAP.items():
+        rec = registry.get(canonical_id)
+        bounds = SLIDER_BOUNDS[web_id]
+        eff_safe_min = rec.range_min if rec.safe_min is None else rec.safe_min
+        eff_safe_max = rec.range_max if rec.safe_max is None else rec.safe_max
+        assert bounds["canonical_min"] == pytest.approx(rec.range_min)
+        assert bounds["canonical_max"] == pytest.approx(rec.range_max)
+        assert bounds["canonical_safe_min"] == pytest.approx(eff_safe_min)
+        assert bounds["canonical_safe_max"] == pytest.approx(eff_safe_max)
+
+    rec = web_record()
+    rec["sliders"]["bodyslide.samuel"] = 200
+    rec["sliders"]["bodyslide.samael"] = -100
+    rec["sliders"]["bodyslide.meaner"] = -20.0 / 1.5
+    out, warnings = translate_record(rec)
+    assert warnings == []
+    assert out["sliders"]["body.belly.protrusion"] == pytest.approx(2.0)
+    assert out["sliders"]["body.himbo.lean"] == pytest.approx(-1.0)
+    assert out["sliders"]["head.brow.projection"] == pytest.approx(-20.0)
+    report = Character.from_dict(out).validate(registry)
+    assert report.ok and report.warnings == []
 
 
 SHARED_SCRIPTS = ("sharecode.js", "vocabulary.js", "presets.js", "record.js")

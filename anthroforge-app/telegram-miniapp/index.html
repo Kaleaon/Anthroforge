@@ -31,6 +31,107 @@
       box-sizing: border-box;
       user-select: none;
     }
+    input, textarea, select {
+      user-select: text;
+      -webkit-user-select: text;
+    }
+    .af-slider-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      margin-bottom: 2px;
+    }
+    .af-slider-label-wrap {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 4px;
+      min-width: 0;
+    }
+    .af-slider-controls {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+    .af-num-input {
+      width: 62px;
+      padding: 1px 4px;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 11px;
+      line-height: 1.3;
+      text-align: right;
+      color: #fde68a;
+      background: rgba(2, 6, 23, 0.9);
+      border: 1px solid rgba(71, 85, 105, 0.7);
+      border-radius: 4px;
+      outline: none;
+    }
+    .af-num-input:focus {
+      border-color: #f59e0b;
+      box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.35);
+    }
+    .af-num-input-cyan {
+      color: #67e8f9;
+    }
+    .af-num-input-cyan:focus {
+      border-color: #06b6d4;
+      box-shadow: 0 0 0 1px rgba(6, 182, 212, 0.35);
+    }
+    .af-slider-reset {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 18px;
+      height: 18px;
+      padding: 0;
+      font-size: 11px;
+      line-height: 1;
+      color: #94a3b8;
+      background: rgba(30, 41, 59, 0.85);
+      border: 1px solid rgba(71, 85, 105, 0.6);
+      border-radius: 4px;
+      cursor: pointer;
+    }
+    .af-slider-reset:hover {
+      color: #fcd34d;
+      border-color: rgba(245, 158, 11, 0.55);
+      background: rgba(51, 65, 85, 0.95);
+    }
+    .af-card-reset {
+      font-size: 11px;
+      padding: 2px 8px;
+      border-radius: 4px;
+      background: #1e293b;
+      color: #fcd34d;
+      border: 1px solid rgba(245, 158, 11, 0.3);
+      cursor: pointer;
+    }
+    .af-card-reset:hover {
+      background: #334155;
+    }
+    .af-card-reset-cyan {
+      color: #67e8f9;
+      border-color: rgba(6, 182, 212, 0.35);
+    }
+    .af-fold-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 1px 5px;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 9px;
+      font-weight: 600;
+      line-height: 1.2;
+      color: #fda4af;
+      background: rgba(244, 63, 94, 0.18);
+      border: 1px solid rgba(244, 63, 94, 0.45);
+      border-radius: 9999px;
+      white-space: nowrap;
+    }
+    .af-fold-badge.hidden {
+      display: none;
+    }
     body {
       margin: 0;
       padding: 0;
@@ -507,69 +608,101 @@
         <div class="bg-slate-900/80 border border-slate-800 rounded-lg p-2.5 space-y-2">
           <div class="flex items-center justify-between">
             <h3 class="text-xs font-bold uppercase tracking-wider text-amber-400">RaceMenu / XPMSE Node Scalers</h3>
-            <button id="btn-reset-morphs" class="text-[11px] px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-amber-300 border border-amber-500/30">Default Scale</button>
+            <button id="btn-reset-morphs" type="button" class="af-card-reset" title="Reset node scalers to active species preset">Species Default</button>
           </div>
 
           <div>
-            <div class="flex justify-between text-xs mb-0.5">
+            <div class="af-slider-head text-xs">
               <span class="text-slate-300">Overall Avatar Stature</span>
-              <span id="val-morph-height" class="font-mono-code text-amber-300">1.00x</span>
+              <div class="af-slider-controls">
+                <input id="num-morph-height" type="number" min="0.75" max="1.30" step="0.01" value="1.00" aria-label="Overall Avatar Stature" class="af-num-input" />
+                <span id="val-morph-height" class="font-mono-code text-amber-300">1.00x</span>
+                <button id="reset-morph-height" type="button" class="af-slider-reset" title="Reset to species default">↺</button>
+              </div>
             </div>
             <input id="rng-morph-height" type="range" min="0.75" max="1.30" step="0.01" value="1.00" class="w-full" />
           </div>
 
           <div>
-            <div class="flex justify-between text-xs mb-0.5">
+            <div class="af-slider-head text-xs">
               <span class="text-slate-300">Pectoral &amp; Ribcage Depth</span>
-              <span id="val-morph-torso" class="font-mono-code text-amber-300">1.00x</span>
+              <div class="af-slider-controls">
+                <input id="num-morph-torso" type="number" min="0.75" max="1.45" step="0.01" value="1.00" aria-label="Pectoral and Ribcage Depth" class="af-num-input" />
+                <span id="val-morph-torso" class="font-mono-code text-amber-300">1.00x</span>
+                <button id="reset-morph-torso" type="button" class="af-slider-reset" title="Reset to species default">↺</button>
+              </div>
             </div>
             <input id="rng-morph-torso" type="range" min="0.75" max="1.45" step="0.01" value="1.00" class="w-full" />
           </div>
 
           <div>
-            <div class="flex justify-between text-xs mb-0.5">
+            <div class="af-slider-head text-xs">
               <span class="text-slate-300">Clavicle &amp; Lat V-Taper</span>
-              <span id="val-morph-shoulders" class="font-mono-code text-amber-300">1.00x</span>
+              <div class="af-slider-controls">
+                <input id="num-morph-shoulders" type="number" min="0.80" max="1.40" step="0.01" value="1.00" aria-label="Clavicle and Lat V-Taper" class="af-num-input" />
+                <span id="val-morph-shoulders" class="font-mono-code text-amber-300">1.00x</span>
+                <button id="reset-morph-shoulders" type="button" class="af-slider-reset" title="Reset to species default">↺</button>
+              </div>
             </div>
             <input id="rng-morph-shoulders" type="range" min="0.80" max="1.40" step="0.01" value="1.00" class="w-full" />
           </div>
 
           <div>
-            <div class="flex justify-between text-xs mb-0.5">
+            <div class="af-slider-head text-xs">
               <span class="text-slate-300">Snout / Maxilla Projection</span>
-              <span id="val-morph-muzzle" class="font-mono-code text-amber-300">1.00x</span>
+              <div class="af-slider-controls">
+                <input id="num-morph-muzzle" type="number" min="0.60" max="1.60" step="0.01" value="1.00" aria-label="Snout Projection" class="af-num-input" />
+                <span id="val-morph-muzzle" class="font-mono-code text-amber-300">1.00x</span>
+                <button id="reset-morph-muzzle" type="button" class="af-slider-reset" title="Reset to species default">↺</button>
+              </div>
             </div>
             <input id="rng-morph-muzzle" type="range" min="0.60" max="1.60" step="0.01" value="1.00" class="w-full" />
           </div>
 
           <div>
-            <div class="flex justify-between text-xs mb-0.5">
+            <div class="af-slider-head text-xs">
               <span class="text-slate-300">Pinna Ear / Horn Span</span>
-              <span id="val-morph-ears" class="font-mono-code text-amber-300">1.00x</span>
+              <div class="af-slider-controls">
+                <input id="num-morph-ears" type="number" min="0.50" max="1.75" step="0.01" value="1.00" aria-label="Pinna Ear or Horn Span" class="af-num-input" />
+                <span id="val-morph-ears" class="font-mono-code text-amber-300">1.00x</span>
+                <button id="reset-morph-ears" type="button" class="af-slider-reset" title="Reset to species default">↺</button>
+              </div>
             </div>
             <input id="rng-morph-ears" type="range" min="0.50" max="1.75" step="0.01" value="1.00" class="w-full" />
           </div>
 
           <div>
-            <div class="flex justify-between text-xs mb-0.5">
+            <div class="af-slider-head text-xs">
               <span class="text-slate-300">Limb &amp; Gastrocnemius Mass</span>
-              <span id="val-morph-limbs" class="font-mono-code text-amber-300">1.00x</span>
+              <div class="af-slider-controls">
+                <input id="num-morph-limbs" type="number" min="0.75" max="1.45" step="0.01" value="1.00" aria-label="Limb Mass" class="af-num-input" />
+                <span id="val-morph-limbs" class="font-mono-code text-amber-300">1.00x</span>
+                <button id="reset-morph-limbs" type="button" class="af-slider-reset" title="Reset to species default">↺</button>
+              </div>
             </div>
             <input id="rng-morph-limbs" type="range" min="0.75" max="1.45" step="0.01" value="1.00" class="w-full" />
           </div>
 
           <div>
-            <div class="flex justify-between text-xs mb-0.5">
+            <div class="af-slider-head text-xs">
               <span class="text-slate-300">Tail Length &amp; Plume Taper</span>
-              <span id="val-morph-tail" class="font-mono-code text-amber-300">1.00x</span>
+              <div class="af-slider-controls">
+                <input id="num-morph-tail" type="number" min="0.60" max="1.65" step="0.01" value="1.00" aria-label="Tail Length" class="af-num-input" />
+                <span id="val-morph-tail" class="font-mono-code text-amber-300">1.00x</span>
+                <button id="reset-morph-tail" type="button" class="af-slider-reset" title="Reset to species default">↺</button>
+              </div>
             </div>
             <input id="rng-morph-tail" type="range" min="0.60" max="1.65" step="0.01" value="1.00" class="w-full" />
           </div>
 
           <div>
-            <div class="flex justify-between text-xs mb-0.5">
+            <div class="af-slider-head text-xs">
               <span class="text-slate-300">Wingspan &amp; Primary Feathers</span>
-              <span id="val-morph-wings" class="font-mono-code text-amber-300">1.00x</span>
+              <div class="af-slider-controls">
+                <input id="num-morph-wings" type="number" min="0.60" max="1.60" step="0.01" value="1.00" aria-label="Wingspan" class="af-num-input" />
+                <span id="val-morph-wings" class="font-mono-code text-amber-300">1.00x</span>
+                <button id="reset-morph-wings" type="button" class="af-slider-reset" title="Reset to species default">↺</button>
+              </div>
             </div>
             <input id="rng-morph-wings" type="range" min="0.60" max="1.60" step="0.01" value="1.00" class="w-full" />
           </div>
@@ -579,35 +712,35 @@
         <div class="bg-slate-900/80 border border-amber-500/30 rounded-lg p-2.5 space-y-2">
           <div class="flex items-center justify-between">
             <h3 class="text-xs font-bold uppercase tracking-wider text-amber-300">Head Sculpt — Anatomy</h3>
-            <button id="btn-reset-head-shape" class="text-[11px] px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-amber-300 border border-amber-500/30">Reset Head</button>
+            <button id="btn-reset-head-shape" type="button" class="af-card-reset">Reset Head</button>
           </div>
           <p class="text-[10px] text-slate-400">Independent skull, muzzle, jaw and soft-tissue controls. Changes rebuild the head live.</p>
           <div>
-            <div class="flex justify-between text-xs mb-0.5"><span class="text-slate-300">Cranium width</span><span id="val-head-width" class="font-mono-code text-amber-300">1.00x</span></div>
+            <div class="af-slider-head text-xs"><span class="text-slate-300">Cranium width</span><div class="af-slider-controls"><input id="num-head-width" type="number" min="0.70" max="1.35" step="0.01" value="1.00" aria-label="Cranium width" class="af-num-input" /><span id="val-head-width" class="font-mono-code text-amber-300">1.00x</span><button id="reset-head-width" type="button" class="af-slider-reset" title="Reset slider">↺</button></div></div>
             <input id="rng-head-width" type="range" min="0.70" max="1.35" step="0.01" value="1.00" class="w-full" />
           </div>
           <div>
-            <div class="flex justify-between text-xs mb-0.5"><span class="text-slate-300">Cranium height</span><span id="val-head-height" class="font-mono-code text-amber-300">1.00x</span></div>
+            <div class="af-slider-head text-xs"><span class="text-slate-300">Cranium height</span><div class="af-slider-controls"><input id="num-head-height" type="number" min="0.75" max="1.30" step="0.01" value="1.00" aria-label="Cranium height" class="af-num-input" /><span id="val-head-height" class="font-mono-code text-amber-300">1.00x</span><button id="reset-head-height" type="button" class="af-slider-reset" title="Reset slider">↺</button></div></div>
             <input id="rng-head-height" type="range" min="0.75" max="1.30" step="0.01" value="1.00" class="w-full" />
           </div>
           <div>
-            <div class="flex justify-between text-xs mb-0.5"><span class="text-slate-300">Muzzle breadth</span><span id="val-head-muzzle-width" class="font-mono-code text-amber-300">1.00x</span></div>
+            <div class="af-slider-head text-xs"><span class="text-slate-300">Muzzle breadth</span><div class="af-slider-controls"><input id="num-head-muzzle-width" type="number" min="0.65" max="1.55" step="0.01" value="1.00" aria-label="Muzzle breadth" class="af-num-input" /><span id="val-head-muzzle-width" class="font-mono-code text-amber-300">1.00x</span><button id="reset-head-muzzle-width" type="button" class="af-slider-reset" title="Reset slider">↺</button></div></div>
             <input id="rng-head-muzzle-width" type="range" min="0.65" max="1.55" step="0.01" value="1.00" class="w-full" />
           </div>
           <div>
-            <div class="flex justify-between text-xs mb-0.5"><span class="text-slate-300">Muzzle height / vertical volume</span><span id="val-head-muzzle-height" class="font-mono-code text-amber-300">1.00x</span></div>
+            <div class="af-slider-head text-xs"><span class="text-slate-300">Muzzle height / vertical volume</span><div class="af-slider-controls"><input id="num-head-muzzle-height" type="number" min="0.65" max="1.55" step="0.01" value="1.00" aria-label="Muzzle height" class="af-num-input" /><span id="val-head-muzzle-height" class="font-mono-code text-amber-300">1.00x</span><button id="reset-head-muzzle-height" type="button" class="af-slider-reset" title="Reset slider">↺</button></div></div>
             <input id="rng-head-muzzle-height" type="range" min="0.65" max="1.55" step="0.01" value="1.00" class="w-full" />
           </div>
           <div>
-            <div class="flex justify-between text-xs mb-0.5"><span class="text-slate-300">Jaw breadth</span><span id="val-head-jaw-width" class="font-mono-code text-amber-300">1.00x</span></div>
+            <div class="af-slider-head text-xs"><span class="text-slate-300">Jaw breadth</span><div class="af-slider-controls"><input id="num-head-jaw-width" type="number" min="0.65" max="1.50" step="0.01" value="1.00" aria-label="Jaw breadth" class="af-num-input" /><span id="val-head-jaw-width" class="font-mono-code text-amber-300">1.00x</span><button id="reset-head-jaw-width" type="button" class="af-slider-reset" title="Reset slider">↺</button></div></div>
             <input id="rng-head-jaw-width" type="range" min="0.65" max="1.50" step="0.01" value="1.00" class="w-full" />
           </div>
           <div>
-            <div class="flex justify-between text-xs mb-0.5"><span class="text-slate-300">Cheek / masseter fullness</span><span id="val-head-cheek" class="font-mono-code text-amber-300">1.00x</span></div>
+            <div class="af-slider-head text-xs"><span class="text-slate-300">Cheek / masseter fullness</span><div class="af-slider-controls"><input id="num-head-cheek" type="number" min="0.50" max="1.70" step="0.01" value="1.00" aria-label="Cheek fullness" class="af-num-input" /><span id="val-head-cheek" class="font-mono-code text-amber-300">1.00x</span><button id="reset-head-cheek" type="button" class="af-slider-reset" title="Reset slider">↺</button></div></div>
             <input id="rng-head-cheek" type="range" min="0.50" max="1.70" step="0.01" value="1.00" class="w-full" />
           </div>
           <div>
-            <div class="flex justify-between text-xs mb-0.5"><span class="text-slate-300">Brow projection</span><span id="val-head-brow" class="font-mono-code text-amber-300">1.00x</span></div>
+            <div class="af-slider-head text-xs"><span class="text-slate-300">Brow projection</span><div class="af-slider-controls"><input id="num-head-brow" type="number" min="0.50" max="1.80" step="0.01" value="1.00" aria-label="Brow projection" class="af-num-input" /><span id="val-head-brow" class="font-mono-code text-amber-300">1.00x</span><button id="reset-head-brow" type="button" class="af-slider-reset" title="Reset slider">↺</button></div></div>
             <input id="rng-head-brow" type="range" min="0.50" max="1.80" step="0.01" value="1.00" class="w-full" />
           </div>
         </div>
@@ -616,65 +749,95 @@
 
         <!-- Section B: BodySlide (.OSD) & SAM (Samson / Samuel / Samael) Differential Morphs -->
         <div class="bg-slate-900/80 border border-cyan-500/30 rounded-lg p-2.5 space-y-2">
-          <div class="flex items-center justify-between">
-            <h3 class="text-xs font-bold uppercase tracking-wider text-cyan-400">BodySlide .OSD / SAM Morphs</h3>
-            <span class="text-[9px] font-mono-code text-slate-400">ΔV Vertex Offsets</span>
+          <div class="flex items-center justify-between gap-2">
+            <div>
+              <h3 class="text-xs font-bold uppercase tracking-wider text-cyan-400">BodySlide .OSD / SAM Morphs</h3>
+              <span class="text-[9px] font-mono-code text-slate-400">ΔV Vertex Offsets</span>
+            </div>
+            <button id="btn-reset-bodyslide" type="button" class="af-card-reset af-card-reset-cyan">Reset BodySlide</button>
           </div>
 
           <div>
-            <div class="flex justify-between text-xs mb-0.5">
-              <span class="text-slate-300">Samson (Pectoral &amp; Lat Hypertrophy)</span>
-              <span id="val-bsd-samson" class="font-mono-code text-cyan-300">0%</span>
+            <div class="af-slider-head text-xs">
+              <span class="af-slider-label-wrap"><span class="text-slate-300">Samson (Pectoral &amp; Lat Hypertrophy)</span><span id="warn-bsd-samson" class="af-fold-badge hidden">⚠ Fold risk</span></span>
+              <div class="af-slider-controls">
+                <input id="num-bsd-samson" type="number" min="0" max="100" step="1" value="0" aria-label="Samson" class="af-num-input af-num-input-cyan" />
+                <span id="val-bsd-samson" class="font-mono-code text-cyan-300">0%</span>
+                <button id="reset-bsd-samson" type="button" class="af-slider-reset" title="Reset slider">↺</button>
+              </div>
             </div>
             <input id="rng-bsd-samson" type="range" min="0" max="100" step="1" value="0" class="w-full" />
           </div>
 
           <div>
-            <div class="flex justify-between text-xs mb-0.5">
-              <span class="text-slate-300">Samuel (Powerbelly / Core Bulk)</span>
-              <span id="val-bsd-samuel" class="font-mono-code text-cyan-300">0%</span>
+            <div class="af-slider-head text-xs">
+              <span class="af-slider-label-wrap"><span class="text-slate-300">Samuel (Powerbelly / Core Bulk)</span><span id="warn-bsd-samuel" class="af-fold-badge hidden">⚠ Fold risk</span></span>
+              <div class="af-slider-controls">
+                <input id="num-bsd-samuel" type="number" min="-100" max="200" step="1" value="0" aria-label="Samuel" class="af-num-input af-num-input-cyan" />
+                <span id="val-bsd-samuel" class="font-mono-code text-cyan-300">0%</span>
+                <button id="reset-bsd-samuel" type="button" class="af-slider-reset" title="Reset slider">↺</button>
+              </div>
             </div>
-            <input id="rng-bsd-samuel" type="range" min="0" max="100" step="1" value="0" class="w-full" />
+            <input id="rng-bsd-samuel" type="range" min="-100" max="200" step="1" value="0" class="w-full" />
           </div>
 
           <div>
-            <div class="flex justify-between text-xs mb-0.5">
-              <span class="text-slate-300">Samael (Vascular / Waist Taper)</span>
-              <span id="val-bsd-samael" class="font-mono-code text-cyan-300">0%</span>
+            <div class="af-slider-head text-xs">
+              <span class="af-slider-label-wrap"><span class="text-slate-300">Samael (Vascular / Waist Taper)</span><span id="warn-bsd-samael" class="af-fold-badge hidden">⚠ Fold risk</span></span>
+              <div class="af-slider-controls">
+                <input id="num-bsd-samael" type="number" min="-100" max="100" step="1" value="0" aria-label="Samael" class="af-num-input af-num-input-cyan" />
+                <span id="val-bsd-samael" class="font-mono-code text-cyan-300">0%</span>
+                <button id="reset-bsd-samael" type="button" class="af-slider-reset" title="Reset slider">↺</button>
+              </div>
             </div>
-            <input id="rng-bsd-samael" type="range" min="0" max="100" step="1" value="0" class="w-full" />
+            <input id="rng-bsd-samael" type="range" min="-100" max="100" step="1" value="0" class="w-full" />
           </div>
 
           <div>
-            <div class="flex justify-between text-xs mb-0.5">
-              <span class="text-slate-300">Gluteal Roundness &amp; Shelf (.OSD)</span>
-              <span id="val-bsd-glutes" class="font-mono-code text-cyan-300">25%</span>
+            <div class="af-slider-head text-xs">
+              <span class="af-slider-label-wrap"><span class="text-slate-300">Gluteal Roundness &amp; Shelf (.OSD)</span><span id="warn-bsd-glutes" class="af-fold-badge hidden">⚠ Fold risk</span></span>
+              <div class="af-slider-controls">
+                <input id="num-bsd-glutes" type="number" min="0" max="100" step="1" value="25" aria-label="Glutes" class="af-num-input af-num-input-cyan" />
+                <span id="val-bsd-glutes" class="font-mono-code text-cyan-300">25%</span>
+                <button id="reset-bsd-glutes" type="button" class="af-slider-reset" title="Reset slider">↺</button>
+              </div>
             </div>
             <input id="rng-bsd-glutes" type="range" min="0" max="100" step="1" value="25" class="w-full" />
           </div>
 
           <div>
-            <div class="flex justify-between text-xs mb-0.5">
-              <span class="text-slate-300">BBW ShouldersFix (Beast Traps/Hump)</span>
-              <span id="val-bsd-traps" class="font-mono-code text-cyan-300">15%</span>
+            <div class="af-slider-head text-xs">
+              <span class="af-slider-label-wrap"><span class="text-slate-300">BBW ShouldersFix (Beast Traps/Hump)</span><span id="warn-bsd-traps" class="af-fold-badge hidden">⚠ Fold risk</span></span>
+              <div class="af-slider-controls">
+                <input id="num-bsd-traps" type="number" min="0" max="100" step="1" value="15" aria-label="Traps" class="af-num-input af-num-input-cyan" />
+                <span id="val-bsd-traps" class="font-mono-code text-cyan-300">15%</span>
+                <button id="reset-bsd-traps" type="button" class="af-slider-reset" title="Reset slider">↺</button>
+              </div>
             </div>
             <input id="rng-bsd-traps" type="range" min="0" max="100" step="1" value="15" class="w-full" />
           </div>
 
           <div>
-            <div class="flex justify-between text-xs mb-0.5">
-              <span class="text-slate-300">BBW Meaner Snarl &amp; Brow Scowl</span>
-              <span id="val-bsd-meaner" class="font-mono-code text-cyan-300">20%</span>
+            <div class="af-slider-head text-xs">
+              <span class="af-slider-label-wrap"><span class="text-slate-300">BBW Meaner Snarl &amp; Brow Scowl</span><span id="warn-bsd-meaner" class="af-fold-badge hidden">⚠ Fold risk</span></span>
+              <div class="af-slider-controls">
+                <input id="num-bsd-meaner" type="number" min="-33.34" max="100" step="0.01" value="20" aria-label="Meaner" class="af-num-input af-num-input-cyan" />
+                <span id="val-bsd-meaner" class="font-mono-code text-cyan-300">20%</span>
+                <button id="reset-bsd-meaner" type="button" class="af-slider-reset" title="Reset slider">↺</button>
+              </div>
             </div>
-            <input id="rng-bsd-meaner" type="range" min="0" max="100" step="1" value="20" class="w-full" />
+            <input id="rng-bsd-meaner" type="range" min="-33.34" max="100" step="0.01" value="20" class="w-full" />
           </div>
         </div>
 
         <!-- Section C: SoS / XPMSE 6-Bone Genital & Pelvic Chain Sliders (GenBase, GenScrot, Gen01-04) -->
         <div class="bg-slate-900/80 border border-amber-500/30 rounded-lg p-2.5 space-y-2">
-          <div class="flex items-center justify-between">
-            <h3 class="text-xs font-bold uppercase tracking-wider text-amber-400">SoS / XPMSE Pelvic Chain Sliders</h3>
-            <span class="text-[9px] font-mono-code text-amber-300">GenBase + Gen01..04</span>
+          <div class="flex items-center justify-between gap-2">
+            <div>
+              <h3 class="text-xs font-bold uppercase tracking-wider text-amber-400">SoS / XPMSE Pelvic Chain Sliders</h3>
+              <span class="text-[9px] font-mono-code text-amber-300">GenBase + Gen01..04</span>
+            </div>
+            <button id="btn-reset-sos" type="button" class="af-card-reset">Reset SoS</button>
           </div>
 
           <div>
@@ -689,49 +852,73 @@
           </div>
 
           <div>
-            <div class="flex justify-between text-xs mb-0.5">
+            <div class="af-slider-head text-xs">
               <span class="text-slate-300">SoS Length Scale (Gen01–Gen04 Axial)</span>
-              <span id="val-sos-length" class="font-mono-code text-amber-300">1.00x</span>
+              <div class="af-slider-controls">
+                <input id="num-sos-length" type="number" min="0.50" max="2.00" step="0.02" value="1.00" aria-label="SoS Length Scale" class="af-num-input" />
+                <span id="val-sos-length" class="font-mono-code text-amber-300">1.00x</span>
+                <button id="reset-sos-length" type="button" class="af-slider-reset" title="Reset slider">↺</button>
+              </div>
             </div>
             <input id="rng-sos-length" type="range" min="0.50" max="2.00" step="0.02" value="1.00" class="w-full" />
           </div>
 
           <div>
-            <div class="flex justify-between text-xs mb-0.5">
+            <div class="af-slider-head text-xs">
               <span class="text-slate-300">SoS Girth / Radius (Gen01–04 Radial)</span>
-              <span id="val-sos-girth" class="font-mono-code text-amber-300">1.00x</span>
+              <div class="af-slider-controls">
+                <input id="num-sos-girth" type="number" min="0.50" max="2.00" step="0.02" value="1.00" aria-label="SoS Girth" class="af-num-input" />
+                <span id="val-sos-girth" class="font-mono-code text-amber-300">1.00x</span>
+                <button id="reset-sos-girth" type="button" class="af-slider-reset" title="Reset slider">↺</button>
+              </div>
             </div>
             <input id="rng-sos-girth" type="range" min="0.50" max="2.00" step="0.02" value="1.00" class="w-full" />
           </div>
 
           <div>
-            <div class="flex justify-between text-xs mb-0.5">
+            <div class="af-slider-head text-xs">
               <span class="text-slate-300">SoS Base / Knot Swell (Gen01 vs Gen03)</span>
-              <span id="val-sos-knot" class="font-mono-code text-amber-300">25%</span>
+              <div class="af-slider-controls">
+                <input id="num-sos-knot" type="number" min="0" max="100" step="1" value="25" aria-label="SoS Knot Swell" class="af-num-input" />
+                <span id="val-sos-knot" class="font-mono-code text-amber-300">25%</span>
+                <button id="reset-sos-knot" type="button" class="af-slider-reset" title="Reset slider">↺</button>
+              </div>
             </div>
             <input id="rng-sos-knot" type="range" min="0" max="100" step="1" value="25" class="w-full" />
           </div>
 
           <div>
-            <div class="flex justify-between text-xs mb-0.5">
+            <div class="af-slider-head text-xs">
               <span class="text-slate-300">SoS Pitch / Lift Angle (GenBase RotX)</span>
-              <span id="val-sos-lift" class="font-mono-code text-amber-300">0°</span>
+              <div class="af-slider-controls">
+                <input id="num-sos-lift" type="number" min="-45" max="75" step="1" value="0" aria-label="SoS Lift Angle" class="af-num-input" />
+                <span id="val-sos-lift" class="font-mono-code text-amber-300">0°</span>
+                <button id="reset-sos-lift" type="button" class="af-slider-reset" title="Reset slider">↺</button>
+              </div>
             </div>
             <input id="rng-sos-lift" type="range" min="-45" max="75" step="1" value="0" class="w-full" />
           </div>
 
           <div>
-            <div class="flex justify-between text-xs mb-0.5">
+            <div class="af-slider-head text-xs">
               <span class="text-slate-300">SoS Serial Upward Curve (Gen02–04 Bend)</span>
-              <span id="val-sos-curve" class="font-mono-code text-amber-300">12°</span>
+              <div class="af-slider-controls">
+                <input id="num-sos-curve" type="number" min="-35" max="55" step="1" value="12" aria-label="SoS Curve" class="af-num-input" />
+                <span id="val-sos-curve" class="font-mono-code text-amber-300">12°</span>
+                <button id="reset-sos-curve" type="button" class="af-slider-reset" title="Reset slider">↺</button>
+              </div>
             </div>
             <input id="rng-sos-curve" type="range" min="-35" max="55" step="1" value="12" class="w-full" />
           </div>
 
           <div>
-            <div class="flex justify-between text-xs mb-0.5">
+            <div class="af-slider-head text-xs">
               <span class="text-slate-300">SoS Scrotum / Base Volume (GenScrot)</span>
-              <span id="val-sos-scrot" class="font-mono-code text-amber-300">1.00x</span>
+              <div class="af-slider-controls">
+                <input id="num-sos-scrot" type="number" min="0.40" max="1.85" step="0.02" value="1.00" aria-label="SoS Scrotum Volume" class="af-num-input" />
+                <span id="val-sos-scrot" class="font-mono-code text-amber-300">1.00x</span>
+                <button id="reset-sos-scrot" type="button" class="af-slider-reset" title="Reset slider">↺</button>
+              </div>
             </div>
             <input id="rng-sos-scrot" type="range" min="0.40" max="1.85" step="0.02" value="1.00" class="w-full" />
           </div>
@@ -3070,6 +3257,95 @@
       showToast(`🧬 Loaded ${preset.label} (${BASE_BODY_PROFILES[state.baseBody].name.split(' ')[0]})`);
     }
 
+    const DEFAULT_MORPHS = { height: 1.0, torso: 1.0, shoulders: 1.0, muzzle: 1.0, ears: 1.0, limbs: 1.0, tail: 1.0, wings: 1.0 };
+    const DEFAULT_HEAD_SHAPE = { width: 1.0, height: 1.0, muzzleWidth: 1.0, muzzleHeight: 1.0, jawWidth: 1.0, cheek: 1.0, brow: 1.0 };
+    const DEFAULT_BODYSLIDE = { samson: 0, samuel: 0, samael: 0, glutes: 25, traps: 15, meaner: 20 };
+    const DEFAULT_SOS = { length: 1.0, girth: 1.0, knot: 25, lift: 0, curve: 12, scrot: 1.0 };
+
+    const MORPH_SLIDER_BOUNDS = {
+      height: { min: 0.75, max: 1.30 },
+      torso: { min: 0.75, max: 1.45 },
+      shoulders: { min: 0.80, max: 1.40 },
+      muzzle: { min: 0.60, max: 1.60 },
+      ears: { min: 0.50, max: 1.75 },
+      limbs: { min: 0.75, max: 1.45 },
+      tail: { min: 0.60, max: 1.65 },
+      wings: { min: 0.60, max: 1.60 }
+    };
+    const HEAD_SLIDER_BOUNDS = {
+      width: { min: 0.70, max: 1.35 },
+      height: { min: 0.75, max: 1.30 },
+      muzzleWidth: { min: 0.65, max: 1.55 },
+      muzzleHeight: { min: 0.65, max: 1.55 },
+      jawWidth: { min: 0.65, max: 1.50 },
+      cheek: { min: 0.50, max: 1.70 },
+      brow: { min: 0.50, max: 1.80 }
+    };
+    const SOS_SLIDER_BOUNDS = {
+      length: { min: 0.50, max: 2.00, fmt: v => Number(v).toFixed(2) + 'x', numFmt: v => Number(v).toFixed(2), rebuild: true },
+      girth: { min: 0.50, max: 2.00, fmt: v => Number(v).toFixed(2) + 'x', numFmt: v => Number(v).toFixed(2), rebuild: true },
+      knot: { min: 0, max: 100, fmt: v => `${Math.round(Number(v))}%`, numFmt: v => String(Math.round(Number(v))), rebuild: true },
+      lift: { min: -45, max: 75, fmt: v => `${Math.round(Number(v))}°`, numFmt: v => String(Math.round(Number(v))), rebuild: false },
+      curve: { min: -35, max: 55, fmt: v => `${Math.round(Number(v))}°`, numFmt: v => String(Math.round(Number(v))), rebuild: false },
+      scrot: { min: 0.40, max: 1.85, fmt: v => Number(v).toFixed(2) + 'x', numFmt: v => Number(v).toFixed(2), rebuild: true }
+    };
+
+    function formatBsdPercent(v) {
+      const r = Math.round(Number(v) * 100) / 100;
+      return `${r}%`;
+    }
+
+    function formatBsdNum(v) {
+      return String(Math.round(Number(v) * 100) / 100);
+    }
+
+    function getBodyslideBounds(k) {
+      if (window.AFVocabulary && typeof window.AFVocabulary.getSliderBounds === 'function') {
+        const b = window.AFVocabulary.getSliderBounds('bodyslide.' + k);
+        if (b) return b;
+      }
+      if (k === 'samuel') return { min: -100, max: 200, safe_min: 0, safe_max: 200 };
+      if (k === 'samael') return { min: -100, max: 100, safe_min: -100, safe_max: 100 };
+      if (k === 'meaner') return { min: -33.34, max: 100, safe_min: -30, safe_max: 100 };
+      return { min: 0, max: 100, safe_min: 0, safe_max: 100 };
+    }
+
+    function updateBodyslideWarning(k, value) {
+      const badge = document.getElementById('warn-bsd-' + k);
+      if (!badge) return;
+      const b = getBodyslideBounds(k);
+      const v = Number(value);
+      const outside = (window.AFVocabulary && typeof window.AFVocabulary.isOutsideSafeBounds === 'function')
+        ? window.AFVocabulary.isOutsideSafeBounds('bodyslide.' + k, v)
+        : (Number.isFinite(v) && (v < b.safe_min || v > b.safe_max));
+      badge.classList.toggle('hidden', !outside);
+      badge.title = `Fold risk: outside safe band [${b.safe_min}%, ${b.safe_max}%]`;
+    }
+
+    function bindNumericSliderPair(numEl, bounds, onApply, getCurrentFormatted) {
+      if (!numEl) return;
+      numEl.addEventListener('input', (e) => {
+        const raw = String(e.target.value || '').trim();
+        if (raw === '' || raw === '-' || raw === '.' || raw === '-.') return;
+        const parsed = parseFloat(raw);
+        if (!Number.isFinite(parsed)) return;
+        if (parsed < bounds.min || parsed > bounds.max) return;
+        onApply(parsed, false);
+      });
+      const commit = (e) => {
+        const raw = String(e.target.value || '').trim();
+        const parsed = parseFloat(raw);
+        if (raw === '' || !Number.isFinite(parsed)) {
+          e.target.value = getCurrentFormatted();
+          return;
+        }
+        const clamped = Math.min(bounds.max, Math.max(bounds.min, parsed));
+        onApply(clamped, true);
+      };
+      numEl.addEventListener('change', commit);
+      numEl.addEventListener('blur', commit);
+    }
+
     function syncControlsFromState() {
       ['primary', 'secondary', 'accent', 'glow', 'claws'].forEach(k => {
         const el = document.getElementById('col-' + k);
@@ -3081,41 +3357,46 @@
 
       ['height', 'torso', 'shoulders', 'muzzle', 'ears', 'limbs', 'tail', 'wings'].forEach(m => {
         const rng = document.getElementById('rng-morph-' + m);
+        const num = document.getElementById('num-morph-' + m);
         const val = document.getElementById('val-morph-' + m);
         if (rng) rng.value = state.morphs[m];
+        if (num) num.value = Number(state.morphs[m]).toFixed(2);
         if (val) val.textContent = Number(state.morphs[m]).toFixed(2) + 'x';
       });
 
       // Sync independent anatomical head sculpt controls.
       ['width', 'height', 'muzzleWidth', 'muzzleHeight', 'jawWidth', 'cheek', 'brow'].forEach(k => {
-        const rng = document.getElementById('rng-head-' + (k === 'muzzleWidth' ? 'muzzle-width' : k === 'muzzleHeight' ? 'muzzle-height' : k === 'jawWidth' ? 'jaw-width' : k));
-        const val = document.getElementById('val-head-' + (k === 'muzzleWidth' ? 'muzzle-width' : k === 'muzzleHeight' ? 'muzzle-height' : k === 'jawWidth' ? 'jaw-width' : k));
+        const domId = k === 'muzzleWidth' ? 'muzzle-width' : k === 'muzzleHeight' ? 'muzzle-height' : k === 'jawWidth' ? 'jaw-width' : k;
+        const rng = document.getElementById('rng-head-' + domId);
+        const num = document.getElementById('num-head-' + domId);
+        const val = document.getElementById('val-head-' + domId);
         if (rng) rng.value = state.headShape[k];
+        if (num) num.value = Number(state.headShape[k]).toFixed(2);
         if (val) val.textContent = Number(state.headShape[k]).toFixed(2) + 'x';
       });
 
       // Sync BodySlide .OSD Sliders
       ['samson', 'samuel', 'samael', 'glutes', 'traps', 'meaner'].forEach(k => {
         const rng = document.getElementById('rng-bsd-' + k);
+        const num = document.getElementById('num-bsd-' + k);
         const val = document.getElementById('val-bsd-' + k);
         if (rng) rng.value = state.bodyslide[k];
-        if (val) val.textContent = `${state.bodyslide[k]}%`;
+        if (num) num.value = formatBsdNum(state.bodyslide[k]);
+        if (val) val.textContent = formatBsdPercent(state.bodyslide[k]);
+        updateBodyslideWarning(k, state.bodyslide[k]);
       });
 
       // Sync SoS Sliders
       document.getElementById('sel-pelvis-addon').value = state.equipped.pelvis || 'pelvis_smooth';
-      document.getElementById('rng-sos-length').value = state.sos.length;
-      document.getElementById('val-sos-length').textContent = state.sos.length.toFixed(2) + 'x';
-      document.getElementById('rng-sos-girth').value = state.sos.girth;
-      document.getElementById('val-sos-girth').textContent = state.sos.girth.toFixed(2) + 'x';
-      document.getElementById('rng-sos-knot').value = state.sos.knot;
-      document.getElementById('val-sos-knot').textContent = `${state.sos.knot}%`;
-      document.getElementById('rng-sos-lift').value = state.sos.lift;
-      document.getElementById('val-sos-lift').textContent = `${state.sos.lift}°`;
-      document.getElementById('rng-sos-curve').value = state.sos.curve;
-      document.getElementById('val-sos-curve').textContent = `${state.sos.curve}°`;
-      document.getElementById('rng-sos-scrot').value = state.sos.scrot;
-      document.getElementById('val-sos-scrot').textContent = state.sos.scrot.toFixed(2) + 'x';
+      Object.keys(SOS_SLIDER_BOUNDS).forEach(k => {
+        const cfg = SOS_SLIDER_BOUNDS[k];
+        const rng = document.getElementById('rng-sos-' + k);
+        const num = document.getElementById('num-sos-' + k);
+        const val = document.getElementById('val-sos-' + k);
+        if (rng) rng.value = state.sos[k];
+        if (num) num.value = cfg.numFmt(state.sos[k]);
+        if (val) val.textContent = cfg.fmt(state.sos[k]);
+      });
       sculptController.syncToolbarUI();
     }
 
@@ -3298,81 +3579,118 @@
 
       ['width', 'height', 'muzzle-width', 'muzzle-height', 'jaw-width', 'cheek', 'brow'].forEach(k => {
         const key = k === 'muzzle-width' ? 'muzzleWidth' : k === 'muzzle-height' ? 'muzzleHeight' : k === 'jaw-width' ? 'jawWidth' : k;
-        document.getElementById('rng-head-' + k).addEventListener('input', (e) => {
-          state.headShape[key] = parseFloat(e.target.value);
-          document.getElementById('val-head-' + k).textContent = state.headShape[key].toFixed(2) + 'x';
+        const rng = document.getElementById('rng-head-' + k);
+        const num = document.getElementById('num-head-' + k);
+        const resetBtn = document.getElementById('reset-head-' + k);
+        const applyHead = (v, syncNum) => {
+          state.headShape[key] = v;
+          if (rng) rng.value = v;
+          if (syncNum && num) num.value = Number(v).toFixed(2);
+          const valEl = document.getElementById('val-head-' + k);
+          if (valEl) valEl.textContent = Number(v).toFixed(2) + 'x';
           rebuildAvatarGeometry();
-        });
+        };
+        if (rng) rng.addEventListener('input', (e) => applyHead(parseFloat(e.target.value), true));
+        bindNumericSliderPair(num, HEAD_SLIDER_BOUNDS[key], applyHead, () => Number(state.headShape[key]).toFixed(2));
+        if (resetBtn) resetBtn.addEventListener('click', () => applyHead(DEFAULT_HEAD_SHAPE[key], true));
       });
 
       document.getElementById('btn-reset-head-shape').addEventListener('click', () => {
-        state.headShape = { width: 1.0, height: 1.0, muzzleWidth: 1.0, muzzleHeight: 1.0, jawWidth: 1.0, cheek: 1.0, brow: 1.0 };
+        state.headShape = { ...DEFAULT_HEAD_SHAPE };
         syncControlsFromState();
         rebuildAvatarGeometry();
       });
 
       ['height', 'torso', 'shoulders', 'muzzle', 'ears', 'limbs', 'tail', 'wings'].forEach(m => {
-        document.getElementById('rng-morph-' + m).addEventListener('input', (e) => {
-          state.morphs[m] = parseFloat(e.target.value);
-          document.getElementById('val-morph-' + m).textContent = state.morphs[m].toFixed(2) + 'x';
+        const rng = document.getElementById('rng-morph-' + m);
+        const num = document.getElementById('num-morph-' + m);
+        const resetBtn = document.getElementById('reset-morph-' + m);
+        const applyMorph = (v, syncNum) => {
+          state.morphs[m] = v;
+          if (rng) rng.value = v;
+          if (syncNum && num) num.value = Number(v).toFixed(2);
+          const valEl = document.getElementById('val-morph-' + m);
+          if (valEl) valEl.textContent = Number(v).toFixed(2) + 'x';
           rebuildAvatarGeometry();
-        });
+        };
+        if (rng) rng.addEventListener('input', (e) => applyMorph(parseFloat(e.target.value), true));
+        bindNumericSliderPair(num, MORPH_SLIDER_BOUNDS[m], applyMorph, () => Number(state.morphs[m]).toFixed(2));
+        if (resetBtn) {
+          resetBtn.addEventListener('click', () => {
+            const preset = SPECIES_PRESETS[state.activeSpecies];
+            const defVal = (preset && preset.morphs && typeof preset.morphs[m] === 'number') ? preset.morphs[m] : DEFAULT_MORPHS[m];
+            applyMorph(defVal, true);
+          });
+        }
       });
 
-      // BodySlide .OSD Sliders (Samson, Samuel, Samael, Glutes)
+      // BodySlide .OSD Sliders (Samson, Samuel, Samael, Glutes, Traps, Meaner)
       ['samson', 'samuel', 'samael', 'glutes', 'traps', 'meaner'].forEach(k => {
-        document.getElementById('rng-bsd-' + k).addEventListener('input', (e) => {
-          state.bodyslide[k] = parseFloat(e.target.value);
-          document.getElementById('val-bsd-' + k).textContent = `${state.bodyslide[k]}%`;
+        const rng = document.getElementById('rng-bsd-' + k);
+        const num = document.getElementById('num-bsd-' + k);
+        const resetBtn = document.getElementById('reset-bsd-' + k);
+        const bounds = getBodyslideBounds(k);
+        const applyBsd = (v, syncNum) => {
+          state.bodyslide[k] = v;
+          if (rng) rng.value = v;
+          if (syncNum && num) num.value = formatBsdNum(v);
+          const valEl = document.getElementById('val-bsd-' + k);
+          if (valEl) valEl.textContent = formatBsdPercent(v);
+          updateBodyslideWarning(k, v);
+          rebuildAvatarGeometry();
+        };
+        if (rng) rng.addEventListener('input', (e) => applyBsd(parseFloat(e.target.value), true));
+        bindNumericSliderPair(num, bounds, applyBsd, () => formatBsdNum(state.bodyslide[k]));
+        if (resetBtn) resetBtn.addEventListener('click', () => applyBsd(DEFAULT_BODYSLIDE[k], true));
+      });
+
+      const btnResetBodyslide = document.getElementById('btn-reset-bodyslide');
+      if (btnResetBodyslide) {
+        btnResetBodyslide.addEventListener('click', () => {
+          state.bodyslide = { ...DEFAULT_BODYSLIDE };
+          syncControlsFromState();
           rebuildAvatarGeometry();
         });
-      });
+      }
 
       // SoS / XPMSE Pelvic Chain Controls
       document.getElementById('sel-pelvis-addon').addEventListener('change', (e) => {
         equipPart(e.target.value, 'pelvis');
       });
 
-      document.getElementById('rng-sos-length').addEventListener('input', (e) => {
-        state.sos.length = parseFloat(e.target.value);
-        document.getElementById('val-sos-length').textContent = state.sos.length.toFixed(2) + 'x';
-        rebuildAvatarGeometry();
+      Object.keys(SOS_SLIDER_BOUNDS).forEach(k => {
+        const cfg = SOS_SLIDER_BOUNDS[k];
+        const rng = document.getElementById('rng-sos-' + k);
+        const num = document.getElementById('num-sos-' + k);
+        const resetBtn = document.getElementById('reset-sos-' + k);
+        const applySos = (v, syncNum) => {
+          state.sos[k] = v;
+          if (rng) rng.value = v;
+          if (syncNum && num) num.value = cfg.numFmt(v);
+          const valEl = document.getElementById('val-sos-' + k);
+          if (valEl) valEl.textContent = cfg.fmt(v);
+          if (cfg.rebuild) rebuildAvatarGeometry();
+        };
+        if (rng) rng.addEventListener('input', (e) => applySos(parseFloat(e.target.value), true));
+        bindNumericSliderPair(num, cfg, applySos, () => cfg.numFmt(state.sos[k]));
+        if (resetBtn) resetBtn.addEventListener('click', () => applySos(DEFAULT_SOS[k], true));
       });
 
-      document.getElementById('rng-sos-girth').addEventListener('input', (e) => {
-        state.sos.girth = parseFloat(e.target.value);
-        document.getElementById('val-sos-girth').textContent = state.sos.girth.toFixed(2) + 'x';
-        rebuildAvatarGeometry();
-      });
-
-      document.getElementById('rng-sos-knot').addEventListener('input', (e) => {
-        state.sos.knot = parseFloat(e.target.value);
-        document.getElementById('val-sos-knot').textContent = `${state.sos.knot}%`;
-        rebuildAvatarGeometry();
-      });
-
-      document.getElementById('rng-sos-lift').addEventListener('input', (e) => {
-        state.sos.lift = parseFloat(e.target.value);
-        document.getElementById('val-sos-lift').textContent = `${state.sos.lift}°`;
-      });
-
-      document.getElementById('rng-sos-curve').addEventListener('input', (e) => {
-        state.sos.curve = parseFloat(e.target.value);
-        document.getElementById('val-sos-curve').textContent = `${state.sos.curve}°`;
-      });
-
-      document.getElementById('rng-sos-scrot').addEventListener('input', (e) => {
-        state.sos.scrot = parseFloat(e.target.value);
-        document.getElementById('val-sos-scrot').textContent = state.sos.scrot.toFixed(2) + 'x';
-        rebuildAvatarGeometry();
-      });
+      const btnResetSos = document.getElementById('btn-reset-sos');
+      if (btnResetSos) {
+        btnResetSos.addEventListener('click', () => {
+          state.sos = { ...DEFAULT_SOS };
+          syncControlsFromState();
+          rebuildAvatarGeometry();
+        });
+      }
 
       document.getElementById('btn-reset-morphs').addEventListener('click', () => {
+        const preset = SPECIES_PRESETS[state.activeSpecies];
+        const targetMorphs = (preset && preset.morphs) ? preset.morphs : DEFAULT_MORPHS;
         ['height', 'torso', 'shoulders', 'muzzle', 'ears', 'limbs', 'tail', 'wings'].forEach(m => {
-          state.morphs[m] = 1.0;
+          state.morphs[m] = typeof targetMorphs[m] === 'number' ? targetMorphs[m] : DEFAULT_MORPHS[m];
         });
-        state.bodyslide = { samson: 0, samuel: 0, samael: 0, glutes: 25, traps: 15, meaner: 20 };
-        state.sos = { length: 1.0, girth: 1.0, knot: 25, lift: 0, curve: 12, scrot: 1.0 };
         syncControlsFromState();
         rebuildAvatarGeometry();
       });

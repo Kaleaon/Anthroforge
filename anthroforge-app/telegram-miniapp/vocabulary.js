@@ -41,6 +41,68 @@
       "bodyslide.traps": ["body.himbo.arms_traps", 0.01],
       "bodyslide.meaner": ["head.brow.projection", 1.5]
     },
+    "slider_bounds": {
+      "bodyslide.samson": {
+        "min": 0,
+        "max": 100,
+        "safe_min": 0,
+        "safe_max": 100,
+        "canonical_min": 0,
+        "canonical_max": 1,
+        "canonical_safe_min": 0,
+        "canonical_safe_max": 1
+      },
+      "bodyslide.samuel": {
+        "min": -100,
+        "max": 200,
+        "safe_min": 0,
+        "safe_max": 200,
+        "canonical_min": 0,
+        "canonical_max": 2,
+        "canonical_safe_min": 0,
+        "canonical_safe_max": 2
+      },
+      "bodyslide.samael": {
+        "min": -100,
+        "max": 100,
+        "safe_min": -100,
+        "safe_max": 100,
+        "canonical_min": -1,
+        "canonical_max": 1,
+        "canonical_safe_min": -1,
+        "canonical_safe_max": 1
+      },
+      "bodyslide.glutes": {
+        "min": 0,
+        "max": 100,
+        "safe_min": 0,
+        "safe_max": 100,
+        "canonical_min": 0,
+        "canonical_max": 1,
+        "canonical_safe_min": 0,
+        "canonical_safe_max": 1
+      },
+      "bodyslide.traps": {
+        "min": 0,
+        "max": 100,
+        "safe_min": 0,
+        "safe_max": 100,
+        "canonical_min": 0,
+        "canonical_max": 1,
+        "canonical_safe_min": 0,
+        "canonical_safe_max": 1
+      },
+      "bodyslide.meaner": {
+        "min": -33.34,
+        "max": 100,
+        "safe_min": -30,
+        "safe_max": 100,
+        "canonical_min": -50,
+        "canonical_max": 150,
+        "canonical_safe_min": -45,
+        "canonical_safe_max": 150
+      }
+    },
     "carried_prefixes": {
       "morph.": "morphs",
       "sos.": "sos",
@@ -130,10 +192,22 @@
     return { record: out, warnings: warnings };
   }
 
+  function getSliderBounds(webId) {
+    return AF_VOCABULARY.slider_bounds[webId] || null;
+  }
+
+  function isOutsideSafeBounds(webId, webValue) {
+    var bounds = getSliderBounds(webId);
+    if (!bounds || !Number.isFinite(webValue)) return false;
+    return webValue < bounds.safe_min || webValue > bounds.safe_max;
+  }
+
   var api = {
     table: AF_VOCABULARY,
     translateRecord: translateRecord,
-    canonicalToWebSlider: canonicalToWebSlider
+    canonicalToWebSlider: canonicalToWebSlider,
+    getSliderBounds: getSliderBounds,
+    isOutsideSafeBounds: isOutsideSafeBounds
   };
   global.AFVocabulary = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

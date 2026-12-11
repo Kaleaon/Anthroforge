@@ -166,8 +166,8 @@ def evaluate_character(character: Character, library: Library):
 
 
 def _merge_warnings(report, effective) -> list[str]:
-    """Merge validation and coupling clamp/advisory warning messages."""
-    return [w.message for w in (*report.warnings, *effective.warnings)]
+    """Merge validation and coupling clamp/advisory warning messages, deduplicated in order."""
+    return list(dict.fromkeys(w.message for w in (*report.warnings, *effective.warnings)))
 
 
 def run_qa_gauntlet(glb_path: str | Path, *, role: str = "avatar") -> dict | None:
@@ -397,7 +397,9 @@ def build_character(
         head_mount=head_mount,
     )
     qa = run_qa_gauntlet(glb) if run_qa else None
-    warnings = _merge_warnings(report, effective) + instance_warnings + preset_head_warnings
+    warnings = list(dict.fromkeys(
+        _merge_warnings(report, effective) + instance_warnings + preset_head_warnings
+    ))
     if unapplied:
         warnings.append(
             f"{len(unapplied)} active slider(s) have no geometry instance on "
