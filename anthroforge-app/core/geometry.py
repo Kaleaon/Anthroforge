@@ -1823,6 +1823,7 @@ def _validate_and_prepare_mesh(
     triangles: np.ndarray,
     *,
     coord_mode: str = "frame1",
+    normals: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     source_positions, source_triangles = _validate_mesh_arrays(
         positions,
@@ -1851,6 +1852,19 @@ def _validate_and_prepare_mesh(
             f"write_glb ({name}): vertex positions contain non-finite values (NaN or infinity) — "
             "refusing to write an invalid GLB"
         )
+    if normals is not None:
+        nrm_arr = np.asarray(normals, dtype=np.float64)
+        if nrm_arr.ndim != 2 or nrm_arr.shape != pos.shape:
+            raise GeometryError(
+                f"write_glb ({name}): normals must have shape {pos.shape}, got {nrm_arr.shape}"
+            )
+        if not np.isfinite(nrm_arr).all():
+            raise GeometryError(
+                f"write_glb ({name}): normals contain non-finite values"
+            )
+        vn = np.ascontiguousarray(nrm_arr, dtype=np.float32)
+        return pos, vn, idx
+
     n_v = len(pos)
     i0, i1, i2 = idx[:, 0], idx[:, 1], idx[:, 2]
     v0 = pos[i0]
@@ -1869,11 +1883,32 @@ def _validate_and_prepare_mesh(
     return pos, vn, idx
 
 
+def pack_glb(gltf: dict[str, Any], bin_blob: bytes | bytearray | memoryview) -> bytes:
+    """Pack a glTF 2.0 JSON dict and BIN payload into 4-byte-aligned GLB bytes."""
+    raw_json = _json.dumps(gltf, separators=(",", ":")).encode("utf-8")
+    json_blob = raw_json + b" " * (-len(raw_json) % 4)
+    bin_bytes = bytes(bin_blob)
+    bin_padded = bin_bytes + b"\x00" * (-len(bin_bytes) % 4)
+    total = 12 + 8 + len(json_blob) + 8 + len(bin_padded)
+    return (
+        struct.pack("<4sII", b"glTF", 2, total)
+        + struct.pack("<I4s", len(json_blob), b"JSON")
+        + json_blob
+        + struct.pack("<I4s", len(bin_padded), b"BIN\x00")
+        + bin_padded
+    )
+
+
 def write_glb(
     path: str | Path,
     positions: np.ndarray,
     triangles: np.ndarray,
     *,
+    normals: np.ndarray | None = None,
+    material: dict[str, Any] | None = None,
+    node_name: str = "body",
+    mesh_name: str = "body",
+    generator: str = "AnthroForge core.geometry",
     head_meshes: dict[str, tuple[np.ndarray, np.ndarray]] | None = None,
     head_mount: dict[str, Any] | None = None,
 ) -> Path:
@@ -1884,6 +1919,10 @@ def write_glb(
     ``mesh_name -> (positions, triangles)``), writes a multi-node GLB
     containing ``body`` plus ``head_root`` parenting all head surface, part,
     and optional anatomy nodes (``Skull``, ``Muscles``, ``SkullMandible``).
+
+    Optional keyword-only overrides ``normals`` (glTF-space ``(N, 3)`` array),
+    ``material``, ``node_name``, ``mesh_name``, and ``generator`` customize the
+    primary mesh metadata without changing default output.
     """
 
     def pad4(b: bytes) -> bytes:
@@ -1898,10 +1937,17 @@ def write_glb(
     offset = 0
 
     def append_mesh_primitive(
-        name: str, p_arr: np.ndarray, t_arr: np.ndarray, *, coord_mode: str = "frame1",
+        name: str,
+        p_arr: np.ndarray,
+        t_arr: np.ndarray,
+        *,
+        coord_mode: str = "frame1",
+        n_arr: np.ndarray | None = None,
     ) -> int:
         nonlocal offset
-        pos, vn, idx = _validate_and_prepare_mesh(name, p_arr, t_arr, coord_mode=coord_mode)
+        pos, vn, idx = _validate_and_prepare_mesh(
+            name, p_arr, t_arr, coord_mode=coord_mode, normals=n_arr,
+        )
         bv_indices: list[int] = []
         for arr, target in ((pos, 34962), (vn, 34962), (idx, 34963)):
             bbytes = arr.tobytes()
@@ -1951,8 +1997,10 @@ def write_glb(
         })
         return mesh_idx
 
-    body_mesh_idx = append_mesh_primitive("body", positions, triangles, coord_mode="frame1")
-    nodes.append({"mesh": body_mesh_idx, "name": "body"})
+    body_mesh_idx = append_mesh_primitive(
+        mesh_name, positions, triangles, coord_mode="frame1", n_arr=normals,
+    )
+    nodes.append({"mesh": body_mesh_idx, "name": node_name})
     scene_roots.append(0)
 
     if head_meshes:
@@ -1977,33 +2025,27 @@ def write_glb(
             head_root_node["children"].append(child_idx)
 
     bin_blob = b"".join(bin_parts)
+    mat_def = material if material is not None else {
+        "name": "body",
+        "pbrMetallicRoughness": {
+            "baseColorFactor": [0.62, 0.58, 0.55, 1.0],
+            "metallicFactor": 0.0,
+            "roughnessFactor": 0.85,
+        },
+        "doubleSided": False,
+    }
     gltf = {
-        "asset": {"version": "2.0", "generator": "AnthroForge core.geometry"},
+        "asset": {"version": "2.0", "generator": generator},
         "scene": 0,
         "scenes": [{"nodes": scene_roots}],
         "nodes": nodes,
         "meshes": meshes,
-        "materials": [{
-            "name": "body",
-            "pbrMetallicRoughness": {
-                "baseColorFactor": [0.62, 0.58, 0.55, 1.0],
-                "metallicFactor": 0.0,
-                "roughnessFactor": 0.85,
-            },
-            "doubleSided": False,
-        }],
+        "materials": [mat_def],
         "buffers": [{"byteLength": len(bin_blob)}],
         "bufferViews": views,
         "accessors": accessors,
     }
-    raw_json = _json.dumps(gltf, separators=(",", ":")).encode("utf-8")
-    json_blob = raw_json + b" " * (-len(raw_json) % 4)
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("wb") as fh:
-        fh.write(struct.pack("<4sII", b"glTF", 2, 12 + 8 + len(json_blob) + 8 + len(bin_blob)))
-        fh.write(struct.pack("<I4s", len(json_blob), b"JSON"))
-        fh.write(json_blob)
-        fh.write(struct.pack("<I4s", len(bin_blob), b"BIN\x00"))
-        fh.write(bin_blob)
+    path.write_bytes(pack_glb(gltf, bin_blob))
     return path
