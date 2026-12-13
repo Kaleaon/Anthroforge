@@ -23,7 +23,7 @@ from itertools import pairwise
 from pathlib import Path
 from typing import Any, Callable
 
-from .errors import CouplingRecordError, SliderRecordError, UnknownSliderError
+from .errors import CouplingRecordError, SLIDER_RANGE, SliderRecordError, UnknownSliderError
 
 
 @dataclass(frozen=True)
@@ -35,6 +35,7 @@ class ClampWarning:
     applied: float
     kind: str  # "range" (value was changed) | "safe" (value kept, outside safe band)
     message: str
+    code: str = SLIDER_RANGE
 
 
 @dataclass(frozen=True)
@@ -55,6 +56,7 @@ class SliderRecord:
     endpoint_anchor: str = ""
     segments: tuple[dict, ...] = ()
     correctives: tuple[dict, ...] = ()
+    components: tuple[str, ...] = ()
     hyper_qa: dict | None = None
     symmetry: str | None = None
     provenance: dict = field(default_factory=dict)
@@ -161,6 +163,16 @@ class SliderRecord:
                     raise fail(f"field 'correctives[{idx}].key_at' must be a finite number")
                 correctives.append(dict(corr))
 
+        components: list[str] = []
+        raw_components = data.get("components")
+        if raw_components is not None:
+            if not isinstance(raw_components, list):
+                raise fail("field 'components' must be a list of slider id strings")
+            for idx, comp_id in enumerate(raw_components):
+                if not isinstance(comp_id, str) or not comp_id:
+                    raise fail(f"field 'components[{idx}]' must be a non-empty string")
+                components.append(comp_id)
+
         hyper_qa: dict | None = None
         if "hyper_qa" in data and data["hyper_qa"] is not None:
             raw_hqa = data["hyper_qa"]
@@ -219,6 +231,7 @@ class SliderRecord:
             endpoint_anchor=rng.get("endpoint_anchor", ""),
             segments=tuple(segments),
             correctives=tuple(correctives),
+            components=tuple(components),
             hyper_qa=hyper_qa,
             symmetry=data.get("symmetry"),
             provenance=data.get("provenance", {}) or {},
@@ -270,6 +283,113 @@ class SliderRecord:
         """Provenance licence string, e.g. 'study-only (internal)'."""
         lic = self.provenance.get("licence")
         return lic if isinstance(lic, str) else None
+
+
+def classify_licence_tier(licence: str | None) -> str:
+    """Classify a provenance licence string into blueprint §13 tiers:
+    ``'study'``, ``'reference'``, or ``'build'``."""
+    if not licence or not isinstance(licence, str):
+        return "build"
+    low = licence.strip().lower()
+    if low.startswith("reference"):
+        return "reference"
+    if (
+        low.startswith("study")
+        or "study-only" in low
+        or "study only" in low
+        or "internal" in low
+        or "non-redistributable" in low
+        or "not for redistribution" in low
+    ):
+        return "study"
+    return "build"
+
+
+def is_attributed_licence(provenance: dict | None) -> tuple[bool, bool]:
+    """Return ``(requires_attribution, share_alike)`` for a provenance dict."""
+    if not isinstance(provenance, dict):
+        return False, False
+    lic = str(provenance.get("licence") or "").strip().lower()
+    attr = provenance.get("attribution")
+    has_attr_field = isinstance(attr, str) and bool(attr.strip())
+    share_alike = "by-sa" in lic or "share-alike" in lic or "sharealike" in lic
+    requires_attr = has_attr_field or "cc-by" in lic or "cc by" in lic or share_alike
+    return requires_attr, share_alike
+
+
+@dataclass(frozen=True)
+class ProvenanceSummary:
+    """Licence and attribution summary recomputed from ``SliderRegistry``."""
+
+    tier: str  # "build" | "study" | "reference"
+    study_sliders: tuple[str, ...] = ()
+    reference_sliders: tuple[str, ...] = ()
+    attributed_sliders: tuple[str, ...] = ()
+    share_alike: bool = False
+    entries: tuple[dict[str, str], ...] = ()
+
+    @property
+    def requires_credits(self) -> bool:
+        return self.tier == "study" or bool(self.attributed_sliders)
+
+
+def resolve_slider_provenance(
+    sliders: dict[str, float],
+    registry: SliderRegistry,
+    *,
+    head_sliders: dict[str, float] | None = None,
+) -> ProvenanceSummary:
+    """Recompute active morph licence tiers and attribution entries directly
+    from ``registry``, ignoring any untrusted provenance stored on a character."""
+    combined: dict[str, float] = dict(sliders)
+    if head_sliders:
+        for sid, val in head_sliders.items():
+            if sid not in combined:
+                combined[sid] = val
+
+    study: list[str] = []
+    reference: list[str] = []
+    attributed: list[str] = []
+    entries: list[dict[str, str]] = []
+    share_alike = False
+
+    for sid in sorted(combined):
+        rec = registry.find(sid)
+        if rec is None:
+            continue
+        val = float(combined[sid])
+        if abs(val - rec.default) < 1e-12:
+            continue
+        tier = classify_licence_tier(rec.licence_tier)
+        req_attr, sa = is_attributed_licence(rec.provenance)
+        if sa:
+            share_alike = True
+        if tier == "reference":
+            reference.append(sid)
+        elif tier == "study":
+            study.append(sid)
+        if req_attr:
+            attributed.append(sid)
+        if tier in ("study", "reference") or req_attr:
+            entry: dict[str, str] = {
+                "slider_id": sid,
+                "tier": tier,
+                "licence": rec.licence_tier or "unspecified",
+                "source": str(rec.provenance.get("source") or ""),
+            }
+            if isinstance(rec.provenance.get("attribution"), str) and rec.provenance["attribution"].strip():
+                entry["attribution"] = rec.provenance["attribution"].strip()
+            entries.append(entry)
+
+    overall = "reference" if reference else ("study" if study else "build")
+    return ProvenanceSummary(
+        tier=overall,
+        study_sliders=tuple(study),
+        reference_sliders=tuple(reference),
+        attributed_sliders=tuple(attributed),
+        share_alike=share_alike,
+        entries=tuple(entries),
+    )
 
 
 def _index_records(records: Iterable, kind: str, error_cls: type[Exception]) -> dict:
