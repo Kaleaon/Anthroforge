@@ -1,10 +1,11 @@
 """Shared sculpt module (AFSculpt) verification across Desktop Studio, Mini App, and Python Core.
 
 Covers:
-1. Byte-for-byte identity between ``anthroforge-app/telegram-miniapp/sculpt.js``
-   and ``anthroforge-v2/lib/sculpt.js``.
-2. Shared Studio wiring in ``anthroforge-v2/anthroforge_3d_pro_v2.html``
-   and ``anthroforge-app/telegram-miniapp/index.html``,
+1. Single-source canonical ``anthroforge-app/telegram-miniapp/sculpt.js``
+   (with the duplicate desktop copy removed).
+2. Shared Studio wiring in ``anthroforge-v2/anthroforge_3d_pro_v2.html``,
+   ``anthroforge-app/telegram-miniapp/index.html``, and
+   ``anthroforge-app/telegram-miniapp/studio-engine.js``,
    including removal of duplicate ``BABYLON.Mesh.DOUBLESIDE`` loft shells.
 3. Full Babylon.js NullEngine verification via ``tests/test_sculpt_js.mjs``:
    - Single-manifold welded lofts (0.0 mm +X seam separation, 0.0 mm delamination)
@@ -54,61 +55,70 @@ def js_sculpt_report():
     return json.loads(proc.stdout.strip().splitlines()[-1])
 
 
-def test_sculpt_js_twins_are_byte_identical():
+def test_sculpt_js_has_single_canonical_source():
     miniapp_js = (APP_ROOT / "telegram-miniapp" / "sculpt.js").read_bytes()
-    desktop_js = (REPO_ROOT / "anthroforge-v2" / "lib" / "sculpt.js").read_bytes()
+    duplicate_js = REPO_ROOT / "anthroforge-v2" / "lib" / "sculpt.js"
     assert len(miniapp_js) > 10_000
-    assert miniapp_js == desktop_js, (
-        "telegram-miniapp/sculpt.js and anthroforge-v2/lib/sculpt.js drifted out of sync"
+    assert not duplicate_js.exists(), (
+        "duplicate desktop sculpt.js copy must not exist; both studios load telegram-miniapp/sculpt.js"
     )
 
 
 @pytest.mark.parametrize(
-    "html_path,expected_script_tag,expected_record_tag",
+    "html_path,expected_script_tag,expected_engine_tag,expected_record_tag",
     [
         (
             APP_ROOT / "telegram-miniapp" / "index.html",
             '<script src="sculpt.js"></script>',
+            '<script src="studio-engine.js"></script>',
             '<script src="record.js"></script>',
         ),
         (
             REPO_ROOT / "anthroforge-v2" / "anthroforge_3d_pro_v2.html",
-            '<script src="lib/sculpt.js"></script>',
+            '<script src="../anthroforge-app/telegram-miniapp/sculpt.js"></script>',
+            '<script src="../anthroforge-app/telegram-miniapp/studio-engine.js"></script>',
             '<script src="../anthroforge-app/telegram-miniapp/record.js"></script>',
         ),
     ],
 )
 def test_both_studios_wire_shared_sculpt_module_and_drop_doubleside_lofts(
-    html_path: Path, expected_script_tag: str, expected_record_tag: str
+    html_path: Path, expected_script_tag: str, expected_engine_tag: str, expected_record_tag: str
 ):
     html = html_path.read_text(encoding="utf-8")
     assert expected_script_tag in html
+    assert expected_engine_tag in html
     assert expected_record_tag in html
     assert 'id="sculpt-toolbar-root"' in html
-    assert "AFSculpt.createStudioController(" in html
-    assert "sculptController.bindPointerHandlers()" in html
-    assert "sculptController.mountToolbar(" in html
-    assert "AFSculpt.createWeldedLoftMesh(" in html
-    assert "sculptController.registerPartOnAttach(" in html
-    assert "sculptController.finalizeHeadGeometry()" in html
-    assert "sculptController.captureBindPoseMatrices()" in html
+    assert "AFStudio.createStudio(" in html
+    assert "BABYLON.Mesh.DOUBLESIDE" not in html, (
+        f"{html_path.name} must not embed inline Babylon engine DOUBLESIDE geometry"
+    )
+
+    engine_js = (APP_ROOT / "telegram-miniapp" / "studio-engine.js").read_text(encoding="utf-8")
+    assert "AFSculpt.createStudioController(" in engine_js
+    assert "sculptController.bindPointerHandlers()" in engine_js
+    assert "sculptController.mountToolbar(" in engine_js
+    assert "AFSculpt.createWeldedLoftMesh(" in engine_js
+    assert "sculptController.registerPartOnAttach(" in engine_js
+    assert "sculptController.finalizeHeadGeometry()" in engine_js
+    assert "sculptController.captureBindPoseMatrices()" in engine_js
     record_js = (APP_ROOT / "telegram-miniapp" / "record.js").read_text(encoding="utf-8")
     assert "serializeHeadSculpt(" in record_js
     assert "deserializeHeadSculpt(" in record_js
     # Ensure createOrganicLoftMesh delegates to single-manifold AFSculpt.createWeldedLoftMesh
     # and never builds a DOUBLESIDE Ribbon shell (only thin wing patagium membranes may use DOUBLESIDE)
-    loft_start = html.index("function createOrganicLoftMesh(")
-    loft_block = html[loft_start : loft_start + 900]
+    loft_start = engine_js.index("function createOrganicLoftMesh(")
+    loft_block = engine_js[loft_start : loft_start + 900]
     assert "AFSculpt.createWeldedLoftMesh(" in loft_block
     assert "CreateRibbon" not in loft_block
     assert "DOUBLESIDE" not in loft_block, (
-        f"{html_path.name} createOrganicLoftMesh still contains DOUBLESIDE double-shell ribbon geometry"
+        "studio-engine.js createOrganicLoftMesh still contains DOUBLESIDE double-shell ribbon geometry"
     )
-    assert html.count("BABYLON.Mesh.DOUBLESIDE") == 1, (
-        f"{html_path.name} has unexpected DOUBLESIDE usage outside dragon wing patagium"
+    assert engine_js.count("BABYLON.Mesh.DOUBLESIDE") == 1, (
+        "studio-engine.js has unexpected DOUBLESIDE usage outside dragon wing patagium"
     )
-    assert "(point.x - before[k])" not in html, (
-        f"{html_path.name} still contains legacy radial-collapse grab loop"
+    assert "(point.x - before[k])" not in engine_js, (
+        "studio-engine.js still contains legacy radial-collapse grab loop"
     )
 
 
