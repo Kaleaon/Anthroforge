@@ -101,10 +101,10 @@ def clear_geometry_caches() -> None:
         _INSTANCE_CACHE.clear()
         _HEAD_INSTANCE_CACHE.clear()
         _HEAD_BINDING_CACHE.clear()
-        _REST_METRICS_CACHE.clear()
-        _REPAIR_TOPO_CACHE.clear()
         _HEAD_MESH_PREP_CACHE.clear()
         _UV_SEAM_SPLIT_CACHE.clear()
+        _REST_METRICS_CACHE.clear()
+        _REPAIR_TOPO_CACHE.clear()
         _MORPH_TARGET_CACHE.clear()
 
 
@@ -917,9 +917,11 @@ def signed_volume(positions: np.ndarray, triangles: np.ndarray) -> float:
         raise GeometryError("triangle index is outside the vertex array")
     if not np.isfinite(pos).all():
         raise GeometryError("positions contain non-finite values")
-    shifted = pos - pos.mean(axis=0)
+    used = np.zeros(len(pos), dtype=bool)
+    used[tris] = True
+    shifted = pos - pos[used].mean(axis=0)
     a, b, c = shifted[tris[:, 0]], shifted[tris[:, 1]], shifted[tris[:, 2]]
-    return float(np.einsum("ij,ij->i", a, np.cross(b, c)).sum() / 6.0)
+    return float(np.einsum("ij,ij->i", a, _cross3(b, c)).sum() / 6.0)
 
 def _get_repair_topo(
     base_positions: np.ndarray,
@@ -1956,9 +1958,10 @@ def compute_vertex_normals(positions: np.ndarray, triangles: np.ndarray) -> np.n
     if not np.isfinite(pos).all():
         raise GeometryError("compute_vertex_normals: positions contain non-finite values")
 
-    n_v = len(pos)
     i0, i1, i2 = tris[:, 0], tris[:, 1], tris[:, 2]
-    fn = np.cross(pos[i1] - pos[i0], pos[i2] - pos[i0])
+    v0 = pos[i0]
+    fn = _cross3(pos[i1] - v0, pos[i2] - v0)
+    n_v = len(pos)
     vn = np.empty((n_v, 3), dtype=np.float64)
     for c in range(3):
         nc = fn[:, c]
@@ -2069,7 +2072,6 @@ def split_uv_seams(
         pair_keys = unique_keys // 2
         w_v = pair_keys // n_uv
         w_uv = pair_keys % n_uv
-
         # Keep the first wedge of each canonical vertex in original 0..N-1 order
         # (appending seam-split duplicates after N-1) so canonical indices like
         # base.navel remain valid in exported POSITION/NORMAL buffers.
@@ -2083,7 +2085,6 @@ def split_uv_seams(
             w_v = w_v[order]
             w_uv = w_uv[order]
             inverse = remap[inverse]
-
         wedge_tris = np.ascontiguousarray(inverse.reshape(-1, 3), dtype=np.uint32)
         if can_cache_split:
             w_v.setflags(write=False)

@@ -133,6 +133,10 @@ class _CachedLibraryEntry:
     couplings: CouplingRegistry
     bases_sig: tuple[tuple[str, int, int], ...]
     bases: BaseRegistry
+    materials_sig: tuple[tuple[str, int, int], ...] | None
+    materials: MaterialRegistry | None
+    fur_sig: tuple[tuple[str, int, int], ...] | None
+    fur: FurLibrary | None
     library: "Library"
 
 
@@ -264,18 +268,22 @@ class Library:
     @classmethod
     def load_cached(cls, library: str | Path = DEFAULT_LIBRARY) -> Library:
         """Load the library registries, reusing cached registries while the
-        JSON file timestamps and byte sizes in sliders/, couplings/, and bases/
-        are unchanged."""
+        JSON file timestamps and byte sizes in sliders/, couplings/, bases/,
+        materials/, and fur/ are unchanged."""
         lib_path = Path(library).resolve()
         cache_key = str(lib_path)
         sliders_dir = lib_path / "sliders"
         couplings_dir = lib_path / "couplings"
         bases_dir = lib_path / "bases"
+        materials_dir = lib_path / "materials"
+        fur_dir = lib_path / "fur"
 
         with _LIBRARY_CACHE_LOCK:
             sliders_sig = _json_folder_signature(sliders_dir)
             couplings_sig = _json_folder_signature(couplings_dir)
             bases_sig = _json_folder_signature(bases_dir)
+            materials_sig = _json_folder_signature(materials_dir) if materials_dir.is_dir() else None
+            fur_sig = _json_folder_signature(fur_dir) if fur_dir.is_dir() else None
 
             entry = _LIBRARY_CACHE.get(cache_key)
             if (
@@ -286,6 +294,8 @@ class Library:
                 and entry.sliders_sig == sliders_sig
                 and entry.couplings_sig == couplings_sig
                 and entry.bases_sig == bases_sig
+                and entry.materials_sig == materials_sig
+                and entry.fur_sig == fur_sig
             ):
                 return entry.library
 
@@ -304,6 +314,22 @@ class Library:
                 if (entry is not None and bases_sig is not None and entry.bases_sig == bases_sig)
                 else BaseRegistry(bases_dir)
             )
+            if materials_dir.is_dir():
+                materials = (
+                    entry.materials
+                    if (entry is not None and materials_sig is not None and entry.materials_sig == materials_sig)
+                    else MaterialRegistry.from_folder(materials_dir)
+                )
+            else:
+                materials = None
+            if fur_dir.is_dir():
+                fur = (
+                    entry.fur
+                    if (entry is not None and fur_sig is not None and entry.fur_sig == fur_sig)
+                    else FurLibrary(fur_dir)
+                )
+            else:
+                fur = None
             # Re-stat after loading if any signature was None (impossible if load succeeded,
             # but keeps types crisp).
             sliders_sig = sliders_sig if sliders_sig is not None else (_json_folder_signature(sliders_dir) or ())
@@ -316,19 +342,13 @@ class Library:
                 if part_folders
                 else AnatomyLibrary()
             )
-            materials_dir = lib_path / "materials"
-            fur_dir = lib_path / "fur"
             lib = cls(
                 sliders=sliders,
                 couplings=couplings,
                 bases=bases,
                 anatomy=anatomy,
-                materials=(
-                    MaterialRegistry.from_folder(materials_dir)
-                    if materials_dir.is_dir()
-                    else None
-                ),
-                fur=FurLibrary(fur_dir) if fur_dir.is_dir() else None,
+                materials=materials,
+                fur=fur,
             )
             _LIBRARY_CACHE[cache_key] = _CachedLibraryEntry(
                 sliders_sig=sliders_sig,
@@ -337,6 +357,10 @@ class Library:
                 couplings=couplings,
                 bases_sig=bases_sig,
                 bases=bases,
+                materials_sig=materials_sig,
+                materials=materials,
+                fur_sig=fur_sig,
+                fur=fur,
                 library=lib,
             )
             return lib
@@ -532,8 +556,13 @@ def _extract_group_submesh(
     else:
         sub_tris_global = triangles[face_mask]
         sub_uv_tris = np.ascontiguousarray(uv_triangles[face_mask])
-        used_verts, inv = np.unique(sub_tris_global.ravel(), return_inverse=True)
-        sub_tris = np.ascontiguousarray(inv.reshape(-1, 3))
+        n_verts = len(positions)
+        used = np.zeros(n_verts, dtype=bool)
+        used[sub_tris_global] = True
+        used_verts = np.flatnonzero(used)
+        remap = np.empty(n_verts, dtype=np.int64)
+        remap[used_verts] = np.arange(len(used_verts), dtype=np.int64)
+        sub_tris = np.ascontiguousarray(remap[sub_tris_global])
         if can_cache:
             sub_tris.setflags(write=False)
             sub_uv_tris.setflags(write=False)

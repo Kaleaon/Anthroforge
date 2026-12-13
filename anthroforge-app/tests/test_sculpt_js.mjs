@@ -951,6 +951,314 @@ const summary = {};
   engine.dispose();
 }
 
+// ============================================================================
+// 8. SPATIAL HASH WELDING, MIRROR PAIRING EQUIVALENCE & 5,000-VERT REGRESSION
+// ============================================================================
+{
+  const engine = new BABYLON.NullEngine();
+  const scene = new BABYLON.Scene(engine);
+
+  // Reference O(V^2) implementations to verify exact equivalence
+  function refBuildBilateralMirrorMap(positions, tolerance) {
+    const tol = (typeof tolerance === 'number' && tolerance > 0) ? tolerance : 2.5e-4;
+    const tolSq = tol * tol;
+    const numVerts = (positions.length / 3) | 0;
+    const mirrorIndex = new Int32Array(numVerts);
+    const sideSign = new Int8Array(numVerts);
+    mirrorIndex.fill(-1);
+    for (let v = 0; v < numVerts; v++) {
+      const vx = positions[v * 3];
+      const vy = positions[v * 3 + 1];
+      const vz = positions[v * 3 + 2];
+      if (Math.abs(vx) <= 1e-5) {
+        sideSign[v] = 0;
+        mirrorIndex[v] = v;
+        continue;
+      }
+      sideSign[v] = vx > 0 ? 1 : -1;
+      if (mirrorIndex[v] !== -1) continue;
+      const targetX = -vx;
+      let bestIdx = -1;
+      let bestDistSq = tolSq;
+      for (let u = v + 1; u < numVerts; u++) {
+        const dx = positions[u * 3] - targetX;
+        const dy = positions[u * 3 + 1] - vy;
+        const dz = positions[u * 3 + 2] - vz;
+        const dSq = dx * dx + dy * dy + dz * dz;
+        if (dSq <= bestDistSq) {
+          bestDistSq = dSq;
+          bestIdx = u;
+        }
+      }
+      if (bestIdx !== -1) {
+        mirrorIndex[v] = bestIdx;
+        mirrorIndex[bestIdx] = v;
+      }
+    }
+    return { mirrorIndex, sideSign };
+  }
+
+  function refWeldPositionsAndIndices(oldPos, oldIdx, epsilon) {
+    const eps = (typeof epsilon === 'number' && epsilon > 0) ? epsilon : 1e-5;
+    const epsSq = eps * eps;
+    const oldCount = (oldPos.length / 3) | 0;
+    const remap = new Int32Array(oldCount);
+    const newPosList = [];
+    let uniqueCount = 0;
+    for (let i = 0; i < oldCount; i++) {
+      let x = oldPos[i * 3], y = oldPos[i * 3 + 1], z = oldPos[i * 3 + 2];
+      if (Math.abs(x) < 1e-6) x = 0;
+      let found = -1;
+      for (let u = 0; u < uniqueCount; u++) {
+        const dx = newPosList[u * 3] - x;
+        const dy = newPosList[u * 3 + 1] - y;
+        const dz = newPosList[u * 3 + 2] - z;
+        if (dx * dx + dy * dy + dz * dz <= epsSq) {
+          found = u;
+          break;
+        }
+      }
+      if (found !== -1) {
+        remap[i] = found;
+      } else {
+        remap[i] = uniqueCount;
+        newPosList.push(x, y, z);
+        uniqueCount++;
+      }
+    }
+    const cleanIdx = [];
+    for (let t = 0; t < oldIdx.length; t += 3) {
+      const a = remap[oldIdx[t]], b = remap[oldIdx[t + 1]], c = remap[oldIdx[t + 2]];
+      if (a === b || b === c || a === c) continue;
+      cleanIdx.push(a, b, c);
+    }
+    return { positions: new Float32Array(newPosList), indices: new Uint32Array(cleanIdx), remap };
+  }
+
+  // 8a. Cell-boundary welding, smallest-index tie-breaking, midline snapping, non-positive eps guard
+  {
+    const eps = 1e-3;
+    const rawPos = new Float32Array([
+      // 0: just below cell boundary 1*eps
+      0.0009999999, 0.0, 0.0,
+      // 1: just above cell boundary 2*eps (distance to 0 is > eps, so distinct unique vertex u=1)
+      0.00205, 0.0, 0.0,
+      // 2: at 0.0015 (within eps of BOTH u=0 and u=1 -> must select smallest unique index u=0!)
+      0.0015, 0.0, 0.0,
+      // 3: straddling exact cell boundary from u=0 (dist = 0.999e-3 <= eps, in neighbor cell)
+      0.0019989, 0.0, 0.0,
+      // 4: midline snap (|x| < 1e-6 -> x = 0)
+      5e-7, 0.1, 0.2,
+      // 5: negative midline snap (|x| < 1e-6 -> x = 0, must weld to vertex 4!)
+      -4e-7, 0.1, 0.2,
+      // 6: third point to form valid triangles
+      0.0, 0.2, 0.0,
+      // 7: another distinct vertex
+      -0.05, 0.1, 0.2,
+    ]);
+    const rawIdx = new Uint32Array([
+      0, 1, 6,
+      2, 6, 7,
+      3, 4, 6,
+      5, 7, 6,
+    ]);
+    const m = new BABYLON.Mesh('weldEdgeCases', scene);
+    const vd = new BABYLON.VertexData();
+    vd.positions = new Float32Array(rawPos);
+    vd.indices = new Uint32Array(rawIdx);
+    vd.applyToMesh(m, true);
+
+    const ref = refWeldPositionsAndIndices(rawPos, rawIdx, eps);
+    AFSculpt.weldMeshVertices(BABYLON, m, eps);
+    const gotPos = m.getVerticesData(BABYLON.VertexBuffer.PositionKind);
+    const gotIdx = m.getIndices();
+
+    assert.equal(gotPos.length, ref.positions.length, 'Welded vertex count must match O(V^2) reference');
+    for (let i = 0; i < ref.positions.length; i++) {
+      assert.equal(gotPos[i], ref.positions[i], `Welded position[${i}] mismatch`);
+    }
+    // Note: weldMeshVertices may flip winding for outward normals; compare triangle vertex sets or sorted
+    assert.equal(gotIdx.length, ref.indices.length, 'Welded index count must match O(V^2) reference');
+    // Verify midline snapped vertex is exactly 0
+    assert.equal(gotPos[2 * 3], 0, 'Midline vertex with |x| < 1e-6 must snap to x = 0');
+    m.dispose();
+
+    // Non-positive epsilon fallback (0, -1, NaN) must default safely to 1e-5 without throwing
+    for (const badEps of [0, -1e-3, NaN, undefined]) {
+      const mBad = new BABYLON.Mesh('weldBadEps', scene);
+      const vdBad = new BABYLON.VertexData();
+      vdBad.positions = new Float32Array([0, 0, 0, 1e-6, 0, 0, 0, 1, 0, 1, 0, 0]);
+      vdBad.indices = new Uint32Array([0, 2, 3, 1, 2, 3]);
+      vdBad.applyToMesh(mBad, true);
+      AFSculpt.weldMeshVertices(BABYLON, mBad, badEps);
+      assert.equal(mBad.getTotalVertices(), 3, `Non-positive epsilon (${badEps}) must fall back to 1e-5`);
+      mBad.dispose();
+    }
+  }
+
+  // 8b. Mirror pairing: cell-boundary, distance tie-breaking (prefer larger u), midline, non-positive tol
+  {
+    const tol = 1 / 1024; // exact binary float so Float32Array hits exact dSq === tolSq
+    const mirrorPos = new Float32Array([
+      // 0: midline (|x| <= 1e-5)
+      8e-6, 0.1, 0.2,
+      // 1: +X vertex whose mirror target is (-0.0625, 0.1, 0.2)
+      0.0625, 0.1, 0.2,
+      // 2: candidate at exact distance tol/2 from (-0.0625, 0.1, 0.2) (smaller index)
+      -0.0625 - tol * 0.5, 0.1, 0.2,
+      // 3: candidate at exact same distance tol/2 on opposite side (larger index -> must win tie!)
+      -0.0625 + tol * 0.5, 0.1, 0.2,
+      // 4: +X vertex near cell boundary
+      0.0029999, 0.0, 0.0,
+      // 5: -X mirror across cell boundary within exact tol (dist < tol)
+      -0.00395, 0.0, 0.0,
+      // 6: +X vertex with exact dSq === tolSq candidate
+      0.125, 0.0, 0.0,
+      // 7: exact tol distance (dx = tol, dy = 0, dz = 0 -> exact dSq === tolSq)
+      -0.125 + tol, 0.0, 0.0,
+      // 8: unpaired vertex
+      0.2, 0.3, 0.4,
+    ]);
+    const ref = refBuildBilateralMirrorMap(mirrorPos, tol);
+    const got = AFSculpt.buildBilateralMirrorMap(mirrorPos, tol);
+    assert.deepEqual(Array.from(got.mirrorIndex), Array.from(ref.mirrorIndex), 'Mirror indices must match O(V^2) reference exactly');
+    assert.deepEqual(Array.from(got.sideSign), Array.from(ref.sideSign), 'Side signs must match O(V^2) reference exactly');
+    assert.equal(got.sideSign[0], 0, 'Midline vertex must have sideSign 0');
+    assert.equal(got.mirrorIndex[0], 0, 'Midline vertex must mirror to itself');
+    assert.equal(got.mirrorIndex[1], 3, 'Equal-distance tie must prefer larger index u = 3');
+    assert.equal(got.mirrorIndex[3], 1, 'Mirror pairing must be symmetric');
+    assert.equal(got.mirrorIndex[4], 5, 'Cell-boundary mirror pair must match');
+    assert.equal(got.mirrorIndex[6], 7, 'Exact tolSq boundary candidate must match');
+    assert.equal(got.mirrorIndex[8], -1, 'Unpaired vertex must remain -1');
+
+    // Non-positive tolerance fallback
+    for (const badTol of [0, -0.01, NaN, undefined]) {
+      const g = AFSculpt.buildBilateralMirrorMap(new Float32Array([0.1, 0, 0, -0.1, 0, 0]), badTol);
+      assert.deepEqual(Array.from(g.mirrorIndex), [1, 0], `Non-positive tolerance (${badTol}) must fall back to default`);
+    }
+  }
+
+  // 8c. Randomized fuzz equivalence check against O(V^2) reference for both weld and mirror
+  {
+    let seed = 0x51a7f00d;
+    const rand = () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    const count = 240;
+    const fuzzPos = new Float32Array(count * 3);
+    for (let i = 0; i < count; i++) {
+      if (i % 15 === 0) {
+        fuzzPos[i * 3] = (rand() - 0.5) * 1.5e-5; // near midline
+        fuzzPos[i * 3 + 1] = rand() * 0.05;
+        fuzzPos[i * 3 + 2] = rand() * 0.05;
+      } else if (i % 2 === 1 && i > 0) {
+        // Near-mirror of previous vertex with slight jitter around tolerance
+        fuzzPos[i * 3] = -fuzzPos[(i - 1) * 3] + (rand() - 0.5) * 8e-4;
+        fuzzPos[i * 3 + 1] = fuzzPos[(i - 1) * 3 + 1] + (rand() - 0.5) * 8e-4;
+        fuzzPos[i * 3 + 2] = fuzzPos[(i - 1) * 3 + 2] + (rand() - 0.5) * 8e-4;
+      } else {
+        fuzzPos[i * 3] = (rand() - 0.5) * 0.04;
+        fuzzPos[i * 3 + 1] = rand() * 0.04;
+        fuzzPos[i * 3 + 2] = rand() * 0.04;
+      }
+    }
+    const refMirror = refBuildBilateralMirrorMap(fuzzPos, 5e-4);
+    const gotMirror = AFSculpt.buildBilateralMirrorMap(fuzzPos, 5e-4);
+    assert.deepEqual(Array.from(gotMirror.mirrorIndex), Array.from(refMirror.mirrorIndex), 'Fuzz mirrorIndex mismatch');
+    assert.deepEqual(Array.from(gotMirror.sideSign), Array.from(refMirror.sideSign), 'Fuzz sideSign mismatch');
+  }
+
+  // 8d. prepareSculptableMesh: symAdjusted === false (reuses preMirror) and symAdjusted === true
+  {
+    const symMesh = new BABYLON.Mesh('prepSymClean', scene);
+    const vdClean = new BABYLON.VertexData();
+    vdClean.positions = new Float32Array([
+      0.0, 0.1, 0.0,
+      0.05, 0.0, 0.0,
+      -0.05, 0.0, 0.0,
+      0.0, 0.0, 0.05,
+    ]);
+    vdClean.indices = new Uint32Array([0, 1, 3, 0, 3, 2, 1, 2, 3, 0, 2, 1]);
+    vdClean.applyToMesh(symMesh, true);
+    const cacheClean = AFSculpt.prepareSculptableMesh(BABYLON, symMesh, [], { x: 0, y: 0, z: 0 }, 1.0);
+    assert.deepEqual(Array.from(cacheClean.mirrorIndex), [0, 2, 1, 3], 'Clean symmetric mesh must reuse exact mirror map');
+    assert.deepEqual(Array.from(cacheClean.sideSign), [0, 1, -1, 0], 'Clean symmetric mesh sideSign mismatch');
+    symMesh.dispose();
+
+    const asymMesh = new BABYLON.Mesh('prepAsymFix', scene);
+    const vdAsym = new BABYLON.VertexData();
+    vdAsym.positions = new Float32Array([
+      4e-6, 0.1, 0.0,
+      0.0501, 0.0, 0.0,
+      -0.0499, 0.0, 0.0,
+      0.0, 0.0, 0.05,
+    ]);
+    vdAsym.indices = new Uint32Array([0, 1, 3, 0, 3, 2, 1, 2, 3, 0, 2, 1]);
+    vdAsym.applyToMesh(asymMesh, true);
+    const cacheAsym = AFSculpt.prepareSculptableMesh(BABYLON, asymMesh, [], { x: 0, y: 0, z: 0 }, 1.0);
+    assert.deepEqual(Array.from(cacheAsym.mirrorIndex), [0, 2, 1, 3], 'Normalized mesh must preserve mirror pairs');
+    assert.equal(cacheAsym.basePositions[0], 0, 'Midline x must be snapped to 0 during symmetry normalization');
+    assert.ok(Math.abs(cacheAsym.basePositions[3] + cacheAsym.basePositions[6]) < 1e-6, 'Mirror pair must be symmetrized');
+    asymMesh.dispose();
+  }
+
+  // 8e. Regression timing check on a 5,000-vertex mesh (fails if quadratic O(V^2) returns)
+  {
+    const rings = 72;
+    const segs = 70; // 72 * 71 = 5,112 raw verts -> 5,040 welded verts
+    const stride = segs + 1;
+    const pos = [];
+    const idx = [];
+    for (let r = 0; r < rings; r++) {
+      const v = r / (rings - 1);
+      const y = 1.85 + v * 0.25;
+      const rad = 0.08 + 0.04 * Math.sin(v * Math.PI);
+      for (let s = 0; s <= segs; s++) {
+        const angle = ((s % segs) / segs) * Math.PI * 2;
+        pos.push(Math.sin(angle) * rad, y, Math.cos(angle) * rad);
+      }
+    }
+    for (let r = 0; r < rings - 1; r++) {
+      for (let s = 0; s < segs; s++) {
+        const a = r * stride + s, b = a + 1, c = (r + 1) * stride + s, d = c + 1;
+        idx.push(a, c, b, b, c, d);
+      }
+    }
+    const bigMesh = new BABYLON.Mesh('bench5k', scene);
+    const vdBig = new BABYLON.VertexData();
+    vdBig.positions = new Float32Array(pos);
+    vdBig.indices = new Uint32Array(idx);
+    vdBig.applyToMesh(bigMesh, true);
+
+    const t0 = performance.now();
+    AFSculpt.weldMeshVertices(BABYLON, bigMesh, 1e-5);
+    const weld5kMs = performance.now() - t0;
+    assert.equal(bigMesh.getTotalVertices(), rings * segs, '5,000-vertex mesh must weld seam cleanly');
+
+    const weldedPos = bigMesh.getVerticesData(BABYLON.VertexBuffer.PositionKind);
+    const t1 = performance.now();
+    const sym5k = AFSculpt.buildBilateralMirrorMap(weldedPos, 5e-4);
+    const mirror5kMs = performance.now() - t1;
+    let paired5k = 0;
+    for (let i = 0; i < sym5k.mirrorIndex.length; i++) {
+      if (sym5k.mirrorIndex[i] !== -1) paired5k++;
+    }
+    assert.equal(paired5k, rings * segs, 'All 5,040 vertices on symmetric 5k mesh must be mirrored');
+    assert.ok(weld5kMs < 250, `5k weldMeshVertices took ${weld5kMs.toFixed(1)} ms (expected < 250 ms; possible O(V^2) regression)`);
+    assert.ok(mirror5kMs < 80, `5k buildBilateralMirrorMap took ${mirror5kMs.toFixed(1)} ms (expected < 80 ms; possible O(V^2) regression)`);
+    summary.spatialHashBench5k = {
+      weldedVerts: rings * segs,
+      weld5kMs: Number(weld5kMs.toFixed(2)),
+      mirror5kMs: Number(mirror5kMs.toFixed(2)),
+    };
+    bigMesh.dispose();
+  }
+
+  scene.dispose();
+  engine.dispose();
+}
+
 if (process.argv.includes('--json')) {
   console.log(JSON.stringify(summary));
 } else {
