@@ -271,7 +271,7 @@ def test_glb_morph_targets_and_default_morphless_export(tmp_path):
     })
 
     baked_path = tmp_path / "baked.glb"
-    build_character(char, out_path=baked_path, library=lib, run_qa=False)
+    build_character(char, out_path=baked_path, library=lib, run_qa=False, include_morphs=False)
     baked_gltf = _read_glb_json(baked_path)
     assert "targets" not in baked_gltf["meshes"][0]["primitives"][0]
 

@@ -30,6 +30,7 @@ for _p in (str(V2), str(APP)):
 from body_machinery.axes import axis_at_3d  # noqa: E402
 from body_machinery.osd import BODY_END  # noqa: E402
 from core.geometry import face_normals  # noqa: E402
+from v2_common.blender_scene import evaluated as _evaluated  # noqa: E402
 
 WORK = HERE / "work"
 RENDERS = HERE / "renders"
@@ -79,15 +80,6 @@ blocks = human.data.shape_keys.key_blocks
 M = np.array(human.matrix_world)
 
 
-def evaluated():
-    bpy.context.view_layer.update()
-    dg = bpy.context.evaluated_depsgraph_get()
-    ev = human.evaluated_get(dg)
-    co = np.empty(len(ev.data.vertices) * 3)
-    ev.data.vertices.foreach_get("co", co)
-    return co.reshape(-1, 3) @ M[:3, :3].T + M[:3, 3]
-
-
 def set_state(core=0.0, width=0.0, tissue=0.0, gachi=0.0, defs=None):
     blocks[keys["core"].name].value = core
     blocks[keys["width"].name].value = width
@@ -106,7 +98,7 @@ STATES = {
 }
 
 set_state()
-base = evaluated()
+base = _evaluated(human, M)
 dg = bpy.context.evaluated_depsgraph_get()
 ev = human.evaluated_get(dg)
 ev.data.calc_loop_triangles()
@@ -118,7 +110,7 @@ tris = tris[np.all(tris < BODY_END, axis=1)]
 res = {"body_triangles": int(len(tris)), "states": {}}
 for tag, st in STATES.items():
     set_state(**st)
-    pos = evaluated()
+    pos = _evaluated(human, M)
     dots = np.einsum("ij,ij->i", face_normals(base, tris), face_normals(pos, tris))
     res["states"][tag] = {"flips": int((dots < 0).sum()),
                           "min_dot": float(dots.min())}

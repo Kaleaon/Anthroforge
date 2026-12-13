@@ -27,6 +27,7 @@ for _p in (str(V2), str(APP)):
 
 from body_machinery import axis_at_3d  # noqa: E402
 from core.geometry import face_normals as fn, write_target  # noqa: E402
+from v2_common.blender_scene import evaluated as _evaluated  # noqa: E402
 
 WORK = HERE / "work"
 RENDERS = HERE / "renders"
@@ -70,14 +71,6 @@ print("shape keys:", k_v4.name, "|", k_cp.name)
 blocks = human.data.shape_keys.key_blocks
 M = np.array(human.matrix_world)
 
-def evaluated():
-    bpy.context.view_layer.update()
-    dg = bpy.context.evaluated_depsgraph_get()
-    ev = human.evaluated_get(dg)
-    co = np.empty(len(ev.data.vertices) * 3)
-    ev.data.vertices.foreach_get("co", co)
-    return co.reshape(-1, 3) @ M[:3, :3].T + M[:3, 3]
-
 def set_state(which, value=0.0):
     blocks[k_v4.name].value = 0.0
     blocks[k_cp.name].value = 0.0
@@ -87,7 +80,7 @@ def set_state(which, value=0.0):
         blocks[k_cp.name].value = 1.0
 
 set_state("v4", 0.0)
-base = evaluated()
+base = _evaluated(human, M)
 nz = base[NAVEL][2]
 print(f"navel base pos {np.round(base[NAVEL], 3)} (z={nz:.3f})")
 slices = []
@@ -107,7 +100,7 @@ print("forward dir (Blender world):", np.round(fdir, 3))
 
 def measure(which, value=0.0):
     set_state(which, value)
-    pos = evaluated()
+    pos = _evaluated(human, M)
     d = pos[NAVEL] - base[NAVEL]
     return {"forward_cm": float(d @ fdir * 100), "down_cm": float(-d[2] * 100),
             "delta_cm": [float(x * 100) for x in d]}
@@ -118,7 +111,7 @@ for tag, (w, v) in [("w+0.5", ("coupled", 0.0)), ("w+1.0", ("v4", 1.0))]:
     print(f"R {tag}: navel forward {r['forward_cm']:.2f} cm, down {r['down_cm']:.2f} cm")
 
 set_state("v4", 1.0)
-pos1 = evaluated()
+pos1 = _evaluated(human, M)
 tris = np.array([list(p.vertices) for p in human.data.polygons])
 cen = base[tris].mean(axis=1)
 front = (cen - np.array([axis_at(z) for z in cen[:, 2]])) @ fdir

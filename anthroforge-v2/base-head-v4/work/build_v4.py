@@ -7,10 +7,16 @@ Method notes are in BUILD_NOTES.md (v4). Key disciplines:
  - jaw re-cut uses v3 stageD's analytic jaw_test on face centres at the new density.
  - skull/muscles/mandible layers are REGENERATED from the new tissue with stageD recipes.
 """
-import bpy, json, math, os
+import bpy, json, math, os, sys
+from pathlib import Path
 import numpy as np
 import bmesh
 from mathutils import Vector
+
+_V2 = Path(__file__).resolve().parents[2]
+if str(_V2) not in sys.path:
+    sys.path.insert(0, str(_V2))
+from v2_common.geom import loop_roughness  # noqa: E402
 
 V3 = "/home/hatch/workspace/anthroforge-v2/base-head-v3/neutral_base_head_v3.blend"
 OUT = "/home/hatch/workspace/anthroforge-v2/base-head-v4"
@@ -68,17 +74,6 @@ seam_idx = {key2idx[k] for k in seam_keys}
 LOG["merged_verts_pre_subdiv"] = len(V0)
 LOG["seam_verts"] = len(seam_idx)
 
-def loop_roughness(pts):
-    pts = [np.array(p) for p in pts]
-    if len(pts) < 8: return None
-    unused = pts[1:]; order = [pts[0]]
-    while unused:
-        d = [np.linalg.norm(p - order[-1]) for p in unused]
-        order.append(unused.pop(int(np.argmin(d))))
-    arr = np.array(order); sm = np.zeros_like(arr)
-    for k in (-2, -1, 0, 1, 2): sm += np.roll(arr, k, axis=0)
-    sm /= 5.0
-    return float(np.linalg.norm(arr - sm, axis=1).mean())
 LOG["seam_rough_v3"] = loop_roughness([V0[i] for i in sorted(seam_idx)])
 
 me = bpy.data.meshes.new("Merged")
