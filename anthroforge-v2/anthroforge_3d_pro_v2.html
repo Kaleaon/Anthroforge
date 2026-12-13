@@ -1015,6 +1015,7 @@
   <script src="../anthroforge-app/telegram-miniapp/sharecode.js"></script>
   <script src="../anthroforge-app/telegram-miniapp/vocabulary.js"></script>
   <script src="../anthroforge-app/telegram-miniapp/presets.js"></script>
+  <script src="../anthroforge-app/telegram-miniapp/canonical_morphs.js"></script>
   <script src="../anthroforge-app/telegram-miniapp/record.js"></script>
   <script src="../anthroforge-app/library/materials/studio_pbr.js"></script>
   <script>
@@ -4281,6 +4282,19 @@
       });
     }
 
+    const canonicalMorphs = (window.AFCanonicalMorphs && typeof AFCanonicalMorphs.createCanonicalMorphController === 'function')
+      ? AFCanonicalMorphs.createCanonicalMorphController({
+          bundleBasePath: '../anthroforge-app/telegram-miniapp/web-bundles',
+          baseId: 'makehuman_hm08',
+          getScene: () => (typeof scene !== 'undefined' ? scene : null),
+          getState: () => state,
+          getProceduralRoot: () => (typeof avatarRoot !== 'undefined' ? avatarRoot : null),
+          ensureLoaders: () => ensureBabylonPlugin('loaders'),
+          toast: showToast
+        })
+      : null;
+    window.AFCanonicalMorphController = canonicalMorphs;
+
     const recordHelper = AFRecord.createRecordHelper({
       state,
       source: 'web',
@@ -4294,6 +4308,7 @@
         renderSocketDropzones();
         syncControlsFromState();
         rebuildAvatarGeometry();
+        if (canonicalMorphs) canonicalMorphs.syncSlidersFromState();
       }
     });
 
@@ -4414,6 +4429,7 @@
       syncControlsFromState();
       bindUIEvents();
       recordHelper.bindImportModal();
+      if (canonicalMorphs) canonicalMorphs.mountPanel();
       if (window.__afScheduleResize) window.__afScheduleResize(true);
     });
   </script>
