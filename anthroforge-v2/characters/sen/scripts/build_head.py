@@ -36,9 +36,11 @@ HERE = Path(__file__).resolve().parent
 SEN = HERE.parent
 CHARS = SEN.parent
 V2 = CHARS.parent
-if str(CHARS) not in sys.path:
-    sys.path.insert(0, str(CHARS))
+for _p in (str(CHARS), str(V2)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 from common.spatial import SpatialIndex  # noqa: E402
+from v2_common.geom import world_co  # noqa: E402
 SRC = V2 / "base-head-v3/neutral_base_head_v3.glb"
 WORK = SEN / "work"
 
@@ -47,14 +49,6 @@ bpy.ops.import_scene.gltf(filepath=str(SRC))
 
 objs = {o.name: o for o in bpy.data.objects if o.type == "MESH"}
 print("head objects:", sorted(objs))
-
-
-def world_co(o):
-    M = np.array(o.matrix_world)
-    co = np.empty(len(o.data.vertices) * 3)
-    o.data.vertices.foreach_get("co", co)
-    co = co.reshape(-1, 3)
-    return co @ M[:3, :3].T + M[:3, 3], M
 
 
 def set_world(o, W, M):
