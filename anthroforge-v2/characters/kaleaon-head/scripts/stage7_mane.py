@@ -31,8 +31,15 @@ from mathutils.bvhtree import BVHTree
 from mathutils.kdtree import KDTree
 
 sys.path.insert(0, str(Path(__file__).parent))
+_CHARS = str(Path(__file__).resolve().parent.parent.parent)
+_V2 = str(Path(__file__).resolve().parents[3])
+for _p in (_CHARS, _V2):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 import kaleaon_fields as F
 from kaleaon_io import group_weights, world_co
+from common.spatial import SpatialIndex
+from v2_common.geom import dihedral_dots, vertex_dihedral_loss  # noqa: E402
 
 CHAR = Path(__file__).resolve().parent.parent
 bpy.ops.wm.open_mainfile(filepath=str(CHAR / "work" / "stage6.blend"))
@@ -57,10 +64,11 @@ report = {"L": L, "pal_z": pal_z, "top_z": top_z, "H_abs": H_abs}
 
 tcage_set = set(int(i) for i in np.where(group_weights(tis, "LipCage") > 0)[0])
 
+tw_raw_index = SpatialIndex(TW_raw)
 ear_base = {}
 for s in ("L", "R"):
     EW, _ = world_co(objs[f"Ear_{s}"])
-    d = np.sqrt(((EW[:, None, :] - TW_raw[None, :, :]) ** 2).sum(-1)).min(axis=1)
+    d, _ = tw_raw_index.query(EW)
     ear_base[s] = EW[d < np.percentile(d, 25)].mean(axis=0)
 eb_sym = 0.5 * (ear_base["L"] + ear_base["R"] * np.array([-1.0, 1.0, 1.0]))
 ear_base["L"] = eb_sym.copy()
@@ -212,18 +220,17 @@ def seg_dist_u(P, a, b):
     return np.linalg.norm(P - (a + np.outer(u, ab)), axis=1), u
 
 
-kd_tw = KDTree(N_tw)
-for i, p in enumerate(TW):
-    kd_tw.insert(p, i)
-kd_tw.balance()
-_pair = np.array([kd_tw.find(Vector((-p[0], p[1], p[2])))[1] for p in TW],
-                 dtype=np.int64)
+tissue_index = SpatialIndex(TW)
+_, _pair = tissue_index.query(TW * np.array([-1.0, 1.0, 1.0]))
 
 # ---- Bounded mane mask + rim fade (before face culling)
 # Extend face mask all the way below the muzzle and LipCage so lower-muzzle
 # and oral-margin vertices are completely excluded from ManeShell.
 lip_mask = np.array([i in lip_set_tw for i in range(N_tw)], dtype=bool)
 face = ((TW[:, 1] > eye_y - 0.02 * L) & (np.abs(TW[:, 0]) < 0.28 * L)) | lip_mask
+# Forehead wedge (7b): the first build's shell edge overhung the brow
+# as a slab - the face opening now also takes the front-top wedge so
+# the shell's edge lands behind the brow line.
 face = face | ((TW[:, 2] > eye_z + 0.08 * L)
                & (TW[:, 1] > eye_y - 0.10 * L)
                & (np.abs(TW[:, 0]) < 0.14 * L))
@@ -434,19 +441,8 @@ def unfold_exterior_vec(W_in, F_in, pin_extra=None, target_dot=0.10, max_iters=8
     E1 = np.array(e1_l, dtype=np.int64)
     v2e_a = {v: np.array(es, dtype=np.int64) for v, es in v2e.items()}
 
-    def _dots(P, idx=None):
-        a0 = E0 if idx is None else E0[idx]
-        a1 = E1 if idx is None else E1[idx]
-        n0 = np.cross(P[a0[:, 1]] - P[a0[:, 0]], P[a0[:, 2]] - P[a0[:, 0]])
-        n1 = np.cross(P[a1[:, 1]] - P[a1[:, 0]], P[a1[:, 2]] - P[a1[:, 0]])
-        l0 = np.linalg.norm(n0, axis=1)
-        l1 = np.linalg.norm(n1, axis=1)
-        ok = (l0 > 1e-11) & (l1 > 1e-11)
-        return np.where(ok, np.einsum("ij,ij->i", n0, n1)
-                        / np.where(ok, l0 * l1, 1.0), -1.0)
-
     W_o = W_in.copy()
-    if float(_dots(W_o).min()) >= target_dot:
+    if float(dihedral_dots(W_o, E0, E1).min()) >= target_dot:
         return W_o
     kd = KDTree(len(W_o))
     for i, p in enumerate(W_o):
@@ -467,10 +463,10 @@ def unfold_exterior_vec(W_in, F_in, pin_extra=None, target_dot=0.10, max_iters=8
     extra_pins = set(pin_extra) if pin_extra else set()
     passes = [(pins, max_iters, False), (extra_pins, max(200, max_iters), True)]
     for pass_pins, pass_iters, allow_lap in passes:
-        if float(_dots(W_o).min()) >= target_dot:
+        if float(dihedral_dots(W_o, E0, E1).min()) >= target_dot:
             break
         for it in range(pass_iters):
-            ds = _dots(W_o)
+            ds = dihedral_dots(W_o, E0, E1)
             if float(ds.min()) >= target_dot:
                 break
             bad_ei = np.where(ds < target_dot)[0]
@@ -494,14 +490,6 @@ def unfold_exterior_vec(W_in, F_in, pin_extra=None, target_dot=0.10, max_iters=8
                 for v, np_v in lap_upd.items():
                     W_o[v] = np_v
 
-            def _vloss(vi, pos):
-                old = W_o[vi].copy()
-                W_o[vi] = pos
-                dl = _dots(W_o, v2e_a[vi])
-                W_o[vi] = old
-                pen = np.maximum(0.0, margin_t - dl)
-                return float(np.dot(pen, pen) + 10.0 * np.sum(dl <= -0.999999))
-
             grad = {}
             for v in cand:
                 if v not in v2e_a:
@@ -510,7 +498,10 @@ def unfold_exterior_vec(W_in, F_in, pin_extra=None, target_dot=0.10, max_iters=8
                 for ax in range(3):
                     st = np.zeros(3)
                     st[ax] = eps
-                    gv[ax] = (_vloss(v, W_o[v] + st) - _vloss(v, W_o[v] - st)) / (2 * eps)
+                    gv[ax] = (
+                        vertex_dihedral_loss(W_o, v, W_o[v] + st, E0, E1, v2e_a, margin_t)
+                        - vertex_dihedral_loss(W_o, v, W_o[v] - st, E0, E1, v2e_a, margin_t)
+                    ) / (2 * eps)
                 gn = float(np.linalg.norm(gv))
                 if gn > 1e-9:
                     grad[v] = gv / gn * min(0.0012 if allow_lap else 0.0006, 0.0003 * gn)
@@ -683,7 +674,7 @@ for s in ("L", "R"):
     etree = BVHTree.FromPolygons([Vector(v) for v in EW], etris,
                                  all_triangles=True)
     ov = len(mane_tree.overlap(etree))
-    d_q = np.sqrt(((EW[:, None, :] - TW_raw[None, :, :]) ** 2).sum(-1)).min(axis=1)
+    d_q, _ = tw_raw_index.query(EW)
     qb = EW[d_q < np.percentile(d_q, 25)].mean(axis=0)
     tip = EW[int(np.argmax(np.linalg.norm(EW - qb, axis=1)))]
     dir_v = tip - qb

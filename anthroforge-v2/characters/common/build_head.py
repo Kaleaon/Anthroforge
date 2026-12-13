@@ -50,10 +50,8 @@ from collections import defaultdict
 import json
 import math
 import sys
-from collections import defaultdict
 from pathlib import Path
 
-import bmesh
 import bpy
 import numpy as np
 from mathutils import Matrix, Vector
@@ -63,13 +61,17 @@ from mathutils.kdtree import KDTree
 _V2_ROOT = Path(__file__).resolve().parents[2]
 _DEFAULT_BASE = str(_V2_ROOT / "base-head-v6" / "neutral_base_head_v6.glb")
 
-
-def world_co(o):
-    M = np.array(o.matrix_world)
-    co = np.empty(len(o.data.vertices) * 3)
-    o.data.vertices.foreach_get("co", co)
-    co = co.reshape(-1, 3)
-    return co @ M[:3, :3].T + M[:3, 3], M
+_CHARS_DIR = str(Path(__file__).resolve().parent.parent)
+_V2 = str(Path(__file__).resolve().parents[2])
+for _p in (_CHARS_DIR, _V2):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+from common.spatial import SpatialIndex  # noqa: E402
+from v2_common.geom import (  # noqa: E402
+    dihedral_dots,
+    vertex_dihedral_loss,
+    world_co,
+)
 
 
 def set_world(o, W, M):
@@ -190,18 +192,8 @@ def _unfold_exterior(W_in, o, target_dot=0.06, max_iters=80):
     E1 = np.array(e1_l, dtype=np.int64)
     v2e_a = {v: np.array(es, dtype=np.int64) for v, es in v2e.items()}
 
-    def _dots(P, idx=None):
-        a0 = E0 if idx is None else E0[idx]
-        a1 = E1 if idx is None else E1[idx]
-        n0 = np.cross(P[a0[:, 1]] - P[a0[:, 0]], P[a0[:, 2]] - P[a0[:, 0]])
-        n1 = np.cross(P[a1[:, 1]] - P[a1[:, 0]], P[a1[:, 2]] - P[a1[:, 0]])
-        l0 = np.linalg.norm(n0, axis=1)
-        l1 = np.linalg.norm(n1, axis=1)
-        ok = (l0 > 1e-11) & (l1 > 1e-11)
-        return np.where(ok, np.einsum("ij,ij->i", n0, n1) / np.where(ok, l0 * l1, 1.0), -1.0)
-
     W_out = W_in.copy()
-    if float(_dots(W_out).min()) >= target_dot:
+    if float(dihedral_dots(W_out, E0, E1).min()) >= target_dot:
         return W_out
     kd = KDTree(len(W_out))
     for i, p in enumerate(W_out):
@@ -225,10 +217,10 @@ def _unfold_exterior(W_in, o, target_dot=0.06, max_iters=80):
         adj_u[int(c)].update((int(a), int(b)))
     passes = [(pins, max_iters, False), (pin_cage | extremum_pins, max(160, max_iters), True)]
     for pass_pins, pass_iters, allow_lap in passes:
-        if float(_dots(W_out).min()) >= target_dot:
+        if float(dihedral_dots(W_out, E0, E1).min()) >= target_dot:
             break
         for it in range(pass_iters):
-            ds = _dots(W_out)
+            ds = dihedral_dots(W_out, E0, E1)
             if float(ds.min()) >= target_dot:
                 break
             bad_ei = np.where(ds < target_dot)[0]
@@ -251,14 +243,6 @@ def _unfold_exterior(W_in, o, target_dot=0.06, max_iters=80):
                 for v, np_v in lap_upd.items():
                     W_out[v] = np_v
 
-            def _vloss(vi, pos):
-                old = W_out[vi].copy()
-                W_out[vi] = pos
-                d_loc = _dots(W_out, v2e_a[vi])
-                W_out[vi] = old
-                pen = np.maximum(0.0, margin_t - d_loc)
-                return float(np.dot(pen, pen) + 10.0 * np.sum(d_loc <= -0.999999))
-
             grad = {}
             for v in cand:
                 if v not in v2e_a:
@@ -267,7 +251,10 @@ def _unfold_exterior(W_in, o, target_dot=0.06, max_iters=80):
                 for ax in range(3):
                     st = np.zeros(3)
                     st[ax] = eps
-                    gv[ax] = (_vloss(v, W_out[v] + st) - _vloss(v, W_out[v] - st)) / (2 * eps)
+                    gv[ax] = (
+                        vertex_dihedral_loss(W_out, v, W_out[v] + st, E0, E1, v2e_a, margin_t)
+                        - vertex_dihedral_loss(W_out, v, W_out[v] - st, E0, E1, v2e_a, margin_t)
+                    ) / (2 * eps)
                 gn = float(np.linalg.norm(gv))
                 if gn > 1e-9:
                     grad[v] = gv / gn * min(0.0012 if allow_lap else 0.0006, 0.0003 * gn)
@@ -393,6 +380,8 @@ def build_head(char, vector, base, outdir, tongue_scale=1.0,
         if _o.type == "MESH":
             _o.rotation_mode = "XYZ"
 
+    import bmesh
+
     objs = {o.name: o for o in bpy.data.objects if o.type == "MESH"}
     for _o in objs.values():
         _bm = bmesh.new()
@@ -432,16 +421,8 @@ def build_head(char, vector, base, outdir, tongue_scale=1.0,
                         float,
                     )
                     _tw, _ = world_co(_target)
-                    _kd = KDTree(len(_rw))
-                    for _ri, _rp in enumerate(_rw):
-                        _kd.insert(_rp, _ri)
-                    _kd.balance()
-                    _dists = np.empty(len(_tw), float)
-                    _nn = np.empty(len(_tw), int)
-                    for _ti, _tp in enumerate(_tw):
-                        _, _idx, _d = _kd.find(_tp)
-                        _nn[_ti] = _idx
-                        _dists[_ti] = _d
+                    _tree = SpatialIndex(_rw)
+                    _dists, _nn = _tree.query(_tw)
                     for _g in _ref.vertex_groups:
                         if _tname == "Tongue" and not _g.name.startswith("Tongue"):
                             continue
@@ -715,13 +696,14 @@ def build_head(char, vector, base, outdir, tongue_scale=1.0,
 
     # ------------------------------------------------------------- ears
     ear_report = {}
+    tw2_index = SpatialIndex(TW2)
     for sname in ("L", "R"):
         ear = objs[f"Ear_{sname}"]
         EW2, EM2 = world_co(ear)
         # base = ear verts nearest the DEFORMED skull surface (divergence
         # from Sen, see header); re-seat by the local surface delta so the
         # ear keeps its original offset from the skull
-        d = np.sqrt(((EW2[:, None, :] - TW2[None, :, :]) ** 2).sum(-1)).min(axis=1)
+        d, _ = tw2_index.query(EW2)
         base_mask = d < np.percentile(d, 25)
         ebase = EW2[base_mask].mean(axis=0)
         # material-point delta: the tissue vertex nearest the ear base
@@ -904,14 +886,13 @@ def build_head(char, vector, base, outdir, tongue_scale=1.0,
     rim_j_set = set()
     if len(tcage) > 0 and len(jcage) > 0:
         TP_b, JP_b = TW[tcage], JW0[jcage]
-        d_b = np.sqrt(((TP_b[:, None, :] - JP_b[None, :, :]) ** 2).sum(-1))
-        jmin_b = d_b.argmin(axis=1)
-        rim_ti = np.where(d_b[np.arange(len(TP_b)), jmin_b] < 0.0012 * L)[0]
+        d_b_min, jmin_b = SpatialIndex(JP_b).query(TP_b)
+        rim_ti = np.where(d_b_min < 0.0012 * L)[0]
         rim_ji = jmin_b[rim_ti]
 
         if len(rim_ti) > 0:
             rim_pts_jb = JP_b[rim_ji]
-            dj_b = np.sqrt(((JP_b[:, None, :] - rim_pts_jb[None, :, :]) ** 2).sum(-1)).min(axis=1)
+            dj_b, _ = SpatialIndex(rim_pts_jb).query(JP_b)
             grade_jc = np.exp(-((dj_b / (0.018 * L)) ** 2))
             JC_tis_target = eval_tissue_stack(JW0[jcage])
             JW_cur, JM_cur = world_co(jaw)

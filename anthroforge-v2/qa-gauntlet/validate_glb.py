@@ -33,6 +33,11 @@ from collections import defaultdict
 
 import numpy as np
 
+_V2 = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _V2 not in sys.path:
+    sys.path.insert(0, _V2)
+from v2_common.geom import detect_lipcage_verts as _detect_lipcage_verts  # noqa: E402
+
 # ---------------------------------------------------------------- contract
 # The AnthroForge 36-bone rig, verbatim from anthroforge_3d_pro_v2.html
 # (BONE_HIERARCHY). Order matters for the app; the check compares as a set
@@ -300,80 +305,6 @@ def _get_hm08_reference():
     return _HM08_REF_CACHE
 
 
-def _detect_lipcage_verts(Fw):
-    """Detect the 81x5 LipCage oral-margin quad strip topologically so its
-    intentional interior tuck folds are exempted while exterior folds fail."""
-    ef = defaultdict(list)
-    adj = defaultdict(set)
-    for fi, (a, b, c) in enumerate(Fw):
-        for u, v in ((a, b), (b, c), (c, a)):
-            ef[(min(int(u), int(v)), max(int(u), int(v)))].append(fi)
-            adj[int(u)].add(int(v))
-            adj[int(v)].add(int(u))
-    bnd = defaultdict(list)
-    for (u, v), fs in ef.items():
-        if len(fs) == 1:
-            bnd[u].append(v)
-            bnd[v].append(u)
-    seen, loops = set(), []
-    for s in sorted(bnd):
-        if s in seen:
-            continue
-        lp = [s]
-        seen.add(s)
-        prev, cur = -1, s
-        while True:
-            nxt = [x for x in bnd[cur] if x != prev]
-            if not nxt:
-                break
-            w = nxt[0]
-            if w == s or w in seen:
-                break
-            lp.append(w)
-            seen.add(w)
-            prev, cur = cur, w
-        loops.append(lp)
-    if not loops:
-        return set()
-    loops.sort(key=len, reverse=True)
-    lp = loops[0]
-    n_lp = len(lp)
-    if n_lp < 95:
-        return set()
-    cands = []
-    for i in range(n_lp):
-        arc = [lp[(i + k) % n_lp] for k in range(81)]
-        if len(adj[arc[0]]) <= 3 and len(adj[arc[-1]]) <= 3:
-            d4 = sum(1 for v in arc[1:-1] if len(adj[v]) == 4)
-            if d4 >= 70:
-                cands.append((d4, i, arc))
-    if not cands:
-        return set()
-    cands.sort(reverse=True)
-    _, i0, row0 = cands[0]
-    left_col = [lp[(i0 - k) % n_lp] for k in range(5)]
-    right_col = [lp[(i0 + 80 + k) % n_lp] for k in range(5)]
-    rows = [row0]
-    used = set(row0)
-    for r in range(1, 5):
-        pr = rows[-1]
-        cr = [None] * 81
-        cr[0] = left_col[r]
-        cr[80] = right_col[r]
-        used.add(cr[0])
-        used.add(cr[80])
-        for c in range(1, 80):
-            com = (adj[pr[c]] & adj[cr[c - 1]]) - used
-            if not com:
-                return set()
-            v = (next(iter(com)) if len(com) == 1
-                 else min(com, key=lambda x: len(adj[x])))
-            cr[c] = v
-            used.add(v)
-        rows.append(cr)
-    return {v for r in rows for v in r}
-
-
 def _audit_welded_mesh(pos, tris_idx, label=None, tol=1e-5, is_combined_avatar=False):
     """Weld coincident finite positions and audit bloat, manifoldness, and
     exterior dihedral folds (dot < 0.01)."""
@@ -563,6 +494,10 @@ def scene_mesh_instances(gltf, world=None):
     return by_mesh
 
 
+_MAX_WELD_SPAN_PRODUCT = 1 << 62
+_MAX_EDGE_KEY_BITS = 63
+
+
 def analyze_primitive_components(wpos, tris, weld_tol=1e-6, vol_eps=1e-12):
     """Split a triangle primitive into position-welded, edge-connected
     components and compute per-component manifoldness and centroid-shifted
@@ -585,9 +520,28 @@ def analyze_primitive_components(wpos, tris, weld_tol=1e-6, vol_eps=1e-12):
     if len(wpos) == 0 or len(tris) == 0 or not np.isfinite(wpos).all():
         return empty
 
-    q = np.ascontiguousarray(np.round(wpos / weld_tol).astype(np.int64))
-    row_view = q.view(np.dtype((np.void, q.dtype.itemsize * 3))).ravel()
-    _, rep_idx, weld_id = np.unique(row_view, return_index=True, return_inverse=True)
+    q = np.round(wpos / weld_tol).astype(np.int64)
+    q0 = q.min(axis=0)
+    q1 = q.max(axis=0)
+    span_x = int(q1[0]) - int(q0[0]) + 1
+    span_y = int(q1[1]) - int(q0[1]) + 1
+    span_z = int(q1[2]) - int(q0[2]) + 1
+    if span_x * span_y * span_z < _MAX_WELD_SPAN_PRODUCT:
+        sy = np.int64(span_y)
+        sz = np.int64(span_z)
+        qkey = ((q[:, 0] - q0[0]) * sy + (q[:, 1] - q0[1])) * sz + (q[:, 2] - q0[2])
+        order = np.argsort(qkey, kind="mergesort")
+        skey = qkey[order]
+        is_first = np.empty(len(skey), dtype=np.bool_)
+        is_first[0] = True
+        is_first[1:] = skey[1:] != skey[:-1]
+        rep_idx = order[is_first]
+        weld_id = np.empty(len(skey), dtype=np.int64)
+        weld_id[order] = np.cumsum(is_first, dtype=np.int64) - 1
+    else:
+        q = np.ascontiguousarray(q)
+        row_view = q.view(np.dtype((np.void, q.dtype.itemsize * 3))).ravel()
+        _, rep_idx, weld_id = np.unique(row_view, return_index=True, return_inverse=True)
     pw = wpos[rep_idx]
     nw = len(pw)
 
@@ -601,14 +555,20 @@ def analyze_primitive_components(wpos, tris, weld_tol=1e-6, vol_eps=1e-12):
     parent = np.arange(nw, dtype=np.int64)
     u = np.concatenate([tw[:, 0], tw[:, 1], tw[:, 2]])
     v = np.concatenate([tw[:, 1], tw[:, 2], tw[:, 0]])
+    au = u
+    av = v
     for _ in range(nw.bit_length() + 4):
-        ru = parent[u]
-        rv = parent[v]
+        ru = parent[au]
+        rv = parent[av]
         diff = ru != rv
         if not np.any(diff):
             break
-        hi = np.maximum(ru[diff], rv[diff])
-        lo = np.minimum(ru[diff], rv[diff])
+        ru = ru[diff]
+        rv = rv[diff]
+        au = ru
+        av = rv
+        hi = np.maximum(ru, rv)
+        lo = np.minimum(ru, rv)
         np.minimum.at(parent, hi, lo)
         while True:
             nxt = parent[parent]
@@ -616,45 +576,120 @@ def analyze_primitive_components(wpos, tris, weld_tol=1e-6, vol_eps=1e-12):
                 break
             parent = nxt
 
-    _, comp_id = np.unique(parent[tw[:, 0]], return_inverse=True)
-    n_comp = int(comp_id.max()) + 1
+    tri_roots = parent[tw[:, 0]]
+    used = np.zeros(nw, dtype=np.bool_)
+    used[tri_roots] = True
+    n_comp = int(used.sum())
+    root_to_comp = np.full(nw, -1, dtype=np.int64)
+    root_to_comp[used] = np.arange(n_comp, dtype=np.int64)
+    vert_comp = root_to_comp[parent]
+    comp_id = vert_comp[tw[:, 0]]
     tri_counts = np.bincount(comp_id, minlength=n_comp)
 
-    src = u
-    dst = v
-    e_comp = np.tile(comp_id, 3)
-    ukey = np.minimum(src, dst) * nw + np.maximum(src, dst)
-    _, u_first, ucounts = np.unique(ukey, return_index=True, return_counts=True)
-    u_comp = e_comp[u_first]
-    comp_bnd = np.bincount(u_comp, weights=(ucounts == 1), minlength=n_comp)
-    comp_nm = np.bincount(u_comp, weights=(ucounts > 2), minlength=n_comp)
+    shift = nw.bit_length()
+    if 2 * shift + 1 < _MAX_EDGE_KEY_BITS:
+        lo_e = np.minimum(u, v)
+        hi_e = np.maximum(u, v)
+        ekey = (((lo_e << shift) | hi_e) << 1) | (u > v).astype(np.int64)
+        ekey.sort()
 
-    dkey = src * nw + dst
-    _, d_first, dcounts = np.unique(dkey, return_index=True, return_counts=True)
-    comp_wconf = np.bincount(e_comp[d_first], weights=(dcounts >= 2), minlength=n_comp)
+        same_prev = ekey[1:] == ekey[:-1]
+        winding_conflicts = int(same_prev[0]) + int(
+            np.count_nonzero(same_prev[1:] & ~same_prev[:-1])
+        )
 
-    # Centroid-shifted signed volume per component (avoids float cancellation)
-    cent = np.stack([
-        np.bincount(comp_id, weights=pw[tw[:, 0], k], minlength=n_comp) / np.maximum(tri_counts, 1)
-        for k in range(3)
-    ], axis=1)
-    c0 = cent[comp_id]
-    a = pw[tw[:, 0]] - c0
-    b = pw[tw[:, 1]] - c0
-    c = pw[tw[:, 2]] - c0
-    tri_vol6 = np.einsum("ij,ij->i", a, np.cross(b, c))
-    comp_vol = np.bincount(comp_id, weights=tri_vol6, minlength=n_comp) / 6.0
+        ukey = ekey >> 1
+        change = np.flatnonzero(ukey[1:] != ukey[:-1]) + 1
+        starts = np.empty(len(change) + 1, dtype=np.int64)
+        starts[0] = 0
+        starts[1:] = change
+        ucounts = np.empty(len(starts), dtype=np.int64)
+        ucounts[:-1] = starts[1:] - starts[:-1]
+        ucounts[-1] = len(ukey) - starts[-1]
+
+        bnd_idx = np.flatnonzero(ucounts == 1)
+        if len(bnd_idx):
+            comp_bnd = np.bincount(
+                vert_comp[ukey[starts[bnd_idx]] >> shift], minlength=n_comp
+            )
+        else:
+            comp_bnd = np.zeros(n_comp, dtype=np.int64)
+
+        nm_idx = np.flatnonzero(ucounts > 2)
+        if len(nm_idx):
+            comp_nm = np.bincount(
+                vert_comp[ukey[starts[nm_idx]] >> shift], minlength=n_comp
+            )
+        else:
+            comp_nm = np.zeros(n_comp, dtype=np.int64)
+    else:
+        e_comp = vert_comp[u]
+        upairs = np.ascontiguousarray(
+            np.column_stack([np.minimum(u, v), np.maximum(u, v)])
+        )
+        uview = upairs.view(np.dtype((np.void, upairs.dtype.itemsize * 2))).ravel()
+        _, u_first, ucounts = np.unique(uview, return_index=True, return_counts=True)
+        u_comp = e_comp[u_first]
+        comp_bnd = np.bincount(u_comp, weights=(ucounts == 1), minlength=n_comp)
+        comp_nm = np.bincount(u_comp, weights=(ucounts > 2), minlength=n_comp)
+
+        dpairs = np.ascontiguousarray(np.column_stack([u, v]))
+        dview = dpairs.view(np.dtype((np.void, dpairs.dtype.itemsize * 2))).ravel()
+        _, dcounts = np.unique(dview, return_counts=True)
+        winding_conflicts = int((dcounts >= 2).sum())
 
     closed = (tri_counts >= 4) & (comp_bnd == 0) & (comp_nm == 0)
-    neg_closed = closed & (comp_vol < -vol_eps)
-    closed_vol_sum = float(comp_vol[closed].sum()) if np.any(closed) else 0.0
+    n_closed = int(closed.sum())
+    neg_closed_count = 0
+    closed_vol_sum = 0.0
+    if n_closed > 0:
+        # Centroid-shifted signed volume only for closed components (avoids float cancellation)
+        if n_closed == n_comp:
+            ctw = tw
+            c_comp = comp_id
+        else:
+            tri_closed = closed[comp_id]
+            ctw = tw[tri_closed]
+            c_comp = comp_id[tri_closed]
+
+        p0 = pw[ctw[:, 0]]
+        denom = np.maximum(tri_counts, 1)
+        cx = np.bincount(c_comp, weights=p0[:, 0], minlength=n_comp) / denom
+        cy = np.bincount(c_comp, weights=p0[:, 1], minlength=n_comp) / denom
+        cz = np.bincount(c_comp, weights=p0[:, 2], minlength=n_comp) / denom
+
+        c0x = cx[c_comp]
+        c0y = cy[c_comp]
+        c0z = cz[c_comp]
+
+        ax = p0[:, 0] - c0x
+        ay = p0[:, 1] - c0y
+        az = p0[:, 2] - c0z
+        p1 = pw[ctw[:, 1]]
+        bx = p1[:, 0] - c0x
+        by = p1[:, 1] - c0y
+        bz = p1[:, 2] - c0z
+        p2 = pw[ctw[:, 2]]
+        cx_ = p2[:, 0] - c0x
+        cy_ = p2[:, 1] - c0y
+        cz_ = p2[:, 2] - c0z
+
+        tri_vol6 = (
+            ax * (by * cz_ - bz * cy_)
+            + ay * (bz * cx_ - bx * cz_)
+            + az * (bx * cy_ - by * cx_)
+        )
+        comp_vol = np.bincount(c_comp, weights=tri_vol6, minlength=n_comp) / 6.0
+        neg_closed_count = int((closed & (comp_vol < -vol_eps)).sum())
+        closed_vol_sum = float(comp_vol[closed].sum())
+
     return {
         "components": n_comp,
-        "closed_components": int(closed.sum()),
-        "negative_volume_components": int(neg_closed.sum()),
+        "closed_components": n_closed,
+        "negative_volume_components": neg_closed_count,
         "boundary_edges": int(comp_bnd.sum()),
         "nonmanifold_edges": int(comp_nm.sum()),
-        "winding_conflicts": int(comp_wconf.sum()),
+        "winding_conflicts": int(winding_conflicts),
         "signed_volume_m3": closed_vol_sum,
     }
 

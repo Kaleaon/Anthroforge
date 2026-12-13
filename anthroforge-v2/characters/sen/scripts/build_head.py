@@ -26,7 +26,7 @@ Run: HOME=/tmp/af_home xvfb-run blender -b --python build_head.py
 """
 import json
 import math
-from collections import defaultdict
+import sys
 from pathlib import Path
 
 import bmesh
@@ -35,7 +35,13 @@ import numpy as np
 
 HERE = Path(__file__).resolve().parent
 SEN = HERE.parent
-V2 = SEN.parent.parent
+CHARS = SEN.parent
+V2 = CHARS.parent
+for _p in (str(CHARS), str(V2)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+from common.spatial import SpatialIndex  # noqa: E402
+from v2_common.geom import world_co  # noqa: E402
 SRC = V2 / "base-head-v3/neutral_base_head_v3.glb"
 WORK = SEN / "work"
 
@@ -56,14 +62,6 @@ for _o in objs.values():
         _o.data.polygons.foreach_set("use_smooth", [True] * len(_o.data.polygons))
     _o.data.update()
 print("head objects:", sorted(objs))
-
-
-def world_co(o):
-    M = np.array(o.matrix_world)
-    co = np.empty(len(o.data.vertices) * 3)
-    o.data.vertices.foreach_get("co", co)
-    co = co.reshape(-1, 3)
-    return co @ M[:3, :3].T + M[:3, 3], M
 
 
 def set_world(o, W, M):
@@ -268,12 +266,12 @@ HW[:, 1] = hinge[1] + (HW[:, 1] - hinge[1]) * (1.0 + (fj - 1.0) * 0.5)
 set_world(th, HW, HMx)
 
 # ------------------------------------------------------------- ears
+tw_index = SpatialIndex(TW)
 for sname in ("L", "R"):
     ear = objs[f"Ear_{sname}"]
     EW2, EM2 = world_co(ear)
-    # base = ear verts nearest the skull surface (min dist to tissue;
-    # brute force — Blender's python has no scipy, meshes are small)
-    d = np.sqrt(((EW2[:, None, :] - TW[None, :, :]) ** 2).sum(-1)).min(axis=1)
+    # base = ear verts nearest the skull surface (min dist to tissue)
+    d, _ = tw_index.query(EW2)
     base = EW2[d < np.percentile(d, 25)].mean(axis=0)
     tip = EW2[np.argmax(np.linalg.norm(EW2 - base, axis=1))]
     axis = tip - base

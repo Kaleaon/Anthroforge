@@ -34,8 +34,12 @@ import numpy as np
 from mathutils.kdtree import KDTree
 
 sys.path.insert(0, str(Path(__file__).parent))
+_V2 = str(Path(__file__).resolve().parents[3])
+if _V2 not in sys.path:
+    sys.path.insert(0, _V2)
 import kaleaon_fields as F
 from kaleaon_io import fold_stats, group_weights, set_world, world_co
+from v2_common.geom import dihedral_dots, vertex_dihedral_loss  # noqa: E402
 
 CHAR = Path(__file__).resolve().parents[1]
 V = {k: float(v) for k, v in json.loads(
@@ -201,18 +205,8 @@ def unfold_exterior(W_in, o, cage_idx, pin_idx, target_dot=0.06, max_iters=80):
     E1 = np.array(e1_l, dtype=np.int64)
     v2e_a = {v: np.array(es, dtype=np.int64) for v, es in v2e.items()}
 
-    def _dots(P, idx=None):
-        a0 = E0 if idx is None else E0[idx]
-        a1 = E1 if idx is None else E1[idx]
-        n0 = np.cross(P[a0[:, 1]] - P[a0[:, 0]], P[a0[:, 2]] - P[a0[:, 0]])
-        n1 = np.cross(P[a1[:, 1]] - P[a1[:, 0]], P[a1[:, 2]] - P[a1[:, 0]])
-        l0 = np.linalg.norm(n0, axis=1)
-        l1 = np.linalg.norm(n1, axis=1)
-        ok = (l0 > 1e-11) & (l1 > 1e-11)
-        return np.where(ok, np.einsum("ij,ij->i", n0, n1) / np.where(ok, l0 * l1, 1.0), -1.0)
-
     W_out = W_in.copy()
-    if float(_dots(W_out).min()) >= target_dot:
+    if float(dihedral_dots(W_out, E0, E1).min()) >= target_dot:
         return W_out
     kd = KDTree(len(W_out))
     for i, p in enumerate(W_out):
@@ -226,7 +220,7 @@ def unfold_exterior(W_in, o, cage_idx, pin_idx, target_dot=0.06, max_iters=80):
     margin_t = target_dot + 0.06
     eps = 1e-5
     for _ in range(max_iters):
-        ds = _dots(W_out)
+        ds = dihedral_dots(W_out, E0, E1)
         if float(ds.min()) >= target_dot:
             break
         bad_ei = np.where(ds < target_dot)[0]
@@ -238,14 +232,6 @@ def unfold_exterior(W_in, o, cage_idx, pin_idx, target_dot=0.06, max_iters=80):
         if not cand:
             break
 
-        def _vloss(vi, pos):
-            old = W_out[vi].copy()
-            W_out[vi] = pos
-            d_loc = _dots(W_out, v2e_a[vi])
-            W_out[vi] = old
-            pen = np.maximum(0.0, margin_t - d_loc)
-            return float(np.dot(pen, pen) + 10.0 * np.sum(d_loc <= -0.999999))
-
         grad = {}
         for v in cand:
             if v not in v2e_a:
@@ -254,7 +240,10 @@ def unfold_exterior(W_in, o, cage_idx, pin_idx, target_dot=0.06, max_iters=80):
             for ax in range(3):
                 st = np.zeros(3)
                 st[ax] = eps
-                gv[ax] = (_vloss(v, W_out[v] + st) - _vloss(v, W_out[v] - st)) / (2 * eps)
+                gv[ax] = (
+                    vertex_dihedral_loss(W_out, v, W_out[v] + st, E0, E1, v2e_a, margin_t)
+                    - vertex_dihedral_loss(W_out, v, W_out[v] - st, E0, E1, v2e_a, margin_t)
+                ) / (2 * eps)
             gn = float(np.linalg.norm(gv))
             if gn > 1e-9:
                 grad[v] = gv / gn * min(0.0006, 0.00025 * gn)

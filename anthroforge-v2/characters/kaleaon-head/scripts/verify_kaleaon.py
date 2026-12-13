@@ -17,15 +17,18 @@ HERE = Path(__file__).resolve().parent
 CHAR = HERE.parent
 CHARS = CHAR.parent
 V2 = CHARS.parent
-if str(CHARS) not in sys.path:
-    sys.path.insert(0, str(CHARS))
+for _p in (str(CHARS), str(V2)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
+from common.spatial import SpatialIndex  # noqa: E402
 from common.verify_head import (  # noqa: E402
     ear_base_len,
     glb_meshes,
     rulers,
     run_verify,
 )
+from v2_common.geom import detect_lipcage_verts  # noqa: E402
 
 DEFAULT_BASE = V2 / "base-head-v6" / "neutral_base_head_v6.glb"
 DEFAULT_BUILT = CHAR / "kaleaon_head.glb"
@@ -64,12 +67,13 @@ def section_at(M, yc):
     return float(band[:, 0].max() - band[:, 0].min()) if len(band) else None
 
 
-def ear_tips(M, R):
+def ear_tips(M, R, tissue_index=None):
     res = {}
     tis = W(M, "TissueHead")
+    tis_idx = tissue_index if tissue_index is not None else SpatialIndex(tis)
     for s in ("L", "R"):
         E = W(M, f"Ear_{s}")
-        qb = ear_base_len(E, tis)[0]
+        qb = ear_base_len(E, tis, tissue_index=tis_idx)[0]
         d = np.linalg.norm(E - qb, axis=1)
         tip_tracked = E[int(np.argmax(d))]
         tip_maxz = E[int(np.argmax(E[:, 2]))]
@@ -90,7 +94,7 @@ def heights(M, R):
 
 
 # --- S14 growth-ray burial + all-285-vertex silhouette containment ----
-def ray_burial(M):
+def ray_burial(M, tissue_index=None):
     """For each ear:
     1. Cast the growth ray from the quartile base through the tracked tip;
        buried if the mane surface along the ray lies at or beyond the tip
@@ -127,11 +131,12 @@ def ray_burial(M):
         grid[key] = max(grid[key], abs(float(p[0])))
 
     tis = W(M, "TissueHead")
+    tis_idx = tissue_index if tissue_index is not None else SpatialIndex(tis)
     res = {}
     for s in ("L", "R"):
         E = W(M, f"Ear_{s}")
         side = 1.0 if E[:, 0].mean() >= 0 else -1.0
-        qb = ear_base_len(E, tis)[0]
+        qb = ear_base_len(E, tis, tissue_index=tis_idx)[0]
         d = np.linalg.norm(E - qb, axis=1)
         tip = E[int(np.argmax(d))]
         direction = tip - qb
@@ -191,10 +196,9 @@ def node_trans(path):
             for n in g["nodes"] if "mesh" in n}
 
 
-def symmetry(M, name):
-    from scipy.spatial import cKDTree
+def symmetry(M, name, index=None):
     V = W(M, name)
-    tree = cKDTree(V)
+    tree = index if index is not None else SpatialIndex(V)
     src = V[V[:, 0] > 0.002]
     mir = src * np.array([-1.0, 1.0, 1.0])
     d, _ = tree.query(mir)
@@ -215,80 +219,10 @@ def _weld_mesh(V, tris, tol=1e-5):
     return Vw, Fw[keep]
 
 
-def _detect_lipcage_verts(Fw):
-    ef = defaultdict(list)
-    adj = defaultdict(set)
-    for fi, (a, b, c) in enumerate(Fw):
-        for u, v in ((a, b), (b, c), (c, a)):
-            ef[(min(int(u), int(v)), max(int(u), int(v)))].append(fi)
-            adj[int(u)].add(int(v))
-            adj[int(v)].add(int(u))
-    bnd = defaultdict(list)
-    for (u, v), fs in ef.items():
-        if len(fs) == 1:
-            bnd[u].append(v)
-            bnd[v].append(u)
-    seen, loops = set(), []
-    for s in sorted(bnd):
-        if s in seen:
-            continue
-        lp = [s]
-        seen.add(s)
-        prev, cur = -1, s
-        while True:
-            nxt = [x for x in bnd[cur] if x != prev]
-            if not nxt:
-                break
-            w = nxt[0]
-            if w == s or w in seen:
-                break
-            lp.append(w)
-            seen.add(w)
-            prev, cur = cur, w
-        loops.append(lp)
-    if not loops:
-        return set()
-    loops.sort(key=len, reverse=True)
-    lp = loops[0]
-    n_lp = len(lp)
-    if n_lp < 95:
-        return set()
-    cands = []
-    for i in range(n_lp):
-        arc = [lp[(i + k) % n_lp] for k in range(81)]
-        if len(adj[arc[0]]) <= 3 and len(adj[arc[-1]]) <= 3:
-            d4 = sum(1 for v in arc[1:-1] if len(adj[v]) == 4)
-            if d4 >= 70:
-                cands.append((d4, i, arc))
-    if not cands:
-        return set()
-    cands.sort(reverse=True)
-    _, i0, row0 = cands[0]
-    left_col = [lp[(i0 - k) % n_lp] for k in range(5)]
-    right_col = [lp[(i0 + 80 + k) % n_lp] for k in range(5)]
-    rows = [row0]
-    used = set(row0)
-    for r in range(1, 5):
-        pr = rows[-1]
-        cr = [None] * 81
-        cr[0] = left_col[r]
-        cr[80] = right_col[r]
-        used.add(cr[0])
-        used.add(cr[80])
-        for c in range(1, 80):
-            com = (adj[pr[c]] & adj[cr[c - 1]]) - used
-            if not com:
-                return set()
-            v = (next(iter(com)) if len(com) == 1
-                 else min(com, key=lambda x: len(adj[x])))
-            cr[c] = v
-            used.add(v)
-        rows.append(cr)
-    return {v for r in rows for v in r}
 def fold_gate(M, name, R):
     V, tris = M[name][0], M[name][1]
     Vw, Fw = _weld_mesh(V, tris)
-    cset = (_detect_lipcage_verts(Fw)
+    cset = (detect_lipcage_verts(Fw)
             if name in ("TissueHead", "Jaw") else set())
     cage_face = np.array([all(int(v) in cset for v in t) for t in Fw],
                          dtype=bool)
@@ -345,12 +279,24 @@ def bloat_summary(M):
 def verify_kaleaon(base=DEFAULT_BASE, built=DEFAULT_BUILT,
                    vector=DEFAULT_VECTOR, out=DEFAULT_OUT,
                    head_verify_out=DEFAULT_HEAD_VERIFY_OUT):
-    run_verify(base, built, vector, head_verify_out)
-
     Mb = glb_meshes(base)
     Mk = glb_meshes(built)
-    Rb = rulers(Mb)
-    Rk = rulers(Mk)
+    tis_index_b = SpatialIndex(W(Mb, "TissueHead"))
+    tis_index_k = SpatialIndex(W(Mk, "TissueHead"))
+
+    run_verify(
+        base,
+        built,
+        vector,
+        head_verify_out,
+        base_meshes=Mb,
+        built_meshes=Mk,
+        base_tissue_index=tis_index_b,
+        built_tissue_index=tis_index_k,
+    )
+
+    Rb = rulers(Mb, tissue_index=tis_index_b)
+    Rk = rulers(Mk, tissue_index=tis_index_k)
     res = {}
 
     Cb = {n: Mb[n][0] for n in ("Eyeball_L", "Eyeball_R")}
@@ -377,8 +323,10 @@ def verify_kaleaon(base=DEFAULT_BASE, built=DEFAULT_BUILT,
         "built": (Rk["nose"] - eck[1]) / Lk}
 
     # --- S10 ear tip height (above palate, built-L units) ----------------
-    res["S10_ear_tip_height"] = {"base": ear_tips(Mb, Rb),
-                                 "built": ear_tips(Mk, Rk)}
+    res["S10_ear_tip_height"] = {
+        "base": ear_tips(Mb, Rb, tissue_index=tis_index_b),
+        "built": ear_tips(Mk, Rk, tissue_index=tis_index_k),
+    }
 
     # --- S11 head height: palate->crown and total extent -----------------
     res["S11_head_height"] = {"base": heights(Mb, Rb),
@@ -396,7 +344,7 @@ def verify_kaleaon(base=DEFAULT_BASE, built=DEFAULT_BUILT,
     }
 
     # --- S14 growth-ray burial -------------------------------------------
-    res["S14_growth_ray"] = ray_burial(Mk)
+    res["S14_growth_ray"] = ray_burial(Mk, tissue_index=tis_index_k)
 
     # --- S15 brow projection ----------------------------------------------
     res["S15_brow_projection"] = {"base": brow_proj(Mb, Rb, ecb),
@@ -410,8 +358,10 @@ def verify_kaleaon(base=DEFAULT_BASE, built=DEFAULT_BUILT,
                               "built_Tongue": ntk["Tongue"]}
 
     # --- S18 symmetry (mirrored nearest-vertex) ---------------------------
-    res["S18_symmetry"] = {n: symmetry(Mk, n)
-                           for n in ("TissueHead", "Jaw", "ManeShell")}
+    res["S18_symmetry"] = {
+        n: symmetry(Mk, n, index=(tis_index_k if n == "TissueHead" else None))
+        for n in ("TissueHead", "Jaw", "ManeShell")
+    }
 
     # --- S19 welded fold & vertex bloat gate ------------------------------
     res["S19_fold_gate"] = {
