@@ -154,13 +154,42 @@
     return { offsets: offsets, indices: flat };
   }
 
+  function spatialHashTableSize(count) {
+    var target = Math.max(16, count * 2);
+    var size = 16;
+    while (size < target && size < (1 << 24)) size <<= 1;
+    return size;
+  }
+
   function buildBilateralMirrorMap(positions, tolerance) {
-    var tol = tolerance || 2.5e-4;
+    var tol = (typeof tolerance === 'number' && tolerance > 0) ? tolerance : 2.5e-4;
     var tolSq = tol * tol;
     var numVerts = (positions.length / 3) | 0;
     var mirrorIndex = new Int32Array(numVerts);
     var sideSign = new Int8Array(numVerts);
     mirrorIndex.fill(-1);
+    if (numVerts === 0) {
+      return { mirrorIndex: mirrorIndex, sideSign: sideSign };
+    }
+
+    // Slightly expand cell size by 1e-6 relative margin so vertices within exact
+    // Euclidean distance <= tol never miss a 27-cell neighborhood due to float ULP.
+    var invCell = 1 / (tol * (1 + 1e-6));
+    var tableSize = spatialHashTableSize(numVerts);
+    var mask = tableSize - 1;
+    var head = new Int32Array(tableSize);
+    head.fill(-1);
+    var next = new Int32Array(numVerts);
+
+    // Insert all vertices in ascending index order; prepend produces descending u chains.
+    for (var i = 0; i < numVerts; i++) {
+      var icx = Math.floor(positions[i * 3] * invCell) | 0;
+      var icy = Math.floor(positions[i * 3 + 1] * invCell) | 0;
+      var icz = Math.floor(positions[i * 3 + 2] * invCell) | 0;
+      var ih = (Math.imul(icx, 73856093) ^ Math.imul(icy, 19349663) ^ Math.imul(icz, 83492791)) & mask;
+      next[i] = head[ih];
+      head[ih] = i;
+    }
 
     for (var v = 0; v < numVerts; v++) {
       var vx = positions[v * 3];
@@ -174,16 +203,29 @@
       sideSign[v] = vx > 0 ? 1 : -1;
       if (mirrorIndex[v] !== -1) continue;
       var targetX = -vx;
+      var qcx = Math.floor(targetX * invCell) | 0;
+      var qcy = Math.floor(vy * invCell) | 0;
+      var qcz = Math.floor(vz * invCell) | 0;
       var bestIdx = -1;
       var bestDistSq = tolSq;
-      for (var u = v + 1; u < numVerts; u++) {
-        var dx = positions[u * 3] - targetX;
-        var dy = positions[u * 3 + 1] - vy;
-        var dz = positions[u * 3 + 2] - vz;
-        var dSq = dx * dx + dy * dy + dz * dz;
-        if (dSq <= bestDistSq) {
-          bestDistSq = dSq;
-          bestIdx = u;
+      for (var ox = -1; ox <= 1; ox++) {
+        var hx = Math.imul((qcx + ox) | 0, 73856093);
+        for (var oy = -1; oy <= 1; oy++) {
+          var hxy = hx ^ Math.imul((qcy + oy) | 0, 19349663);
+          for (var oz = -1; oz <= 1; oz++) {
+            var h = (hxy ^ Math.imul((qcz + oz) | 0, 83492791)) & mask;
+            for (var u = head[h]; u !== -1; u = next[u]) {
+              if (u <= v) break;
+              var dx = positions[u * 3] - targetX;
+              var dy = positions[u * 3 + 1] - vy;
+              var dz = positions[u * 3 + 2] - vz;
+              var dSq = dx * dx + dy * dy + dz * dz;
+              if (dSq < bestDistSq || (dSq === bestDistSq && u > bestIdx)) {
+                bestDistSq = dSq;
+                bestIdx = u;
+              }
+            }
+          }
         }
       }
       if (bestIdx !== -1) {
@@ -470,7 +512,7 @@
   }
 
   function weldMeshVertices(BABYLON, mesh, epsilon) {
-    var eps = epsilon || 1e-5;
+    var eps = (typeof epsilon === 'number' && epsilon > 0) ? epsilon : 1e-5;
     var epsSq = eps * eps;
     var oldPos = mesh.getVerticesData(BABYLON.VertexBuffer.PositionKind);
     var oldIdx = mesh.getIndices();
@@ -486,17 +528,36 @@
     var newUVList = [];
     var uniqueCount = 0;
 
+    var invCell = 1 / (eps * (1 + 1e-6));
+    var tableSize = spatialHashTableSize(oldCount);
+    var mask = tableSize - 1;
+    var head = new Int32Array(tableSize);
+    head.fill(-1);
+    var next = new Int32Array(oldCount);
+
     for (var i = 0; i < oldCount; i++) {
       var x = oldPos[i * 3], y = oldPos[i * 3 + 1], z = oldPos[i * 3 + 2];
       if (Math.abs(x) < 1e-6) x = 0;
+      var gcx = Math.floor(x * invCell) | 0;
+      var gcy = Math.floor(y * invCell) | 0;
+      var gcz = Math.floor(z * invCell) | 0;
       var found = -1;
-      for (var u = 0; u < uniqueCount; u++) {
-        var dx = newPosList[u * 3] - x;
-        var dy = newPosList[u * 3 + 1] - y;
-        var dz = newPosList[u * 3 + 2] - z;
-        if (dx * dx + dy * dy + dz * dz <= epsSq) {
-          found = u;
-          break;
+      for (var ox = -1; ox <= 1; ox++) {
+        var hx = Math.imul((gcx + ox) | 0, 73856093);
+        for (var oy = -1; oy <= 1; oy++) {
+          var hxy = hx ^ Math.imul((gcy + oy) | 0, 19349663);
+          for (var oz = -1; oz <= 1; oz++) {
+            var h = (hxy ^ Math.imul((gcz + oz) | 0, 83492791)) & mask;
+            for (var u = head[h]; u !== -1; u = next[u]) {
+              if (found !== -1 && u >= found) continue;
+              var dx = newPosList[u * 3] - x;
+              var dy = newPosList[u * 3 + 1] - y;
+              var dz = newPosList[u * 3 + 2] - z;
+              if (dx * dx + dy * dy + dz * dz <= epsSq) {
+                found = u;
+              }
+            }
+          }
         }
       }
       if (found !== -1) {
@@ -514,6 +575,9 @@
         } else {
           newUVList.push(0, 0);
         }
+        var insH = (Math.imul(gcx, 73856093) ^ Math.imul(gcy, 19349663) ^ Math.imul(gcz, 83492791)) & mask;
+        next[uniqueCount] = head[insH];
+        head[insH] = uniqueCount;
         uniqueCount++;
       }
     }
@@ -725,7 +789,7 @@
 
     var basePositions = new Float32Array(positions);
     var csr = buildUniqueNeighborsCSR(numVerts, indices);
-    var sym = buildBilateralMirrorMap(basePositions, 5e-4);
+    var sym = symAdjusted ? buildBilateralMirrorMap(basePositions, 5e-4) : preMirror;
 
     // Compute cross-section axis centers & regional skull thickness per vertex
     var axisCenters = new Float32Array(numVerts * 3);

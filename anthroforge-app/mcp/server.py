@@ -90,30 +90,51 @@ def _character_from_args(arguments: dict):
 
 
 def _validate_character(arguments: dict) -> dict:
-    """#27: validate a character + return its effective vector."""
-    from core.build import Library, _merge_warnings, evaluate_character
+    """#27: validate a character (sliders + anatomy parts) + return its effective vector."""
+    from core.anatomy import validate_character_anatomy
+    from core.build import Library, _character_body_plan, _merge_warnings, evaluate_character
 
     character = _character_from_args(arguments)
     library = Library.load_cached()
-    report, effective = evaluate_character(character, library)
+    adult_enabled = bool(arguments.get("adult_content_enabled", False))
+    body_plan = arguments.get("body_plan")
+    strict_parts = bool(arguments.get("strict_parts", False))
+    report, effective = evaluate_character(
+        character,
+        library,
+        adult_content_enabled=adult_enabled,
+        body_plan=body_plan,
+        strict_parts=strict_parts,
+    )
+    anat = validate_character_anatomy(
+        character.parts,
+        library.anatomy,
+        body_plan=_character_body_plan(character, body_plan),
+        adult_content_enabled=adult_enabled,
+        strict_unknown=strict_parts,
+    )
     return {
         "ok": report.ok,
         "errors": report.errors,
         "warnings": _merge_warnings(report, effective),
         "effective_sliders": effective.sliders,
         "derived": effective.derived,
+        "resolved_parts": anat.resolved_parts,
+        "unapplied_parts": anat.unapplied_parts,
     }
 
 
 def _export_run(arguments: dict) -> dict:
-    """#20: evaluate a character onto its base, route requested format
-    (``glb`` or ``stl``) and print profile explicitly, and run QA.
+    """#20: evaluate a character onto its base, assemble validated parts,
+    route requested format (``glb`` or ``stl``) and print profile explicitly
+    (exporting a 36-bone skinned GLB or print-ready STL), and run QA.
     Arguments: 'character' (record) or 'path' (.afchar.json), 'out' (output path),
     optional 'format' ('glb'|'stl', default 'glb'), 'profile'
     ('miniature_30mm'|'miniature_34mm'|'wearable'), 'include_base',
     'separate_base', 'base_out', 'base_diameter_mm', 'base_height_mm',
     'strength_pass', 'min_wall_mm', 'target_height_mm', 'belly_variant',
-    'strict', 'run_qa', 'include_anatomy_layers'."""
+    'strict', 'run_qa', 'adult_content_enabled', 'body_plan',
+    'include_anatomy_layers'."""
     from core.build import (
         SUPPORTED_EXPORT_FORMATS,
         Library,
@@ -163,6 +184,8 @@ def _export_run(arguments: dict) -> dict:
             belly_variant=arguments.get("belly_variant"),
             strict=bool(arguments.get("strict", False)),
             run_qa=bool(arguments.get("run_qa", True)),
+            adult_content_enabled=bool(arguments.get("adult_content_enabled", False)),
+            body_plan=arguments.get("body_plan"),
             include_anatomy_layers=bool(arguments.get("include_anatomy_layers", True)),
         )
     return {
@@ -177,6 +200,8 @@ def _export_run(arguments: dict) -> dict:
         "base_stl_path": report.base_stl_path,
         "applied": report.applied,
         "unapplied": report.unapplied,
+        "assembled_parts": report.assembled_parts,
+        "unapplied_parts": report.unapplied_parts,
         "flips_body": report.flips_body,
         "flips_head": report.flips_head,
         "flips_all": report.flips_all,

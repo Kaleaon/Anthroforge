@@ -4,11 +4,13 @@ on:
   pull_request:
     paths:
       - "anthroforge-app/**"
+      - "anthroforge-v2/**"
       - ".github/workflows/python-core-tests.yml"
   push:
     branches: [main]
     paths:
       - "anthroforge-app/**"
+      - "anthroforge-v2/**"
       - ".github/workflows/python-core-tests.yml"
 
 jobs:
