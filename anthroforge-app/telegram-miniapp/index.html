@@ -1703,20 +1703,18 @@
      * - Normal organic Coat + Ventral Countershading colors, OR
      * - Live 4-Bone Linear Blend Skinning Weight Heatmap for `state.selectedBone`
      */
-    function refreshSkinWeightHeatmapView() {
+    function refreshSkinWeightHeatmapView(targetMeshes = avatarMeshGroup) {
       const targetBoneIdx = BONE_INDEX_MAP[state.selectedBone] ?? 0;
       let influencedVerts = 0;
       let maxWeightSeen = 0;
 
-      avatarMeshGroup.forEach(mesh => {
+      targetMeshes.forEach(mesh => {
         if (!mesh.metadata || !mesh.metadata.coatColors) return;
         if (!state.showWeightHeatmap) {
-          const defMat = mesh.metadata.defaultMaterial || materials.organicSkin;
-          if (mesh.material !== defMat) mesh.material = defMat;
-          if (mesh.metadata.sculptMask || mesh.metadata.isHeatmapPainted) {
-            mesh.metadata.isHeatmapPainted = false;
-            sculptController.refreshMeshMaskColors(mesh);
-          }
+          if (!mesh.metadata.heatmapActive) return;
+          mesh.material = mesh.metadata.defaultMaterial || materials.organicSkin;
+          sculptController.refreshMeshMaskColors(mesh);
+          mesh.metadata.heatmapActive = false;
           return;
         }
 
@@ -1725,7 +1723,11 @@
         if (!mIndices || !mWeights) return;
 
         const numVerts = mIndices.length / 4;
-        const heatColors = new Float32Array(numVerts * 4);
+        let heatColors = mesh.metadata.heatColors;
+        if (!heatColors || heatColors.length !== numVerts * 4) {
+          heatColors = new Float32Array(numVerts * 4);
+          mesh.metadata.heatColors = heatColors;
+        }
 
         for (let v = 0; v < numVerts; v++) {
           let wForSelectedBone = 0;
@@ -1745,9 +1747,16 @@
           heatColors[v * 4 + 3] = 1.0;
         }
 
-        mesh.setVerticesData(BABYLON.VertexBuffer.ColorKind, heatColors, true);
-        mesh.metadata.isHeatmapPainted = true;
+        const hasColorBuf = typeof mesh.isVerticesDataPresent === 'function'
+          ? mesh.isVerticesDataPresent(BABYLON.VertexBuffer.ColorKind)
+          : !!mesh.getVerticesData(BABYLON.VertexBuffer.ColorKind);
+        if (hasColorBuf && typeof mesh.updateVerticesData === 'function') {
+          mesh.updateVerticesData(BABYLON.VertexBuffer.ColorKind, heatColors, true);
+        } else {
+          mesh.setVerticesData(BABYLON.VertexBuffer.ColorKind, heatColors, true);
+        }
         mesh.material = materials.weightHeatmap;
+        mesh.metadata.heatmapActive = true;
       });
 
       const statsEl = document.getElementById('lbl-bone-weight-stats');
@@ -1758,6 +1767,35 @@
       if (bannerBoneEl) {
         bannerBoneEl.textContent = state.selectedBone;
       }
+    }
+
+    function updateAvatarCoatColorsFromState() {
+      avatarMeshGroup.forEach(mesh => {
+        if (!mesh.metadata) return;
+        if (mesh.metadata.coatBlendWeights) {
+          AFSculpt.updateLoftCoatColors(BABYLON, mesh, state.colors, {
+            skipVertexUpload: state.showWeightHeatmap
+          });
+          if (!state.showWeightHeatmap && mesh.metadata.sculptCache && mesh.metadata.sculptCache.sculptMask) {
+            const mask = mesh.metadata.sculptCache.sculptMask;
+            for (let i = 0; i < mask.length; i++) {
+              if (mask[i] > 1e-4) {
+                sculptController.refreshMeshMaskColors(mesh);
+                break;
+              }
+            }
+          }
+        } else if (mesh.metadata.coatColors && mesh.metadata.defaultMaterial && mesh.metadata.defaultMaterial.diffuseColor) {
+          const baseCol = mesh.metadata.defaultMaterial.diffuseColor;
+          const cols = mesh.metadata.coatColors;
+          for (let i = 0; i < cols.length; i += 4) {
+            cols[i] = baseCol.r;
+            cols[i + 1] = baseCol.g;
+            cols[i + 2] = baseCol.b;
+            cols[i + 3] = 1.0;
+          }
+        }
+      });
     }
 
     function pushSculptUndo(mesh) {
@@ -1772,7 +1810,30 @@
       sculptController.undoStroke();
     }
 
-    function attachPartMesh(mesh, boneName, mat, allowedBoneNames = null) {
+    const ALL_AVATAR_SLOTS = ['torso', 'pelvis', 'head', 'ears', 'armL', 'armR', 'legL', 'legR', 'wings', 'tail'];
+    let currentBuildSlot = null;
+
+    function inferSlotFromBoneName(boneName) {
+      if (!boneName) return 'torso';
+      if (boneName === 'Head' || boneName === 'Jaw') return 'head';
+      if (boneName === 'Ear_L' || boneName === 'Ear_R') return 'ears';
+      if (boneName.startsWith('Gen')) return 'pelvis';
+      if (boneName === 'Shoulder_L' || boneName === 'Elbow_L' || boneName === 'Wrist_L') return 'armL';
+      if (boneName === 'Shoulder_R' || boneName === 'Elbow_R' || boneName === 'Wrist_R') return 'armR';
+      if (/^(Thumb|Index|Middle|Ring|Pinky)[123]_L$/.test(boneName)) return 'armL';
+      if (/^(Thumb|Index|Middle|Ring|Pinky)[123]_R$/.test(boneName)) return 'armR';
+      if (boneName === 'Hip_L' || boneName === 'Knee_L' || boneName === 'Ankle_L' || boneName === 'Foot_L') return 'legL';
+      if (boneName === 'Hip_R' || boneName === 'Knee_R' || boneName === 'Ankle_R' || boneName === 'Foot_R') return 'legR';
+      if (boneName.startsWith('Wing_')) return 'wings';
+      if (boneName.startsWith('Tail_')) return 'tail';
+      return 'torso';
+    }
+
+    function attachPartMesh(mesh, boneName, mat, allowedBoneNames = null, slot = null) {
+      if (typeof allowedBoneNames === 'string') {
+        slot = allowedBoneNames;
+        allowedBoneNames = null;
+      }
       // === v2: bake the bind-pose world transform into the vertices, unparent,
       // and bind the mesh to the real Skeleton (below, after weights are computed).
       mesh.parent = rigNodes[boneName];
@@ -1790,7 +1851,9 @@
       mesh.material = chosenMat;
       mesh.metadata = mesh.metadata || {};
       mesh.metadata.boneName = boneName;
+      mesh.metadata.slot = slot || currentBuildSlot || inferSlotFromBoneName(boneName);
       mesh.metadata.defaultMaterial = chosenMat;
+      mesh.metadata.heatmapActive = false;
       sculptController.registerPartOnAttach(mesh, boneName, preBakeInfo);
 
       // Ensure every mesh has a Coat Color buffer so Heatmap Mode & Mask Preview toggle cleanly
@@ -1875,7 +1938,366 @@
       ].join('|');
     }
 
+    const avatarUpdateScheduler = {
+      rafId: null,
+      materials: false,
+      coatColors: false,
+      rigPose: false,
+      skinWeights: false,
+      fullRebuild: false,
+      slots: new Set()
+    };
+
+    function clearPendingAvatarUpdates() {
+      if (avatarUpdateScheduler.rafId !== null) {
+        if (typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(avatarUpdateScheduler.rafId);
+        }
+        avatarUpdateScheduler.rafId = null;
+      }
+      avatarUpdateScheduler.materials = false;
+      avatarUpdateScheduler.coatColors = false;
+      avatarUpdateScheduler.rigPose = false;
+      avatarUpdateScheduler.skinWeights = false;
+      avatarUpdateScheduler.fullRebuild = false;
+      avatarUpdateScheduler.slots.clear();
+    }
+
+    function hasPendingAvatarUpdates() {
+      return avatarUpdateScheduler.fullRebuild ||
+        avatarUpdateScheduler.materials ||
+        avatarUpdateScheduler.coatColors ||
+        avatarUpdateScheduler.rigPose ||
+        avatarUpdateScheduler.skinWeights ||
+        avatarUpdateScheduler.slots.size > 0;
+    }
+
+    function scheduleAvatarUpdate(opts = {}) {
+      if (opts.fullRebuild) avatarUpdateScheduler.fullRebuild = true;
+      if (opts.materials) avatarUpdateScheduler.materials = true;
+      if (opts.coatColors) avatarUpdateScheduler.coatColors = true;
+      if (opts.rigPose) avatarUpdateScheduler.rigPose = true;
+      if (opts.skinWeights) avatarUpdateScheduler.skinWeights = true;
+      if (opts.slots) {
+        for (const s of opts.slots) avatarUpdateScheduler.slots.add(s);
+      }
+      if (!hasPendingAvatarUpdates()) return;
+      if (avatarUpdateScheduler.rafId === null) {
+        if (typeof requestAnimationFrame === 'function') {
+          avatarUpdateScheduler.rafId = requestAnimationFrame(() => {
+            avatarUpdateScheduler.rafId = null;
+            flushPendingAvatarUpdates();
+          });
+        } else {
+          flushPendingAvatarUpdates();
+        }
+      }
+    }
+
+    function flushPendingAvatarUpdates() {
+      if (avatarUpdateScheduler.rafId !== null) {
+        if (typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(avatarUpdateScheduler.rafId);
+        }
+        avatarUpdateScheduler.rafId = null;
+      }
+      if (!hasPendingAvatarUpdates()) return;
+
+      const doFull = avatarUpdateScheduler.fullRebuild;
+      const doMaterials = avatarUpdateScheduler.materials;
+      const doCoatColors = avatarUpdateScheduler.coatColors;
+      const doRigPose = avatarUpdateScheduler.rigPose;
+      const doSkinWeights = avatarUpdateScheduler.skinWeights;
+      const dirtySlots = Array.from(avatarUpdateScheduler.slots);
+      avatarUpdateScheduler.fullRebuild = false;
+      avatarUpdateScheduler.materials = false;
+      avatarUpdateScheduler.coatColors = false;
+      avatarUpdateScheduler.rigPose = false;
+      avatarUpdateScheduler.skinWeights = false;
+      avatarUpdateScheduler.slots.clear();
+
+      if (doFull) {
+        rebuildAvatarGeometry();
+        return;
+      }
+      if (dirtySlots.length > 0 || doRigPose) {
+        rebuildAvatarSlots(dirtySlots, { updateRigPose: doRigPose });
+      }
+      if (doMaterials) {
+        updateMaterialsFromState();
+      }
+      if (doCoatColors) {
+        updateAvatarCoatColorsFromState();
+      }
+      if (doSkinWeights) {
+        avatarMeshGroup.forEach(m => {
+          if (m.metadata && m.metadata.boneName) {
+            computeMeshSkinWeights(m, m.metadata.boneName, m.metadata.allowedBones || null);
+          }
+        });
+        refreshSkinWeightHeatmapView();
+      }
+    }
+    window.flushPendingAvatarUpdates = flushPendingAvatarUpdates;
+
+    function computeBodyBuildParams() {
+      const base = BASE_BODY_PROFILES[state.baseBody] || BASE_BODY_PROFILES.max;
+      const samsonBoost = (state.bodyslide.samson / 100) * 0.28;
+      const samuelBelly = (state.bodyslide.samuel / 100) * 0.34;
+      const samaelLean = (state.bodyslide.samael / 100) * 0.22;
+      const gluteBoost = (state.bodyslide.glutes / 100) * 0.65;
+      return { base, samsonBoost, samuelBelly, samaelLean, gluteBoost };
+    }
+
+    function syncRigBindPoseNodes(params) {
+      const { base, samsonBoost, samuelBelly, samaelLean } = params;
+      rigNodes['Root'].scaling.setAll(state.morphs.height);
+      rigNodes['Tail_1'].position.z = -0.14;
+      rigNodes['Tail_2'].position.z = -0.30 * state.morphs.tail;
+      rigNodes['Tail_3'].position.z = -0.32 * state.morphs.tail;
+
+      const sScale = state.morphs.shoulders * (base.shoulderWidth + samsonBoost - samaelLean * 0.3);
+      const hScale = base.hipWidth + samuelBelly * 0.25;
+
+      rigNodes['Shoulder_L'].position.set(0.21 * sScale, 0.20, 0);
+      rigNodes['Shoulder_R'].position.set(-0.21 * sScale, 0.20, 0);
+      rigNodes['Hip_L'].position.set(0.135 * hScale, -0.05, 0);
+      rigNodes['Hip_R'].position.set(-0.135 * hScale, -0.05, 0);
+
+      const isDigiL = state.equipped.legL !== 'leg_plantigrade';
+      const isDigiR = state.equipped.legR !== 'leg_plantigrade';
+      rigNodes['Knee_L'].position.set(0.01, -0.36, isDigiL ? 0.10 : 0.02);
+      rigNodes['Ankle_L'].position.set(0, -0.32, isDigiL ? -0.16 : -0.02);
+      rigNodes['Foot_L'].position.set(0, isDigiL ? -0.24 : -0.27, isDigiL ? 0.14 : 0.08);
+
+      rigNodes['Knee_R'].position.set(-0.01, -0.36, isDigiR ? 0.10 : 0.02);
+      rigNodes['Ankle_R'].position.set(0, -0.32, isDigiR ? -0.16 : -0.02);
+      rigNodes['Foot_R'].position.set(0, isDigiR ? -0.24 : -0.27, isDigiR ? 0.14 : 0.08);
+
+      // Compute exact bind-pose sole height so Root shifts soles directly onto y = 0 across all height scales & leg parts
+      const footLocalYL = 1.04 - 0.05 - 0.36 - 0.32 + (isDigiL ? -0.24 : -0.27);
+      const footLocalYR = 1.04 - 0.05 - 0.36 - 0.32 + (isDigiR ? -0.24 : -0.27);
+      const soleLocalOffset = -0.006; // footCushion sphere bottom: 0.028 - 0.068/2
+      const expectedMinSoleY = (Math.min(footLocalYL, footLocalYR) + soleLocalOffset) * state.morphs.height;
+      rigNodes['Root'].position.set(0, -expectedMinSoleY, 0);
+
+      // Update XPMSE / SoS 6-Bone Genital Chain Positions based on SoS Length Slider
+      const sosLen = state.sos.length;
+      rigNodes['GenBase'].position.set(0, -0.08, 0.135 * state.morphs.torso);
+      rigNodes['GenScrot'].position.set(0, -0.04 * state.sos.scrot, 0.01);
+      rigNodes['Gen01'].position.set(0, 0.005, 0.03 * sosLen);
+      rigNodes['Gen02'].position.set(0, -0.005, 0.055 * sosLen);
+      rigNodes['Gen03'].position.set(0, 0.00, 0.055 * sosLen);
+      rigNodes['Gen04'].position.set(0, 0.005, 0.045 * sosLen);
+    }
+
+    function runSlotBuilder(slot, fn) {
+      const prevSlot = currentBuildSlot;
+      currentBuildSlot = slot;
+      try {
+        fn();
+      } finally {
+        currentBuildSlot = prevSlot;
+      }
+    }
+
+    function buildSingleSlotGeometry(slot, params) {
+      const { base, samsonBoost, samuelBelly, samaelLean, gluteBoost } = params;
+      runSlotBuilder(slot, () => {
+        if (slot === 'torso') {
+          buildTorsoGeometry(state.equipped.torso, base, { samsonBoost, samuelBelly, samaelLean, gluteBoost });
+        } else if (slot === 'pelvis') {
+          buildPelvicSoSGeometry(state.equipped.pelvis);
+        } else if (slot === 'head') {
+          buildHeadGeometry(state.equipped.head);
+        } else if (slot === 'ears') {
+          buildEarsGeometry(state.equipped.ears);
+        } else if (slot === 'armL') {
+          buildArmGeometry(state.equipped.armL, 'L', 1, base, samsonBoost);
+        } else if (slot === 'armR') {
+          buildArmGeometry(state.equipped.armR, 'R', -1, base, samsonBoost);
+        } else if (slot === 'legL') {
+          buildLegGeometry(state.equipped.legL, 'L', 1, base, samsonBoost);
+        } else if (slot === 'legR') {
+          buildLegGeometry(state.equipped.legR, 'R', -1, base, samsonBoost);
+        } else if (slot === 'wings') {
+          buildWingsGeometry(state.equipped.wings);
+        } else if (slot === 'tail') {
+          buildTailGeometry(state.equipped.tail);
+        }
+      });
+    }
+
+    function finalizeGroundAndLegMetrics() {
+      // Measure actual lowest foot vertex Y and apply any residual grounding shift so sole is strictly at y = 0
+      let actualMinY = Infinity;
+      let minYL = Infinity, minYR = Infinity;
+      for (let i = 0; i < avatarMeshGroup.length; i++) {
+        const m = avatarMeshGroup[i];
+        const bname = m.metadata && m.metadata.boneName;
+        if (bname !== 'Foot_L' && bname !== 'Foot_R') continue;
+        const pos = m.getVerticesData(BABYLON.VertexBuffer.PositionKind);
+        if (!pos) continue;
+        let sideMin = Infinity;
+        for (let v = 1; v < pos.length; v += 3) {
+          if (pos[v] < sideMin) sideMin = pos[v];
+        }
+        if (bname === 'Foot_L' && sideMin < minYL) minYL = sideMin;
+        if (bname === 'Foot_R' && sideMin < minYR) minYR = sideMin;
+        if (sideMin < actualMinY) actualMinY = sideMin;
+      }
+      if (Number.isFinite(actualMinY) && Math.abs(actualMinY) > 1e-5) {
+        rigNodes['Root'].position.y -= actualMinY;
+        for (let i = 0; i < avatarMeshGroup.length; i++) {
+          const m = avatarMeshGroup[i];
+          const pos = m.getVerticesData(BABYLON.VertexBuffer.PositionKind);
+          if (!pos) continue;
+          for (let v = 1; v < pos.length; v += 3) pos[v] -= actualMinY;
+          if (m.metadata && m.metadata.bindPositions) {
+            const bp = m.metadata.bindPositions;
+            for (let v = 1; v < bp.length; v += 3) bp[v] -= actualMinY;
+          }
+          if (typeof m.updateVerticesData === 'function') m.updateVerticesData(BABYLON.VertexBuffer.PositionKind, pos);
+          if (typeof m.refreshBoundingInfo === 'function') m.refreshBoundingInfo();
+        }
+        if (Number.isFinite(minYL)) minYL -= actualMinY;
+        if (Number.isFinite(minYR)) minYR -= actualMinY;
+      }
+      state.bindRootY = rigNodes['Root'].position.y;
+      refreshCachedBindBonePositions();
+
+      // Cache per-side leg metrics for 2-bone analytic IK
+      const isDigiL = state.equipped.legL !== 'leg_plantigrade';
+      const isDigiR = state.equipped.legR !== 'leg_plantigrade';
+      const hS = state.morphs.height;
+      const computeLegSideMetrics = (sideKey, isDigi, measuredMinY) => {
+        const hipPos = rigNodes['Hip_' + sideKey].position;
+        const kneePos = rigNodes['Knee_' + sideKey].position;
+        const anklePos = rigNodes['Ankle_' + sideKey].position;
+        const footPos = rigNodes['Foot_' + sideKey].position;
+        const footWorld = rigNodes['Foot_' + sideKey].getAbsolutePosition();
+        const L1 = Math.hypot(kneePos.y, kneePos.z) * hS;
+        const L2 = Math.hypot(anklePos.y, anklePos.z) * hS;
+        const restTheta1 = Math.atan2(-kneePos.z, -kneePos.y);
+        const restTheta2 = Math.atan2(-anklePos.z, -anklePos.y);
+        const soleBelowFoot = Number.isFinite(measuredMinY) ? (footWorld.y - measuredMinY) : (0.006 * hS);
+        const restFootWorld = footWorld.clone();
+        const legLen = L1 + L2 + Math.hypot(footPos.y, footPos.z) * hS;
+        return {
+          isDigi, L1, L2, restTheta1, restTheta2,
+          ankleToFootY: footPos.y * hS,
+          ankleToFootZ: footPos.z * hS,
+          soleBelowFoot,
+          restFootX: restFootWorld.x,
+          restFootZ: restFootWorld.z,
+          restSoleY: Number.isFinite(measuredMinY) ? measuredMinY : 0,
+          hipLocalX: hipPos.x,
+          hipLocalY: hipPos.y,
+          hipLocalZ: hipPos.z,
+          legLen
+        };
+      };
+      state.legMetrics = {
+        L: computeLegSideMetrics('L', isDigiL, minYL),
+        R: computeLegSideMetrics('R', isDigiR, minYR)
+      };
+    }
+
+    function rebuildAvatarSlots(slotNames, options = {}) {
+      const slotSet = new Set(slotNames || []);
+      const updateRigPose = !!options.updateRigPose;
+      if (slotSet.size === 0 && !updateRigPose) return;
+
+      const savedRotations = {};
+      const savedPelvisY = rigNodes['Pelvis'].position.y;
+      const prevRootY = rigNodes['Root'].position.y;
+      BONE_HIERARCHY.forEach(def => {
+        const n = rigNodes[def.name];
+        if (!n) return;
+        savedRotations[def.name] = { x: n.rotation.x, y: n.rotation.y, z: n.rotation.z };
+        n.rotation.set(0, 0, 0);
+        n.rotationQuaternion = null;
+        n.scaling.set(1, 1, 1);
+      });
+      rigNodes['Pelvis'].position.set(0, 1.04, 0);
+      rigNodes['Root'].scaling.setAll(state.morphs.height);
+
+      const params = computeBodyBuildParams();
+      if (updateRigPose) {
+        syncRigBindPoseNodes(params);
+        refreshCachedBindBonePositions();
+      }
+
+      if (slotSet.size > 0) {
+        const kept = [];
+        for (let i = 0; i < avatarMeshGroup.length; i++) {
+          const m = avatarMeshGroup[i];
+          const mSlot = (m.metadata && m.metadata.slot) || inferSlotFromBoneName(m.metadata && m.metadata.boneName);
+          if (slotSet.has(mSlot)) {
+            m.dispose();
+          } else {
+            kept.push(m);
+          }
+        }
+        avatarMeshGroup = kept;
+
+        if (updateRigPose) {
+          const deltaRootY = rigNodes['Root'].position.y - prevRootY;
+          if (Math.abs(deltaRootY) > 1e-5) {
+            for (let i = 0; i < avatarMeshGroup.length; i++) {
+              const m = avatarMeshGroup[i];
+              const pos = m.getVerticesData(BABYLON.VertexBuffer.PositionKind);
+              if (!pos) continue;
+              for (let v = 1; v < pos.length; v += 3) pos[v] += deltaRootY;
+              if (m.metadata && m.metadata.bindPositions) {
+                const bp = m.metadata.bindPositions;
+                for (let v = 1; v < bp.length; v += 3) bp[v] += deltaRootY;
+              }
+              if (typeof m.updateVerticesData === 'function') m.updateVerticesData(BABYLON.VertexBuffer.PositionKind, pos);
+              if (typeof m.refreshBoundingInfo === 'function') m.refreshBoundingInfo();
+            }
+          }
+        }
+
+        if (slotSet.has('head')) {
+          sculptController.beginHeadRebuild();
+        }
+      }
+
+      const prevCount = avatarMeshGroup.length;
+      ALL_AVATAR_SLOTS.forEach(slot => {
+        if (slotSet.has(slot)) {
+          buildSingleSlotGeometry(slot, params);
+        }
+      });
+      const newlyBuilt = avatarMeshGroup.slice(prevCount);
+
+      if (slotSet.has('legL') || slotSet.has('legR') || updateRigPose) {
+        finalizeGroundAndLegMetrics();
+      }
+
+      if (updateRigPose) {
+        applyMorphScalers();
+        refreshSkeletonBindPose();
+      }
+
+      rigNodes['Pelvis'].position.y = savedPelvisY;
+      BONE_HIERARCHY.forEach(def => {
+        const n = rigNodes[def.name];
+        const r = savedRotations[def.name];
+        if (n && r) n.rotation.set(r.x, r.y, r.z);
+      });
+
+      if (state.showWeightHeatmap && newlyBuilt.length > 0) {
+        refreshSkinWeightHeatmapView(newlyBuilt);
+      }
+      lastGeometrySig = computeGeometrySignature();
+      lastGeometryHeight = state.morphs.height;
+      updatePolyCounter();
+    }
+
     function rebuildAvatarGeometry() {
+      clearPendingAvatarUpdates();
       if (scene) {
         scene.blockMaterialDirtyMechanism = true;
         scene.blockfreeActiveMeshesAndRenderingGroups = true;
@@ -1950,135 +2372,13 @@
         n.scaling.set(1, 1, 1);
       });
       rigNodes['Pelvis'].position.set(0, 1.04, 0);
-      rigNodes['Root'].scaling.setAll(state.morphs.height);
-      rigNodes['Tail_1'].position.z = -0.14;
-      rigNodes['Tail_2'].position.z = -0.30 * state.morphs.tail;
-      rigNodes['Tail_3'].position.z = -0.32 * state.morphs.tail;
 
-      const base = BASE_BODY_PROFILES[state.baseBody] || BASE_BODY_PROFILES.max;
-      // Apply SAM / BodySlide (.osd) differential morph multipliers
-      const samsonBoost = (state.bodyslide.samson / 100) * 0.28;
-      const samuelBelly = (state.bodyslide.samuel / 100) * 0.34;
-      const samaelLean = (state.bodyslide.samael / 100) * 0.22;
-      const gluteBoost = (state.bodyslide.glutes / 100) * 0.65;
-
-      const sScale = state.morphs.shoulders * (base.shoulderWidth + samsonBoost - samaelLean * 0.3);
-      const hScale = base.hipWidth + samuelBelly * 0.25;
-
-      rigNodes['Shoulder_L'].position.set(0.21 * sScale, 0.20, 0);
-      rigNodes['Shoulder_R'].position.set(-0.21 * sScale, 0.20, 0);
-      rigNodes['Hip_L'].position.set(0.135 * hScale, -0.05, 0);
-      rigNodes['Hip_R'].position.set(-0.135 * hScale, -0.05, 0);
-
-      const isDigiL = state.equipped.legL !== 'leg_plantigrade';
-      const isDigiR = state.equipped.legR !== 'leg_plantigrade';
-      rigNodes['Knee_L'].position.set(0.01, -0.36, isDigiL ? 0.10 : 0.02);
-      rigNodes['Ankle_L'].position.set(0, -0.32, isDigiL ? -0.16 : -0.02);
-      rigNodes['Foot_L'].position.set(0, isDigiL ? -0.24 : -0.27, isDigiL ? 0.14 : 0.08);
-
-      rigNodes['Knee_R'].position.set(-0.01, -0.36, isDigiR ? 0.10 : 0.02);
-      rigNodes['Ankle_R'].position.set(0, -0.32, isDigiR ? -0.16 : -0.02);
-      rigNodes['Foot_R'].position.set(0, isDigiR ? -0.24 : -0.27, isDigiR ? 0.14 : 0.08);
-
-      // Compute exact bind-pose sole height so Root shifts soles directly onto y = 0 across all height scales & leg parts
-      const footLocalYL = 1.04 - 0.05 - 0.36 - 0.32 + (isDigiL ? -0.24 : -0.27);
-      const footLocalYR = 1.04 - 0.05 - 0.36 - 0.32 + (isDigiR ? -0.24 : -0.27);
-      const soleLocalOffset = -0.006; // footCushion sphere bottom: 0.028 - 0.068/2
-      const expectedMinSoleY = (Math.min(footLocalYL, footLocalYR) + soleLocalOffset) * state.morphs.height;
-      rigNodes['Root'].position.set(0, -expectedMinSoleY, 0);
-
-      // Update XPMSE / SoS 6-Bone Genital Chain Positions based on SoS Length Slider
-      const sosLen = state.sos.length;
-      rigNodes['GenBase'].position.set(0, -0.08, 0.135 * state.morphs.torso);
-      rigNodes['GenScrot'].position.set(0, -0.04 * state.sos.scrot, 0.01);
-      rigNodes['Gen01'].position.set(0, 0.005, 0.03 * sosLen);
-      rigNodes['Gen02'].position.set(0, -0.005, 0.055 * sosLen);
-      rigNodes['Gen03'].position.set(0, 0.00, 0.055 * sosLen);
-      rigNodes['Gen04'].position.set(0, 0.005, 0.045 * sosLen);
-
+      const params = computeBodyBuildParams();
+      syncRigBindPoseNodes(params);
       refreshCachedBindBonePositions();
 
-      buildTorsoGeometry(state.equipped.torso, base, { samsonBoost, samuelBelly, samaelLean, gluteBoost });
-      buildPelvicSoSGeometry(state.equipped.pelvis);
-      buildHeadGeometry(state.equipped.head);
-      buildEarsGeometry(state.equipped.ears);
-      buildArmGeometry(state.equipped.armL, 'L', 1, base, samsonBoost);
-      buildArmGeometry(state.equipped.armR, 'R', -1, base, samsonBoost);
-      buildLegGeometry(state.equipped.legL, 'L', 1, base, samsonBoost);
-      buildLegGeometry(state.equipped.legR, 'R', -1, base, samsonBoost);
-      buildWingsGeometry(state.equipped.wings);
-      buildTailGeometry(state.equipped.tail);
-
-      // Measure actual lowest foot vertex Y and apply any residual grounding shift so sole is strictly at y = 0
-      let actualMinY = Infinity;
-      let minYL = Infinity, minYR = Infinity;
-      for (let i = 0; i < avatarMeshGroup.length; i++) {
-        const m = avatarMeshGroup[i];
-        const bname = m.metadata && m.metadata.boneName;
-        if (bname !== 'Foot_L' && bname !== 'Foot_R') continue;
-        const pos = m.getVerticesData(BABYLON.VertexBuffer.PositionKind);
-        if (!pos) continue;
-        let sideMin = Infinity;
-        for (let v = 1; v < pos.length; v += 3) {
-          if (pos[v] < sideMin) sideMin = pos[v];
-        }
-        if (bname === 'Foot_L' && sideMin < minYL) minYL = sideMin;
-        if (bname === 'Foot_R' && sideMin < minYR) minYR = sideMin;
-        if (sideMin < actualMinY) actualMinY = sideMin;
-      }
-      if (Number.isFinite(actualMinY) && Math.abs(actualMinY) > 1e-5) {
-        rigNodes['Root'].position.y -= actualMinY;
-        for (let i = 0; i < avatarMeshGroup.length; i++) {
-          const m = avatarMeshGroup[i];
-          const pos = m.getVerticesData(BABYLON.VertexBuffer.PositionKind);
-          if (!pos) continue;
-          for (let v = 1; v < pos.length; v += 3) pos[v] -= actualMinY;
-          if (m.metadata && m.metadata.bindPositions) {
-            const bp = m.metadata.bindPositions;
-            for (let v = 1; v < bp.length; v += 3) bp[v] -= actualMinY;
-          }
-          if (typeof m.updateVerticesData === 'function') m.updateVerticesData(BABYLON.VertexBuffer.PositionKind, pos);
-          if (typeof m.refreshBoundingInfo === 'function') m.refreshBoundingInfo();
-        }
-        if (Number.isFinite(minYL)) minYL -= actualMinY;
-        if (Number.isFinite(minYR)) minYR -= actualMinY;
-      }
-      state.bindRootY = rigNodes['Root'].position.y;
-      refreshCachedBindBonePositions();
-
-      // Cache per-side leg metrics for 2-bone analytic IK
-      const hS = state.morphs.height;
-      const computeLegSideMetrics = (sideKey, isDigi, measuredMinY) => {
-        const hipPos = rigNodes['Hip_' + sideKey].position;
-        const kneePos = rigNodes['Knee_' + sideKey].position;
-        const anklePos = rigNodes['Ankle_' + sideKey].position;
-        const footPos = rigNodes['Foot_' + sideKey].position;
-        const footWorld = rigNodes['Foot_' + sideKey].getAbsolutePosition();
-        const L1 = Math.hypot(kneePos.y, kneePos.z) * hS;
-        const L2 = Math.hypot(anklePos.y, anklePos.z) * hS;
-        const restTheta1 = Math.atan2(-kneePos.z, -kneePos.y);
-        const restTheta2 = Math.atan2(-anklePos.z, -anklePos.y);
-        const soleBelowFoot = Number.isFinite(measuredMinY) ? (footWorld.y - measuredMinY) : (0.006 * hS);
-        const restFootWorld = footWorld.clone();
-        const legLen = L1 + L2 + Math.hypot(footPos.y, footPos.z) * hS;
-        return {
-          isDigi, L1, L2, restTheta1, restTheta2,
-          ankleToFootY: footPos.y * hS,
-          ankleToFootZ: footPos.z * hS,
-          soleBelowFoot,
-          restFootX: restFootWorld.x,
-          restFootZ: restFootWorld.z,
-          restSoleY: Number.isFinite(measuredMinY) ? measuredMinY : 0,
-          hipLocalX: hipPos.x,
-          hipLocalY: hipPos.y,
-          hipLocalZ: hipPos.z,
-          legLen
-        };
-      };
-      state.legMetrics = {
-        L: computeLegSideMetrics('L', isDigiL, minYL),
-        R: computeLegSideMetrics('R', isDigiR, minYR)
-      };
+      ALL_AVATAR_SLOTS.forEach(slot => buildSingleSlotGeometry(slot, params));
+      finalizeGroundAndLegMetrics();
       lastGeometrySig = geomSig;
       lastGeometryHeight = newH;
 
@@ -2319,11 +2619,29 @@
         material: materials.accent, smoothPasses: 1
       });
 
-      // Outer Dermal Sheath Base weighted to GenBase
+      // Outer Dermal Sheath Base weighted to GenBase (XY cross-sections along +Z)
+      const makeAxialRingZ = (center, rx, ry, ringSteps, modFn) => {
+        const ring = [];
+        for (let i = 0; i < ringSteps; i++) {
+          const theta = (i / ringSteps) * Math.PI * 2;
+          const cosT = Math.cos(theta);
+          const sinT = Math.sin(theta);
+          let x = cosT * rx;
+          let y = sinT * ry;
+          if (modFn) {
+            const m = modFn(theta, cosT, sinT);
+            x += (m.addX ?? 0);
+            y += (m.addY ?? 0);
+          }
+          ring.push(new BABYLON.Vector3(center.x + x, center.y + y, center.z));
+        }
+        return ring;
+      };
+
       const sheathRings = [
-        makeAnatomicalRing(new BABYLON.Vector3(0, 0, -0.01), 0.048 * girth, 0.048 * girth, 18),
-        makeAnatomicalRing(new BABYLON.Vector3(0, 0.005, 0.035), 0.042 * girth, 0.042 * girth, 18),
-        makeAnatomicalRing(new BABYLON.Vector3(0, 0.005, 0.055), 0.032 * girth, 0.032 * girth, 18)
+        makeAxialRingZ(new BABYLON.Vector3(0, 0, -0.01), 0.048 * girth, 0.048 * girth, 18),
+        makeAxialRingZ(new BABYLON.Vector3(0, 0.005, 0.035), 0.042 * girth, 0.042 * girth, 18),
+        makeAxialRingZ(new BABYLON.Vector3(0, 0.005, 0.055), 0.032 * girth, 0.032 * girth, 18)
       ];
       createOrganicLoftMesh('sosSheathLoft', sheathRings, 'GenBase', {
         material: materials.organicSkin, smoothPasses: 1
@@ -2361,7 +2679,7 @@
 
           const r = Math.max(0.004, rProfile);
           const cz = uLocal * 0.055 * len;
-          segRings.push(makeAnatomicalRing(
+          segRings.push(makeAxialRingZ(
             new BABYLON.Vector3(0, 0, cz),
             r,
             r * 1.05,
@@ -3385,28 +3703,36 @@
       const part = PART_CATALOG.find(p => p.id === partId);
       if (!part) return;
 
+      let changedSlots = [];
       if (part.slot === 'arm') {
         if (state.symmetry || !targetSlotKey || targetSlotKey === 'arm') {
           state.equipped.armL = part.id;
           state.equipped.armR = part.id;
+          changedSlots = ['armL', 'armR'];
         } else if (targetSlotKey === 'armL' || targetSlotKey === 'armR') {
           state.equipped[targetSlotKey] = part.id;
+          changedSlots = [targetSlotKey];
         } else {
           state.equipped.armL = part.id;
           state.equipped.armR = part.id;
+          changedSlots = ['armL', 'armR'];
         }
       } else if (part.slot === 'leg') {
         if (state.symmetry || !targetSlotKey || targetSlotKey === 'leg') {
           state.equipped.legL = part.id;
           state.equipped.legR = part.id;
+          changedSlots = ['legL', 'legR'];
         } else if (targetSlotKey === 'legL' || targetSlotKey === 'legR') {
           state.equipped[targetSlotKey] = part.id;
+          changedSlots = [targetSlotKey];
         } else {
           state.equipped.legL = part.id;
           state.equipped.legR = part.id;
+          changedSlots = ['legL', 'legR'];
         }
       } else {
         state.equipped[part.slot] = part.id;
+        changedSlots = [part.slot];
       }
 
       if (part.slot === 'pelvis') {
@@ -3414,7 +3740,11 @@
         if (sel) sel.value = part.id;
       }
 
-      rebuildAvatarGeometry();
+      flushPendingAvatarUpdates();
+      rebuildAvatarSlots(changedSlots, { updateRigPose: part.slot === 'leg' });
+      if (part.slot === 'wings') {
+        updateMaterialsFromState();
+      }
       renderPartsGrid();
       renderSocketDropzones();
       document.getElementById('status-text').textContent = `Skinned ${part.name} (${part.species})`;
@@ -3742,12 +4072,7 @@
       document.getElementById('rng-weight-falloff').addEventListener('input', (e) => {
         state.weightFalloffSigma = parseFloat(e.target.value);
         document.getElementById('val-weight-falloff').textContent = state.weightFalloffSigma.toFixed(2) + 'σ';
-        avatarMeshGroup.forEach(m => {
-          if (m.metadata && m.metadata.boneName) {
-            computeMeshSkinWeights(m, m.metadata.boneName, m.metadata.allowedBones || null);
-          }
-        });
-        refreshSkinWeightHeatmapView();
+        scheduleAvatarUpdate({ skinWeights: true });
       });
 
       document.getElementById('btn-toggle-smoothing').addEventListener('click', (e) => {
@@ -3913,30 +4238,49 @@
         document.getElementById('rng-head-' + k).addEventListener('input', (e) => {
           state.headShape[key] = parseFloat(e.target.value);
           document.getElementById('val-head-' + k).textContent = state.headShape[key].toFixed(2) + 'x';
-          rebuildAvatarGeometry();
+          scheduleAvatarUpdate({ slots: ['head'] });
         });
       });
 
       document.getElementById('btn-reset-head-shape').addEventListener('click', () => {
         state.headShape = { width: 1.0, height: 1.0, muzzleWidth: 1.0, muzzleHeight: 1.0, jawWidth: 1.0, cheek: 1.0, brow: 1.0 };
         syncControlsFromState();
-        rebuildAvatarGeometry();
+        flushPendingAvatarUpdates();
+        rebuildAvatarSlots(['head']);
       });
 
+      const MORPH_DIRTY_MAP = {
+        height: { fullRebuild: true },
+        torso: { rigPose: true, slots: ['torso', 'pelvis'] },
+        shoulders: { rigPose: true, slots: ['torso', 'armL', 'armR'] },
+        muzzle: { slots: ['head'] },
+        ears: { slots: ['ears'] },
+        limbs: { slots: ['armL', 'armR', 'legL', 'legR'] },
+        tail: { rigPose: true, slots: ['tail'] },
+        wings: { slots: ['wings'] }
+      };
       ['height', 'torso', 'shoulders', 'muzzle', 'ears', 'limbs', 'tail', 'wings'].forEach(m => {
         document.getElementById('rng-morph-' + m).addEventListener('input', (e) => {
           state.morphs[m] = parseFloat(e.target.value);
           document.getElementById('val-morph-' + m).textContent = state.morphs[m].toFixed(2) + 'x';
-          rebuildAvatarGeometry();
+          scheduleAvatarUpdate(MORPH_DIRTY_MAP[m]);
         });
       });
 
       // BodySlide .OSD Sliders (Samson, Samuel, Samael, Glutes)
+      const BODYSLIDE_DIRTY_MAP = {
+        samson: { rigPose: true, slots: ['torso', 'armL', 'armR', 'legL', 'legR'] },
+        samuel: { rigPose: true, slots: ['torso', 'legL', 'legR'] },
+        samael: { rigPose: true, slots: ['torso', 'armL', 'armR'] },
+        glutes: { slots: ['torso'] },
+        traps: { slots: ['torso'] },
+        meaner: { slots: ['head'] }
+      };
       ['samson', 'samuel', 'samael', 'glutes', 'traps', 'meaner'].forEach(k => {
         document.getElementById('rng-bsd-' + k).addEventListener('input', (e) => {
           state.bodyslide[k] = parseFloat(e.target.value);
           document.getElementById('val-bsd-' + k).textContent = `${state.bodyslide[k]}%`;
-          rebuildAvatarGeometry();
+          scheduleAvatarUpdate(BODYSLIDE_DIRTY_MAP[k]);
         });
       });
 
@@ -3948,19 +4292,23 @@
       document.getElementById('rng-sos-length').addEventListener('input', (e) => {
         state.sos.length = parseFloat(e.target.value);
         document.getElementById('val-sos-length').textContent = state.sos.length.toFixed(2) + 'x';
-        rebuildAvatarGeometry();
+        scheduleAvatarUpdate({ rigPose: true, slots: ['pelvis'] });
       });
 
       document.getElementById('rng-sos-girth').addEventListener('input', (e) => {
         state.sos.girth = parseFloat(e.target.value);
         document.getElementById('val-sos-girth').textContent = state.sos.girth.toFixed(2) + 'x';
-        rebuildAvatarGeometry();
+        if (state.equipped.pelvis && state.equipped.pelvis !== 'pelvis_smooth') {
+          scheduleAvatarUpdate({ slots: ['pelvis'] });
+        }
       });
 
       document.getElementById('rng-sos-knot').addEventListener('input', (e) => {
         state.sos.knot = parseFloat(e.target.value);
         document.getElementById('val-sos-knot').textContent = `${state.sos.knot}%`;
-        rebuildAvatarGeometry();
+        if (state.equipped.pelvis && state.equipped.pelvis !== 'pelvis_smooth') {
+          scheduleAvatarUpdate({ slots: ['pelvis'] });
+        }
       });
 
       document.getElementById('rng-sos-lift').addEventListener('input', (e) => {
@@ -3976,7 +4324,7 @@
       document.getElementById('rng-sos-scrot').addEventListener('input', (e) => {
         state.sos.scrot = parseFloat(e.target.value);
         document.getElementById('val-sos-scrot').textContent = state.sos.scrot.toFixed(2) + 'x';
-        rebuildAvatarGeometry();
+        scheduleAvatarUpdate({ rigPose: true, slots: ['pelvis'] });
       });
 
       document.getElementById('btn-reset-morphs').addEventListener('click', () => {
@@ -3993,7 +4341,11 @@
         document.getElementById('col-' + k).addEventListener('input', (e) => {
           state.colors[k] = e.target.value;
           document.getElementById('hex-' + k).textContent = e.target.value.toUpperCase();
-          rebuildAvatarGeometry();
+          if (k === 'glow' || k === 'claws') {
+            scheduleAvatarUpdate({ materials: true });
+          } else {
+            scheduleAvatarUpdate({ materials: true, coatColors: true });
+          }
         });
       });
 
@@ -4060,6 +4412,11 @@
           showToast('⚠️ Serializer initializing, please try again');
           return;
         }
+        flushPendingAvatarUpdates();
+        // === v2 EXPORT: the bone_ TransformNodes ARE the glTF joints (each Bone is
+        // linked to one), so they must be exported — v1's filter luckily kept them
+        // but the meshes carried no skeleton, so the file had no skin at all.
+        // Only visual helpers (joint markers, drop rings, pedestal) are excluded.
         const HELPER_NAMES = new Set(['pedestal', 'pedestalRing', 'innerRing']);
         const exportPoseMode = (document.getElementById('sel-export-pose') || {}).value || 'bind';
         isExportingGlb = true;
@@ -4174,6 +4531,7 @@
       });
 
       document.getElementById('btn-export-json').addEventListener('click', () => {
+        flushPendingAvatarUpdates();
         // Pass 2: the bespoke "Rig JSON" had no loader anywhere — it
         // could never be re-opened. Save the canonical Core record
         // (.afchar.json), built by the Mini App bridge (window.AFBuildRecord)
@@ -4260,6 +4618,7 @@
       });
 
       async function buildCode() {
+        if (typeof window.flushPendingAvatarUpdates === 'function') window.flushPendingAvatarUpdates();
         var coarseSteps = [2e-4, 5e-4, 1e-3, 2e-3, 5e-3, 1e-2, 2e-2, 5e-2, 1e-1];
         var code = await AFShareCode.encodeShareCode(recordHelper.buildRecord());
         for (var i = 0; code.length > 4096 && i < coarseSteps.length; i++) {
