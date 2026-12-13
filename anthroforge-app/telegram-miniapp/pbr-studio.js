@@ -1968,7 +1968,7 @@
   function linearizeLoftVertexColors(BABYLON, mesh, material, options) {
     if (!mesh || !mesh.getVerticesData) return mesh;
     var opts = options || {};
-    var src = mesh.getVerticesData(BABYLON.VertexBuffer.ColorKind);
+    var src = opts.sourceColors || mesh.getVerticesData(BABYLON.VertexBuffer.ColorKind);
     if (!src || !src.length) return mesh;
 
     var useSolidMaterialAlbedo = false;
@@ -1994,7 +1994,16 @@
         linear[i * 4 + 3] = src[i * 4 + 3] !== undefined ? src[i * 4 + 3] : 1.0;
       }
     }
-    mesh.setVerticesData(BABYLON.VertexBuffer.ColorKind, linear, true);
+    if (!opts.skipVertexUpload) {
+      var hasBuf = typeof mesh.isVerticesDataPresent === 'function'
+        ? mesh.isVerticesDataPresent(BABYLON.VertexBuffer.ColorKind)
+        : !!mesh.getVerticesData(BABYLON.VertexBuffer.ColorKind);
+      if (opts.preferUpdate && hasBuf && typeof mesh.updateVerticesData === 'function') {
+        mesh.updateVerticesData(BABYLON.VertexBuffer.ColorKind, linear, true);
+      } else {
+        mesh.setVerticesData(BABYLON.VertexBuffer.ColorKind, linear, true);
+      }
+    }
     mesh.hasVertexAlpha = false;
     mesh.metadata = mesh.metadata || {};
     mesh.metadata.coatColors = linear;
@@ -2379,6 +2388,7 @@
 
     if (furCoatBase) {
       furCoatBase.metadata = {
+        slot: 'fur',
         isFurCoatBase: true,
         allowCyberBloom: false,
         defaultMaterial: baseMat,
@@ -2406,6 +2416,8 @@
           materials.furCard, skeleton, { tipHex: opts.tipHex, bend: 0.30 }
         );
         if (ruffShell) {
+          ruffShell.metadata = ruffShell.metadata || {};
+          ruffShell.metadata.slot = 'fur';
           registerShadowCaster(ruffShell, false);
           avatarMeshGroup.push(ruffShell);
           createdMeshes.push(ruffShell);
@@ -2421,6 +2433,8 @@
           materials.furCard, skeleton, { tipHex: opts.tipHex, bend: 0.24 }
         );
         if (tailShell) {
+          tailShell.metadata = tailShell.metadata || {};
+          tailShell.metadata.slot = 'fur';
           registerShadowCaster(tailShell, false);
           avatarMeshGroup.push(tailShell);
           createdMeshes.push(tailShell);
