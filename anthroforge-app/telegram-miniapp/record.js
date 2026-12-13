@@ -250,9 +250,12 @@
       Object.keys(state.sos || {}).forEach(function (k) { sliders['sos.' + k] = state.sos[k]; });
       Object.keys(state.drivers || {}).forEach(function (k) { sliders['driver.' + k] = state.drivers[k]; });
 
-      var parts = Object.keys(state.equipped || {}).map(function (slot) {
-        return { slot: slot, part: state.equipped[slot] };
-      });
+      var studioLoader = global.AFStudioLoader || null;
+      var parts = (studioLoader && typeof studioLoader.serializeEquippedParts === 'function')
+        ? studioLoader.serializeEquippedParts()
+        : Object.keys(state.equipped || {}).map(function (slot) {
+            return { slot: slot, part: state.equipped[slot] };
+          });
 
       var rawName = typeof opts.getName === 'function' ? opts.getName() : storedName;
       var name = (typeof rawName === 'string' && rawName.trim())
@@ -296,7 +299,6 @@
         head_shape: cloneJson(state.headShape || {}),
         head_sculpt: headSculptPayload
       };
-
       var boneOffsets = serializeBoneOffsets(state.manualBoneOffsets);
       var hasPoseMeta = storedPoseMeta && typeof storedPoseMeta === 'object' && Object.keys(storedPoseMeta).length > 0;
       if (Object.keys(boneOffsets).length > 0 || hasPoseMeta) {
@@ -311,6 +313,15 @@
         }
       }
 
+      if (typeof state.adultContentEnabled === 'boolean' || studioLoader) {
+        identity.adult_content_enabled = !!state.adultContentEnabled;
+      }
+      if (studioLoader && state.equipped && typeof state.equipped === 'object') {
+        identity.web_equipped = cloneJson(state.equipped);
+      }
+      if (state.accessories && typeof state.accessories === 'object') {
+        identity.accessories = cloneJson(state.accessories);
+      }
       if (storedUnmappedSliders && Object.keys(storedUnmappedSliders).length) {
         identity.unmapped_sliders = cloneJson(storedUnmappedSliders);
       }
@@ -413,11 +424,20 @@
       // 2. Parts layer: equipped slots (applied before headSculpt so unscoped sculpt keys resolve against equipped.head)
       if (hasLayer('parts')) {
         resetObjectFromDefaults(state.equipped, defaults.equipped);
-        (record.parts || []).forEach(function (entry) {
-          if (entry && entry.slot && entry.part && state.equipped && entry.slot in state.equipped) {
-            state.equipped[entry.slot] = entry.part;
-          }
-        });
+        var studioLoader = global.AFStudioLoader || null;
+        if (studioLoader && typeof studioLoader.restoreEquippedParts === 'function') {
+          studioLoader.restoreEquippedParts(record);
+        } else {
+          (record.parts || []).forEach(function (entry) {
+            if (entry && entry.slot && entry.part && state.equipped && entry.slot in state.equipped) {
+              if (!state.adultContentEnabled && studioLoader && typeof studioLoader.isPartAdultOnly === 'function' && studioLoader.isPartAdultOnly(entry.part)) {
+                state.equipped[entry.slot] = 'pelvis_smooth';
+              } else {
+                state.equipped[entry.slot] = entry.part;
+              }
+            }
+          });
+        }
       }
 
       // 3. Body layer: baseBody, body morphs, body bodyslide, sos, body.* coreSliders
