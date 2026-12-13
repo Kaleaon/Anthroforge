@@ -115,11 +115,16 @@ class _CachedLibraryEntry:
     couplings: CouplingRegistry
     bases_sig: tuple[tuple[str, int, int], ...]
     bases: BaseRegistry
+    materials_sig: tuple[tuple[str, int, int], ...] | None
+    materials: MaterialRegistry | None
+    fur_sig: tuple[tuple[str, int, int], ...] | None
+    fur: FurLibrary | None
     library: "Library"
 
 
 _LIBRARY_CACHE_LOCK = threading.RLock()
 _LIBRARY_CACHE: dict[str, _CachedLibraryEntry] = {}
+_GROUP_SUBMESH_TOPO_CACHE: dict[tuple[str, int, int], dict[str, Any]] = {}
 
 
 def _json_folder_signature(folder: Path) -> tuple[tuple[str, int, int], ...] | None:
@@ -168,18 +173,22 @@ class Library:
     @classmethod
     def load_cached(cls, library: str | Path = DEFAULT_LIBRARY) -> Library:
         """Load the library registries, reusing cached registries while the
-        JSON file timestamps and byte sizes in sliders/, couplings/, and bases/
-        are unchanged."""
+        JSON file timestamps and byte sizes in sliders/, couplings/, bases/,
+        materials/, and fur/ are unchanged."""
         lib_path = Path(library).resolve()
         cache_key = str(lib_path)
         sliders_dir = lib_path / "sliders"
         couplings_dir = lib_path / "couplings"
         bases_dir = lib_path / "bases"
+        materials_dir = lib_path / "materials"
+        fur_dir = lib_path / "fur"
 
         with _LIBRARY_CACHE_LOCK:
             sliders_sig = _json_folder_signature(sliders_dir)
             couplings_sig = _json_folder_signature(couplings_dir)
             bases_sig = _json_folder_signature(bases_dir)
+            materials_sig = _json_folder_signature(materials_dir)
+            fur_sig = _json_folder_signature(fur_dir)
 
             entry = _LIBRARY_CACHE.get(cache_key)
             if (
@@ -190,6 +199,8 @@ class Library:
                 and entry.sliders_sig == sliders_sig
                 and entry.couplings_sig == couplings_sig
                 and entry.bases_sig == bases_sig
+                and entry.materials_sig == materials_sig
+                and entry.fur_sig == fur_sig
             ):
                 return entry.library
 
@@ -208,13 +219,35 @@ class Library:
                 if (entry is not None and bases_sig is not None and entry.bases_sig == bases_sig)
                 else BaseRegistry(bases_dir)
             )
+            if materials_sig is None:
+                materials = None
+            elif entry is not None and entry.materials_sig == materials_sig:
+                materials = entry.materials
+            else:
+                materials = (
+                    MaterialRegistry.from_folder(materials_dir)
+                    if materials_dir.is_dir()
+                    else None
+                )
+            if fur_sig is None:
+                fur = None
+            elif entry is not None and entry.fur_sig == fur_sig:
+                fur = entry.fur
+            else:
+                fur = FurLibrary(fur_dir) if fur_dir.is_dir() else None
             # Re-stat after loading if any signature was None (impossible if load succeeded,
             # but keeps types crisp).
             sliders_sig = sliders_sig if sliders_sig is not None else (_json_folder_signature(sliders_dir) or ())
             couplings_sig = couplings_sig if couplings_sig is not None else (_json_folder_signature(couplings_dir) or ())
             bases_sig = bases_sig if bases_sig is not None else (_json_folder_signature(bases_dir) or ())
 
-            lib = cls(sliders=sliders, couplings=couplings, bases=bases)
+            lib = cls(
+                sliders=sliders,
+                couplings=couplings,
+                bases=bases,
+                materials=materials,
+                fur=fur,
+            )
             _LIBRARY_CACHE[cache_key] = _CachedLibraryEntry(
                 sliders_sig=sliders_sig,
                 sliders=sliders,
@@ -222,6 +255,10 @@ class Library:
                 couplings=couplings,
                 bases_sig=bases_sig,
                 bases=bases,
+                materials_sig=materials_sig,
+                materials=materials,
+                fur_sig=fur_sig,
+                fur=fur,
                 library=lib,
             )
             return lib
@@ -231,6 +268,7 @@ class Library:
         """Clear the shared Library cache (primarily for tests)."""
         with _LIBRARY_CACHE_LOCK:
             _LIBRARY_CACHE.clear()
+            _GROUP_SUBMESH_TOPO_CACHE.clear()
 
 
 @dataclass
@@ -365,14 +403,49 @@ def _extract_group_submesh(
     triangles: np.ndarray,
     uv_triangles: np.ndarray,
     face_mask: np.ndarray,
+    *,
+    cache_tag: str | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Extract a compact (positions, normals, local_tris, uv_tris) submesh for a face mask."""
-    sub_tris_global = triangles[face_mask]
-    sub_uv_tris = uv_triangles[face_mask]
-    used_verts, inv = np.unique(sub_tris_global.ravel(), return_inverse=True)
+    immutable = (
+        cache_tag is not None
+        and not triangles.flags.writeable
+        and not uv_triangles.flags.writeable
+    )
+    used_verts = sub_tris = sub_uv_tris = None
+    if immutable:
+        tkey = (cache_tag, id(triangles), id(uv_triangles))
+        with _LIBRARY_CACHE_LOCK:
+            cand = _GROUP_SUBMESH_TOPO_CACHE.get(tkey)
+            if (
+                cand is not None
+                and cand["tris"] is triangles
+                and cand["uv_tris"] is uv_triangles
+            ):
+                used_verts = cand["used_verts"]
+                sub_tris = cand["sub_tris"]
+                sub_uv_tris = cand["sub_uv_tris"]
+    if used_verts is None:
+        sub_tris_global = triangles[face_mask]
+        sub_uv_tris = uv_triangles[face_mask]
+        used_verts, inv = np.unique(sub_tris_global.ravel(), return_inverse=True)
+        sub_tris = inv.reshape(-1, 3)
+        if immutable:
+            used_verts.setflags(write=False)
+            sub_tris.setflags(write=False)
+            sub_uv_tris.setflags(write=False)
+            with _LIBRARY_CACHE_LOCK:
+                if len(_GROUP_SUBMESH_TOPO_CACHE) >= 64:
+                    _GROUP_SUBMESH_TOPO_CACHE.clear()
+                _GROUP_SUBMESH_TOPO_CACHE[tkey] = {
+                    "tris": triangles,
+                    "uv_tris": uv_triangles,
+                    "used_verts": used_verts,
+                    "sub_tris": sub_tris,
+                    "sub_uv_tris": sub_uv_tris,
+                }
     sub_pos = positions[used_verts]
     sub_nrm = normals[used_verts]
-    sub_tris = inv.reshape(-1, 3)
     return sub_pos, sub_nrm, sub_tris, sub_uv_tris
 
 
@@ -434,7 +507,12 @@ def _build_pbr_primitives_and_materials(
     if "body" in base.face_group_names:
         body_mask = base.face_group_mask("body")
         b_pos, b_nrm, b_tris, b_uv_tris = _extract_group_submesh(
-            positions, canonical_normals, export_triangles, export_uv_triangles, body_mask
+            positions,
+            canonical_normals,
+            export_triangles,
+            export_uv_triangles,
+            body_mask,
+            cache_tag="body",
         )
         primitives.append(
             {
@@ -452,7 +530,12 @@ def _build_pbr_primitives_and_materials(
             eye_mask = base.face_group_mask("helper-l-eye") | base.face_group_mask("helper-r-eye")
             if np.any(eye_mask):
                 e_pos, e_nrm, e_tris, e_uv_tris = _extract_group_submesh(
-                    positions, canonical_normals, export_triangles, export_uv_triangles, eye_mask
+                    positions,
+                    canonical_normals,
+                    export_triangles,
+                    export_uv_triangles,
+                    eye_mask,
+                    cache_tag="eyes",
                 )
                 used_uv_idx, uv_inv = np.unique(e_uv_tris.ravel(), return_inverse=True)
                 raw_eye_uv = base.uvs[used_uv_idx].astype(np.float64)
@@ -746,7 +829,10 @@ def build_character(
         for mname, mp in head_base.meshes.items():
             if mp.role == "anatomy" and not include_anatomy_layers:
                 continue
-            head_glb_meshes[mname] = (head_res.meshes[mname], mp.triangles)
+            head_glb_meshes[mname] = (
+                mp.positions if not head_res.applied else head_res.meshes[mname],
+                mp.triangles,
+            )
         head_mount = head_base.neck_mount
 
 
