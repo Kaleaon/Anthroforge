@@ -86,12 +86,18 @@ def _freeze_head_instance_field(hfld: "HeadInstanceField") -> "HeadInstanceField
     return hfld
 
 
+_HEAD_MESH_PREP_CACHE: dict[tuple[str, tuple[int, ...], tuple[int, ...], bytes], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
+_UV_SEAM_SPLIT_CACHE: dict[tuple[int, int, tuple[int, ...], bytes], tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+
+
 def clear_geometry_caches() -> None:
     """Clear all geometry caches (primarily for tests)."""
     with _CACHE_LOCK:
         _INSTANCE_CACHE.clear()
         _HEAD_INSTANCE_CACHE.clear()
         _HEAD_BINDING_CACHE.clear()
+        _HEAD_MESH_PREP_CACHE.clear()
+        _UV_SEAM_SPLIT_CACHE.clear()
         _REST_METRICS_CACHE.clear()
         _REPAIR_TOPO_CACHE.clear()
         _UV_SEAM_CACHE.clear()
@@ -895,9 +901,11 @@ def signed_volume(positions: np.ndarray, triangles: np.ndarray) -> float:
         raise GeometryError("triangle index is outside the vertex array")
     if not np.isfinite(pos).all():
         raise GeometryError("positions contain non-finite values")
-    shifted = pos - pos[np.unique(tris)].mean(axis=0)
+    used = np.zeros(len(pos), dtype=bool)
+    used[tris] = True
+    shifted = pos - pos[used].mean(axis=0)
     a, b, c = shifted[tris[:, 0]], shifted[tris[:, 1]], shifted[tris[:, 2]]
-    return float(np.einsum("ij,ij->i", a, np.cross(b, c)).sum() / 6.0)
+    return float(np.einsum("ij,ij->i", a, _cross3(b, c)).sum() / 6.0)
 
 def _get_repair_topo(
     base_positions: np.ndarray,
@@ -2051,45 +2059,61 @@ def split_uv_seams(
             wedge_uv = np.ascontiguousarray(uv[w_uv], dtype=np.float32)
             return wedge_pos, wedge_nrm, wedge_uv, wedge_tris
 
-    tris_i64 = tris.astype(np.int64, copy=False)
-    uv_tris_i64 = uv_tris.astype(np.int64, copy=False)
+    tris_i64 = np.ascontiguousarray(tris, dtype=np.int64)
+    uv_tris_i64 = np.ascontiguousarray(uv_tris, dtype=np.int64)
 
-    # Determine per-triangle UV orientation sign (0 = positive/degenerate, 1 = mirrored negative)
-    # so shared-texel mirror seams split cleanly for opposite tangent handedness.
-    duv1 = uv[uv_tris_i64[:, 1]] - uv[uv_tris_i64[:, 0]]
-    duv2 = uv[uv_tris_i64[:, 2]] - uv[uv_tris_i64[:, 0]]
-    det = duv1[:, 0] * duv2[:, 1] - duv2[:, 0] * duv1[:, 1]
-    mirrored_flag = (det < -1e-12).astype(np.int64)
-    corner_mirror = np.repeat(mirrored_flag, 3)
+    # Cache the pure-topology (w_v, w_uv, wedge_tris) seam split so warm
+    # repeated builds of the same base skip np.unique / argsort.
+    import hashlib as _hashlib
+    _h = _hashlib.blake2b(tris_i64.view(np.uint8), digest_size=16)
+    _h.update(uv_tris_i64.view(np.uint8))
+    _h.update(np.ascontiguousarray(uv, dtype=np.float64).view(np.uint8))
+    seam_key = (len(pos), len(uv), tris_i64.shape, _h.digest())
+    with _CACHE_LOCK:
+        cached_seam = _UV_SEAM_SPLIT_CACHE.get(seam_key)
+    if cached_seam is not None:
+        w_v, w_uv, wedge_tris = cached_seam
+    else:
+        # Determine per-triangle UV orientation sign (0 = positive/degenerate, 1 = mirrored negative)
+        # so shared-texel mirror seams split cleanly for opposite tangent handedness.
+        duv1 = uv[uv_tris_i64[:, 1]] - uv[uv_tris_i64[:, 0]]
+        duv2 = uv[uv_tris_i64[:, 2]] - uv[uv_tris_i64[:, 0]]
+        det = duv1[:, 0] * duv2[:, 1] - duv2[:, 0] * duv1[:, 1]
+        mirrored_flag = (det < -1e-12).astype(np.int64)
+        corner_mirror = np.repeat(mirrored_flag, 3)
 
-    v_flat = tris_i64.ravel()
-    uv_flat = uv_tris_i64.ravel()
-    n_uv = np.int64(len(uv))
-    keys = (v_flat * n_uv + uv_flat) * 2 + corner_mirror
-    unique_keys, inverse = np.unique(keys, return_inverse=True)
+        v_flat = tris_i64.ravel()
+        uv_flat = uv_tris_i64.ravel()
+        n_uv = np.int64(len(uv))
+        keys = (v_flat * n_uv + uv_flat) * 2 + corner_mirror
+        unique_keys, inverse = np.unique(keys, return_inverse=True)
 
-    pair_keys = unique_keys // 2
-    w_v = pair_keys // n_uv
-    w_uv = pair_keys % n_uv
+        pair_keys = unique_keys // 2
+        w_v = pair_keys // n_uv
+        w_uv = pair_keys % n_uv
 
-    # Keep the first wedge of each canonical vertex in original 0..N-1 order
-    # (appending seam-split duplicates after N-1) so canonical indices like
-    # base.navel remain valid in exported POSITION/NORMAL buffers.
-    first_mask = np.empty(len(w_v), dtype=bool)
-    first_mask[0] = True
-    first_mask[1:] = w_v[1:] != w_v[:-1]
-    if int(first_mask.sum()) == len(pos):
-        order = np.concatenate([np.flatnonzero(first_mask), np.flatnonzero(~first_mask)])
-        remap = np.empty(len(order), dtype=np.int64)
-        remap[order] = np.arange(len(order), dtype=np.int64)
-        w_v = w_v[order]
-        w_uv = w_uv[order]
-        inverse = remap[inverse]
+        # Keep the first wedge of each canonical vertex in original 0..N-1 order
+        # (appending seam-split duplicates after N-1) so canonical indices like
+        # base.navel remain valid in exported POSITION/NORMAL buffers.
+        first_mask = np.empty(len(w_v), dtype=bool)
+        first_mask[0] = True
+        first_mask[1:] = w_v[1:] != w_v[:-1]
+        if int(first_mask.sum()) == len(pos):
+            order = np.concatenate([np.flatnonzero(first_mask), np.flatnonzero(~first_mask)])
+            remap = np.empty(len(order), dtype=np.int64)
+            remap[order] = np.arange(len(order), dtype=np.int64)
+            w_v = w_v[order]
+            w_uv = w_uv[order]
+            inverse = remap[inverse]
+        wedge_tris = np.ascontiguousarray(inverse.reshape(-1, 3), dtype=np.uint32)
+        with _CACHE_LOCK:
+            if len(_UV_SEAM_SPLIT_CACHE) >= 64:
+                _UV_SEAM_SPLIT_CACHE.clear()
+            _UV_SEAM_SPLIT_CACHE[seam_key] = (w_v, w_uv, wedge_tris)
 
     wedge_pos = np.ascontiguousarray(pos[w_v], dtype=np.float32)
     wedge_nrm = np.ascontiguousarray(nrm[w_v], dtype=np.float32)
     wedge_uv = np.ascontiguousarray(uv[w_uv], dtype=np.float32)
-    wedge_tris = np.ascontiguousarray(inverse.reshape(-1, 3), dtype=np.uint32)
     if cache_key is not None:
         w_v.setflags(write=False)
         w_uv.setflags(write=False)
@@ -2521,25 +2545,28 @@ def write_glb(
     def pad4(b: bytes) -> bytes:
         return b + b"\x00" * (-len(b) % 4)
 
-    bin_parts: list[bytes] = []
+    bin_parts: list[bytes | memoryview] = []
     views: list[dict] = []
     accessors: list[dict] = []
     offset = 0
 
-    def _add_buffer_view(raw_bytes: bytes, target: int | None = None) -> int:
+    def _add_buffer_view(raw_bytes: bytes | memoryview, target: int | None = None) -> int:
         nonlocal offset
-        padded = pad4(raw_bytes)
+        n_bytes = len(raw_bytes)
+        pad = -n_bytes % 4
         entry: dict = {
             "buffer": 0,
             "byteOffset": offset,
-            "byteLength": len(raw_bytes),
+            "byteLength": n_bytes,
         }
         if target is not None:
             entry["target"] = target
         bv_idx = len(views)
         views.append(entry)
-        bin_parts.append(padded)
-        offset += len(padded)
+        bin_parts.append(raw_bytes)
+        if pad:
+            bin_parts.append(b"\x00" * pad)
+        offset += n_bytes + pad
         return bv_idx
 
     def _add_accessor(
@@ -2549,8 +2576,11 @@ def write_glb(
         target: int,
         *,
         with_minmax: bool = False,
+        minmax: tuple[list[float], list[float]] | None = None,
     ) -> int:
-        raw_bytes = arr.tobytes()
+        raw_bytes: bytes | memoryview = (
+            memoryview(arr).cast("B") if arr.flags["C_CONTIGUOUS"] else arr.tobytes()
+        )
         bv_idx = _add_buffer_view(raw_bytes, target=target)
         acc: dict = {
             "bufferView": bv_idx,
@@ -2559,8 +2589,11 @@ def write_glb(
             "type": acc_type,
         }
         if with_minmax:
-            acc["min"] = arr.min(axis=0).tolist()
-            acc["max"] = arr.max(axis=0).tolist()
+            if minmax is not None:
+                acc["min"], acc["max"] = minmax
+            else:
+                acc["min"] = arr.min(axis=0).tolist()
+                acc["max"] = arr.max(axis=0).tolist()
         acc_idx = len(accessors)
         accessors.append(acc)
         return acc_idx
@@ -2720,6 +2753,20 @@ def write_glb(
                 h_cache_key = (id(hpos), id(htris), id(huvs) if huvs is not None else 0)
                 with _CACHE_LOCK:
                     cached_h = _HEAD_GLB_PREP_CACHE.get(h_cache_key)
+            h_key: tuple[str, tuple[int, ...], tuple[int, ...], tuple[int, ...] | None, bytes] | None = None
+            if cached_h is None:
+                hpos_c = np.ascontiguousarray(hpos)
+                htris_c = np.ascontiguousarray(htris)
+                h_digest = hashlib.blake2b(hpos_c.view(np.uint8), digest_size=16)
+                h_digest.update(htris_c.view(np.uint8))
+                huvs_shape: tuple[int, ...] | None = None
+                if huvs is not None:
+                    huvs_c = np.ascontiguousarray(huvs)
+                    h_digest.update(huvs_c.view(np.uint8))
+                    huvs_shape = huvs_c.shape
+                h_key = (mname, hpos_c.shape, htris_c.shape, huvs_shape, h_digest.digest())
+                with _CACHE_LOCK:
+                    cached_h = _HEAD_MESH_PREP_CACHE.get(h_key)
             if cached_h is not None:
                 h_pos, h_vn, h_uv, h_tan, h_idx = cached_h
             else:
@@ -2747,11 +2794,15 @@ def write_glb(
                     h_uv.astype(np.float64),
                     h_idx.reshape(-1, 3).astype(np.int64),
                 )
-                if h_cache_key is not None:
-                    for _a in (h_pos, h_vn, h_uv, h_tan, h_idx):
-                        _a.setflags(write=False)
-                    with _CACHE_LOCK:
+                for _a in (h_pos, h_vn, h_uv, h_tan, h_idx):
+                    _a.setflags(write=False)
+                with _CACHE_LOCK:
+                    if h_cache_key is not None:
                         _HEAD_GLB_PREP_CACHE[h_cache_key] = (h_pos, h_vn, h_uv, h_tan, h_idx)
+                    if h_key is not None:
+                        if len(_HEAD_MESH_PREP_CACHE) >= 128:
+                            _HEAD_MESH_PREP_CACHE.clear()
+                        _HEAD_MESH_PREP_CACHE[h_key] = (h_pos, h_vn, h_uv, h_tan, h_idx)
             h_prim = {
                 "attributes": {
                     "POSITION": _add_accessor(h_pos, 5126, "VEC3", 34962, with_minmax=True),
@@ -2768,14 +2819,13 @@ def write_glb(
             nodes.append({"mesh": len(meshes) - 1, "name": mname})
             head_root_node["children"].append(child_idx)
 
-    bin_blob = b"".join(bin_parts)
     gltf: dict = {
         "asset": {"version": "2.0", "generator": "AnthroForge core.geometry"},
         "scene": 0,
         "scenes": [{"nodes": scene_roots}],
         "nodes": nodes,
         "meshes": meshes,
-        "buffers": [{"byteLength": len(bin_blob)}],
+        "buffers": [{"byteLength": offset}],
         "bufferViews": views,
         "accessors": accessors,
     }
@@ -2800,9 +2850,10 @@ def write_glb(
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("wb") as fh:
-        fh.write(struct.pack("<4sII", b"glTF", 2, 12 + 8 + len(json_blob) + 8 + len(bin_blob)))
+        fh.write(struct.pack("<4sII", b"glTF", 2, 12 + 8 + len(json_blob) + 8 + offset))
         fh.write(struct.pack("<I4s", len(json_blob), b"JSON"))
         fh.write(json_blob)
-        fh.write(struct.pack("<I4s", len(bin_blob), b"BIN\x00"))
-        fh.write(bin_blob)
+        fh.write(struct.pack("<I4s", offset, b"BIN\x00"))
+        for part in bin_parts:
+            fh.write(part)
     return path
