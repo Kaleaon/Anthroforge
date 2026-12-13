@@ -186,8 +186,8 @@ class Library:
             sliders_sig = _json_folder_signature(sliders_dir)
             couplings_sig = _json_folder_signature(couplings_dir)
             bases_sig = _json_folder_signature(bases_dir)
-            materials_sig = _json_folder_signature(materials_dir)
-            fur_sig = _json_folder_signature(fur_dir)
+            materials_sig = _json_folder_signature(materials_dir) if materials_dir.is_dir() else None
+            fur_sig = _json_folder_signature(fur_dir) if fur_dir.is_dir() else None
 
             entry = _LIBRARY_CACHE.get(cache_key)
             if (
@@ -218,20 +218,22 @@ class Library:
                 if (entry is not None and bases_sig is not None and entry.bases_sig == bases_sig)
                 else BaseRegistry(bases_dir)
             )
-            if materials_sig is None:
+            if materials_dir.is_dir():
+                materials = (
+                    entry.materials
+                    if (entry is not None and materials_sig is not None and entry.materials_sig == materials_sig)
+                    else MaterialRegistry.from_folder(materials_dir)
+                )
+            else:
                 materials = None
-            elif entry is not None and entry.materials_sig == materials_sig:
-                materials = entry.materials
+            if fur_dir.is_dir():
+                fur = (
+                    entry.fur
+                    if (entry is not None and fur_sig is not None and entry.fur_sig == fur_sig)
+                    else FurLibrary(fur_dir)
+                )
             else:
-                materials = MaterialRegistry.from_folder(materials_dir)
-
-            if fur_sig is None:
                 fur = None
-            elif entry is not None and entry.fur_sig == fur_sig:
-                fur = entry.fur
-            else:
-                fur = FurLibrary(fur_dir)
-
             # Re-stat after loading if any signature was None (impossible if load succeeded,
             # but keeps types crisp).
             sliders_sig = sliders_sig if sliders_sig is not None else (_json_folder_signature(sliders_dir) or ())
@@ -401,14 +403,19 @@ def _extract_group_submesh(
     face_mask: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Extract a compact (positions, normals, local_tris, uv_tris) submesh for a face mask."""
-    if bool(face_mask.all()):
-        return positions, normals, triangles, uv_triangles
     sub_tris_global = triangles[face_mask]
     sub_uv_tris = uv_triangles[face_mask]
-    used_verts, inv = np.unique(sub_tris_global.ravel(), return_inverse=True)
+    n_verts = len(positions)
+    used = np.zeros(n_verts, dtype=bool)
+    used[sub_tris_global] = True
+    if used.all():
+        return positions, normals, sub_tris_global, sub_uv_tris
+    used_verts = np.flatnonzero(used)
+    remap = np.empty(n_verts, dtype=np.int64)
+    remap[used_verts] = np.arange(len(used_verts), dtype=np.int64)
     sub_pos = positions[used_verts]
     sub_nrm = normals[used_verts]
-    sub_tris = inv.reshape(-1, 3)
+    sub_tris = remap[sub_tris_global]
     return sub_pos, sub_nrm, sub_tris, sub_uv_tris
 
 
@@ -779,14 +786,10 @@ def build_character(
     head_mount = None
     if head_res is not None and head_base is not None:
         head_glb_meshes = {}
-        use_rest_head = not head_res.applied
         for mname, mp in head_base.meshes.items():
             if mp.role == "anatomy" and not include_anatomy_layers:
                 continue
-            head_glb_meshes[mname] = (
-                mp.positions if use_rest_head else head_res.meshes[mname],
-                mp.triangles,
-            )
+            head_glb_meshes[mname] = (head_res.meshes[mname], mp.triangles)
         head_mount = head_base.neck_mount
 
 
