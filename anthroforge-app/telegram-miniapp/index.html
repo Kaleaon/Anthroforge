@@ -1939,11 +1939,29 @@
         material: materials.accent, smoothPasses: 1
       });
 
-      // Outer Dermal Sheath Base weighted to GenBase
+      // Outer Dermal Sheath Base weighted to GenBase (XY cross-sections along +Z)
+      const makeAxialRingZ = (center, rx, ry, ringSteps, modFn) => {
+        const ring = [];
+        for (let i = 0; i < ringSteps; i++) {
+          const theta = (i / ringSteps) * Math.PI * 2;
+          const cosT = Math.cos(theta);
+          const sinT = Math.sin(theta);
+          let x = cosT * rx;
+          let y = sinT * ry;
+          if (modFn) {
+            const m = modFn(theta, cosT, sinT);
+            x += (m.addX ?? 0);
+            y += (m.addY ?? 0);
+          }
+          ring.push(new BABYLON.Vector3(center.x + x, center.y + y, center.z));
+        }
+        return ring;
+      };
+
       const sheathRings = [
-        makeAnatomicalRing(new BABYLON.Vector3(0, 0, -0.01), 0.048 * girth, 0.048 * girth, 18),
-        makeAnatomicalRing(new BABYLON.Vector3(0, 0.005, 0.035), 0.042 * girth, 0.042 * girth, 18),
-        makeAnatomicalRing(new BABYLON.Vector3(0, 0.005, 0.055), 0.032 * girth, 0.032 * girth, 18)
+        makeAxialRingZ(new BABYLON.Vector3(0, 0, -0.01), 0.048 * girth, 0.048 * girth, 18),
+        makeAxialRingZ(new BABYLON.Vector3(0, 0.005, 0.035), 0.042 * girth, 0.042 * girth, 18),
+        makeAxialRingZ(new BABYLON.Vector3(0, 0.005, 0.055), 0.032 * girth, 0.032 * girth, 18)
       ];
       createOrganicLoftMesh('sosSheathLoft', sheathRings, 'GenBase', {
         material: materials.organicSkin, smoothPasses: 1
@@ -1981,7 +1999,7 @@
 
           const r = Math.max(0.004, rProfile);
           const cz = uLocal * 0.055 * len;
-          segRings.push(makeAnatomicalRing(
+          segRings.push(makeAxialRingZ(
             new BABYLON.Vector3(0, 0, cz),
             r,
             r * 1.05,
