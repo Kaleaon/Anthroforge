@@ -28,20 +28,28 @@ results folder later are not part of the 68).
 | **Skin weights** | Influence-count distribution, zero-total-weight vertices on skinned primitives, unnormalised sums (\|Σ−1\|>0.01), joint indices outside the skin's joint list, skin joints no vertex uses (orphan groups), WEIGHTS_1 without JOINTS_1 |
 | **Animation** | Channel targets exist, sampler time keys monotonic, NaN/Inf in outputs, zero-duration samplers, duplicate (node, path) channels |
 
-### Calibration honesty (three metric designs failed before one worked)
+### Calibration honesty (earlier metric designs replaced by 256×256 scanline rasterisation)
 
-The UV-overlap number is the third design, and the failures are recorded in
-the script so nobody re-tries them: (1) fixed samples-per-triangle occupancy
-under-fills large triangles and read **0.7 fake "overlap" on clean atlases**
-(Poisson 1−e^−λ, λ≈0.5); (2) exact per-triangle cell-centre rasterisation is
-correct but its Python loop took >5 min on a 1.2M-vert sculpt. The shipped
-method (midpoint-subdivide to ≤4 grid cells per sub-triangle, then one
-vectorised 9-point lattice, λ≥6) reads **0.00–0.10 on the known-clean
-procedural base head** — treat ≤0.10 as the noise floor. Two more real bugs
-were caught by calibration, both instructive: face normals must be compared
-in *local* space (world face normals vs local vertex normals garbage-dots
-any rotated mesh), and `np.unique(axis=0)` is a trap at 1M+ verts (replaced
-by a quantised hash count for split vertices).
+The UV-overlap number went through multiple designs before landing on the
+current vectorised scanline rasteriser: (1) fixed samples-per-triangle
+occupancy under-filled large triangles and read **0.7 fake "overlap" on
+clean atlases** (Poisson 1−e^−λ, λ≈0.5); (2) a pure-Python per-triangle
+cell-centre loop was accurate but took >5 min on a 1.2M-vert sculpt;
+(3) midpoint subdivision to ≤4 grid cells per sub-triangle plus a 9-point
+lattice still carried a ~0.10 sampling noise floor on clean meshes and blew
+up working memory on stacked fur-card grooms. The current method streams
+triangles in 512-triangle chunks (sub-batching tall cards into 16-triangle
+slices), intersects active edges with half-open scanline centres
+`(y + 0.5) / 256`, accumulates column spans via `np.bincount` into an
+`int32` row-difference buffer, and runs an in-place prefix sum into a
+`uint32` `counts[256, 256]` occupancy grid (`counts > 0` for covered cells,
+`counts > 1` for multi-covered cells). It reads **0.00 on the known-clean
+procedural base head** while bounding peak working memory below 2 MB even
+at 60,000 stacked fur cards. Two more real bugs were caught by calibration,
+both instructive: face normals must be compared in *local* space (world
+face normals vs local vertex normals garbage-dots any rotated mesh), and
+`np.unique(axis=0)` is a trap at 1M+ verts (replaced by a quantised hash
+count for split vertices).
 
 ---
 
