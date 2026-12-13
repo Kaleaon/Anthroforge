@@ -30,7 +30,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 import kaleaon_fields as F
 from kaleaon_io import world_co, group_weights
 
-CHAR = Path("/home/hatch/workspace/anthroforge-v2/characters/kaleaon-head")
+CHAR = Path(__file__).resolve().parent.parent
 bpy.ops.wm.open_mainfile(filepath=str(CHAR / "work" / "stage6.blend"))
 objs = {o.name: o for o in bpy.data.objects if o.type == "MESH"}
 tis, jaw = objs["TissueHead"], objs["Jaw"]
@@ -118,8 +118,8 @@ w = smooth(zone.astype(float), 5)
 w = np.clip(w, 0, 1)
 
 # ---- thickness profile
-z_c = pal_z + 0.55 * H_abs
-cheek = np.exp(-(((TW[:, 2] - z_c) / (0.15 * L)) ** 2)) \
+z_c = pal_z + 0.58 * H_abs
+cheek = np.exp(-(((TW[:, 2] - z_c) / (0.14 * L)) ** 2)) \
     * F.sstep(np.abs(TW[:, 0]), 0.05 * L, 0.22 * L)
 back = F.sstep(TW[:, 1], eye_y - 0.05 * L, eye_y - 0.35 * L)
 crown = F.sstep(TW[:, 2], eye_z + 0.10 * L, eye_z + 0.22 * L)
@@ -134,7 +134,7 @@ for s in ("L", "R"):
     cap_c = ear_base[s] + np.array([0.0, 0.010 * L, 0.045 * L])
     dd = np.linalg.norm(TW - cap_c, axis=1)
     earcap = np.maximum(earcap, np.exp(-((dd / (0.12 * L)) ** 2)))
-t = 0.040 + 0.155 * cheek + 0.070 * back + 0.030 * crown + 0.036 * earcap
+t = 0.040 + 0.170 * cheek + 0.070 * back + 0.030 * crown + 0.036 * earcap
 t = smooth(t, 4)
 sweep = 0.05 * L * F.sstep(TW[:, 1], eye_y, eye_y - 0.30 * L)
 drape = -0.03 * L * (1.0 - F.sstep(TW[:, 2], pal_z + 0.02 * L,
@@ -176,7 +176,7 @@ for s in ("L", "R"):
     side = 1.0 if ear_base[s][0] >= 0 else -1.0
     dd = np.linalg.norm(TW - ear_base[s], axis=1)
     same_side = (np.sign(TW[:, 0]) == side) & (np.abs(TW[:, 0]) > 0.05 * L)
-    bulge = 0.07 * L * np.exp(-((dd / (0.14 * L)) ** 2)) * w * same_side
+    bulge = 0.045 * L * np.exp(-((dd / (0.14 * L)) ** 2)) * w * same_side
     MP[:, 0] = MP[:, 0] + side * bulge
     # NOTE: a (y,z) profile flare around the ear seat was tried and
     # reverted - it stretched the shell's ear-adjacent triangles and
@@ -188,7 +188,63 @@ zone_faces = [tuple(t_) for t_ in tris
 used = sorted(set(v for f_ in zone_faces for v in f_))
 remap = {v: i for i, v in enumerate(used)}
 mane_faces = [tuple(remap[v] for v in f_) for f_ in zone_faces]
-mane_verts = MP[used]
+mane_verts = MP[used].copy()
+
+# Close the two ear-base socket holes inherited from v6 TissueHead on ManeShell
+# so the sculpted mane canopy covers the ears continuously (spec S14 ear burial),
+# while TissueHead itself retains its open [32, 32] ear-base loops.
+_ecnt = defaultdict(int)
+_edir = {}
+for _f in mane_faces:
+    for _k in range(3):
+        _a, _b = _f[_k], _f[(_k + 1) % 3]
+        _ek = (min(_a, _b), max(_a, _b))
+        _ecnt[_ek] += 1
+        _edir[_ek] = (_a, _b)
+_bnxt = defaultdict(list)
+for _ek, _c in _ecnt.items():
+    if _c == 1:
+        _a, _b = _edir[_ek]
+        _bnxt[_a].append(_b)
+_vis_b = set()
+_extra_verts = []
+_extra_faces = []
+for _sv in sorted(_bnxt):
+    if _sv in _vis_b:
+        continue
+    _loop = [_sv]
+    _vis_b.add(_sv)
+    _cur = _sv
+    while True:
+        _cands = [u for u in _bnxt[_cur] if u not in _vis_b]
+        if not _cands:
+            break
+        _cur = _cands[0]
+        _vis_b.add(_cur)
+        _loop.append(_cur)
+    if 16 <= len(_loop) <= 48:
+        _lpts = mane_verts[_loop]
+        _lc = _lpts.mean(axis=0)
+        _d_ear = min(float(np.linalg.norm(_lc - ear_base["L"])),
+                     float(np.linalg.norm(_lc - ear_base["R"])))
+        if _d_ear < 0.22 * L:
+            _side = 1.0 if _lc[0] >= 0 else -1.0
+            _skey = "L" if _lc[0] >= 0 else "R"
+            _EW_s, _ = world_co(objs[f"Ear_{_skey}"])
+            _etip = _EW_s[int(np.argmax(np.linalg.norm(_EW_s - ear_base[_skey], axis=1)))]
+            _cap_pt = np.array([
+                _side * max(abs(_lc[0]), abs(_etip[0]) + 0.012 * L),
+                0.5 * (_lc[1] + _etip[1]) - 0.008 * L,
+                max(_lc[2], _etip[2] + 0.015 * L),
+            ])
+            _ci = len(mane_verts) + len(_extra_verts)
+            _extra_verts.append(_cap_pt)
+            for _k in range(len(_loop)):
+                _u0, _u1 = _loop[_k], _loop[(_k + 1) % len(_loop)]
+                _extra_faces.append((_u1, _u0, _ci))
+if _extra_verts:
+    mane_verts = np.vstack([mane_verts, np.array(_extra_verts)])
+    mane_faces.extend(_extra_faces)
 
 
 def add_mesh(name, verts, faces):

@@ -1,0 +1,162 @@
+{
+ "hinge": [
+  0.0,
+  -0.2167,
+  -0.1249
+ ],
+ "NeckSocket_verts": 280,
+ "NeckSocket_sum": [
+  -1.1e-05,
+  -123.439441,
+  -16.916969
+ ],
+ "NeckSocketDisc_verts": 42,
+ "NeckSocketDisc_sum": [
+  -1e-06,
+  -19.534999,
+  -3.470618
+ ],
+ "dental_seating_precheck": {
+  "tu_vs_tl_rest": 0,
+  "tg_vs_tl_rest": 0,
+  "tg_vs_tu_rest": 0
+ },
+ "commissures": {
+  "L": [
+   0.165,
+   0.084,
+   -0.1806
+  ],
+  "R": [
+   -0.165,
+   0.084,
+   -0.1806
+  ]
+ },
+ "jaw_after_lipcage": {
+  "verts": 2370,
+  "faces": 4142
+ },
+ "after_stop_loop": {
+  "verts": 3940,
+  "faces": 7238
+ },
+ "after_whisker_pads": {
+  "verts": 4184,
+  "faces": 7486
+ },
+ "nose_leather": {
+  "verts": 423,
+  "faces": 348,
+  "rim_median_gap_L": 0.00037,
+  "all_median_gap_L": 0.00297,
+  "nostril_open_loops": 2
+ },
+ "tissue_final": {
+  "verts": 3840,
+  "faces": 6482
+ },
+ "pal_z": -0.1799,
+ "layers": {
+  "skull": 3276,
+  "muscles": 716,
+  "skullmandible": 2370,
+  "skullmandible_origin": [
+   0.0,
+   -0.2167,
+   -0.1249
+  ]
+ },
+ "groups": {
+  "TissueHead": {
+   "Muzzle": 2880,
+   "MuzzleTip": 594,
+   "NoseLeather": 266,
+   "NoseSeat": 82,
+   "MuzzleBridge": 840,
+   "StopLine": 125,
+   "Cranium": 1469,
+   "CraniumDome": 370,
+   "CheekL": 270,
+   "CheekR": 270,
+   "BrowL": 606,
+   "EyeSocketL": 337,
+   "WhiskerPadL": 143,
+   "WhiskerAnchorsL": 20,
+   "BrowR": 604,
+   "EyeSocketR": 338,
+   "WhiskerPadR": 143,
+   "WhiskerAnchorsR": 20,
+   "LipCage": 405,
+   "Philtrum": 29,
+   "CommissureL": 10,
+   "CommissureR": 10
+  },
+  "Jaw": {
+   "Jaw": 2370,
+   "Chin": 887,
+   "LipCage": 405,
+   "Philtrum": 21,
+   "CommissureL": 10,
+   "CommissureR": 10
+  },
+  "Ear_L": {
+   "EarBaseCrease_L": 64,
+   "EarConcha_L": 96,
+   "EarAntihelix_L": 32,
+   "EarScapha_L": 128,
+   "EarTip_L": 143
+  },
+  "Ear_R": {
+   "EarBaseCrease_R": 64,
+   "EarConcha_R": 96,
+   "EarAntihelix_R": 32,
+   "EarScapha_R": 128,
+   "EarTip_R": 143
+  },
+  "Tongue": {
+   "Tongue": 457,
+   "TongueBase": 147,
+   "TongueMid": 203,
+   "TongueTip": 181
+  },
+  "NoseLeather": {
+   "NoseLeather": 423,
+   "NostrilRimL": 18,
+   "NostrilRimR": 18,
+   "NostrilPocketL": 54,
+   "NostrilPocketR": 54,
+   "Philtrum": 46
+  },
+  "Eyelid_L": {
+   "UpperLid_L": 102,
+   "LowerLid_L": 102,
+   "PalpebralMargin_L": 32,
+   "CanthusLateral_L": 18,
+   "CanthusMedial_L": 18
+  },
+  "Eyelid_R": {
+   "UpperLid_R": 102,
+   "LowerLid_R": 102,
+   "PalpebralMargin_R": 32,
+   "CanthusLateral_R": 18,
+   "CanthusMedial_R": 18
+  },
+  "LidMargin_L": {
+   "UpperLid_L": 85,
+   "LowerLid_L": 85,
+   "PalpebralMargin_L": 32,
+   "CanthusLateral_L": 15,
+   "CanthusMedial_L": 15
+  },
+  "LidMargin_R": {
+   "UpperLid_R": 85,
+   "LowerLid_R": 85,
+   "PalpebralMargin_R": 32,
+   "CanthusLateral_R": 15,
+   "CanthusMedial_R": 15
+  }
+ },
+ "objects_total_blend": 24,
+ "objects_exported_glb": 21
+}

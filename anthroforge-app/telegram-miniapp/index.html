@@ -15,18 +15,10 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
   <!-- Babylon.js Core, GLTF/GLB Loaders & Serializers (with local offline fallback) -->
-  <script src="https://cdn.jsdelivr.net/npm/babylonjs@7.31.2/babylon.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/babylonjs@7.31.2/babylon.js" onerror="(function(){var d=document;['babylon.js','babylonjs.loaders.min.js','babylonjs.serializers.min.js'].forEach(function(f){var s=d.createElement('script');s.async=false;s.src='../../anthroforge-v2/lib/'+f;d.head.appendChild(s);});})()"></script>
   <script src="https://cdn.jsdelivr.net/npm/babylonjs-loaders@7.31.2/babylonjs.loaders.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/babylonjs-serializers@7.31.2/babylonjs.serializers.min.js"></script>
-  <script>
-    if (typeof window.BABYLON === 'undefined') {
-      document.write('<script src="../../anthroforge-v2/lib/babylon.js"><\/script>');
-      document.write('<script src="../../anthroforge-v2/lib/babylonjs.loaders.min.js"><\/script>');
-      document.write('<script src="../../anthroforge-v2/lib/babylonjs.serializers.min.js"><\/script>');
-    }
-  </script>
   <script src="sculpt.js"></script>
-  <script>window.AF_PACK_BASE_DIR = '.';</script>
   <script src="packs/library_bundle.js"></script>
   <script src="couplings.js"></script>
   <script src="studio-loader.js"></script>
@@ -828,6 +820,7 @@
   </div>
 
   <script>
+    window.AF_PACK_BASE_DIR = window.AF_PACK_BASE_DIR || '.';
     // ============================================================================
     // 1. MODULAR PART CATALOG, RUTHANDROTH MAX BASE PROFILES & SPECIES DNA
     // ============================================================================
@@ -1198,6 +1191,7 @@
 
       // v2 verification handle (console / automated checks)
       window.__AF = { state, rigNodes, BONE_HIERARCHY, sculpt: sculptController, AFSculpt,
+        sculptHeadAt, pushSculptUndo, undoSculptStroke, rebuildAvatarGeometry, applySpeciesPreset,
         get skeleton() { return avatarSkeleton; },
         get bones() { return avatarBones; },
         get meshes() { return avatarMeshGroup; },
@@ -1659,12 +1653,44 @@
     }
 
     function rebuildAvatarGeometry() {
-      if (!window.AFStudioLoader) return;
-      if (!studioLoaderReady) {
-        ensureStudioLoaderInit();
+      if (window.AFStudioLoader) {
+        if (!studioLoaderReady) {
+          ensureStudioLoaderInit();
+          return;
+        }
+        window.AFStudioLoader.buildAvatar();
         return;
       }
-      window.AFStudioLoader.buildAvatar();
+      // Minimal procedural headSnoutLoft fallback for headless/offline test harnesses
+      // when studio-loader.js is not loaded.
+      avatarMeshGroup.forEach(m => { if (m && m.dispose) m.dispose(); });
+      avatarMeshGroup = [];
+      if (typeof AFSculpt !== 'undefined' && AFSculpt.createWeldedLoftMesh && scene) {
+        sculptController.beginHeadRebuild();
+        const steps = state.highSubD ? 36 : 24;
+        const hScale = state.morphs.height || 1.0;
+        const snoutLen = state.morphs.muzzle || 1.0;
+        const headRings = [];
+        for (let r = 0; r < 10; r++) {
+          const t = r / 9;
+          const z = (-0.11 + t * 0.40 * snoutLen) * hScale;
+          const rx = (0.115 * (1 - 0.62 * t)) * hScale;
+          const ry = (0.125 * (1 - 0.68 * t)) * hScale;
+          const yOff = (0.095 - 0.04 * t) * hScale;
+          const ring = [];
+          for (let s = 0; s < steps; s++) {
+            const theta = (s / steps) * Math.PI * 2;
+            ring.push(new BABYLON.Vector3(Math.cos(theta) * rx, yOff + Math.sin(theta) * ry, z));
+          }
+          headRings.push(ring);
+        }
+        const mesh = AFSculpt.createWeldedLoftMesh(BABYLON, scene, 'headSnoutLoft', headRings, state.colors, {
+          smoothPasses: state.highSubD ? 2 : 0,
+        });
+        attachPartMesh(mesh, 'Head', materials.organicSkin);
+        sculptController.finalizeHeadGeometry();
+        refreshSkeletonBindPose();
+      }
     }
 
     // === v2: re-derive every Bone's bind + rest matrix from the rig nodes'
@@ -2663,10 +2689,17 @@
       });
 
       async function buildCode() {
+        var coarseSteps = [2e-4, 5e-4, 1e-3, 2e-3, 5e-3, 1e-2, 2e-2, 5e-2, 1e-1];
         var code = await AFShareCode.encodeShareCode(recordHelper.buildRecord());
+        for (var i = 0; code.length > 4096 && i < coarseSteps.length; i++) {
+          code = await AFShareCode.encodeShareCode(recordHelper.buildRecord({ step: coarseSteps[i] }));
+        }
         if (code.length > 4096) throw new Error('share code exceeds Telegram sendData limit');
         return code;
       }
+
+      window.AFApplyRecord = recordHelper.applyRecord;
+      window.AFBuildCode = buildCode;
 
       function applyTheme() {
         if (!tg) return;

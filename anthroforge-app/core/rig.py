@@ -177,9 +177,10 @@ class RigSpec:
     inverse_bind_matrices_colmajor: np.ndarray  # (36, 16) float32 column-major
 
     @classmethod
-    def canonical(cls, height_scale: float = 1.0) -> "RigSpec":
+    def canonical(cls, height_scale: float = 1.0, *, y_offset: float = 0.0) -> "RigSpec":
+        offset_vec = np.array([0.0, float(y_offset), 0.0], dtype=np.float64)
         world_pos: dict[str, np.ndarray] = {
-            b: np.array(DEFAULT_WORLD_REST_POS[b], dtype=np.float64) * float(height_scale)
+            b: np.array(DEFAULT_WORLD_REST_POS[b], dtype=np.float64) * float(height_scale) + offset_vec
             for b in CONTRACT_BONES
         }
         local_pos: dict[str, np.ndarray] = {}
