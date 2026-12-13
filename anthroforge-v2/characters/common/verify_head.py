@@ -26,9 +26,15 @@ inherited, not introduced by the build.
 import argparse
 import json
 import struct
+import sys
 from pathlib import Path
 
 import numpy as np
+
+_CHARS_DIR = str(Path(__file__).resolve().parent.parent)
+if _CHARS_DIR not in sys.path:
+    sys.path.insert(0, _CHARS_DIR)
+from common.spatial import SpatialIndex  # noqa: E402
 
 C = np.array([[1, 0, 0], [0, 0, -1], [0, 1, 0]], float)   # glTF -> head frame
 C4 = np.eye(4)
@@ -145,22 +151,19 @@ def section_width(meshes, ycan):
     return float(xs.max() - xs.min())
 
 
-def ear_base_len(P_ear, P_tis):
+def ear_base_len(P_ear, P_tis, tissue_index=None):
     """Base = centroid of the ear verts in the nearest quartile to the
     tissue; length = max distance from base (orientation-agnostic —
     works for folded ears, unlike the stage-F lowest-z base)."""
-    d = np.empty(len(P_ear))
-    for i in range(0, len(P_ear), 512):
-        chunk = P_ear[i:i + 512]
-        dd = np.sqrt(((chunk[:, None, :] - P_tis[None, :, :]) ** 2)
-                     .sum(-1)).min(axis=1)
-        d[i:i + 512] = dd
+    idx = tissue_index if tissue_index is not None else SpatialIndex(P_tis)
+    d, _ = idx.query(P_ear)
     base = P_ear[d < np.percentile(d, 25)].mean(axis=0)
     return base, float(np.linalg.norm(P_ear - base, axis=1).max())
 
 
-def rulers(M):
+def rulers(M, tissue_index=None):
     tis = M["TissueHead"][0]
+    tis_idx = tissue_index if tissue_index is not None else SpatialIndex(tis)
     nose = float(tis[:, 1].max())
     occ = float(tis[:, 1].min())
     L = nose - occ
@@ -181,7 +184,7 @@ def rulers(M):
     eb_list, ear_lens, ear_lens_f = [], [], []
     for s in ("L", "R"):
         E = M[f"Ear_{s}"][0]
-        b, ln = ear_base_len(E, tis)
+        b, ln = ear_base_len(E, tis, tissue_index=tis_idx)
         ear_lens.append(ln)
         low = E[np.argsort(E[:, 2])[:max(8, len(E) // 7)]]
         bf = low.mean(axis=0)
@@ -231,13 +234,17 @@ def rf(neutral, span, val):
     return (neutral + (val / 100.0) * span) / neutral
 
 
-def run_verify(base, built, vector, out=None, verbose=True):
+def run_verify(base, built, vector, out=None, verbose=True,
+               base_meshes=None, built_meshes=None,
+               base_tissue_index=None, built_tissue_index=None):
     _raw = (vector if isinstance(vector, dict)
             else json.loads(Path(vector).read_text()))
     V = {k: float(v) for k, v in _raw.items() if isinstance(v, (int, float))}
 
-    B = rulers(glb_meshes(base))
-    N = rulers(glb_meshes(built))
+    Mb = base_meshes if base_meshes is not None else glb_meshes(base)
+    Mn = built_meshes if built_meshes is not None else glb_meshes(built)
+    B = rulers(Mb, tissue_index=base_tissue_index)
+    N = rulers(Mn, tissue_index=built_tissue_index)
 
     rows = []
     for label, key, neutral, span, slider in STATIONS:
