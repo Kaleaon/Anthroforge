@@ -1,0 +1,55 @@
+{
+  "format": "anthroforge.material",
+  "version": 1,
+  "category": "hard_tissue",
+  "display_name": "Teeth — Enamel & Crown",
+  "gltf_export": "Base/rough survive; SSS (the thing that makes teeth read as teeth) is lost in plain glTF viewers — flagship reason the app renders finals in Blender, not the viewport.",
+  "id": "teeth_enamel",
+  "intended_parts": [
+    "all teeth in the universal arcade (uppers + lowers ride the same record; diet morphs change shape, not material)"
+  ],
+  "justification": "Enamel is the most translucent hard tissue in the body — a near-colourless prismatic shell over warm dentine, which is why teeth read ivory rather than white and why the SSS profile here is the warmest (yellow-weighted) in the set. Enamel's measured IOR is ~1.62-1.65, the highest of any material here. Low end of the colour range is the aged/stained state (and the right default for carnivore canines); high end is young/herbivore. Roughness rises with wear — flat herbivore molars sit at the high end.",
+  "normal": {
+    "recipe": "very fine vertical perikymata ripples on crowns only, strength 0.05; roots (below gumline) switch to cementum: roughness +0.15, colour toward low end",
+    "source": "procedural",
+    "strength": 0.05
+  },
+  "pbr": {
+    "base_color": {
+      "srgb_default": "#e9e1cd",
+      "srgb_high": "#f6f1e2",
+      "srgb_low": "#cdbb96"
+    },
+    "coat": {
+      "note": "Saliva film in the mouth; set 0 for a dry skull/study render.",
+      "roughness": 0.15,
+      "weight": 0.15
+    },
+    "ior": 1.63,
+    "metallic": 0.0,
+    "roughness": {
+      "default": 0.22,
+      "high": 0.32,
+      "low": 0.15
+    },
+    "sheen": {
+      "roughness": 0.5,
+      "weight": 0.0
+    },
+    "specular_level": 0.5,
+    "subsurface": {
+      "radius_rgb": [
+        1.0,
+        0.72,
+        0.45
+      ],
+      "scale_mm": 2.5,
+      "weight": 0.5
+    }
+  },
+  "textures_on_disk": [],
+  "provenance": {
+    "source": "anthroforge-v2/materials-lab/materials.json",
+    "generated_by": "anthroforge-app/scripts/build_material_library.py"
+  }
+}
