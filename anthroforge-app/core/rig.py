@@ -149,10 +149,11 @@ def compute_body_skin_weights(
 ) -> tuple[np.ndarray, np.ndarray]:
     """Compute smooth, normalized 4-influence skin weights for a body mesh
     across the 15 active body bones of the 36-bone AnthroForge rig."""
-    pos = np.asarray(positions_gltf, dtype=np.float64)
+    pos = np.asarray(positions_gltf, dtype=np.float32)
     n = len(pos)
-    sigma = max(0.08 * float(export_scale), 1e-4)
-    inv_2s2 = 1.0 / (2.0 * sigma * sigma)
+    s_f32 = np.float32(export_scale)
+    sigma = np.float32(max(0.08 * float(export_scale), 1e-4))
+    inv_2s2 = np.float32(1.0 / (2.0 * float(sigma) * float(sigma)))
 
     bone_names = (
         "Pelvis", "Spine1", "Chest", "Neck", "Head",
@@ -164,43 +165,65 @@ def compute_body_skin_weights(
     bone_ids = np.array([BONE_INDEX_36[b] for b in bone_names], dtype=np.uint16)
     b_map = {b: i for i, b in enumerate(bone_names)}
 
-    # Distance to each bone's representative segment (or joint point for leaf bones)
-    n_b = len(bone_names)
-    d2 = np.full((n, n_b), np.inf, dtype=np.float64)
-    for b_idx, bname in enumerate(bone_names):
-        p0 = joint_world[BONE_INDEX_36[bname]]
-        d2[:, b_idx] = np.sum((pos - p0[None, :]) ** 2, axis=1)
+    jw = np.asarray(joint_world, dtype=np.float32)
+    px, py, pz = pos[:, 0], pos[:, 1], pos[:, 2]
+
+    # Distance squared to each joint point (vectorized float32, no BLAS thread overhead)
+    pts = jw[bone_ids]  # (19, 3)
+    dx = px[:, None] - pts[None, :, 0]
+    dy = py[:, None] - pts[None, :, 1]
+    dz = pz[:, None] - pts[None, :, 2]
+    d2 = dx * dx + dy * dy + dz * dz
 
     for parent, child in _BODY_SEGMENTS:
-        if parent not in b_map:
+        pi = b_map.get(parent)
+        if pi is None:
             continue
-        p0 = joint_world[BONE_INDEX_36[parent]]
-        p1 = joint_world[BONE_INDEX_36[child]]
-        ab = p1 - p0
-        ab2 = float(np.dot(ab, ab))
+        p0 = jw[BONE_INDEX_36[parent]]
+        p1 = jw[BONE_INDEX_36[child]]
+        abx = p1[0] - p0[0]
+        aby = p1[1] - p0[1]
+        abz = p1[2] - p0[2]
+        ab2 = float(abx * abx + aby * aby + abz * abz)
         if ab2 <= 1e-12:
             continue
-        t = np.clip(((pos - p0[None, :]) @ ab) / ab2, 0.0, 1.0)
-        proj = p0[None, :] + t[:, None] * ab[None, :]
-        seg_d2 = np.sum((pos - proj) ** 2, axis=1)
-        pi = b_map[parent]
-        d2[:, pi] = np.minimum(d2[:, pi], seg_d2)
+        inv_ab2 = np.float32(1.0 / ab2)
+        rx = px - p0[0]
+        ry = py - p0[1]
+        rz = pz - p0[2]
+        t = np.clip((rx * abx + ry * aby + rz * abz) * inv_ab2, np.float32(0.0), np.float32(1.0))
+        ex = rx - t * abx
+        ey = ry - t * aby
+        ez = rz - t * abz
+        seg_d2 = ex * ex + ey * ey + ez * ez
+        np.minimum(d2[:, pi], seg_d2, out=d2[:, pi])
 
     # Prevent cross-side limb bleeding (L limbs on +X, R limbs on -X)
     left_cols = [b_map[b] for b in ("Shoulder_L", "Elbow_L", "Wrist_L", "Hip_L", "Knee_L", "Ankle_L", "Foot_L")]
     right_cols = [b_map[b] for b in ("Shoulder_R", "Elbow_R", "Wrist_R", "Hip_R", "Knee_R", "Ankle_R", "Foot_R")]
-    right_verts = pos[:, 0] < -0.02 * float(export_scale)
-    left_verts = pos[:, 0] > 0.02 * float(export_scale)
+    thresh = np.float32(0.02) * s_f32
+    pen = np.float32((0.5 * float(export_scale)) ** 2)
+    right_verts = px < -thresh
+    left_verts = px > thresh
     if np.any(right_verts):
-        d2[np.ix_(right_verts, left_cols)] += (0.5 * float(export_scale)) ** 2
+        for col in left_cols:
+            d2[right_verts, col] += pen
     if np.any(left_verts):
-        d2[np.ix_(left_verts, right_cols)] += (0.5 * float(export_scale)) ** 2
+        for col in right_cols:
+            d2[left_verts, col] += pen
 
-    # Pick top-4 nearest bones per vertex and compute Gaussian weights
-    order = np.argpartition(d2, 4, axis=1)[:, :4]
-    row_idx = np.arange(n)[:, None]
-    top_d2 = d2[row_idx, order]
-    min_d2 = top_d2.min(axis=1, keepdims=True)
+    # Pick top-4 nearest bones per vertex using 4-pass argmin (faster than argpartition on N x 19)
+    d2_work = d2.copy()
+    row_idx = np.arange(n)
+    order = np.empty((n, 4), dtype=np.intp)
+    top_d2 = np.empty((n, 4), dtype=np.float32)
+    inf32 = np.float32(np.inf)
+    for k in range(4):
+        col = np.argmin(d2_work, axis=1)
+        order[:, k] = col
+        top_d2[:, k] = d2_work[row_idx, col]
+        d2_work[row_idx, col] = inf32
+    min_d2 = top_d2[:, 0:1]
     raw_w = np.exp(-(top_d2 - min_d2) * inv_2s2)
     joints = bone_ids[order]
     return _normalize_top4(joints, raw_w.astype(np.float32))
