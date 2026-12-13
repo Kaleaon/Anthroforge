@@ -27,6 +27,7 @@ for _p in (str(V2), str(APP)):
 
 from body_machinery import BODY_END  # noqa: E402
 from core.geometry import face_normals as fn  # noqa: E402
+from v2_common.blender_scene import evaluated as _evaluated  # noqa: E402
 
 WORK = HERE / "work"
 RENDERS = HERE / "renders"
@@ -53,22 +54,14 @@ k_tm = TargetService.load_target(human, str(TERM_TARGET))
 blocks = human.data.shape_keys.key_blocks
 M = np.array(human.matrix_world)
 
-def evaluated():
-    bpy.context.view_layer.update()
-    dg = bpy.context.evaluated_depsgraph_get()
-    ev = human.evaluated_get(dg)
-    co = np.empty(len(ev.data.vertices) * 3)
-    ev.data.vertices.foreach_get("co", co)
-    return co.reshape(-1, 3) @ M[:3, :3].T + M[:3, 3]
-
 def set_state(v5=0.0, tm=0.0):
     blocks[k_v5.name].value = float(v5)
     blocks[k_tm.name].value = float(tm)
 
 set_state()
-base = evaluated()
+base = _evaluated(human, M)
 set_state(1.0, 1.0)
-pos1 = evaluated()
+pos1 = _evaluated(human, M)
 tris = np.array([list(p.vertices) for p in human.data.polygons])
 body_sel = np.array([np.all(f < BODY_END) for f in tris])
 fbb = tris[body_sel]

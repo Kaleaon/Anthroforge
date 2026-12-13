@@ -24,16 +24,22 @@ involving no cage face) with the cage-zone counts alongside.
 In:  work/stage2.blend
 Out: work/stage3.blend + work/stage3.json
 """
+from collections import defaultdict
 import json
 import sys
 from pathlib import Path
 
 import bpy
 import numpy as np
+from mathutils.kdtree import KDTree
 
 sys.path.insert(0, str(Path(__file__).parent))
+_V2 = str(Path(__file__).resolve().parents[3])
+if _V2 not in sys.path:
+    sys.path.insert(0, _V2)
 import kaleaon_fields as F
 from kaleaon_io import fold_stats, group_weights, set_world, world_co
+from v2_common.geom import dihedral_dots, vertex_dihedral_loss  # noqa: E402
 
 CHAR = Path(__file__).resolve().parents[1]
 V = {k: float(v) for k, v in json.loads(
@@ -62,10 +68,10 @@ jmin0 = d0.argmin(axis=1)
 rim_t = np.where(d0[np.arange(len(TP0)), jmin0] < 0.0012 * L)[0]
 rim_j = jmin0[rim_t]
 report["rim_pairs_base"] = int(len(rim_t))
-# jaw cage grading: base distance to the nearest jaw rim vert
+# jaw cage grading: base distance to the nearest jaw rim vert, fading cleanly to 0 at outer support row
 rim_pts_j = JP0[rim_j]
 dj = np.sqrt(((JP0[:, None, :] - rim_pts_j[None, :, :]) ** 2).sum(-1)).min(axis=1)
-grade_j = np.exp(-((dj / (0.016 * L)) ** 2))
+grade_j = np.exp(-((dj / (0.016 * L)) ** 2)) * (1.0 - F.sstep(dj, 0.025 * L, 0.042 * L))
 
 from mathutils import Vector as _V
 from mathutils.bvhtree import BVHTree as _BVH
@@ -167,26 +173,117 @@ def smile_dz(x):
     return 0.010 * L * F.sstep(np.abs(x), 0.08 * L, 0.165 * L) ** 2
 
 
+def unfold_exterior(W_in, o, cage_idx, pin_idx, target_dot=0.06, max_iters=80):
+    tris = np.array([(p.vertices[0], p.vertices[k], p.vertices[k + 1])
+                     for p in o.data.polygons
+                     for k in range(1, len(p.vertices) - 1)], dtype=np.int64)
+    cset = set(int(i) for i in cage_idx)
+    cface = [all(int(v) in cset for v in t) for t in tris]
+    ef = defaultdict(list)
+    for fi, (a, b, c) in enumerate(tris):
+        for u, v in ((a, b), (b, c), (c, a)):
+            ef[(min(int(u), int(v)), max(int(u), int(v)))].append(fi)
+    bnd = {v for e, fs in ef.items() if len(fs) != 2 for v in e}
+    pins = bnd | set(int(i) for i in pin_idx)
+    for ax in range(3):
+        pins.add(int(np.argmax(W_in[:, ax])))
+        pins.add(int(np.argmin(W_in[:, ax])))
+    e0_l, e1_l = [], []
+    v2e = defaultdict(list)
+    for fs in ef.values():
+        if len(fs) == 2 and not (cface[fs[0]] or cface[fs[1]]):
+            ei = len(e0_l)
+            t0, t1 = tris[fs[0]], tris[fs[1]]
+            e0_l.append(t0)
+            e1_l.append(t1)
+            for v in (int(t0[0]), int(t0[1]), int(t0[2]), int(t1[0]), int(t1[1]), int(t1[2])):
+                if not v2e[v] or v2e[v][-1] != ei:
+                    v2e[v].append(ei)
+    if not e0_l:
+        return W_in
+    E0 = np.array(e0_l, dtype=np.int64)
+    E1 = np.array(e1_l, dtype=np.int64)
+    v2e_a = {v: np.array(es, dtype=np.int64) for v, es in v2e.items()}
+
+    W_out = W_in.copy()
+    if float(dihedral_dots(W_out, E0, E1).min()) >= target_dot:
+        return W_out
+    kd = KDTree(len(W_out))
+    for i, p in enumerate(W_out):
+        kd.insert(p, i)
+    kd.balance()
+    mirror = {}
+    for i, p in enumerate(W_out):
+        _, mv, d_m = kd.find(_V((-p[0], p[1], p[2])))
+        if d_m < 5e-3:
+            mirror[i] = mv
+    margin_t = target_dot + 0.06
+    eps = 1e-5
+    for _ in range(max_iters):
+        ds = dihedral_dots(W_out, E0, E1)
+        if float(ds.min()) >= target_dot:
+            break
+        bad_ei = np.where(ds < target_dot)[0]
+        bad = set(int(x) for x in E0[bad_ei].ravel()) | set(int(x) for x in E1[bad_ei].ravel())
+        cand = bad - pins
+        for v in list(cand):
+            if v in mirror and mirror[v] not in pins:
+                cand.add(mirror[v])
+        if not cand:
+            break
+
+        grad = {}
+        for v in cand:
+            if v not in v2e_a:
+                continue
+            gv = np.zeros(3)
+            for ax in range(3):
+                st = np.zeros(3)
+                st[ax] = eps
+                gv[ax] = (
+                    vertex_dihedral_loss(W_out, v, W_out[v] + st, E0, E1, v2e_a, margin_t)
+                    - vertex_dihedral_loss(W_out, v, W_out[v] - st, E0, E1, v2e_a, margin_t)
+                ) / (2 * eps)
+            gn = float(np.linalg.norm(gv))
+            if gn > 1e-9:
+                grad[v] = gv / gn * min(0.0006, 0.00025 * gn)
+        for v, dv in grad.items():
+            W_out[v] -= dv
+        done = set()
+        for v in list(grad):
+            if v in done:
+                continue
+            mv = mirror.get(v, v)
+            if mv == v:
+                if abs(W_out[v][0]) < 1e-5:
+                    W_out[v][0] = 0.0
+                done.add(v)
+            elif mv not in pins:
+                m = 0.5 * (W_out[v] + np.array([-W_out[mv][0], W_out[mv][1], W_out[mv][2]])) if mv in grad else W_out[v]
+                W_out[v] = m
+                W_out[mv] = np.array([-m[0], m[1], m[2]])
+                done.add(v)
+                done.add(mv)
+    return W_out
+
+
 TPn, JPn = TP.copy(), JP.copy()
 for k in range(len(rim_t)):
     i, j = rim_t[k], rim_j[k]
     half_slit = max(0.5 * float(TP[i, 2] - JP[j, 2]), 0.00030 * L)
-    mid = 0.5 * (TP[i] + JP[j]) + np.array([0.0, 0.0,
-                                           smile_dz(TP[i][0])])
+    mid = 0.5 * (TP[i] + JP[j])
     TPn[i] = mid + np.array([0.0, 0.0, half_slit])
     JPn[j] = mid - np.array([0.0, 0.0, half_slit])
 rim_pts = TPn[rim_t]
-rim_t_idx_set = set(int(i) for i in rim_t)
-rim_j_idx_set = set(int(j) for j in rim_j)
-for P, Pn, rset in ((TP, TPn, rim_t_idx_set), (JP, JPn, rim_j_idx_set)):
-    dd = np.sqrt(((P[:, None, :] - rim_pts[None, :, :]) ** 2).sum(-1)).min(axis=1)
-    grade = 0.35 + 0.65 * np.exp(-((dd / (0.012 * L)) ** 2))
-    for loc_i in range(len(Pn)):
-        if loc_i not in rset:
-            Pn[loc_i, 2] = Pn[loc_i, 2] + smile_dz(P[loc_i, 0]) * grade[loc_i]
+for Pn in (TPn, JPn):
+    dd = np.sqrt(((Pn[:, None, :] - rim_pts[None, :, :]) ** 2).sum(-1)).min(axis=1)
+    grade = 1.0 - F.sstep(dd, 0.004 * L, 0.038 * L)
+    Pn[:, 2] = Pn[:, 2] + smile_dz(Pn[:, 0]) * grade
 TW3, JW3 = TW2.copy(), JW2.copy()
 TW3[tcage] = TPn
 JW3[jcage] = JPn
+TW3 = unfold_exterior(TW3, tis, tcage, [tcage[i] for i in rim_t], target_dot=0.06)
+JW3 = unfold_exterior(JW3, jaw, jcage, [jcage[j] for j in rim_j], target_dot=0.06)
 set_world(tis, TW3, TM)
 set_world(jaw, JW3, JM)
 enforce_cage_halfspace()

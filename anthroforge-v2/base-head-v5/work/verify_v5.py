@@ -40,5 +40,7 @@ def census(path, tag):
     print(tag, json.dumps(out, indent=1))
     return out
 
-census("/home/hatch/workspace/anthroforge-v2/base-head-v4/neutral_base_head_v4.blend", "V4")
-census("/home/hatch/workspace/anthroforge-v2/base-head-v5/neutral_base_head_v5.blend", "V5")
+from pathlib import Path
+_V2 = Path(__file__).resolve().parent.parent.parent
+census(str(_V2 / "base-head-v4/neutral_base_head_v4.blend"), "V4")
+census(str(_V2 / "base-head-v5/neutral_base_head_v5.blend"), "V5")

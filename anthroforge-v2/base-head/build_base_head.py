@@ -4,8 +4,14 @@
 # (origin at hinge), eyeball spheres, simple mouth-interior tunnel.
 # Proportions follow species-head-spec.md §3.1 NEUTRAL column, ratios to L.
 # L = 1.0 Blender unit along Y: nose tip y=+0.50, occiput y=-0.50. +X = head's left.
-import bpy, math, json, os, struct
+import bpy, math, json, os, struct, sys
+from pathlib import Path
 from mathutils import Vector
+
+_V2 = str(Path(__file__).resolve().parents[1])
+if _V2 not in sys.path:
+    sys.path.insert(0, _V2)
+from v2_common.blender_scene import clay  # noqa: E402
 
 OUT = os.path.expanduser("~/workspace/anthroforge-v2/base-head")
 os.makedirs(OUT, exist_ok=True)
@@ -72,12 +78,6 @@ def add_groups(ob, groups):
             vg.add(idxs, w, 'REPLACE')
 
 # ---------------------------------------------------------------- materials
-def clay(name, rgb, rough=0.85):
-    m = bpy.data.materials.new(name)
-    bsdf = m.node_tree.nodes["Principled BSDF"]
-    bsdf.inputs["Base Color"].default_value = (*rgb, 1.0)
-    bsdf.inputs["Roughness"].default_value = rough
-    return m
 MAT_CLAY = clay("Clay", (0.72, 0.70, 0.68))
 MAT_DARK = clay("ClayDark", (0.16, 0.13, 0.12), 0.95)
 
