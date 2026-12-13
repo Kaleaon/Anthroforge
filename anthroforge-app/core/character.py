@@ -237,47 +237,52 @@ class Character:
         registry: SliderRegistry | None = None,
         *,
         apply_clamps: bool = True,
+        materials: Any | None = None,
+        fur: Any | None = None,
     ) -> ValidationReport:
-        """Validate the slider vector against a registry.
+        """Validate the character against slider, material, and fur registries.
 
-        Unknown slider ids become named errors on the report (the ids
-        are kept in the record — rejection means the report fails, not
-        that data vanishes). Known-but-out-of-range values produce
-        clamp warnings; the stored record is never rewritten —
-        validation is a read, not an edit. ``apply_clamps`` is kept
-        for signature compatibility and no longer writes anything
-        back; callers that need clamped values clamp a copy
-        (see :meth:`effective_sliders`).
+        Unknown slider ids, unknown material ids, malformed pattern layers,
+        and unknown fur profiles become named errors on the report (the data
+        is kept in the record — rejection means the report fails, not that
+        data vanishes). Known-but-out-of-range slider values produce clamp
+        warnings; the stored record is never rewritten — validation is a
+        read, not an edit. ``apply_clamps`` is kept for signature
+        compatibility and no longer writes anything back; callers that need
+        clamped values clamp a copy (see :meth:`effective_sliders`).
         """
         report = ValidationReport()
-        if registry is None:
-            return report
-        for sid, value in self.sliders.items():
-            rec = registry.find(sid)
-            if rec is None:
-                report.errors.append(
-                    f"[{SLIDER_RANGE}] unknown slider id: {sid!r} (not in the slider registry)"
-                )
-                continue
-            _, warnings = rec.clamp(value)
-            report.warnings.extend(warnings)
-            if rec.components and abs(float(value) - rec.default) >= 1e-12:
-                active_components = []
-                for comp_id in rec.components:
-                    if comp_id not in self.sliders:
-                        continue
-                    comp_rec = registry.find(comp_id)
-                    comp_default = comp_rec.default if comp_rec is not None else 0.0
-                    if abs(float(self.sliders[comp_id]) - comp_default) >= 1e-12:
-                        active_components.append(comp_id)
-                if active_components:
-                    joined = ", ".join(active_components)
+        if registry is not None:
+            for sid, value in self.sliders.items():
+                rec = registry.find(sid)
+                if rec is None:
                     report.errors.append(
-                        f"[{SLIDER_RANGE}] composite slider {sid!r} cannot be stacked "
-                        f"with its component slider(s): {joined} — remove either the "
-                        f"composite slider or its component(s) to prevent double-stacking folds"
+                        f"[{SLIDER_RANGE}] unknown slider id: {sid!r} (not in the slider registry)"
                     )
-        report.provenance_summary = resolve_slider_provenance(self.sliders, registry)
+                    continue
+                _, warnings = rec.clamp(value)
+                report.warnings.extend(warnings)
+                if rec.components and abs(float(value) - rec.default) >= 1e-12:
+                    active_components = []
+                    for comp_id in rec.components:
+                        if comp_id not in self.sliders:
+                            continue
+                        comp_rec = registry.find(comp_id)
+                        comp_default = comp_rec.default if comp_rec is not None else 0.0
+                        if abs(float(self.sliders[comp_id]) - comp_default) >= 1e-12:
+                            active_components.append(comp_id)
+                    if active_components:
+                        joined = ", ".join(active_components)
+                        report.errors.append(
+                            f"[{SLIDER_RANGE}] composite slider {sid!r} cannot be stacked "
+                            f"with its component slider(s): {joined} — remove either the "
+                            f"composite slider or its component(s) to prevent double-stacking folds"
+                        )
+            report.provenance_summary = resolve_slider_provenance(self.sliders, registry)
+        if materials is not None:
+            report.errors.extend(materials.validate_character_materials(self.materials))
+        if fur is not None:
+            report.errors.extend(fur.validate_character_fur(self.fur))
         return report
 
     def effective_sliders(
