@@ -37,8 +37,10 @@ def library() -> Library:
 @pytest.mark.parametrize("base_id", ["makehuman_hm08", "makehuman_hm08_masculine"])
 def test_hm08_base_packages_embed_uvs_36_bone_weights_and_landmarks(library, base_id):
     base = library.bases.load(base_id)
-    assert base.uvs is not None
-    assert base.uvs.shape == (base.n_verts, 2)
+    assert base.has_uvs is True
+    assert base.uvs is not None and base.uv_triangles is not None
+    assert base.uvs.ndim == 2 and base.uvs.shape[1] == 2 and len(base.uvs) >= base.n_verts
+    assert base.uv_triangles.shape == base.triangles.shape
     assert np.isfinite(base.uvs).all()
     assert float(base.uvs.min()) >= 0.0 and float(base.uvs.max()) <= 1.0
 
@@ -150,12 +152,14 @@ def test_optional_unbaked_morph_targets_core_and_mcp(tmp_path, library):
     assert names == ["body.belly.protrusion", "body.build.muscle"]
     assert len(targets) == 2
     assert len(body_mesh.get("weights", [])) == 2
+    pos_count = gltf["accessors"][prim["attributes"]["POSITION"]]["count"]
+    assert pos_count >= 13380
     for t in targets:
         acc_idx = t["POSITION"]
         acc = gltf["accessors"][acc_idx]
         assert "min" in acc and "max" in acc
         arr = v1.read_accessor(gltf, binbuf, acc_idx)
-        assert arr.shape == (13380, 3) and np.isfinite(arr).all()
+        assert arr.shape == (pos_count, 3) and np.isfinite(arr).all()
         assert float(np.linalg.norm(arr, axis=1).max()) > 1e-3
 
     # Also verify MCP export_run forwards include_morph_targets and returns export_scale
@@ -212,6 +216,7 @@ def test_character_qa_mode_fails_unskinned_and_misscaled_glbs_while_static_stays
         base.positions,
         base.triangles,
         uvs=base.uvs,
+        uv_triangles=base.uv_triangles,
         skin_joints=base.skin_joints,
         skin_weights=base.skin_weights,
         joint_positions=base.joint_rest_positions,

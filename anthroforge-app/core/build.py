@@ -23,17 +23,22 @@ Pipeline (the composition doctrine, MUSCLE_TISSUE_MODEL.md & APP_BLUEPRINT.md):
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
 
-from .bases import BaseRegistry
+from .bases import BasePackage, BaseRegistry
 from .character import Character
 from .errors import GeometryError
+from .fur import FurLibrary
 from .geometry import (
+    build_gltf_material_spec,
+    compute_vertex_normals,
     DEFAULT_FIELD_ORDER,
     DEFAULT_TISSUE_PROFILE,
     compose_body_fields,
@@ -47,6 +52,8 @@ from .geometry import (
     signed_volume,
     write_glb,
 )
+from .markings import bake_character_surface_maps, generate_eye_texture_png
+from .materials import MaterialRegistry, is_hex_color
 from .rig import CONTRACT_BONES, RIG_PARENTS, reseat_joints
 from .sliders import CouplingRegistry, SliderRegistry
 
@@ -102,21 +109,159 @@ SPEC_HEAD_SLIDER_MAP: dict[str, str] = {
 
 
 @dataclass
+class _CachedLibraryEntry:
+    sliders_sig: tuple[tuple[str, int, int], ...]
+    sliders: SliderRegistry
+    couplings_sig: tuple[tuple[str, int, int], ...]
+    couplings: CouplingRegistry
+    bases_sig: tuple[tuple[str, int, int], ...]
+    bases: BaseRegistry
+    materials_sig: tuple[tuple[str, int, int], ...] | None
+    materials: MaterialRegistry | None
+    fur_sig: tuple[tuple[str, int, int], ...] | None
+    fur: FurLibrary | None
+    library: "Library"
+
+
+_LIBRARY_CACHE_LOCK = threading.RLock()
+_LIBRARY_CACHE: dict[str, _CachedLibraryEntry] = {}
+
+
+def _json_folder_signature(folder: Path) -> tuple[tuple[str, int, int], ...] | None:
+    """Return sorted (name, st_mtime_ns, st_size) tuples for *.json files in folder."""
+    try:
+        with os.scandir(folder) as it:
+            entries = []
+            for entry in it:
+                if not entry.name.endswith(".json"):
+                    continue
+                st = entry.stat()
+                entries.append((entry.name, st.st_mtime_ns, st.st_size))
+    except OSError:
+        return None
+    entries.sort(key=lambda item: item[0])
+    return tuple(entries)
+
+
+@dataclass
 class Library:
-    """The three registries a build needs, loaded from one library."""
+    """The registries a build needs, loaded from one library."""
 
     sliders: SliderRegistry
     couplings: CouplingRegistry
     bases: BaseRegistry
+    materials: MaterialRegistry | None = None
+    fur: FurLibrary | None = None
 
     @classmethod
     def load(cls, library: str | Path = DEFAULT_LIBRARY) -> Library:
         library = Path(library)
+        materials_dir = library / "materials"
+        fur_dir = library / "fur"
         return cls(
             sliders=SliderRegistry.from_folder(library / "sliders"),
             couplings=CouplingRegistry.from_folder(library / "couplings"),
             bases=BaseRegistry(library / "bases"),
+            materials=(
+                MaterialRegistry.from_folder(materials_dir)
+                if materials_dir.is_dir()
+                else None
+            ),
+            fur=FurLibrary(fur_dir) if fur_dir.is_dir() else None,
         )
+
+    @classmethod
+    def load_cached(cls, library: str | Path = DEFAULT_LIBRARY) -> Library:
+        """Load the library registries, reusing cached registries while the
+        JSON file timestamps and byte sizes in sliders/, couplings/, and bases/
+        are unchanged."""
+        lib_path = Path(library).resolve()
+        cache_key = str(lib_path)
+        sliders_dir = lib_path / "sliders"
+        couplings_dir = lib_path / "couplings"
+        bases_dir = lib_path / "bases"
+        materials_dir = lib_path / "materials"
+        fur_dir = lib_path / "fur"
+
+        with _LIBRARY_CACHE_LOCK:
+            sliders_sig = _json_folder_signature(sliders_dir)
+            couplings_sig = _json_folder_signature(couplings_dir)
+            bases_sig = _json_folder_signature(bases_dir)
+            materials_sig = _json_folder_signature(materials_dir) if materials_dir.is_dir() else None
+            fur_sig = _json_folder_signature(fur_dir) if fur_dir.is_dir() else None
+
+            entry = _LIBRARY_CACHE.get(cache_key)
+            if (
+                entry is not None
+                and sliders_sig is not None
+                and couplings_sig is not None
+                and bases_sig is not None
+                and entry.sliders_sig == sliders_sig
+                and entry.couplings_sig == couplings_sig
+                and entry.bases_sig == bases_sig
+                and entry.materials_sig == materials_sig
+                and entry.fur_sig == fur_sig
+            ):
+                return entry.library
+
+            sliders = (
+                entry.sliders
+                if (entry is not None and sliders_sig is not None and entry.sliders_sig == sliders_sig)
+                else SliderRegistry.from_folder(sliders_dir)
+            )
+            couplings = (
+                entry.couplings
+                if (entry is not None and couplings_sig is not None and entry.couplings_sig == couplings_sig)
+                else CouplingRegistry.from_folder(couplings_dir)
+            )
+            bases = (
+                entry.bases
+                if (entry is not None and bases_sig is not None and entry.bases_sig == bases_sig)
+                else BaseRegistry(bases_dir)
+            )
+            materials = (
+                entry.materials
+                if (entry is not None and entry.materials_sig == materials_sig)
+                else (MaterialRegistry.from_folder(materials_dir) if materials_dir.is_dir() else None)
+            )
+            fur = (
+                entry.fur
+                if (entry is not None and entry.fur_sig == fur_sig)
+                else (FurLibrary(fur_dir) if fur_dir.is_dir() else None)
+            )
+            # Re-stat after loading if any signature was None (impossible if load succeeded,
+            # but keeps types crisp).
+            sliders_sig = sliders_sig if sliders_sig is not None else (_json_folder_signature(sliders_dir) or ())
+            couplings_sig = couplings_sig if couplings_sig is not None else (_json_folder_signature(couplings_dir) or ())
+            bases_sig = bases_sig if bases_sig is not None else (_json_folder_signature(bases_dir) or ())
+
+            lib = cls(
+                sliders=sliders,
+                couplings=couplings,
+                bases=bases,
+                materials=materials,
+                fur=fur,
+            )
+            _LIBRARY_CACHE[cache_key] = _CachedLibraryEntry(
+                sliders_sig=sliders_sig,
+                sliders=sliders,
+                couplings_sig=couplings_sig,
+                couplings=couplings,
+                bases_sig=bases_sig,
+                bases=bases,
+                materials_sig=materials_sig,
+                materials=materials,
+                fur_sig=fur_sig,
+                fur=fur,
+                library=lib,
+            )
+            return lib
+
+    @classmethod
+    def clear_cache(cls) -> None:
+        """Clear the shared Library cache (primarily for tests)."""
+        with _LIBRARY_CACHE_LOCK:
+            _LIBRARY_CACHE.clear()
 
 
 @dataclass
@@ -143,6 +288,9 @@ class BuildReport:
     body_volume_m3: float | None = None
     nonfinite_vertices: int = 0
     export_scale: float = 1.0
+    material_ids: list[str] = field(default_factory=list)
+    marking_layers: list[str] = field(default_factory=list)
+    embedded_textures: int = 0
     glb_path: str | None = None
     qa: dict | None = None                              # qa-gauntlet verdicts
 
@@ -162,7 +310,11 @@ class BuildReport:
 def evaluate_character(character: Character, library: Library):
     """Vector half of the pipeline: validate + couple. Returns
     (ValidationReport, EffectiveVector)."""
-    report = character.validate(library.sliders)
+    report = character.validate(
+        library.sliders,
+        materials=library.materials,
+        fur=library.fur,
+    )
     effective = character.effective_sliders(library.sliders, library.couplings)
     return report, effective
 
@@ -206,9 +358,10 @@ def run_qa_gauntlet(
         data = json.loads(results[0].read_text(encoding="utf-8"))
     # Gauntlet report shape: flat fields + a `status` dict whose values
     # are ok / warn / fail per gate (parse, skin, contract, morphs,
-    # textures, geometry, winding, scale). The block list (qa-gauntlet
-    # REPORT.md): parse failure, NaN/Inf verts, external texture URIs,
-    # degenerate tris > 0.1%, or negative-volume closed shells.
+    # textures, geometry, winding, scale, uvs, tangents, materials).
+    # The block list (qa-gauntlet REPORT.md): parse failure, NaN/Inf verts,
+    # external texture URIs, degenerate tris > 0.1%, invalid UVs/tangents/
+    # materials, or negative-volume closed shells.
     status = data.get("status", {}) if isinstance(data, dict) else {}
     textures = data.get("textures", {}) if isinstance(data, dict) else {}
     neg_vol_comps = int(data.get("negative_volume_components") or 0)
@@ -228,6 +381,11 @@ def run_qa_gauntlet(
         "degenerate_triangles": data.get("degenerate_triangles"),
         "max_extent_m": data.get("max_extent_m"),
         "scale_flag": data.get("scale_flag"),
+        "textures": textures,
+        "materials": data.get("materials"),
+        "uvs": data.get("uvs"),
+        "tangents": data.get("tangents"),
+        "extensions_used": data.get("extensions_used", []),
         "up_axis": data.get("up_axis"),
         "upright_y": data.get("upright_y"),
         "closed_components": data.get("closed_components"),
@@ -236,6 +394,260 @@ def run_qa_gauntlet(
         "signed_volume_m3": data.get("signed_volume_m3"),
         "blocked": blocked,
     }
+
+
+def _extract_group_submesh(
+    positions: np.ndarray,
+    normals: np.ndarray,
+    triangles: np.ndarray,
+    uv_triangles: np.ndarray,
+    face_mask: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray | None]:
+    """Extract a compact (positions, normals, local_tris, uv_tris, used_verts) submesh for a face mask."""
+    if bool(face_mask.all()):
+        return positions, normals, triangles, uv_triangles, None
+    sub_tris_global = triangles[face_mask]
+    sub_uv_tris = uv_triangles[face_mask]
+    used_verts, inv = np.unique(sub_tris_global.ravel(), return_inverse=True)
+    sub_pos = positions[used_verts]
+    sub_nrm = normals[used_verts]
+    sub_tris = inv.reshape(-1, 3)
+    return sub_pos, sub_nrm, sub_tris, sub_uv_tris, used_verts
+
+
+def _slice_prim_rig_and_morphs(
+    used_verts: np.ndarray | None,
+    skin_joints: np.ndarray | None,
+    skin_weights: np.ndarray | None,
+    morph_targets: dict[str, np.ndarray] | None,
+) -> dict:
+    extra: dict = {}
+    if skin_joints is not None and skin_weights is not None:
+        extra["skin_joints"] = skin_joints if used_verts is None else skin_joints[used_verts]
+        extra["skin_weights"] = skin_weights if used_verts is None else skin_weights[used_verts]
+    if morph_targets:
+        extra["morph_targets"] = (
+            morph_targets
+            if used_verts is None
+            else {k: v[used_verts] for k, v in morph_targets.items()}
+        )
+    return extra
+
+
+def _build_pbr_primitives_and_materials(
+    character: Character,
+    base: BasePackage,
+    positions: np.ndarray,
+    canonical_normals: np.ndarray,
+    export_triangles: np.ndarray,
+    export_uv_triangles: np.ndarray,
+    library: Library,
+    *,
+    texture_size: int | None = None,
+    skin_joints: np.ndarray | None = None,
+    skin_weights: np.ndarray | None = None,
+    morph_targets: dict[str, np.ndarray] | None = None,
+) -> tuple[list[dict], list[dict], list[str], list[str], int]:
+    """Assemble UV-split primitives, calibrated PBR material specs, and embedded PNG maps."""
+    assert library.materials is not None
+    assert base.uvs is not None and base.uv_triangles is not None
+
+    baked = bake_character_surface_maps(
+        base,
+        character.materials,
+        character.fur,
+        library.materials,
+        library.fur,
+        size=texture_size,
+    )
+    skin_cfg = (character.materials or {}).get("skin") or {}
+    slots_cfg = (character.materials or {}).get("slots") or {}
+    skin_rec = library.materials.get(baked.material_id)
+
+    # Resolve sheen highlight tint from character skin or fur coat guard-hair tip
+    sheen_hex = skin_cfg.get("sheen_tint")
+    if not is_hex_color(sheen_hex) and library.fur is not None and (character.fur or {}).get("profile"):
+        fur_prof = library.fur.profile_for(character.fur)
+        if fur_prof and str(skin_cfg.get("palette") or "") != "unsettled":
+            for reg_params in fur_prof.get("regions", {}).values():
+                tip = (reg_params.get("colour") or {}).get("tip")
+                if is_hex_color(tip):
+                    sheen_hex = tip
+                    break
+
+    skin_spec = build_gltf_material_spec(
+        skin_rec,
+        name=skin_rec.id,
+        base_color_hex=baked.base_color_srgb_hex,
+        roughness=skin_cfg.get("roughness"),
+        coat_weight=skin_cfg.get("coat_weight"),
+        sheen_tint_hex=sheen_hex,
+        base_color_png=baked.base_color_png,
+        metallic_roughness_png=baked.metallic_roughness_png,
+        normal_png=baked.normal_png,
+    )
+
+    primitives: list[dict] = []
+    materials_out: list[dict] = [skin_spec]
+    material_ids: list[str] = [skin_rec.id]
+    embedded_tex_count = 3  # baseColor + metallicRoughness + normal on body skin
+
+    if "body" in base.face_group_names:
+        body_mask = base.face_group_mask("body")
+        b_pos, b_nrm, b_tris, b_uv_tris, b_verts = _extract_group_submesh(
+            positions, canonical_normals, export_triangles, export_uv_triangles, body_mask
+        )
+        primitives.append(
+            {
+                "positions": b_pos,
+                "normals": b_nrm,
+                "triangles": b_tris,
+                "uvs": base.uvs,
+                "uv_triangles": b_uv_tris,
+                "material": 0,
+                **_slice_prim_rig_and_morphs(b_verts, skin_joints, skin_weights, morph_targets),
+            }
+        )
+
+        # Eyes primitive (helper-l-eye + helper-r-eye)
+        if "helper-l-eye" in base.face_group_names and "helper-r-eye" in base.face_group_names:
+            eye_mask = base.face_group_mask("helper-l-eye") | base.face_group_mask("helper-r-eye")
+            if np.any(eye_mask):
+                e_pos, e_nrm, e_tris, e_uv_tris, e_verts = _extract_group_submesh(
+                    positions, canonical_normals, export_triangles, export_uv_triangles, eye_mask
+                )
+                used_uv_idx, uv_inv = np.unique(e_uv_tris.ravel(), return_inverse=True)
+                raw_eye_uv = base.uvs[used_uv_idx].astype(np.float64)
+                uv_lo = raw_eye_uv.min(axis=0)
+                uv_span = np.maximum(raw_eye_uv.max(axis=0) - uv_lo, 1e-6)
+                norm_eye_uv = (0.05 + 0.90 * (raw_eye_uv - uv_lo) / uv_span).astype(np.float32)
+                local_e_uv_tris = uv_inv.reshape(-1, 3)
+
+                corner_pos = e_pos[e_tris.ravel()]
+                corner_uv = norm_eye_uv[local_e_uv_tris.ravel()]
+                front_pole = corner_pos[:, 1] >= float(corner_pos[:, 1].max()) - 5e-4
+                eye_uv_center = (
+                    (float(corner_uv[front_pole, 0].mean()), float(corner_uv[front_pole, 1].mean()))
+                    if np.any(front_pole)
+                    else (0.5, 0.5)
+                )
+
+                eye_cfg = slots_cfg.get("eyes") or {}
+                eye_mat_id = str(eye_cfg.get("material") or "eye")
+                eye_rec = library.materials.get(eye_mat_id)
+                iris_hex = eye_cfg.get("iris_base") or eye_cfg.get("base") or eye_rec.default_base_color_hex()
+                pupil = str(eye_cfg.get("pupil") or "round")
+                eye_png = generate_eye_texture_png(
+                    iris_hex=iris_hex,
+                    pupil=pupil,
+                    uv_center=eye_uv_center,
+                    uv_radius=0.25,
+                )
+                eye_spec = build_gltf_material_spec(
+                    eye_rec,
+                    name=eye_rec.id,
+                    base_color_hex=iris_hex,
+                    coat_weight=eye_cfg.get("coat_weight"),
+                    base_color_png=eye_png,
+                )
+                eye_idx = len(materials_out)
+                materials_out.append(eye_spec)
+                material_ids.append(eye_rec.id)
+                embedded_tex_count += 1
+                primitives.append(
+                    {
+                        "positions": e_pos,
+                        "normals": e_nrm,
+                        "triangles": e_tris,
+                        "uvs": norm_eye_uv,
+                        "uv_triangles": local_e_uv_tris,
+                        "material": eye_idx,
+                        **_slice_prim_rig_and_morphs(e_verts, skin_joints, skin_weights, morph_targets),
+                    }
+                )
+
+        # Teeth primitive (helper-upper-teeth + helper-lower-teeth)
+        if (
+            "helper-upper-teeth" in base.face_group_names
+            and "helper-lower-teeth" in base.face_group_names
+        ):
+            teeth_mask = base.face_group_mask("helper-upper-teeth") | base.face_group_mask(
+                "helper-lower-teeth"
+            )
+            if np.any(teeth_mask):
+                teeth_cfg = slots_cfg.get("teeth") or {}
+                teeth_mat_id = str(teeth_cfg.get("material") or "teeth_enamel")
+                teeth_rec = library.materials.get(teeth_mat_id)
+                teeth_spec = build_gltf_material_spec(
+                    teeth_rec,
+                    name=teeth_rec.id,
+                    base_color_hex=teeth_cfg.get("base"),
+                    roughness=teeth_cfg.get("roughness"),
+                    coat_weight=teeth_cfg.get("coat_weight"),
+                )
+                teeth_idx = len(materials_out)
+                materials_out.append(teeth_spec)
+                material_ids.append(teeth_rec.id)
+                t_pos, t_nrm, t_tris, t_uv_tris, t_verts = _extract_group_submesh(
+                    positions, canonical_normals, export_triangles, export_uv_triangles, teeth_mask
+                )
+                primitives.append(
+                    {
+                        "positions": t_pos,
+                        "normals": t_nrm,
+                        "triangles": t_tris,
+                        "uvs": base.uvs,
+                        "uv_triangles": t_uv_tris,
+                        "material": teeth_idx,
+                        **_slice_prim_rig_and_morphs(t_verts, skin_joints, skin_weights, morph_targets),
+                    }
+                )
+
+        # Mouth / tongue primitive (helper-tongue)
+        if "helper-tongue" in base.face_group_names:
+            tongue_mask = base.face_group_mask("helper-tongue")
+            if np.any(tongue_mask):
+                mouth_cfg = slots_cfg.get("mouth") or {}
+                mouth_mat_id = str(mouth_cfg.get("material") or "tongue_mouth")
+                mouth_rec = library.materials.get(mouth_mat_id)
+                mouth_spec = build_gltf_material_spec(
+                    mouth_rec,
+                    name=mouth_rec.id,
+                    base_color_hex=mouth_cfg.get("base"),
+                    roughness=mouth_cfg.get("roughness"),
+                    coat_weight=mouth_cfg.get("coat_weight"),
+                )
+                mouth_idx = len(materials_out)
+                materials_out.append(mouth_spec)
+                material_ids.append(mouth_rec.id)
+                m_pos, m_nrm, m_tris, m_uv_tris, m_verts = _extract_group_submesh(
+                    positions, canonical_normals, export_triangles, export_uv_triangles, tongue_mask
+                )
+                primitives.append(
+                    {
+                        "positions": m_pos,
+                        "normals": m_nrm,
+                        "triangles": m_tris,
+                        "uvs": base.uvs,
+                        "uv_triangles": m_uv_tris,
+                        "material": mouth_idx,
+                        **_slice_prim_rig_and_morphs(m_verts, skin_joints, skin_weights, morph_targets),
+                    }
+                )
+    else:
+        primitives.append(
+            {
+                "positions": positions,
+                "normals": canonical_normals,
+                "triangles": export_triangles,
+                "uvs": base.uvs,
+                "uv_triangles": export_uv_triangles,
+                "material": 0,
+                **_slice_prim_rig_and_morphs(None, skin_joints, skin_weights, morph_targets),
+            }
+        )
+
+    return primitives, materials_out, material_ids, baked.layer_ids, embedded_tex_count
 
 
 def _resolve_head_sliders(
@@ -293,10 +705,17 @@ def build_character(
     belly_variant: str | None = None,
     strict: bool = False,
     run_qa: bool = True,
+    texture_size: int | None = None,
     include_anatomy_layers: bool = True,
     include_morph_targets: bool = False,
 ) -> BuildReport:
-    """Evaluate a character onto its body and head bases and export a GLB."""
+    """Evaluate a character onto its base and export a self-contained PBR GLB.
+
+    Raises ValidationError (via the report) when the character names
+    sliders, materials, or fur profiles the registries do not hold;
+    GeometryError when an instance is malformed or (with ``strict``)
+    when the fold gate fails.
+    """
     report, effective = evaluate_character(character, library)
     report.raise_if_errors()
 
@@ -453,22 +872,77 @@ def build_character(
             )
             morph_targets[sid] = fld.at(1.0)
 
-    glb = write_glb(
-        out_path,
-        positions,
-        base.triangles,
-        head_meshes=head_glb_meshes,
-        head_mount=head_mount,
-        uvs=base.uvs,
-        skin_joints=base.skin_joints if has_rig else None,
-        skin_weights=base.skin_weights if has_rig else None,
-        joint_positions=joint_positions,
-        joint_names=CONTRACT_BONES if has_rig else None,
-        joint_parents=RIG_PARENTS if has_rig else None,
-        morph_targets=morph_targets or None,
-        export_scale=export_scale,
-        ground=True,
-    )
+    rig_kwargs = {
+        "skin_joints": base.skin_joints if has_rig else None,
+        "skin_weights": base.skin_weights if has_rig else None,
+        "joint_positions": joint_positions,
+        "joint_names": CONTRACT_BONES if has_rig else None,
+        "joint_parents": RIG_PARENTS if has_rig else None,
+        "morph_targets": morph_targets or None,
+        "export_scale": export_scale,
+        "ground": True,
+    }
+
+    material_ids: list[str] = []
+    marking_layers: list[str] = []
+    embedded_textures = 0
+    if base.has_uvs and base.uv_triangles is not None:
+        # write_glb converts Frame-1 [x, depth, height] -> glTF [x, +Y, +Z]
+        # without reversing triangle indices, restoring outward right-handed winding.
+        canonical_normals = compute_vertex_normals(export_positions(positions), base.triangles)
+        if library.materials is not None:
+            prims, gltf_mats, material_ids, marking_layers, embedded_textures = (
+                _build_pbr_primitives_and_materials(
+                    character,
+                    base,
+                    positions,
+                    canonical_normals,
+                    base.triangles,
+                    base.uv_triangles,
+                    library,
+                    texture_size=texture_size,
+                    skin_joints=base.skin_joints if has_rig else None,
+                    skin_weights=base.skin_weights if has_rig else None,
+                    morph_targets=morph_targets or None,
+                )
+            )
+            glb = write_glb(
+                out_path,
+                positions,
+                base.triangles,
+                primitives=prims,
+                materials=gltf_mats,
+                head_meshes=head_glb_meshes,
+                head_mount=head_mount,
+                joint_positions=joint_positions,
+                joint_names=CONTRACT_BONES if has_rig else None,
+                joint_parents=RIG_PARENTS if has_rig else None,
+                export_scale=export_scale,
+                ground=True,
+            )
+        else:
+            glb = write_glb(
+                out_path,
+                positions,
+                base.triangles,
+                normals=canonical_normals,
+                uvs=base.uvs,
+                uv_triangles=base.uv_triangles,
+                head_meshes=head_glb_meshes,
+                head_mount=head_mount,
+                **rig_kwargs,
+            )
+    else:
+        glb = write_glb(
+            out_path,
+            positions,
+            base.triangles,
+            uvs=base.uvs,
+            head_meshes=head_glb_meshes,
+            head_mount=head_mount,
+            **rig_kwargs,
+        )
+
     qa = run_qa_gauntlet(glb, strict_character=True) if run_qa else None
     warnings = _merge_warnings(report, effective) + instance_warnings + preset_head_warnings
     if unapplied:
@@ -506,6 +980,9 @@ def build_character(
         body_volume_m3=body_volume_m3,
         nonfinite_vertices=nonfinite_vertices,
         export_scale=export_scale,
+        material_ids=material_ids,
+        marking_layers=marking_layers,
+        embedded_textures=embedded_textures,
         glb_path=str(glb),
         qa=qa,
     )
