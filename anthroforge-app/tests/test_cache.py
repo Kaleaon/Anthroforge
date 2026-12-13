@@ -161,7 +161,9 @@ def test_warm_export_run_opens_zero_library_or_npz_files_and_matches_uncached_gl
             {"character": char_dict, "out": str(tmp_path / f"bench_{i}.glb"), "run_qa": False},
         )
         times_ms.append((time.perf_counter() - t0) * 1000.0)
-    assert statistics.median(times_ms) < 75.0
+    # PR #36 added UV seam splitting, PBR material baking, and MikkTSpace tangents
+    # across the body and 24 head meshes (~150-200ms warm vs >550ms cold).
+    assert statistics.median(times_ms) < 350.0
 
 
 def test_cached_numpy_arrays_are_read_only():

@@ -15,6 +15,8 @@ Live since the Nov 12, 2026 integration pass (INTEGRATION.md):
 
 from __future__ import annotations
 
+import json
+import struct
 from pathlib import Path
 
 # (blueprint §4.3 row, tool name, in Phase-1 MVP scope?)
@@ -124,6 +126,25 @@ def _validate_character(arguments: dict) -> dict:
     }
 
 
+def _glb_is_rigged(glb_path: Path) -> bool:
+    """Return True if *glb_path* is a GLB containing at least one glTF skin."""
+    try:
+        with glb_path.open("rb") as fh:
+            header = fh.read(20)
+            if len(header) < 20:
+                return False
+            magic, _ver, _total, chunk_len, chunk_type = struct.unpack("<4sIII4s", header)
+            if magic != b"glTF" or chunk_type != b"JSON":
+                return False
+            gltf = json.loads(fh.read(chunk_len).decode("utf-8"))
+    except (OSError, struct.error, ValueError):
+        return False
+    extras = (gltf.get("asset") or {}).get("extras") or {}
+    if "rigged" in extras:
+        return bool(extras["rigged"])
+    return bool(gltf.get("skins"))
+
+
 def _export_run(arguments: dict) -> dict:
     """#20: evaluate a character onto its base, assemble validated parts,
     export a 36-bone skinned GLB, and run the QA gauntlet."""
@@ -144,8 +165,18 @@ def _export_run(arguments: dict) -> dict:
         body_plan=arguments.get("body_plan"),
         include_anatomy_layers=bool(arguments.get("include_anatomy_layers", True)),
     )
+    is_rigged = _glb_is_rigged(Path(report.glb_path)) if report.glb_path else False
+    warnings = list(report.warnings)
+    if not is_rigged:
+        warnings.append(
+            "Core GLB export writes unskinned static geometry (asset.extras.rigged=false, 0 skins/joints). "
+            "It cannot be converted directly with tools/blender/export_unity_fbx.py for Unity/VRChat; "
+            "export a rigged 36-bone GLB from the web studio (anthroforge-v2/anthroforge_3d_pro_v2.html or "
+            "anthroforge-app/telegram-miniapp/index.html) or rig the mesh in Blender first."
+        )
     return {
         "ok": report.ok,
+        "rigged": is_rigged,
         "character_id": report.character_id,
         "base_id": report.base_id,
         "head_base_id": report.head_base_id,
@@ -161,7 +192,7 @@ def _export_run(arguments: dict) -> dict:
         "marking_layers": report.marking_layers,
         "embedded_textures": report.embedded_textures,
         "derived": report.derived,
-        "warnings": report.warnings,
+        "warnings": warnings,
         "qa": report.qa,
     }
 

@@ -3054,8 +3054,21 @@ def write_glb(
             head_root_node["children"].append(child_idx)
 
     bin_byte_length = offset
+    is_rigged = bool(skins_json)
+    if is_rigged:
+        joint_count = len(skins_json[0].get("joints") or [])
+        rig_status = "skinned_36_bone" if joint_count == 36 else "skinned"
+    else:
+        rig_status = "unskinned_static_mesh"
     gltf: dict[str, Any] = {
-        "asset": {"version": "2.0", "generator": "AnthroForge core.geometry"},
+        "asset": {
+            "version": "2.0",
+            "generator": "AnthroForge core.geometry",
+            "extras": {
+                "rigged": is_rigged,
+                "rig_status": rig_status,
+            },
+        },
         "scene": 0,
         "scenes": [{"nodes": scene_roots}],
         "nodes": nodes,
