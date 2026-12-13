@@ -12,7 +12,7 @@
   "maxz_height_L": 0.4888830683905527,
   "growth_ray": {
    "tip_dist": 0.1274243976801421,
-   "mane_surface_dist": 0.16147175431251526,
+   "mane_surface_dist": 0.1256006360054016,
    "buried": true
   }
  },
@@ -27,7 +27,7 @@
   "maxz_height_L": 0.4888830683905527,
   "growth_ray": {
    "tip_dist": 0.1274243976801421,
-   "mane_surface_dist": 0.1614716649055481,
+   "mane_surface_dist": 0.1256006807088852,
    "buried": true
   }
  }

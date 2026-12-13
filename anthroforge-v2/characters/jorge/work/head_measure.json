@@ -73,8 +73,8 @@
  },
  "landmarks": {
   "L": 1.0,
-  "eye_y": 0.08154535747210806,
-  "eye_z": -0.007876698554415877,
+  "eye_y": 0.08154535751191921,
+  "eye_z": -0.00787669857159073,
   "pal_z": -0.17987968027591705,
   "nose_y": 0.5,
   "hinge": [
@@ -85,7 +85,7 @@
  },
  "ears": {
   "L": {
-   "base_tip_len_after": 0.2987838483908792,
+   "base_tip_len_after": 0.305918281078606,
    "seat_delta_L": [
     0.0261,
     -0.0205,
@@ -93,7 +93,7 @@
    ]
   },
   "R": {
-   "base_tip_len_after": 0.2987838483908792,
+   "base_tip_len_after": 0.305918281078606,
    "seat_delta_L": [
     -0.0261,
     -0.0205,
@@ -108,14 +108,7 @@
    "tongue_vs_teethUpper": 0,
    "tongue_vs_teethLower": 0,
    "tongue_vs_tissue": 0,
-   "tongue_vs_jaw": 0,
-   "unfiltered_lipcage_vs_lipcage": 0,
-   "tissue_lipcage_vs_teethUpper": 0,
-   "tissue_lipcage_vs_teethLower": 0,
-   "jaw_lipcage_vs_teethUpper": 0,
-   "jaw_lipcage_vs_teethLower": 0,
-   "tongue_vs_tissue_lipcage": 0,
-   "tongue_vs_jaw_lipcage": 0
+   "tongue_vs_jaw": 0
   },
   "-10": {
    "overlap_pairs": 0,
@@ -123,14 +116,7 @@
    "tongue_vs_teethUpper": 0,
    "tongue_vs_teethLower": 0,
    "tongue_vs_tissue": 0,
-   "tongue_vs_jaw": 0,
-   "unfiltered_lipcage_vs_lipcage": 0,
-   "tissue_lipcage_vs_teethUpper": 0,
-   "tissue_lipcage_vs_teethLower": 0,
-   "jaw_lipcage_vs_teethUpper": 0,
-   "jaw_lipcage_vs_teethLower": 0,
-   "tongue_vs_tissue_lipcage": 0,
-   "tongue_vs_jaw_lipcage": 0
+   "tongue_vs_jaw": 0
   },
   "-20": {
    "overlap_pairs": 0,
@@ -138,14 +124,7 @@
    "tongue_vs_teethUpper": 0,
    "tongue_vs_teethLower": 0,
    "tongue_vs_tissue": 0,
-   "tongue_vs_jaw": 0,
-   "unfiltered_lipcage_vs_lipcage": 0,
-   "tissue_lipcage_vs_teethUpper": 0,
-   "tissue_lipcage_vs_teethLower": 0,
-   "jaw_lipcage_vs_teethUpper": 0,
-   "jaw_lipcage_vs_teethLower": 0,
-   "tongue_vs_tissue_lipcage": 0,
-   "tongue_vs_jaw_lipcage": 0
+   "tongue_vs_jaw": 0
   },
   "-30": {
    "overlap_pairs": 0,
@@ -153,14 +132,7 @@
    "tongue_vs_teethUpper": 0,
    "tongue_vs_teethLower": 0,
    "tongue_vs_tissue": 0,
-   "tongue_vs_jaw": 0,
-   "unfiltered_lipcage_vs_lipcage": 0,
-   "tissue_lipcage_vs_teethUpper": 0,
-   "tissue_lipcage_vs_teethLower": 0,
-   "jaw_lipcage_vs_teethUpper": 0,
-   "jaw_lipcage_vs_teethLower": 0,
-   "tongue_vs_tissue_lipcage": 0,
-   "tongue_vs_jaw_lipcage": 0
+   "tongue_vs_jaw": 0
   }
  }
 }
