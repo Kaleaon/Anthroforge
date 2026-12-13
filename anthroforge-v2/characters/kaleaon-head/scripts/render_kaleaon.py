@@ -5,11 +5,18 @@ two-tone clay (face clay + slightly darker mane clay so the authored
 masses read). Does not save the blend."""
 import math
 import os
+from pathlib import Path
+import sys
 
 import bpy
 from mathutils import Vector
 
-CHAR = "/home/hatch/workspace/anthroforge-v2/characters/kaleaon-head"
+_V2 = str(Path(__file__).resolve().parents[3])
+if _V2 not in sys.path:
+    sys.path.insert(0, _V2)
+from v2_common.blender_scene import sun  # noqa: E402
+
+CHAR = str(Path(__file__).resolve().parent.parent)
 bpy.ops.wm.open_mainfile(filepath=CHAR + "/kaleaon_head.blend")
 REF = ["Skull", "SkullMandible", "Muscles"]
 O = {o.name: o for o in bpy.data.objects}
@@ -28,23 +35,14 @@ bg.inputs["Color"].default_value = (0.16, 0.16, 0.17, 1.0)
 bg.inputs["Strength"].default_value = 1.15
 
 
-def sun(name, rot, energy, color=(1, 1, 1)):
-    d = bpy.data.lights.new(name, "SUN")
-    d.energy = energy
-    d.color = color
-    o = bpy.data.objects.new(name, d)
-    o.rotation_euler = rot
-    scene.collection.objects.link(o)
-
-
-sun("KeySun", (math.radians(55), math.radians(10), math.radians(35)), 3.2)
-sun("FillSun", (math.radians(70), math.radians(-15), math.radians(-120)),
+sun(scene, "KeySun", (math.radians(55), math.radians(10), math.radians(35)), 3.2)
+sun(scene, "FillSun", (math.radians(70), math.radians(-15), math.radians(-120)),
     1.1, (0.9, 0.95, 1.0))
-sun("BackSun", (math.radians(100), math.radians(20), math.radians(160)),
+sun(scene, "BackSun", (math.radians(100), math.radians(20), math.radians(160)),
     1.6, (1.0, 0.98, 0.92))
 # Up-fill: the mane is an open shell (groom under-structure); without a
 # bounce the interior reads as black slots through the face opening.
-sun("UpFill", (math.radians(160), math.radians(0), math.radians(20)),
+sun(scene, "UpFill", (math.radians(160), math.radians(0), math.radians(20)),
     0.55, (0.95, 0.97, 1.0))
 
 

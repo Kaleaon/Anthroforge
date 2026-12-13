@@ -56,19 +56,22 @@ import bpy
 import numpy as np
 from mathutils import Matrix, Vector
 from mathutils.bvhtree import BVHTree
+from mathutils.kdtree import KDTree
+
+_V2_ROOT = Path(__file__).resolve().parents[2]
+_DEFAULT_BASE = str(_V2_ROOT / "base-head-v6" / "neutral_base_head_v6.glb")
 
 _CHARS_DIR = str(Path(__file__).resolve().parent.parent)
-if _CHARS_DIR not in sys.path:
-    sys.path.insert(0, _CHARS_DIR)
+_V2 = str(Path(__file__).resolve().parents[2])
+for _p in (_CHARS_DIR, _V2):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 from common.spatial import SpatialIndex  # noqa: E402
-
-
-def world_co(o):
-    M = np.array(o.matrix_world)
-    co = np.empty(len(o.data.vertices) * 3)
-    o.data.vertices.foreach_get("co", co)
-    co = co.reshape(-1, 3)
-    return co @ M[:3, :3].T + M[:3, 3], M
+from v2_common.geom import (  # noqa: E402
+    dihedral_dots,
+    vertex_dihedral_loss,
+    world_co,
+)
 
 
 def set_world(o, W, M):
@@ -76,6 +79,203 @@ def set_world(o, W, M):
     local = W @ Minv[:3, :3].T + Minv[:3, 3]
     o.data.vertices.foreach_set("co", local.ravel())
     o.data.update()
+
+
+def _detect_lipcage_rows(F):
+    ef = defaultdict(list)
+    adj = defaultdict(set)
+    for fi, (a, b, c) in enumerate(F):
+        if a == b or b == c or c == a:
+            continue
+        for u, v in ((a, b), (b, c), (c, a)):
+            ef[(min(int(u), int(v)), max(int(u), int(v)))].append(fi)
+            adj[int(u)].add(int(v))
+            adj[int(v)].add(int(u))
+    bnd_adj = defaultdict(list)
+    for (u, v), fs in ef.items():
+        if len(fs) == 1:
+            bnd_adj[u].append(v)
+            bnd_adj[v].append(u)
+    seen, loops = set(), []
+    for s in sorted(bnd_adj):
+        if s in seen:
+            continue
+        lp = [s]
+        seen.add(s)
+        prev, cur = -1, s
+        while True:
+            nxt = [x for x in bnd_adj[cur] if x != prev]
+            if not nxt:
+                break
+            w = nxt[0]
+            if w == s or w in seen:
+                break
+            lp.append(w)
+            seen.add(w)
+            prev, cur = cur, w
+        loops.append(lp)
+    if not loops:
+        return None
+    loops.sort(key=len, reverse=True)
+    lp = loops[0]
+    n_lp = len(lp)
+    if n_lp < 95:
+        return None
+    cands = []
+    for i in range(n_lp):
+        arc = [lp[(i + k) % n_lp] for k in range(81)]
+        if len(adj[arc[0]]) <= 3 and len(adj[arc[-1]]) <= 3:
+            d4 = sum(1 for v in arc[1:-1] if len(adj[v]) == 4)
+            if d4 >= 70:
+                cands.append((d4, i, arc))
+    if not cands:
+        return None
+    cands.sort(reverse=True)
+    _, i0, row0 = cands[0]
+    left_col = [lp[(i0 - k) % n_lp] for k in range(5)]
+    right_col = [lp[(i0 + 80 + k) % n_lp] for k in range(5)]
+    rows = [row0]
+    used = set(row0)
+    for r in range(1, 5):
+        prev_r = rows[-1]
+        cur_r = [None] * 81
+        cur_r[0] = left_col[r]
+        cur_r[80] = right_col[r]
+        used.add(cur_r[0])
+        used.add(cur_r[80])
+        for c in range(1, 80):
+            common = (adj[prev_r[c]] & adj[cur_r[c - 1]]) - used
+            if not common:
+                return None
+            v = next(iter(common)) if len(common) == 1 else min(common, key=lambda x: len(adj[x]))
+            cur_r[c] = v
+            used.add(v)
+        rows.append(cur_r)
+    return rows
+
+
+def _unfold_exterior(W_in, o, target_dot=0.06, max_iters=80):
+    tris = np.array([(p.vertices[0], p.vertices[k], p.vertices[k + 1])
+                     for p in o.data.polygons
+                     for k in range(1, len(p.vertices) - 1)], dtype=np.int64)
+    if not len(tris):
+        return W_in
+    rows = _detect_lipcage_rows(tris)
+    cset = {v for r in rows for v in r} if rows else set()
+    pin_cage = {v for r in rows[:3] for v in r} if rows else set()
+    cface = [all(int(v) in cset for v in t) for t in tris] if cset else [False] * len(tris)
+    ef = defaultdict(list)
+    for fi, (a, b, c) in enumerate(tris):
+        if a == b or b == c or c == a:
+            continue
+        for u, v in ((a, b), (b, c), (c, a)):
+            ef[(min(int(u), int(v)), max(int(u), int(v)))].append(fi)
+    bnd = {v for e, fs in ef.items() if len(fs) != 2 for v in e}
+    pins = bnd | pin_cage
+    for ax in range(3):
+        pins.add(int(np.argmax(W_in[:, ax])))
+        pins.add(int(np.argmin(W_in[:, ax])))
+    e0_l, e1_l = [], []
+    v2e = defaultdict(list)
+    for fs in ef.values():
+        if len(fs) == 2 and not (cface[fs[0]] or cface[fs[1]]):
+            ei = len(e0_l)
+            t0, t1 = tris[fs[0]], tris[fs[1]]
+            e0_l.append(t0)
+            e1_l.append(t1)
+            for v in (int(t0[0]), int(t0[1]), int(t0[2]), int(t1[0]), int(t1[1]), int(t1[2])):
+                if not v2e[v] or v2e[v][-1] != ei:
+                    v2e[v].append(ei)
+    if not e0_l:
+        return W_in
+    E0 = np.array(e0_l, dtype=np.int64)
+    E1 = np.array(e1_l, dtype=np.int64)
+    v2e_a = {v: np.array(es, dtype=np.int64) for v, es in v2e.items()}
+
+    W_out = W_in.copy()
+    if float(dihedral_dots(W_out, E0, E1).min()) >= target_dot:
+        return W_out
+    kd = KDTree(len(W_out))
+    for i, p in enumerate(W_out):
+        kd.insert(p, i)
+    kd.balance()
+    mirror = {}
+    for i, p in enumerate(W_out):
+        _, mv, d = kd.find(Vector((-p[0], p[1], p[2])))
+        if d < 5e-3:
+            mirror[i] = mv
+    margin_t = target_dot + 0.06
+    eps = 1e-5
+    extremum_pins = set()
+    for ax in range(3):
+        extremum_pins.add(int(np.argmax(W_in[:, ax])))
+        extremum_pins.add(int(np.argmin(W_in[:, ax])))
+    adj_u = defaultdict(set)
+    for a, b, c in tris:
+        adj_u[int(a)].update((int(b), int(c)))
+        adj_u[int(b)].update((int(a), int(c)))
+        adj_u[int(c)].update((int(a), int(b)))
+    passes = [(pins, max_iters, False), (pin_cage | extremum_pins, max(160, max_iters), True)]
+    for pass_pins, pass_iters, allow_lap in passes:
+        if float(dihedral_dots(W_out, E0, E1).min()) >= target_dot:
+            break
+        for it in range(pass_iters):
+            ds = dihedral_dots(W_out, E0, E1)
+            if float(ds.min()) >= target_dot:
+                break
+            bad_ei = np.where(ds < target_dot)[0]
+            bad = set(int(x) for x in E0[bad_ei].ravel()) | set(int(x) for x in E1[bad_ei].ravel())
+            cand = bad - pass_pins
+            for v in list(cand):
+                if v in mirror and mirror[v] not in pass_pins:
+                    cand.add(mirror[v])
+            if not cand:
+                break
+
+            if allow_lap and it % 4 == 0:
+                lap_set = (cand | {nb for v in cand for nb in adj_u.get(v, ())}) - pass_pins
+                lap_upd = {}
+                for v in lap_set:
+                    nbs = adj_u.get(v)
+                    if nbs:
+                        avg = W_out[list(nbs)].mean(axis=0)
+                        lap_upd[v] = W_out[v] + 0.25 * (avg - W_out[v])
+                for v, np_v in lap_upd.items():
+                    W_out[v] = np_v
+
+            grad = {}
+            for v in cand:
+                if v not in v2e_a:
+                    continue
+                gv = np.zeros(3)
+                for ax in range(3):
+                    st = np.zeros(3)
+                    st[ax] = eps
+                    gv[ax] = (
+                        vertex_dihedral_loss(W_out, v, W_out[v] + st, E0, E1, v2e_a, margin_t)
+                        - vertex_dihedral_loss(W_out, v, W_out[v] - st, E0, E1, v2e_a, margin_t)
+                    ) / (2 * eps)
+                gn = float(np.linalg.norm(gv))
+                if gn > 1e-9:
+                    grad[v] = gv / gn * min(0.0012 if allow_lap else 0.0006, 0.0003 * gn)
+            for v, dv in grad.items():
+                W_out[v] -= dv
+            done = set()
+            for v in list(grad):
+                if v in done:
+                    continue
+                mv = mirror.get(v, v)
+                if mv == v:
+                    if abs(W_out[v][0]) < 1e-5:
+                        W_out[v][0] = 0.0
+                    done.add(v)
+                elif mv not in pass_pins:
+                    m = 0.5 * (W_out[v] + np.array([-W_out[mv][0], W_out[mv][1], W_out[mv][2]])) if mv in grad else W_out[v]
+                    W_out[v] = m
+                    W_out[mv] = np.array([-m[0], m[1], m[2]])
+                    done.add(v)
+                    done.add(mv)
+    return W_out
 
 
 def group_indices(o, gname):
@@ -180,7 +380,21 @@ def build_head(char, vector, base, outdir, tongue_scale=1.0,
         if _o.type == "MESH":
             _o.rotation_mode = "XYZ"
 
+    import bmesh
+
     objs = {o.name: o for o in bpy.data.objects if o.type == "MESH"}
+    for _o in objs.values():
+        _bm = bmesh.new()
+        _bm.from_mesh(_o.data)
+        bmesh.ops.remove_doubles(_bm, verts=_bm.verts, dist=1e-5)
+        _bm.to_mesh(_o.data)
+        _bm.free()
+        if _o.data.has_custom_normals:
+            bpy.context.view_layer.objects.active = _o
+            bpy.ops.mesh.customdata_custom_splitnormals_clear()
+        if len(_o.data.polygons):
+            _o.data.polygons.foreach_set("use_smooth", [True] * len(_o.data.polygons))
+        _o.data.update()
     print("head objects:", sorted(objs))
     REQUIRED = ["TissueHead", "Jaw", "TeethUpper", "TeethLower", "Throat",
                 "Ear_L", "Ear_R", "NoseLeather", "Tongue"]
@@ -273,7 +487,7 @@ def build_head(char, vector, base, outdir, tongue_scale=1.0,
             * np.exp(-((z - (eye_z - 0.03 * L)) / (0.13 * L)) ** 2)
         brow_l = np.exp(-((y - (eye_y + 0.015 * L)) / (0.055 * L)) ** 2) \
             * np.exp(-((z - (eye_z + 0.085 * L)) / (0.045 * L)) ** 2) \
-            * (np.abs(x) < 0.24 * L)
+            * (1.0 - sstep(np.abs(x), 0.20 * L, 0.28 * L))
         stopb_l = np.exp(-((y - (eye_y - 0.01 * L)) / (0.045 * L)) ** 2) \
             * sstep(z, eye_z + 0.05 * L, eye_z + 0.14 * L)
         neckr_l = (1.0 - sstep(z, pal_z + 0.10 * L, pal_z + 0.24 * L)) * (1.0 - muz_l)
@@ -303,18 +517,17 @@ def build_head(char, vector, base, outdir, tongue_scale=1.0,
         f_ = ratio_factor(0.58, 0.20, V["CheekWidth"])
         W_loc[:, 0] = W_loc[:, 0] * (1.0 + (f_ - 1.0) * zyg_l)
         W_loc[:, 2] = W_loc[:, 2] - 0.0005 * V["StopAngle"] * L * stopb_l
-        ang_ = math.radians(-0.0625 * V["StopAngle"])
-        ca_, sa_ = math.cos(ang_), math.sin(ang_)
+        ang_ = math.radians(-0.0625 * V["StopAngle"]) * muz_l
+        ca_, sa_ = np.cos(ang_), np.sin(ang_)
         yy_ = W_loc[:, 1] - eye_y
         zz_ = W_loc[:, 2] - (eye_z + 0.10 * L)
-        rot_ = muz_l > 0.5
-        W_loc[rot_, 1] = eye_y + yy_[rot_] * ca_ - zz_[rot_] * sa_
-        W_loc[rot_, 2] = (eye_z + 0.10 * L) + yy_[rot_] * sa_ + zz_[rot_] * ca_
+        W_loc[:, 1] = eye_y + yy_ * ca_ - zz_ * sa_
+        W_loc[:, 2] = (eye_z + 0.10 * L) + yy_ * sa_ + zz_ * ca_
         W_loc[:, 1] = W_loc[:, 1] + 0.0003 * V["BrowProjection"] * L * brow_l
         W_loc[:, 2] = eye_z + (W_loc[:, 2] - eye_z) * (1.0 + 0.002 * V["BrowThickness"] * brow_l)
         sulc_ = np.exp(-((W_loc[:, 2] - (eye_z + 0.135 * L)) / (0.030 * L)) ** 2) \
             * np.exp(-((W_loc[:, 1] - (eye_y + 0.015 * L)) / (0.055 * L)) ** 2) \
-            * (np.abs(W_loc[:, 0]) < 0.24 * L)
+            * (1.0 - sstep(np.abs(W_loc[:, 0]), 0.20 * L, 0.28 * L))
         W_loc[:, 2] = W_loc[:, 2] - 0.00032 * V["BrowShelf"] * L * sulc_
         W_loc[:, 2] = W_loc[:, 2] + 0.00028 * V["BrowPosition"] * L * brow_l
         W_loc[:, 2] = W_loc[:, 2] + 0.00016 * V["BrowPadding"] * L * brow_l
@@ -333,6 +546,7 @@ def build_head(char, vector, base, outdir, tongue_scale=1.0,
     f_ml = ratio_factor(0.33, 0.20, V["MuzzleLength"])
     f_mw = ratio_factor(0.17, 0.08, V["MuzzleWidth"])
     f_md = ratio_factor(0.20, 0.10, V["MuzzleDepth"])
+    f_cl = ratio_factor(0.62, 0.20, V["CraniumLength"])
     pitch_ang = math.radians(-0.0625 * V["StopAngle"])
     W = eval_tissue_stack(TW)
     PATH["MuzzleLength"] = "full"
@@ -382,6 +596,7 @@ def build_head(char, vector, base, outdir, tongue_scale=1.0,
         W = (1.0 - w_seat)[:, None] * W + w_seat[:, None] * P_seat
 
     W = _relax_exterior_creases(tis, W, iters=8)
+    W = _unfold_exterior(W, tis, target_dot=0.06)
 
     # Verify 0 buried eyeball vertices
     for sname in ("L", "R"):
@@ -395,7 +610,6 @@ def build_head(char, vector, base, outdir, tongue_scale=1.0,
             w_push = 1.0 - sstep(dn, r_new * 0.98, r_new * 1.15)
             unit_v = dv / np.maximum(dn[:, None], 1e-6)
             W = W + unit_v * (need * w_push)[:, None]
-
     set_world(tis, W, TM)
     TW2, _ = world_co(tis)   # deformed tissue (ear & nose seating, below)
 
@@ -414,6 +628,7 @@ def build_head(char, vector, base, outdir, tongue_scale=1.0,
     f_jl = ratio_factor(0.74, 0.10, V["JawLength"])
     JW[:, 1] = hinge[1] + (jy - hinge[1]) * f_jl
     PATH["JawLength"] = "full"
+    JW = _unfold_exterior(JW, jaw, target_dot=0.06)
     jaw_chin_max_y = float(JW[:, 1].max())
     tis_nose_max_y = float(TW2[:, 1].max())
     set_world(jaw, JW, JM)
@@ -893,6 +1108,12 @@ def build_head(char, vector, base, outdir, tongue_scale=1.0,
         set_world(tis, TW_cur, TM_cur)
         set_world(jaw, JW_cur, JM_cur)
 
+    # Final smooth exterior unfold pass after mouth occlusion & tongue seating
+    for _u_obj in (tis, jaw, objs["Tongue"]):
+        _uW, _uM = world_co(_u_obj)
+        _uW2 = _unfold_exterior(_uW, _u_obj, target_dot=0.06, max_iters=160)
+        set_world(_u_obj, _uW2, _uM)
+
     # --------------------------------------- full jaw-open & rest BVH verification
     def run_full_mouth_verify():
         UW_v, UT_v = mesh_tris(objs["TeethUpper"])
@@ -958,9 +1179,18 @@ def build_head(char, vector, base, outdir, tongue_scale=1.0,
     (WORK / "head_measure.json").write_text(json.dumps(report, indent=1))
 
     # ------------------------------------------------------------- export
+    for _o in bpy.data.objects:
+        if _o.type == "MESH":
+            if _o.data.has_custom_normals:
+                bpy.context.view_layer.objects.active = _o
+                bpy.ops.mesh.customdata_custom_splitnormals_clear()
+            if len(_o.data.polygons):
+                _o.data.polygons.foreach_set("use_smooth", [True] * len(_o.data.polygons))
+            _o.data.update()
     bpy.ops.object.select_all(action="SELECT")
     bpy.ops.export_scene.gltf(filepath=str(OUT / f"{CHAR}_head.glb"),
-                              export_format="GLB", use_selection=True)
+                              export_format="GLB", use_selection=True,
+                              export_normals=True)
     bpy.ops.wm.save_as_mainfile(filepath=str(OUT / f"{CHAR}_head.blend"))
     print("HEAD BUILD DONE", CHAR)
     return report
@@ -976,7 +1206,7 @@ def parse_args(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--char", required=True)
     ap.add_argument("--vector", required=True)
-    ap.add_argument("--base", required=True)
+    ap.add_argument("--base", default=_DEFAULT_BASE)
     ap.add_argument("--outdir", required=True)
     ap.add_argument("--tongue-scale", type=float, default=1.0)
     return ap.parse_args(argv)

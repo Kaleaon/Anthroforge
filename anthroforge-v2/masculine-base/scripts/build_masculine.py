@@ -53,10 +53,13 @@ from body_machinery import (  # noqa: E402
     SK_UNIT_M,
     ParamSurface,
     axis_at,
+    belly_mask as _bm_belly_mask,
     compute_axis,
     crotch_of,
+    field_eval as _bm_field_eval,
     load_mpfb_base_obj,
     neck_base,
+    shipped_residuals as _bm_shipped_residuals,
     torso_cylindrical as torso_params,
     tri_closest,
     tri_list,
@@ -150,14 +153,6 @@ def arc(theta, hv):
     return theta * np.interp(hv, 0.5 * (rb[:-1] + rb[1:]), rmean)
 
 SIG_H, SIG_A = 0.05, 0.040
-def field_eval(hq, tq, idx=None):
-    if idx is None:
-        idx = np.arange(len(H))
-    dh = (H[idx][:, None] - hq[None, :]) / SIG_H
-    da = (arc(TH[idx], H[idx])[:, None] - arc(np.abs(tq), hq)[None, :]) / SIG_A
-    w = np.exp(-0.5 * (dh ** 2 + da ** 2))
-    ws = w.sum(axis=0) + 1e-12
-    return (w * DR[idx][:, None]).sum(axis=0) / ws, (w * DZ[idx][:, None]).sum(axis=0) / ws
 
 # ---------------------------------------------------------------- navel + anchor
 front_centre = samp & (np.abs(sk_pos[:, 0] - sk_ax[:, 0]) < 0.03)
@@ -179,22 +174,15 @@ print(f"navel: h*={h_star:.3f}, source vert {navel_sk}, forward disp "
       f"(feminine anchor 11.97 cm)")
 
 # ---------------------------------------------------------------- belly mask + CV
-def belly_mask(hv, thv, rv, L):
-    """Canonical mask (doc 6.1): geodesic falloff from navel, r = 0.35 L."""
-    dh = hv - h_star
-    da = np.abs(thv) * rv
-    rho = np.sqrt(dh ** 2 * L ** 2 + da ** 2) / (0.35 * L)
-    w = 0.5 * (1 + np.cos(np.pi * np.clip((rho - 0.65) / 0.35, 0, 1)))
-    w[rho <= 0.65] = 1.0
-    return w
-
-sk_w_all = belly_mask(sk_h, sk_th, sk_r, L_sk)
+sk_w_all = _bm_belly_mask(sk_h, sk_th, sk_r, L_sk, h_star)
 w_samp = sk_w_all[samp]
 perm = rng.permutation(len(H)); folds = np.array_split(perm, 5)
 errs = np.zeros(len(H))
 for f in folds:
     tr = np.setdiff1d(perm, f)
-    pr, pz = field_eval(H[f], TH[f], idx=tr)
+    pr, pz = _bm_field_eval(
+        H[f], TH[f], H=H, TH=TH, DR=DR, DZ=DZ, SIG_H=SIG_H, SIG_A=SIG_A, arc=arc, idx=tr
+    )
     errs[f] = np.sqrt((pr - DR[f]) ** 2 + (pz - DZ[f]) ** 2)
 def pct(e):
     return {k: float(v) for k, v in
@@ -204,7 +192,7 @@ print(f"field CV, belly mask (n={int((w_samp>0.5).sum())}): p50={cv['p50']*100:.
       f"p95={cv['p95']*100:.3f} cm max={cv['max']*100:.3f} cm | whole torso "
       f"p95={cv_all['p95']*100:.3f} cm")
 
-mh_w = belly_mask(mh_h, mh_th, mh_r, L_mh)
+mh_w = _bm_belly_mask(mh_h, mh_th, mh_r, L_mh, h_star)
 mh_w[~mh_body] = 0.0
 active = mh_w > 0.003
 print(f"hm08-masc verts inside belly mask (w>0.003): {active.sum()} "
@@ -215,7 +203,9 @@ mh_tris = tri_list(mh_faces)
 act_idx = np.where(active)[0]
 
 # Transfer by non-rigid registration in torso-param space (identical to v1).
-gr, gz = field_eval(mh_h[active], np.abs(mh_th[active]))
+gr, gz = _bm_field_eval(
+    mh_h[active], np.abs(mh_th[active]), H=H, TH=TH, DR=DR, DZ=DZ, SIG_H=SIG_H, SIG_A=SIG_A, arc=arc
+)
 er_mh = np.stack([np.sin(mh_th[active]), np.cos(mh_th[active])], axis=1)
 d_can = np.zeros((active.sum(), 3))
 d_can[:, :2] = (mh_w[active] * s_scale * gr)[:, None] * er_mh
@@ -290,28 +280,6 @@ def pct_cm(e):
     return {k: float(v) for k, v in
             zip(["p50", "p95", "max"], np.percentile(e, [50, 95, 100]))}
 
-def shipped_residuals(delta):
-    """Forward + coverage-matched backward surface residuals (as v1)."""
-    P_res, _ = param_coords(mh_pos + delta, mh_ctr, mh_axis, mh_crotch, L_mh)
-    core = act_idx[mh_w[act_idx] > 0.5]
-    _, d_fwd = src_surf.closest(P_res[core])
-    faces = []
-    for f in mh_tris:
-        if np.all(mh_w[f] > 0.003):
-            u = P_res[f][:, 0]
-            if np.max(u) - np.min(u) < 0.5:
-                faces.append(f)
-    surf = ParamSurface(P_res, np.array(faces))
-    src_core = src_verts[sk_w_all[src_verts] > 0.5]
-    tree = cKDTree(P_res[np.unique(faces)][:, :2])
-    dd_uv, _ = tree.query(skP_fat[src_core][:, :2])
-    matched = dd_uv < 0.05
-    _, d_bwd = surf.closest(skP_fat[src_core][matched])
-    return {"forward_hm08_to_source": pct_cm(d_fwd),
-            "backward_source_to_hm08_matched": pct_cm(d_bwd),
-            "backward_coverage": float(matched.mean()),
-            "backward_n": int(matched.sum())}
-
 belly_face = np.array([mh_w[list(f)].max() > 0.02 for f in mh_tris])
 def count_flips(delta, pos=None):
     pos = mh_pos if pos is None else pos
@@ -384,7 +352,23 @@ print(f"finished field: navel {mh_delta[navel_mh,1]*100:.2f} cm "
       f"{count_flips(mh_delta, mh_pos)[1]:.3f}), raw_baseobj "
       f"{count_flips(mh_delta, raw_pos)[0]} (min_dot "
       f"{count_flips(mh_delta, raw_pos)[1]:.3f})")
-reg_resid = shipped_residuals(mh_delta)
+reg_resid = _bm_shipped_residuals(
+    mh_delta,
+    mh_pos=mh_pos,
+    mh_ctr=mh_ctr,
+    mh_axis=mh_axis,
+    mh_crotch=mh_crotch,
+    L_mh=L_mh,
+    act_idx=act_idx,
+    mh_w=mh_w,
+    src_surf=src_surf,
+    mh_tris=mh_tris,
+    src_verts=src_verts,
+    sk_w_all=sk_w_all,
+    skP_fat=skP_fat,
+    param_coords=param_coords,
+    pct_cm=pct_cm,
+)
 print(f"shipped surface residual fwd (cm): {reg_resid['forward_hm08_to_source']}")
 print(f"shipped surface residual bwd matched (cm): "
       f"{reg_resid['backward_source_to_hm08_matched']} "

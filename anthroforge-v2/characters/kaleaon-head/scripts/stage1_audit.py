@@ -13,43 +13,19 @@ Writes work/audit.json + work/rig_audit.json beside the character dir.
 """
 import json
 from pathlib import Path
+import sys
 
 import bpy
 import numpy as np
 
 CHAR = Path(__file__).resolve().parent.parent
 V2 = CHAR.parent.parent
+if str(V2) not in sys.path:
+    sys.path.insert(0, str(V2))
+from v2_common.geom import islands, world_co  # noqa: E402
+
 V6 = str(V2 / "base-head-v6" / "neutral_base_head_v6.blend")
 RIG = V2.parent / "bodies-3d" / "kaleaon-rigged3" / "kaleaon_rigged3.blend"
-
-
-def world_co(o):
-    M = np.array(o.matrix_world)
-    co = np.empty(len(o.data.vertices) * 3)
-    o.data.vertices.foreach_get("co", co)
-    co = co.reshape(-1, 3)
-    return co @ M[:3, :3].T + M[:3, 3], M
-
-
-def islands(o):
-    """Connected components of a mesh by edge adjacency."""
-    n = len(o.data.vertices)
-    parent = list(range(n))
-
-    def find(a):
-        while parent[a] != a:
-            parent[a] = parent[parent[a]]
-            a = parent[a]
-        return a
-
-    for e in o.data.edges:
-        a, b = find(e.vertices[0]), find(e.vertices[1])
-        if a != b:
-            parent[a] = b
-    groups = {}
-    for i in range(n):
-        groups.setdefault(find(i), []).append(i)
-    return list(groups.values())
 
 
 # ------------------------------------------------------------ v6 base

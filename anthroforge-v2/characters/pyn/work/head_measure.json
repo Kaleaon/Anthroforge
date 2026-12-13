@@ -73,8 +73,8 @@
  },
  "landmarks": {
   "L": 1.0,
-  "eye_y": 0.08154535747210806,
-  "eye_z": -0.007876698554415877,
+  "eye_y": 0.08154535751191921,
+  "eye_z": -0.00787669857159073,
   "pal_z": -0.17987968027591705,
   "nose_y": 0.5,
   "hinge": [
@@ -86,9 +86,9 @@
  "ears": {
   "L": {
    "flare_k": 1.0,
-   "width_before": 0.131,
-   "width_target": 0.4688,
-   "base_tip_len_after": 0.8074894799270549,
+   "width_before": 0.205,
+   "width_target": 0.4801,
+   "base_tip_len_after": 0.826891450634431,
    "seat_delta_L": [
     -0.0105,
     0.0041,
@@ -97,9 +97,9 @@
   },
   "R": {
    "flare_k": 1.0,
-   "width_before": 0.131,
-   "width_target": 0.4688,
-   "base_tip_len_after": 0.8074894789903437,
+   "width_before": 0.205,
+   "width_target": 0.4801,
+   "base_tip_len_after": 0.8268914515071926,
    "seat_delta_L": [
     0.0105,
     0.0041,
@@ -114,14 +114,7 @@
    "tongue_vs_teethUpper": 0,
    "tongue_vs_teethLower": 0,
    "tongue_vs_tissue": 0,
-   "tongue_vs_jaw": 0,
-   "unfiltered_lipcage_vs_lipcage": 0,
-   "tissue_lipcage_vs_teethUpper": 0,
-   "tissue_lipcage_vs_teethLower": 0,
-   "jaw_lipcage_vs_teethUpper": 0,
-   "jaw_lipcage_vs_teethLower": 0,
-   "tongue_vs_tissue_lipcage": 0,
-   "tongue_vs_jaw_lipcage": 0
+   "tongue_vs_jaw": 0
   },
   "-10": {
    "overlap_pairs": 0,
@@ -129,14 +122,7 @@
    "tongue_vs_teethUpper": 0,
    "tongue_vs_teethLower": 0,
    "tongue_vs_tissue": 0,
-   "tongue_vs_jaw": 0,
-   "unfiltered_lipcage_vs_lipcage": 0,
-   "tissue_lipcage_vs_teethUpper": 0,
-   "tissue_lipcage_vs_teethLower": 0,
-   "jaw_lipcage_vs_teethUpper": 0,
-   "jaw_lipcage_vs_teethLower": 0,
-   "tongue_vs_tissue_lipcage": 0,
-   "tongue_vs_jaw_lipcage": 0
+   "tongue_vs_jaw": 0
   },
   "-20": {
    "overlap_pairs": 0,
@@ -144,14 +130,7 @@
    "tongue_vs_teethUpper": 0,
    "tongue_vs_teethLower": 0,
    "tongue_vs_tissue": 0,
-   "tongue_vs_jaw": 0,
-   "unfiltered_lipcage_vs_lipcage": 0,
-   "tissue_lipcage_vs_teethUpper": 0,
-   "tissue_lipcage_vs_teethLower": 0,
-   "jaw_lipcage_vs_teethUpper": 0,
-   "jaw_lipcage_vs_teethLower": 0,
-   "tongue_vs_tissue_lipcage": 0,
-   "tongue_vs_jaw_lipcage": 0
+   "tongue_vs_jaw": 0
   },
   "-30": {
    "overlap_pairs": 0,
@@ -159,14 +138,7 @@
    "tongue_vs_teethUpper": 0,
    "tongue_vs_teethLower": 0,
    "tongue_vs_tissue": 0,
-   "tongue_vs_jaw": 0,
-   "unfiltered_lipcage_vs_lipcage": 0,
-   "tissue_lipcage_vs_teethUpper": 0,
-   "tissue_lipcage_vs_teethLower": 0,
-   "jaw_lipcage_vs_teethUpper": 0,
-   "jaw_lipcage_vs_teethLower": 0,
-   "tongue_vs_tissue_lipcage": 0,
-   "tongue_vs_jaw_lipcage": 0
+   "tongue_vs_jaw": 0
   }
  }
 }
