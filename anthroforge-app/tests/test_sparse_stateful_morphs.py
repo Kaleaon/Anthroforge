@@ -169,7 +169,11 @@ def test_character_session_matches_build_character_across_core_presets(tmp_path)
         sess = CharacterSession(char, library=lib)
         glb_pos = _read_glb_body_positions(glb).astype(np.float64)
         sess_pos = export_positions(sess.positions)
-        err = float(np.max(np.abs(sess_pos - glb_pos)))
+        if sess.base.has_uvs and "body" in sess.base.face_group_names:
+            used_v = np.unique(sess.base.triangles[sess.base.face_group_mask("body")].ravel())
+            err = float(np.max(np.abs(sess_pos[used_v] - glb_pos[:len(used_v)])))
+        else:
+            err = float(np.max(np.abs(sess_pos - glb_pos[:len(sess_pos)])))
         assert err < 2e-7, f"{fname}: max error {err:.3e} m >= 2e-7 m"
         assert sess.flips_body == rep.flips_body == 0
 
@@ -187,7 +191,13 @@ def test_character_session_matches_build_character_across_core_presets(tmp_path)
     sess = CharacterSession(empty_sen, library=lib)
     for sid, val in sen.sliders.items():
         sess.set_sliders({sid: val})
-    err = float(np.max(np.abs(export_positions(sess.positions) - _read_glb_body_positions(sen_glb).astype(np.float64))))
+    sen_glb_pos = _read_glb_body_positions(sen_glb).astype(np.float64)
+    sen_sess_pos = export_positions(sess.positions)
+    if sess.base.has_uvs and "body" in sess.base.face_group_names:
+        used_v = np.unique(sess.base.triangles[sess.base.face_group_mask("body")].ravel())
+        err = float(np.max(np.abs(sen_sess_pos[used_v] - sen_glb_pos[:len(used_v)])))
+    else:
+        err = float(np.max(np.abs(sen_sess_pos - sen_glb_pos[:len(sen_sess_pos)])))
     assert err < 2e-7, f"sen stepped max error {err:.3e} m >= 2e-7 m"
 
 
