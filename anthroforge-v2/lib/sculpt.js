@@ -373,7 +373,10 @@
       coatColors: colors,
       weldedLoft: true,
       numRings: numRings,
-      ringLen: ringLen
+      ringLen: ringLen,
+      rings: numRings,
+      steps: ringLen,
+      sides: 1
     };
     return mesh;
   }
@@ -1318,10 +1321,51 @@
     // Head rebuild lifecycle: eye floors, sculptable registration, mask colors
     // ------------------------------------------------------------------------
 
+    function getSculptKey(meshName) {
+      return (state.equipped && state.equipped.head)
+        ? (state.equipped.head + ':' + meshName)
+        : meshName;
+    }
+
+    function resolveSavedOffsetsForMesh(mesh, savedEntry, expectedFloatLength) {
+      if (!savedEntry) return { offsets: null, resampled: false };
+      var raw = null;
+      if (Array.isArray(savedEntry) || ArrayBuffer.isView(savedEntry)) {
+        raw = savedEntry;
+      } else if (typeof savedEntry === 'object') {
+        if (savedEntry.format === 'sparse_v1' && typeof savedEntry.vertexCount === 'number' && savedEntry.vertexCount > 0) {
+          raw = expandSavedOffsets(savedEntry, savedEntry.vertexCount * 3);
+        } else if (global.AFShareCode && typeof global.AFShareCode.unpackHeadSculpt === 'function') {
+          var unpacked = global.AFShareCode.unpackHeadSculpt({ _m: savedEntry });
+          if (unpacked && unpacked._m) raw = unpacked._m;
+        }
+        if (!raw) {
+          var expanded = expandSavedOffsets(savedEntry, expectedFloatLength);
+          return { offsets: expanded, resampled: false };
+        }
+      }
+      if (!raw || !raw.length) return { offsets: null, resampled: false };
+      if (raw.length === expectedFloatLength) {
+        var clean = new Float32Array(expectedFloatLength);
+        for (var ci = 0; ci < expectedFloatLength; ci++) {
+          var cv = raw[ci];
+          clean[ci] = (typeof cv === 'number' && isFinite(cv)) ? cv : 0;
+        }
+        return { offsets: clean, resampled: false };
+      }
+      var meta = mesh && mesh.metadata;
+      if (meta && meta.numRings && meta.ringLen && global.AFShareCode && typeof global.AFShareCode.resampleLoftOffsets === 'function') {
+        var resampled = global.AFShareCode.resampleLoftOffsets(raw, meta.numRings, meta.ringLen, { welded: !!meta.weldedLoft });
+        if (resampled && resampled.length === expectedFloatLength) {
+          return { offsets: Float32Array.from(resampled), resampled: true };
+        }
+      }
+      return { offsets: null, resampled: false };
+    }
+
     function beginHeadRebuild() {
       eyeFloors = [];
       pendingFacialMeshes = [];
-      state.sculptUndo = [];
       strokeState.open = false;
       strokeState.lastProgMeshName = null;
       strokeState.lastProgBindPoint = null;
@@ -1388,16 +1432,26 @@
         var cache = prepareSculptableMesh(BABYLON, mesh, eyeFloors, headOrigin, hScale);
         if (!cache) continue;
 
-        var saved = state.headSculpt && state.headSculpt[mesh.name];
+        var sculptKey = getSculptKey(mesh.name);
+        mesh.metadata.sculptKey = sculptKey;
+        mesh.metadata.bindPositions = cache.basePositions;
+
+        var saved = state.headSculpt && state.headSculpt[sculptKey];
+        if (!saved && sculptKey !== mesh.name && state.headSculpt && state.headSculpt[mesh.name]) {
+          saved = state.headSculpt[mesh.name];
+        }
         if (saved) {
           var positions = mesh.getVerticesData(BABYLON.VertexBuffer.PositionKind);
           if (!(positions instanceof Float32Array)) positions = new Float32Array(positions);
-          var denseOffsets = expandSavedOffsets(saved, positions.length);
+          var resolvedInfo = resolveSavedOffsetsForMesh(mesh, saved, positions.length);
+          var denseOffsets = resolvedInfo.offsets;
           var anyMoved = false;
-          for (var k = 0; k < positions.length; k++) {
-            if (denseOffsets[k] !== 0) {
-              positions[k] = cache.basePositions[k] + denseOffsets[k];
-              anyMoved = true;
+          if (denseOffsets) {
+            for (var k = 0; k < positions.length; k++) {
+              if (denseOffsets[k] !== 0) {
+                positions[k] = cache.basePositions[k] + denseOffsets[k] * hScale;
+                anyMoved = true;
+              }
             }
           }
           if (anyMoved) {
@@ -1405,10 +1459,12 @@
               applyVertexFloorsAndGuardrails(positions, v, cache, eyeFloors, state.symmetry);
             }
             if (state.symmetry) reconcileMirrorSymmetry(positions, cache);
-            for (var u = 0; u < positions.length; u++) {
-              denseOffsets[u] = positions[u] - cache.basePositions[u];
+            if (!resolvedInfo.resampled) {
+              for (var u = 0; u < positions.length; u++) {
+                denseOffsets[u] = (positions[u] - cache.basePositions[u]) / hScale;
+              }
+              state.headSculpt[sculptKey] = denseOffsets;
             }
-            state.headSculpt[mesh.name] = denseOffsets;
             mesh.updateVerticesData(BABYLON.VertexBuffer.PositionKind, positions, true);
             computeNormalsInto(positions, cache.indices, cache.workNormals);
             mesh.updateVerticesData(BABYLON.VertexBuffer.NormalKind, cache.workNormals, true);
@@ -1470,12 +1526,24 @@
     function createMeshSnapshot(mesh) {
       var pos = mesh.getVerticesData(BABYLON.VertexBuffer.PositionKind);
       var cache = mesh.metadata && mesh.metadata.sculptCache;
-      var existingOffsets = state.headSculpt[mesh.name];
-      var dense = existingOffsets ? expandSavedOffsets(existingOffsets, pos.length) : new Float32Array(pos.length);
+      var sculptKey = (mesh.metadata && mesh.metadata.sculptKey) || getSculptKey(mesh.name);
+      var existingOffsets = state.headSculpt && state.headSculpt[sculptKey];
+      var clonedOffsets = null;
+      if (existingOffsets) {
+        if (ArrayBuffer.isView(existingOffsets)) {
+          clonedOffsets = new Float32Array(existingOffsets);
+        } else if (Array.isArray(existingOffsets)) {
+          clonedOffsets = Float32Array.from(existingOffsets);
+        } else {
+          clonedOffsets = expandSavedOffsets(existingOffsets, pos.length);
+        }
+      }
       return {
         name: mesh.name,
+        sculptKey: sculptKey,
+        mesh: mesh,
         positions: new Float32Array(pos),
-        offsets: dense,
+        offsets: clonedOffsets,
         mask: cache && cache.sculptMask ? new Float32Array(cache.sculptMask) : null
       };
     }
@@ -1491,38 +1559,60 @@
       if (!entry) return false;
       var list = entry.snapshots || [entry];
       var meshes = getMeshes ? getMeshes() : [];
+      var hScale = (state.morphs && state.morphs.height > 0) ? state.morphs.height : 1.0;
 
       for (var i = 0; i < list.length; i++) {
         var item = list[i];
-        var mesh = meshes.find(function (m) { return m.name === item.name; });
+        var sculptKey = item.sculptKey || getSculptKey(item.name);
+        var mesh = meshes.find(function (m) {
+          if (m.metadata && m.metadata.sculptKey) return m.metadata.sculptKey === sculptKey;
+          return m.name === item.name;
+        });
         var restoredOffsets = item.offsets ? new Float32Array(item.offsets) : null;
         var hasAny = false;
         if (restoredOffsets) {
           for (var k = 0; k < restoredOffsets.length; k++) {
-            if (Math.abs(restoredOffsets[k]) > SPARSE_DELTA_EPS) { hasAny = true; break; }
+            if (isFinite(restoredOffsets[k]) && Math.abs(restoredOffsets[k]) > SPARSE_DELTA_EPS) { hasAny = true; break; }
           }
         }
         if (hasAny) {
-          state.headSculpt[item.name] = restoredOffsets;
+          state.headSculpt[sculptKey] = restoredOffsets;
         } else {
-          delete state.headSculpt[item.name];
+          delete state.headSculpt[sculptKey];
         }
 
         if (mesh) {
-          var pos = new Float32Array(item.positions);
-          mesh.updateVerticesData(BABYLON.VertexBuffer.PositionKind, pos, true);
           var cache = mesh.metadata && mesh.metadata.sculptCache;
-          if (cache) {
-            computeNormalsInto(pos, cache.indices, cache.workNormals);
-            mesh.updateVerticesData(BABYLON.VertexBuffer.NormalKind, cache.workNormals, true);
-            if (item.mask && cache.sculptMask && item.mask.length === cache.sculptMask.length) {
-              cache.sculptMask.set(item.mask);
-              refreshMeshMaskColors(mesh);
+          var pos = null;
+          if (item.mesh === mesh && item.positions && (!cache || item.positions.length === cache.basePositions.length)) {
+            pos = new Float32Array(item.positions);
+          } else if (cache && cache.basePositions) {
+            pos = new Float32Array(cache.basePositions);
+            if (hasAny) {
+              var resolved = resolveSavedOffsetsForMesh(mesh, restoredOffsets, pos.length).offsets;
+              if (resolved) {
+                for (var ri = 0; ri < pos.length; ri++) {
+                  pos[ri] += resolved[ri] * hScale;
+                }
+              }
             }
-          } else {
-            var normals = [];
-            BABYLON.VertexData.ComputeNormals(pos, mesh.getIndices(), normals);
-            mesh.updateVerticesData(BABYLON.VertexBuffer.NormalKind, normals, true);
+          } else if (item.positions) {
+            pos = new Float32Array(item.positions);
+          }
+          if (pos) {
+            mesh.updateVerticesData(BABYLON.VertexBuffer.PositionKind, pos, true);
+            if (cache) {
+              computeNormalsInto(pos, cache.indices, cache.workNormals);
+              mesh.updateVerticesData(BABYLON.VertexBuffer.NormalKind, cache.workNormals, true);
+              if (item.mask && cache.sculptMask && item.mask.length === cache.sculptMask.length) {
+                cache.sculptMask.set(item.mask);
+                refreshMeshMaskColors(mesh);
+              }
+            } else {
+              var normals = [];
+              BABYLON.VertexData.ComputeNormals(pos, mesh.getIndices(), normals);
+              mesh.updateVerticesData(BABYLON.VertexBuffer.NormalKind, normals, true);
+            }
           }
         }
       }
@@ -1570,7 +1660,14 @@
         state.sculptUndo.push({ snapshots: snaps });
         if (state.sculptUndo.length > MAX_UNDO_STEPS) state.sculptUndo.shift();
       }
-      state.headSculpt = {};
+      if (state.equipped && state.equipped.head) {
+        var activePrefix = state.equipped.head + ':';
+        Object.keys(state.headSculpt || {}).forEach(function (k) {
+          if (k.indexOf(activePrefix) === 0 || k.indexOf(':') < 0) delete state.headSculpt[k];
+        });
+      } else {
+        state.headSculpt = {};
+      }
       setStatusText('Reset sculpted head offsets to base anatomy.');
     }
 
@@ -1914,14 +2011,17 @@
         reconcileMirrorSymmetry(positions, cache, touched);
       }
 
-      // Update accumulated offsets relative to unsculpted basePositions
-      var offsets = state.headSculpt[mesh.name];
+      // Update accumulated height-normalized offsets relative to unsculpted basePositions
+      var sculptKey = (mesh.metadata && mesh.metadata.sculptKey) || getSculptKey(mesh.name);
+      var hScale = (state.morphs && state.morphs.height > 0) ? state.morphs.height : 1.0;
+      var offsets = state.headSculpt[sculptKey];
       if (!offsets || offsets.length !== positions.length || !(offsets instanceof Float32Array)) {
         offsets = new Float32Array(positions.length);
-        state.headSculpt[mesh.name] = offsets;
+        state.headSculpt[sculptKey] = offsets;
       }
       for (var oi = 0; oi < positions.length; oi++) {
-        offsets[oi] = positions[oi] - cache.basePositions[oi];
+        var delta = (positions[oi] - cache.basePositions[oi]) / hScale;
+        offsets[oi] = isFinite(delta) ? delta : 0;
       }
 
       mesh.updateVerticesData(BABYLON.VertexBuffer.PositionKind, positions, true);

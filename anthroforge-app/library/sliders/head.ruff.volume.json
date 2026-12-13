@@ -1,1 +1,49 @@
-{"group":"head/jaw","id":"head.ruff.volume","instances":{},"label":"Ruff volume","provenance":{"licence":"build (own derivation from published craniometry)","method":"procedural landmark (tissue layer)","source":"species-head-spec.md section 3.1 #21 (anchor ratios sections 2/3.2, preset formula section 3.0)"},"range":{"default":0.0,"endpoint_anchor":"ruff index: 0.30 = 0 (neutral base); span 0.50 -> -100 = -0.20, +100 = 0.80 (preset value = 100 x (species ratio - 0.30) / 0.50)","max":100.0,"min":-100.0,"safe_max":100.0,"safe_min":-100.0,"units":"index points"},"region":{"landmarks":["zygion_l","zygion_r","jaw_angle_l","jaw_angle_r"],"mask_rule":"cheek/neck soft-tissue shell over the zygomatic band and jaw; tissue layer of the layered head stack"},"semantics":"Cheek/neck fur mass as a soft-tissue shell - NOT bone (lion +90, wolf +35). The adult male lion's mane is a discrete shell part, not this slider (spec section 3.4). A tissue-layer slider in the layered head stack (blueprint section 7.4).","symmetry":"bilateral_x"}
+{
+  "group": "head/jaw",
+  "id": "head.ruff.volume",
+  "instances": {
+    "base-head-v5": {
+      "layer": "tissue",
+      "unit_scale": 100.0,
+      "arrays": {
+        "pack": "anthroforge-app/library/instances/head.ruff.volume__base-head-v5.npz",
+        "meshes": [
+          "Jaw",
+          "TissueHead"
+        ]
+      },
+      "qa": {
+        "flips_at_+100": 0,
+        "flips_at_-100": 0,
+        "disp_max_m": 0.047839,
+        "disp_at_+25_m": 0.01196
+      }
+    }
+  },
+  "label": "Ruff volume",
+  "provenance": {
+    "licence": "build (own derivation from published craniometry)",
+    "method": "procedural landmark (tissue layer)",
+    "source": "species-head-spec.md section 3.1 #21 (anchor ratios sections 2/3.2, preset formula section 3.0)"
+  },
+  "range": {
+    "default": 0.0,
+    "endpoint_anchor": "ruff index: 0.30 = 0 (neutral base); span 0.50 -> -100 = -0.20, +100 = 0.80 (preset value = 100 x (species ratio - 0.30) / 0.50)",
+    "max": 100.0,
+    "min": -100.0,
+    "safe_max": 100.0,
+    "safe_min": -100.0,
+    "units": "index points"
+  },
+  "region": {
+    "landmarks": [
+      "zygion_l",
+      "zygion_r",
+      "jaw_angle_l",
+      "jaw_angle_r"
+    ],
+    "mask_rule": "cheek/neck soft-tissue shell over the zygomatic band and jaw; tissue layer of the layered head stack"
+  },
+  "semantics": "Cheek/neck fur mass as a soft-tissue shell - NOT bone (lion +90, wolf +35). The adult male lion's mane is a discrete shell part, not this slider (spec section 3.4). A tissue-layer slider in the layered head stack (blueprint section 7.4).",
+  "symmetry": "bilateral_x"
+}

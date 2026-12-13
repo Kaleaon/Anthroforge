@@ -1,0 +1,331 @@
+"""Tests for multi-mesh base-head-v5, forward anatomical underlayers,
+37 head.* craniometric slider instances, analytical eye/tooth/part re-seating,
+multi-node GLB export, QA gauntlet, and sub-100 ms runtime budget (Reqs 5–8).
+"""
+
+from __future__ import annotations
+
+import json
+import struct
+import time
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from core.build import Library, _resolve_head_sliders, build_character, evaluate_character
+from core.character import Character
+from core.geometry import compose_body_fields, compose_head_fields
+from mcp import server
+
+APP = Path(__file__).resolve().parent.parent
+WS = APP.parent
+LIB = APP / "library"
+HEAD_V5_DIR = WS / "anthroforge-v2" / "base-head-v5"
+
+
+@pytest.fixture(scope="module")
+def library() -> Library:
+    return Library.load(LIB)
+
+
+def _read_glb_node_names(glb_path: Path) -> set[str]:
+    raw = glb_path.read_bytes()
+    magic, version, _ = struct.unpack_from("<4sII", raw, 0)
+    assert magic == b"glTF" and version == 2
+    jlen = struct.unpack_from("<I", raw, 12)[0]
+    gltf = json.loads(raw[20 : 20 + jlen].decode("utf-8"))
+    return {n.get("name", "") for n in gltf.get("nodes", [])}
+
+
+def test_default_character_resolves_body_and_head_aliases(library):
+    """Requirement 5 & Acceptance Criterion 3: default Character() resolves
+    af_body_neutral_v1 -> makehuman_hm08 and af_head_neutral_v2 -> base-head-v5."""
+    char = Character()
+    assert char.base["body"] == "af_body_neutral_v1"
+    assert char.base["head"] == "af_head_neutral_v2"
+
+    body_pkg = library.bases.load(char.base["body"])
+    head_pkg = library.bases.load(char.base["head"])
+    assert body_pkg.id == "makehuman_hm08"
+    assert head_pkg.id == "base-head-v5"
+    assert head_pkg.kind == "head"
+    assert head_pkg.is_multi_mesh is True
+    assert len(head_pkg.meshes) == 24
+    for required in ("TissueHead", "Jaw", "Ear_L", "Ear_R", "Skull", "Muscles", "SkullMandible"):
+        assert required in head_pkg.meshes
+
+
+def test_forward_layer_calibration_and_head_v5_glb_underlayers(library):
+    """Requirement 6: Skull, Muscles, and SkullMandible carry forward thickness
+    offsets reconstructing rest TissueHead and Jaw with 0.0 m loss, and
+    neutral_base_head_v5.glb exports all three underlayers."""
+    layers_path = HEAD_V5_DIR / "neutral_base_head_v5.layers.json"
+    assert layers_path.is_file()
+    layers_doc = json.loads(layers_path.read_text(encoding="utf-8"))
+    assert layers_doc["format"] == "anthroforge.head_layers"
+
+    head = library.bases.load("base-head-v5")
+    sk_pos = head.meshes["Skull"].positions
+    mu_pos = head.meshes["Muscles"].positions
+    skm_pos = head.meshes["SkullMandible"].positions
+    th_pos = head.meshes["TissueHead"].positions
+    jw_pos = head.meshes["Jaw"].positions
+
+    sk_vid = head.layer_maps["skull_to_tissue_vid"]
+    mu_vid = head.layer_maps["muscles_to_tissue_vid"]
+    n_th = len(th_pos)
+    cnt = np.bincount(sk_vid, minlength=n_th) + np.bincount(mu_vid, minlength=n_th)
+    assert (cnt >= 1).all(), "Skull + Muscles must cover 100% of TissueHead vertices"
+
+    acc = np.zeros_like(th_pos)
+    np.add.at(acc, sk_vid, sk_pos + head.layer_maps["skull_to_tissue_offset"])
+    np.add.at(acc, mu_vid, mu_pos + head.layer_maps["muscles_to_tissue_offset"])
+    th_reconstructed = acc / cnt[:, None]
+    jw_reconstructed = skm_pos + head.layer_maps["mandible_to_jaw_offset"]
+
+    assert np.allclose(th_reconstructed, th_pos, atol=1e-7)
+    assert np.allclose(jw_reconstructed, jw_pos, atol=1e-7)
+
+    # Verify neutral_base_head_v5.glb exports all 24 nodes including Skull, Muscles, SkullMandible
+    v5_nodes = _read_glb_node_names(HEAD_V5_DIR / "neutral_base_head_v5.glb")
+    for underlayer in ("Skull", "Muscles", "SkullMandible", "TissueHead", "Jaw"):
+        assert underlayer in v5_nodes
+
+
+def test_neutral_head_v5_preserves_14_proportion_gates_and_teeth_clearance(library):
+    """Constraint 3 (BUILD_V5.md:L85-L140): neutral base-head-v5 preserves all
+    14 published proportion gates and keeps lip margins clear of teeth arcades."""
+    props = json.loads((HEAD_V5_DIR / "proportions.json").read_text(encoding="utf-8"))["result"]
+    head = library.bases.load("base-head-v5")
+
+    tv = head.meshes["TissueHead"].positions
+    jw = head.meshes["Jaw"].positions
+    tu = head.meshes["TeethUpper"].positions
+    tl = head.meshes["TeethLower"].positions
+    evs = np.vstack([head.meshes["Eyeball_L"].positions, head.meshes["Eyeball_R"].positions])
+
+    nose = float(tv[:, 1].max())
+    occ = float(tv[:, 1].min())
+    L = nose - occ
+    top = float(tv[:, 2].max())
+    pal = float(tu[tu[:, 1] > 0.18, 2].max())
+
+    el = evs[evs[:, 0] < 0]
+    er = evs[evs[:, 0] >= 0]
+    cl, cr = el.mean(axis=0), er.mean(axis=0)
+    ec = 0.5 * (cl + cr)
+    ball = float(np.ptp(el, axis=0).max())
+    ycan = float(ec[1] + 0.5 * (nose - ec[1]))
+    sec = tv[np.abs(tv[:, 1] - ycan) < 0.02]
+    cran = tv[(tv[:, 1] >= ec[1] - 0.42) & (tv[:, 1] <= ec[1] - 0.06) & (tv[:, 2] >= top - 0.11)]
+
+    estats = []
+    for ename in ("Ear_L", "Ear_R"):
+        vs = head.meshes[ename].positions
+        low = vs[np.argsort(vs[:, 2])[: max(8, len(vs) // 7)]]
+        b = low.mean(axis=0)
+        tip = vs[np.argmax(np.linalg.norm(vs - b, axis=1))]
+        estats.append((b, tip, float(np.linalg.norm(tip - b))))
+    eb = 0.5 * (estats[0][0] + estats[1][0])
+    hinge_y = float(eb[1] - 0.02)
+    band = jw[(jw[:, 1] >= hinge_y - 0.03) & (jw[:, 1] <= hinge_y + 0.05)]
+
+    # Surface-true MuzzleWidth across merged TissueHead + Jaw triangles at y = ycan
+    xs: list[float] = []
+    for mname in ("TissueHead", "Jaw"):
+        mp = head.meshes[mname]
+        P = mp.positions
+        for tri in mp.triangles:
+            for a, b in ((tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])):
+                ya, yb = P[a, 1] - ycan, P[b, 1] - ycan
+                if (ya <= 0.0 < yb) or (yb <= 0.0 < ya):
+                    t = ya / (ya - yb)
+                    xs.append(float(P[a, 0] + t * (P[b, 0] - P[a, 0])))
+    muzzle_w_surface_true = max(xs) - min(xs)
+
+    measured = {
+        "ZB": float(np.ptp(tv[:, 0])),
+        "CraniumWidth_domeShell": float(np.ptp(cran[:, 0])),
+        "MuzzleWidth": muzzle_w_surface_true,
+        "MuzzleDepth": float(sec[:, 2].max() - pal),
+        "SkullHeight_domeRise": float(top - ec[2]),
+        "MuzzleFrac_antOrbit": float((nose - (ec[1] + ball / 2.0)) / L),
+        "OrbitDiameter": ball,
+        "Interorbital": float(abs(cl[0] - cr[0]) - ball),
+        "OrbitHeight": float(ec[2] - pal),
+        "OrbitRise": float(tv[np.abs(tv[:, 1] - ec[1]) < 0.03, 2].max() - ec[2]),
+        "EarLength": 0.5 * (estats[0][2] + estats[1][2]),
+        "JawLength": float(jw[:, 1].max() - hinge_y),
+        "JawWidth": float(np.ptp(band[:, 0])),
+        "RamusDepth": float(np.ptp(band[:, 2])),
+    }
+    assert len(measured) == 14
+    for gate, val in measured.items():
+        assert val == pytest.approx(props[gate]["measured"], abs=1e-3), f"{gate}: {val} != {props[gate]['measured']}"
+
+    # Verify positive clearance between LipCage vertices and both tooth arcades at rest
+    lip_t = tv[head.vertex_groups["TissueHead"]["LipCage"]]
+    lip_j = jw[head.vertex_groups["Jaw"]["LipCage"]]
+    d_tu = np.sqrt(np.sum((lip_t[:, None, :] - tu[None, :, :]) ** 2, axis=2)).min()
+    d_tl = np.sqrt(np.sum((lip_j[:, None, :] - tl[None, :, :]) ** 2, axis=2)).min()
+    assert d_tu > 0.002
+    assert d_tl > 0.002
+
+
+def test_all_37_head_sliders_apply_at_plus_25_with_zero_flips(tmp_path, library):
+    """Requirement 7 & Acceptance Criterion 4: setting each of the 37 head.*
+    sliders (including head.muzzle.length) to +25 moves head vertices, lists
+    all 37 in BuildReport.applied, leaves 0 unapplied head sliders, and folds 0 faces."""
+    head_ids = sorted(sid for sid in library.sliders.ids() if sid.startswith("head."))
+    assert len(head_ids) == 37
+    assert "head.muzzle.length" in head_ids
+
+    head_base = library.bases.load("base-head-v5")
+    applied_seen = []
+
+    for sid in head_ids:
+        hres = compose_head_fields(head_base, {sid: 25.0}, library.sliders, WS)
+        assert hres.applied == [sid], f"{sid} not applied"
+        assert hres.unapplied == []
+        assert hres.flips_surface == 0 and hres.flips_all == 0, f"{sid} flipped faces"
+        assert hres.new_degenerate_faces == 0
+
+        max_disp = max(
+            float(np.linalg.norm(hres.meshes[m] - head_base.meshes[m].positions, axis=1).max())
+            for m in ("TissueHead", "Jaw", "Ear_L", "Ear_R")
+        )
+        assert max_disp > 4e-4, f"{sid} at +25 produced negligible surface displacement: {max_disp}"
+        applied_seen.append(sid)
+
+    # Also verify full build_character with all 37 head.* sliders at +25 simultaneously
+    char_all_37 = Character(
+        name="All 37 head sliders +25",
+        sliders={sid: 25.0 for sid in head_ids},
+    )
+    out_glb = tmp_path / "all_37_head.glb"
+    rep = build_character(char_all_37, library, out_path=out_glb, run_qa=True)
+    assert rep.ok is True
+    assert rep.applied == head_ids
+    assert [s for s in rep.unapplied if s.startswith("head.")] == []
+    assert rep.flips_body == 0
+    assert rep.flips_head == 0
+    assert rep.flips_all == 0
+    assert rep.new_degenerate_faces == 0
+    assert rep.qa is not None and rep.qa["blocked"] is False
+    assert rep.qa["nan_vertices"] == 0 and rep.qa["degenerate_triangles"] == 0
+
+
+def test_head_layer_isolation_and_part_reseating(library):
+    """Requirements 6, 7, 8 & Scenario 3: bone sliders move Skull and propagate
+    to TissueHead; muscle sliders move Muscles/TissueHead without touching Skull;
+    tissue sliders move TissueHead/Jaw without touching Skull/Muscles; eyes and
+    teeth re-seat cleanly."""
+    head = library.bases.load("base-head-v5")
+
+    # 1. Bone slider (head.muzzle.length) moves Skull + TissueHead + TeethUpper/NoseLeather
+    r_bone = compose_head_fields(head, {"head.muzzle.length": 60.0}, library.sliders, WS)
+    assert np.linalg.norm(r_bone.meshes["Skull"] - head.meshes["Skull"].positions, axis=1).max() > 0.03
+    assert np.linalg.norm(r_bone.meshes["TissueHead"] - head.meshes["TissueHead"].positions, axis=1).max() > 0.03
+    assert (r_bone.meshes["NoseLeather"][:, 1].mean() - head.meshes["NoseLeather"].positions[:, 1].mean()) > 0.02
+    assert (r_bone.meshes["TeethUpper"][:, 1].mean() - head.meshes["TeethUpper"].positions[:, 1].mean()) > 0.005
+
+    # 2. Muscle slider (head.brow.scowl) moves Muscles & TissueHead, leaves Skull untouched
+    r_mus = compose_head_fields(head, {"head.brow.scowl": 80.0}, library.sliders, WS)
+    assert np.allclose(r_mus.meshes["Skull"], head.meshes["Skull"].positions, atol=1e-12)
+    assert np.linalg.norm(r_mus.meshes["Muscles"] - head.meshes["Muscles"].positions, axis=1).max() > 1e-3
+    assert np.linalg.norm(r_mus.meshes["TissueHead"] - head.meshes["TissueHead"].positions, axis=1).max() > 2e-3
+
+    # 3. Tissue slider (head.brow.padding) moves TissueHead, leaves Skull & Muscles untouched
+    r_tis = compose_head_fields(head, {"head.brow.padding": 80.0}, library.sliders, WS)
+    assert np.allclose(r_tis.meshes["Skull"], head.meshes["Skull"].positions, atol=1e-12)
+    assert np.allclose(r_tis.meshes["Muscles"], head.meshes["Muscles"].positions, atol=1e-12)
+    assert np.linalg.norm(r_tis.meshes["TissueHead"] - head.meshes["TissueHead"].positions, axis=1).max() > 3e-3
+
+    # 4. Eye socket re-seating (head.orbit.height + head.eye.spacing + head.eye.size)
+    r_eye = compose_head_fields(
+        head,
+        {"head.orbit.height": 50.0, "head.eye.spacing": 40.0, "head.eye.size": 30.0},
+        library.sliders,
+        WS,
+    )
+    eye_l_rest = head.meshes["Eyeball_L"].positions
+    eye_l_def = r_eye.meshes["Eyeball_L"]
+    assert eye_l_def[:, 2].mean() > eye_l_rest[:, 2].mean() + 0.008
+    assert abs(eye_l_def[:, 0].mean()) > abs(eye_l_rest[:, 0].mean()) + 0.004
+    assert np.ptp(eye_l_def[:, 0]) > np.ptp(eye_l_rest[:, 0])
+
+
+def test_multi_node_glb_anatomy_toggle_and_mcp_species_export(tmp_path):
+    """Requirement 8 & Scenarios 2–3: exported GLBs contain body, head_root,
+    surface/part nodes, and optional Skull/Muscles/SkullMandible nodes, and work
+    end-to-end through MCP export_run on species presets."""
+    glb_with = tmp_path / "alpha_with_anatomy.glb"
+    res_with = server.call_tool(
+        "export_run",
+        {
+            "path": str(LIB / "presets" / "alpha.afchar.json"),
+            "out": str(glb_with),
+            "include_anatomy_layers": True,
+        },
+    )
+    assert res_with["ok"] is True
+    assert res_with["head_base_id"] == "base-head-v5"
+    assert res_with["flips_body"] == 0 and res_with["flips_head"] == 0 and res_with["flips_all"] == 0
+    assert res_with["qa"]["blocked"] is False
+    assert "head.muzzle.length" in res_with["applied"]
+
+    nodes_with = _read_glb_node_names(glb_with)
+    for expected in ("body", "head_root", "TissueHead", "Jaw", "Ear_L", "Ear_R", "Skull", "Muscles", "SkullMandible"):
+        assert expected in nodes_with
+
+    glb_without = tmp_path / "alpha_surface_only.glb"
+    res_without = server.call_tool(
+        "export_run",
+        {
+            "path": str(LIB / "presets" / "alpha.afchar.json"),
+            "out": str(glb_without),
+            "include_anatomy_layers": False,
+            "run_qa": False,
+        },
+    )
+    assert res_without["ok"] is True
+    nodes_without = _read_glb_node_names(glb_without)
+    assert "TissueHead" in nodes_without and "body" in nodes_without
+    assert {"Skull", "Muscles", "SkullMandible"}.isdisjoint(nodes_without)
+
+
+def test_combined_body_and_37_head_evaluation_runs_under_100_ms(library):
+    """Constraint 2 (APP_BLUEPRINT.md:L735-L737): combined staged body and 37-slider
+    head evaluation runs offline in pure NumPy in under 100 ms."""
+    head_ids = [sid for sid in library.sliders.ids() if sid.startswith("head.")]
+    sliders = {
+        "body.muscle": 0.8,
+        "body.tissue.level": 0.6,
+        "body.belly.protrusion": 0.7,
+        "body.distribution": 0.5,
+    }
+    for sid in head_ids:
+        sliders[sid] = 25.0
+
+    char = Character(name="Perf benchmark", sliders=sliders)
+    body_base = library.bases.load("makehuman_hm08")
+    head_base = library.bases.load("base-head-v5")
+
+    # Warm caches once (steady-state interactive Studio slider drag)
+    _, eff = evaluate_character(char, library)
+    compose_body_fields(body_base, eff.sliders, eff.derived, library.sliders, WS)
+    hvals, _ = _resolve_head_sliders(char, eff.sliders, library.sliders)
+    compose_head_fields(head_base, hvals, library.sliders, WS)
+
+    durations_ms = []
+    for _ in range(10):
+        t0 = time.perf_counter()
+        _, eff = evaluate_character(char, library)
+        compose_body_fields(body_base, eff.sliders, eff.derived, library.sliders, WS)
+        hvals, _ = _resolve_head_sliders(char, eff.sliders, library.sliders)
+        compose_head_fields(head_base, hvals, library.sliders, WS)
+        durations_ms.append((time.perf_counter() - t0) * 1000.0)
+
+    median_ms = float(np.median(durations_ms))
+    assert median_ms < 100.0, f"Combined body+head NumPy evaluation took {median_ms:.2f} ms (budget: < 100 ms)"

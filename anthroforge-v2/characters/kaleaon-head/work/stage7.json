@@ -1,53 +1,53 @@
 {
- "L": 0.9614408910274506,
+ "L": 0.9623767137527466,
  "pal_z": -0.18624889850616455,
  "top_z": 0.328182190656662,
  "H_abs": 0.5144310891628265,
  "mane_before_fit": {
-  "width_L": 0.9701478301568015,
-  "z_at_max_frac_of_H": 0.5953665055696676,
-  "crown_width_L": 0.8502299228566806
+  "width_L": 0.9991039267801404,
+  "z_at_max_frac_of_H": 0.5954029017156909,
+  "crown_width_L": 0.8693282398949288
  },
- "mane_x_fit_factor": 1.051386158164309,
- "crown_correction_factor": 0.9014229791821309,
+ "mane_x_fit_factor": 1.0209148144249642,
+ "crown_correction_factor": 0.9079333493815432,
  "mane": {
-  "width_L": 1.0200000291377072,
-  "z_at_max_frac_of_H": 0.5953665055696676,
-  "crown_width_L": 0.8058000031803497
+  "width_L": 1.0199999975226066,
+  "z_at_max_frac_of_H": 0.5954029017156909,
+  "crown_width_L": 0.8058000054750396
  },
  "ear_burial": {
   "L": {
-   "proud_verts": 187,
-   "total_verts": 285,
-   "max_protrusion_L": 0.39050240319438545,
+   "proud_verts": 168,
+   "total_verts": 463,
+   "max_protrusion_L": 0.39893200805995194,
    "worst_at": [
-    0.3754,
-    -0.1713,
-    0.2283
+    0.3839,
+    -0.1991,
+    0.1358
    ]
   },
   "R": {
-   "proud_verts": 187,
-   "total_verts": 285,
-   "max_protrusion_L": 0.39050240319438545,
+   "proud_verts": 168,
+   "total_verts": 463,
+   "max_protrusion_L": 0.39893200805995194,
    "worst_at": [
-    -0.3754,
-    -0.1713,
-    0.2283
+    -0.3839,
+    -0.1991,
+    0.1358
    ]
   }
  },
- "temple_corridor_min_dist": 0.05892709270119667,
+ "temple_corridor_min_dist": 0.07361412048339844,
  "cheek_tuft_L": {
-  "verts": 190,
-  "faces": 293
+  "verts": 130,
+  "faces": 199
  },
  "cheek_tuft_R": {
-  "verts": 186,
-  "faces": 290
+  "verts": 131,
+  "faces": 202
  },
  "chin_tuft": {
-  "verts": 851,
-  "faces": 1530
+  "verts": 887,
+  "faces": 1600
  }
 }

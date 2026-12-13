@@ -27,7 +27,7 @@ from common.verify_head import (  # noqa: E402
     run_verify,
 )
 
-DEFAULT_BASE = V2 / "base-head-v5" / "neutral_base_head_v5.glb"
+DEFAULT_BASE = V2 / "base-head-v6" / "neutral_base_head_v6.glb"
 DEFAULT_BUILT = CHAR / "kaleaon_head.glb"
 DEFAULT_VECTOR = HERE / "kaleaon_vector.json"
 DEFAULT_OUT = CHAR / "work" / "verify_kaleaon.json"

@@ -1,38 +1,38 @@
 [
  {
   "file": "kaleaon_head.glb",
-  "path": "/home/hatch/workspace/anthroforge-v2/characters/kaleaon-head/kaleaon_head.glb",
-  "size_bytes": 1717732,
+  "path": "/app/Anthroforge/anthroforge-v2/characters/kaleaon-head/kaleaon_head.glb",
+  "size_bytes": 1874620,
   "parses": true,
   "error": null,
-  "generator": "Khronos glTF Blender I/O v5.2.41",
+  "generator": "Khronos glTF Blender I/O v4.0.44",
   "extensions_used": [
    "KHR_materials_specular"
   ],
   "meshes": 26,
   "primitives": 26,
-  "vertices": 59472,
-  "triangles": 27163,
+  "vertices": 69830,
+  "triangles": 26325,
   "degenerate_triangles": 0,
   "nan_vertices": 0,
   "morph_targets_total": 0,
   "morph_targets_max_per_primitive": 0,
   "bbox_min": [
-   -0.4903,
+   -0.4908,
    -0.5029,
-   -0.4842
+   -0.4965
   ],
   "bbox_max": [
-   0.4903,
-   0.4447,
+   0.4908,
+   0.4446,
    0.6581
   ],
   "bbox_dims_m": [
-   0.9807,
-   0.9476,
-   1.1424
+   0.9816,
+   0.9475,
+   1.1546
   ],
-  "max_extent_m": 1.1424,
+  "max_extent_m": 1.1546,
   "scale_flag": null,
   "textures": {
    "total": 0,

@@ -94,7 +94,7 @@ def _validate_character(arguments: dict) -> dict:
     from core.build import Library, _merge_warnings, evaluate_character
 
     character = _character_from_args(arguments)
-    library = Library.load()
+    library = Library.load_cached()
     report, effective = evaluate_character(character, library)
     return {
         "ok": report.ok,
@@ -116,23 +116,29 @@ def _export_run(arguments: dict) -> dict:
     out = arguments.get("out")
     if not out:
         raise ValueError("export_run needs an 'out' GLB path")
-    library = Library.load()
+    library = Library.load_cached()
     report = build_character(
         character, library,
         out_path=Path(out),
         belly_variant=arguments.get("belly_variant"),
         strict=bool(arguments.get("strict", False)),
         run_qa=bool(arguments.get("run_qa", True)),
+        include_anatomy_layers=bool(arguments.get("include_anatomy_layers", True)),
     )
     return {
         "ok": report.ok,
         "character_id": report.character_id,
         "base_id": report.base_id,
+        "head_base_id": report.head_base_id,
         "glb_path": report.glb_path,
         "applied": report.applied,
         "unapplied": report.unapplied,
         "flips_body": report.flips_body,
+        "flips_head": report.flips_head,
         "flips_all": report.flips_all,
+        "material_ids": report.material_ids,
+        "marking_layers": report.marking_layers,
+        "embedded_textures": report.embedded_textures,
         "derived": report.derived,
         "warnings": report.warnings,
         "qa": report.qa,
