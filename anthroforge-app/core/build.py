@@ -56,6 +56,7 @@ from .geometry import (
     degenerate_face_mask,
     export_positions,
     face_normals,
+    face_normals_and_degenerate_mask,
     get_rest_mesh_metrics,
     load_instance,
     signed_volume,
@@ -144,7 +145,7 @@ _LIBRARY_CACHE_LOCK = threading.RLock()
 _LIBRARY_CACHE: dict[str, _CachedLibraryEntry] = {}
 _SKIN_WEIGHTS_CACHE: dict[tuple[int, float], tuple[RigSpec, dict[str, Any], np.ndarray, np.ndarray]] = {}
 _SUBMESH_TOPO_CACHE: dict[
-    tuple[int, int, str], tuple[np.ndarray, np.ndarray, np.ndarray]
+    tuple[int, int, str], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]
 ] = {}
 _MORPH_DELTA_YUP_CACHE: dict[int, np.ndarray] = {}
 _MORPH_SLICE_CACHE: dict[tuple[int, int], np.ndarray] = {}
@@ -370,6 +371,10 @@ class Library:
         """Clear the shared Library cache (primarily for tests)."""
         with _LIBRARY_CACHE_LOCK:
             _LIBRARY_CACHE.clear()
+            _SUBMESH_TOPO_CACHE.clear()
+            _SKIN_WEIGHTS_CACHE.clear()
+            _MORPH_DELTA_YUP_CACHE.clear()
+            _MORPH_SLICE_CACHE.clear()
 
 
 @dataclass
@@ -550,27 +555,33 @@ def _extract_group_submesh(
     cached = None
     if can_cache:
         with _LIBRARY_CACHE_LOCK:
-            cached = _SUBMESH_TOPO_CACHE.get(key)
+            cand = _SUBMESH_TOPO_CACHE.get(key)
+            if cand is not None and cand[0] is triangles and cand[1] is uv_triangles:
+                cached = cand
     if cached is not None:
-        sub_tris, sub_uv_tris, used_verts = cached
+        _, _, sub_tris, sub_uv_tris, used_verts = cached
     else:
         sub_tris_global = triangles[face_mask]
         sub_uv_tris = np.ascontiguousarray(uv_triangles[face_mask])
         n_verts = len(positions)
         used = np.zeros(n_verts, dtype=bool)
         used[sub_tris_global] = True
-        used_verts = np.flatnonzero(used)
-        remap = np.empty(n_verts, dtype=np.int64)
-        remap[used_verts] = np.arange(len(used_verts), dtype=np.int64)
-        sub_tris = np.ascontiguousarray(remap[sub_tris_global])
+        if used.all():
+            used_verts = np.arange(n_verts, dtype=np.int64)
+            sub_tris = np.ascontiguousarray(sub_tris_global)
+        else:
+            used_verts = np.flatnonzero(used)
+            remap = np.empty(n_verts, dtype=np.int64)
+            remap[used_verts] = np.arange(len(used_verts), dtype=np.int64)
+            sub_tris = np.ascontiguousarray(remap[sub_tris_global])
         if can_cache:
             sub_tris.setflags(write=False)
             sub_uv_tris.setflags(write=False)
             used_verts.setflags(write=False)
             with _LIBRARY_CACHE_LOCK:
-                if len(_SUBMESH_TOPO_CACHE) > 64:
-                    _SUBMESH_TOPO_CACHE.clear()
-                _SUBMESH_TOPO_CACHE[key] = (sub_tris, sub_uv_tris, used_verts)
+                if len(_SUBMESH_TOPO_CACHE) >= 64:
+                    _SUBMESH_TOPO_CACHE.pop(next(iter(_SUBMESH_TOPO_CACHE)))
+                _SUBMESH_TOPO_CACHE[key] = (triangles, uv_triangles, sub_tris, sub_uv_tris, used_verts)
     sub_pos = positions[used_verts]
     sub_nrm = normals[used_verts]
     return sub_pos, sub_nrm, sub_tris, sub_uv_tris, used_verts
@@ -1028,7 +1039,7 @@ def build_character(
             f"{nonfinite_vertices} vertices contain NaN or infinity"
         )
     body_rest_m = get_rest_mesh_metrics(base.positions, base.triangles)
-    body_def_dmask = degenerate_face_mask(positions, base.triangles)
+    body_def_normals, body_def_dmask = face_normals_and_degenerate_mask(positions, base.triangles)
     base_degenerate_faces = body_rest_m["degen_count"]
     degenerate_faces = int(body_def_dmask.sum())
     new_degenerate_faces = int((body_def_dmask & ~body_rest_m["degen_mask"]).sum())
@@ -1040,7 +1051,7 @@ def build_character(
     dots = np.einsum(
         "ij,ij->i",
         body_rest_m["normals"],
-        face_normals(positions, base.triangles),
+        body_def_normals,
     )
     body_dots = dots[base.body_face_mask]
     flips_body = int((body_dots < 0).sum())
@@ -1051,9 +1062,10 @@ def build_character(
     min_all_dot = float(dots.min()) if len(dots) else None
     if head_res is not None and min_all_dot is not None:
         min_all_dot = min(min_all_dot, head_res.min_surface_dot)
+    pos_yup = export_positions(positions)
     body_tris = base.triangles[base.body_face_mask]
     body_volume_m3 = (
-        signed_volume(export_positions(positions), body_tris)
+        signed_volume(pos_yup, body_tris)
         if len(body_tris) else None
     )
     if strict and (
@@ -1074,7 +1086,6 @@ def build_character(
     # skeleton, and attached parts share one aligned coordinate frame.
     z_slice = base.positions[:base.body_end, 2] if base.body_end > 0 else base.positions[:, 2]
     z_floor = float(z_slice.min()) if len(z_slice) else 0.0
-    pos_yup = export_positions(positions)
 
     rig, skin_dict, joints_0, weights_0 = _cached_rig_and_weights(base.positions, z_floor)
 
