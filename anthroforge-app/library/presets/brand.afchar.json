@@ -121,7 +121,116 @@
  "fur": {
   "profile": "species.badger.coat"
  },
- "materials": {},
+ "materials": {
+  "skin": {
+   "material": "skin_furred_base",
+   "palette": "badger.european_american",
+   "base": "#8F8A7C",
+   "sheen_tint": "#DDD5C2"
+  },
+  "slots": {
+   "bare_skin": {
+    "material": "skin_smooth",
+    "base": "#3A332C"
+   },
+   "nose": {
+    "material": "nose_leather",
+    "base": "#1C1715",
+    "coat_weight": 0.65
+   },
+   "eyes": {
+    "material": "eye",
+    "iris_base": "#4A3420",
+    "pupil": "round"
+   },
+   "teeth": {
+    "material": "teeth_enamel"
+   },
+   "mouth": {
+    "material": "tongue_mouth",
+    "coat_weight": 0.85
+   },
+   "claws": {
+    "material": "claw_keratin",
+    "base": "#362E25",
+    "roughness": 0.42
+   },
+   "fur_card": {
+    "material": "fur_card",
+    "base": "#8F8A7C",
+    "sheen_tint": "#E3DCC9"
+   }
+  },
+  "layers": [
+   {
+    "id": "badger_white_head_ground",
+    "stack": "markings",
+    "kind": "preset",
+    "preset": "marking.badger.head_ground",
+    "regions": [
+     "scalp",
+     "head.top",
+     "head.face",
+     "muzzle",
+     "cheeks",
+     "ears.inner"
+    ],
+    "colour": "#F0EAD9",
+    "opacity": 0.95,
+    "mirror": true
+   },
+   {
+    "id": "badger_facial_eye_stripes",
+    "stack": "markings",
+    "kind": "preset",
+    "preset": "marking.badger.eye_stripe",
+    "regions": [
+     "head.face",
+     "scalp",
+     "ears.back"
+    ],
+    "colour": "#1A1613",
+    "opacity": 0.96,
+    "mirror": true
+   },
+   {
+    "id": "badger_dorsal_grizzle_saddle",
+    "stack": "markings",
+    "kind": "generator",
+    "regions": [
+     "torso.back",
+     "pelvis",
+     "ruff",
+     "tail"
+    ],
+    "generator": {
+     "kind": "saddle",
+     "params": {
+      "colour": "#7D786C",
+      "softness": 0.3
+     }
+    },
+    "opacity": 0.85,
+    "mirror": true
+   },
+   {
+    "id": "badger_dark_ventral_and_limbs",
+    "stack": "markings",
+    "kind": "preset",
+    "preset": "marking.badger.ventral_dark",
+    "regions": [
+     "torso.front",
+     "arms",
+     "legs",
+     "hands",
+     "feet"
+    ],
+    "colour": "#1A1511",
+    "opacity": 0.92,
+    "mirror": true
+   }
+  ]
+ },
  "identity": {},
  "provenance": {
   "source": "Body vector AUTHORED Nov 16, 2026 \u2014 no prior Brand body vector existed (batch1 lists Brand as a next-batch candidate). Authoritative inputs: ~/memory/people/brand.md (Brand's own build statements, Nov 3, 2026) + MUSCLE_TISSUE_MODEL.md doctrine + presets-titan-batch1.md \u00a72 (badger species data). Per-value provenance ([S] stated / [D] derived / [E] estimate) is tabulated in anthroforge-v2/characters/brand/BRAND_BUILD.md. Height/mass are engineering-draft numbers flagged for ruling, not canon."
