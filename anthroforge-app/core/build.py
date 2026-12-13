@@ -172,8 +172,8 @@ class Library:
     @classmethod
     def load_cached(cls, library: str | Path = DEFAULT_LIBRARY) -> Library:
         """Load the library registries, reusing cached registries while the
-        JSON file timestamps and byte sizes in sliders/, couplings/, and bases/
-        are unchanged."""
+        JSON file timestamps and byte sizes in sliders/, couplings/, bases/,
+        materials/, and fur/ are unchanged."""
         lib_path = Path(library).resolve()
         cache_key = str(lib_path)
         sliders_dir = lib_path / "sliders"
@@ -186,8 +186,8 @@ class Library:
             sliders_sig = _json_folder_signature(sliders_dir)
             couplings_sig = _json_folder_signature(couplings_dir)
             bases_sig = _json_folder_signature(bases_dir)
-            materials_sig = _json_folder_signature(materials_dir)
-            fur_sig = _json_folder_signature(fur_dir)
+            materials_sig = _json_folder_signature(materials_dir) if materials_dir.is_dir() else None
+            fur_sig = _json_folder_signature(fur_dir) if fur_dir.is_dir() else None
 
             entry = _LIBRARY_CACHE.get(cache_key)
             if (
@@ -218,20 +218,22 @@ class Library:
                 if (entry is not None and bases_sig is not None and entry.bases_sig == bases_sig)
                 else BaseRegistry(bases_dir)
             )
-            materials = (
-                entry.materials
-                if (entry is not None and entry.materials_sig == materials_sig)
-                else (
-                    MaterialRegistry.from_folder(materials_dir)
-                    if materials_dir.is_dir()
-                    else None
+            if materials_dir.is_dir():
+                materials = (
+                    entry.materials
+                    if (entry is not None and materials_sig is not None and entry.materials_sig == materials_sig)
+                    else MaterialRegistry.from_folder(materials_dir)
                 )
-            )
-            fur = (
-                entry.fur
-                if (entry is not None and entry.fur_sig == fur_sig)
-                else (FurLibrary(fur_dir) if fur_dir.is_dir() else None)
-            )
+            else:
+                materials = None
+            if fur_dir.is_dir():
+                fur = (
+                    entry.fur
+                    if (entry is not None and fur_sig is not None and entry.fur_sig == fur_sig)
+                    else FurLibrary(fur_dir)
+                )
+            else:
+                fur = None
             # Re-stat after loading if any signature was None (impossible if load succeeded,
             # but keeps types crisp).
             sliders_sig = sliders_sig if sliders_sig is not None else (_json_folder_signature(sliders_dir) or ())
@@ -393,10 +395,6 @@ def run_qa_gauntlet(glb_path: str | Path, *, role: str = "avatar") -> dict | Non
     }
 
 
-_SUBMESH_CACHE: dict[tuple, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
-_SUBMESH_CACHE_MAX = 64
-
-
 def _extract_group_submesh(
     positions: np.ndarray,
     normals: np.ndarray,
@@ -405,34 +403,19 @@ def _extract_group_submesh(
     face_mask: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Extract a compact (positions, normals, local_tris, uv_tris) submesh for a face mask."""
-    import hashlib
-
-    tris_c = np.ascontiguousarray(triangles)
-    uv_tris_c = np.ascontiguousarray(uv_triangles)
-    mask_c = np.ascontiguousarray(face_mask, dtype=bool)
-    key = (
-        tris_c.shape,
-        tris_c.dtype.str,
-        uv_tris_c.shape,
-        uv_tris_c.dtype.str,
-        mask_c.shape,
-        hashlib.blake2b(memoryview(tris_c), digest_size=16).digest(),
-        hashlib.blake2b(memoryview(uv_tris_c), digest_size=16).digest(),
-        hashlib.blake2b(memoryview(mask_c), digest_size=16).digest(),
-    )
-    cached = _SUBMESH_CACHE.get(key)
-    if cached is not None:
-        used_verts, sub_tris, sub_uv_tris = cached
-    else:
-        sub_tris_global = tris_c[mask_c]
-        sub_uv_tris = uv_tris_c[mask_c]
-        used_verts, inv = np.unique(sub_tris_global.ravel(), return_inverse=True)
-        sub_tris = inv.reshape(-1, 3)
-        if len(_SUBMESH_CACHE) >= _SUBMESH_CACHE_MAX:
-            _SUBMESH_CACHE.clear()
-        _SUBMESH_CACHE[key] = (used_verts, sub_tris, sub_uv_tris)
+    sub_tris_global = triangles[face_mask]
+    sub_uv_tris = uv_triangles[face_mask]
+    n_verts = len(positions)
+    used = np.zeros(n_verts, dtype=bool)
+    used[sub_tris_global] = True
+    if used.all():
+        return positions, normals, sub_tris_global, sub_uv_tris
+    used_verts = np.flatnonzero(used)
+    remap = np.empty(n_verts, dtype=np.int64)
+    remap[used_verts] = np.arange(len(used_verts), dtype=np.int64)
     sub_pos = positions[used_verts]
     sub_nrm = normals[used_verts]
+    sub_tris = remap[sub_tris_global]
     return sub_pos, sub_nrm, sub_tris, sub_uv_tris
 
 
