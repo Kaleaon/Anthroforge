@@ -8,7 +8,12 @@ difference between the three renders is a settings/material value.
 Writes fur_states.json (the state records) next to the deliverables.
 """
 import bpy, json, sys
+from pathlib import Path
+_HERE = str(Path(__file__).resolve().parent)
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
 sys.path.append("/home/hatch/workspace/anthroforge-v2/fur-prototype/work")
+from state_common import make_state_copy
 from studio import build_studio, set_camera, set_system_visibility
 
 SRC = "/home/hatch/workspace/anthroforge-v2/fur-prototype/work/fur_stage2.blend"
@@ -98,32 +103,10 @@ def apply_wind(ob, mat):
     hair.inputs["Radial Roughness"].default_value = 0.60
 
 # ---------------------------------------------------------------- build copies
-def make_state_copy(state_id, apply_fn):
-    ob = base_ob.copy()
-    ob.data = base_ob.data.copy()
-    ob.name = f"BaraWolfBody_{state_id}"
-    bpy.context.scene.collection.objects.link(ob)
-    # unique settings per system
-    for ps in ob.particle_systems:
-        ps.settings = ps.settings.copy()
-        ps.settings.name = f"{ps.name}_{state_id}"
-    # state material in the same hair slot
-    me = ob.data
-    slot = next(i for i, m in enumerate(me.materials) if m and m.name == "FurHair")
-    mat = bpy.data.materials["FurHair"].copy()
-    mat.name = f"FurHair_{state_id}"
-    me.materials[slot] = mat
-    for ps in ob.particle_systems:
-        ps.settings.material = slot + 1
-    if apply_fn:
-        apply_fn(ob, mat)
-    ob["fur_state"] = state_id
-    return ob
-
 base_ob.name = "BaraWolfBody_dry_neutral"
 base_ob["fur_state"] = "dry_neutral"
-wet_ob = make_state_copy("wet_clumped", apply_wet)
-wind_ob = make_state_copy("wind_swept", apply_wind)
+wet_ob = make_state_copy(base_ob, "wet_clumped", apply_wet)
+wind_ob = make_state_copy(base_ob, "wind_swept", apply_wind)
 STATES = {"dry_neutral": base_ob, "wet_clumped": wet_ob, "wind_swept": wind_ob}
 
 for sid, ob in STATES.items():
