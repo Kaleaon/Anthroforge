@@ -2619,25 +2619,28 @@ def write_glb(
             )
         ]
 
-    bin_parts: list[bytes] = []
+    bin_parts: list[bytes | memoryview] = []
     views: list[dict[str, Any]] = []
     accessors: list[dict[str, Any]] = []
     offset = 0
 
-    def _add_buffer_view(raw_bytes: bytes, target: int | None = None) -> int:
+    def _add_buffer_view(raw_bytes: bytes | memoryview, target: int | None = None) -> int:
         nonlocal offset
-        padded = raw_bytes + b"\x00" * (-len(raw_bytes) % 4)
+        nbytes = len(raw_bytes)
+        pad = -nbytes % 4
         entry: dict[str, Any] = {
             "buffer": 0,
             "byteOffset": offset,
-            "byteLength": len(raw_bytes),
+            "byteLength": nbytes,
         }
         if target is not None:
             entry["target"] = target
         bv_idx = len(views)
         views.append(entry)
-        bin_parts.append(padded)
-        offset += len(padded)
+        bin_parts.append(raw_bytes)
+        if pad:
+            bin_parts.append(b"\x00" * pad)
+        offset += nbytes + pad
         return bv_idx
 
     def _add_accessor(
@@ -2649,7 +2652,7 @@ def write_glb(
         with_minmax: bool = False,
     ) -> int:
         contig = np.ascontiguousarray(arr)
-        raw_bytes = contig.tobytes()
+        raw_bytes = memoryview(contig).cast("B")
         bv_idx = _add_buffer_view(raw_bytes, target=target)
         acc: dict[str, Any] = {
             "bufferView": bv_idx,
@@ -3049,14 +3052,14 @@ def write_glb(
             nodes.append(child_node)
             head_root_node["children"].append(child_idx)
 
-    bin_blob = b"".join(bin_parts)
+    bin_byte_length = offset
     gltf: dict[str, Any] = {
         "asset": {"version": "2.0", "generator": "AnthroForge core.geometry"},
         "scene": 0,
         "scenes": [{"nodes": scene_roots}],
         "nodes": nodes,
         "meshes": meshes,
-        "buffers": [{"byteLength": len(bin_blob)}],
+        "buffers": [{"byteLength": bin_byte_length}],
         "bufferViews": views,
         "accessors": accessors,
     }
@@ -3083,9 +3086,10 @@ def write_glb(
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("wb") as fh:
-        fh.write(struct.pack("<4sII", b"glTF", 2, 12 + 8 + len(json_blob) + 8 + len(bin_blob)))
+        fh.write(struct.pack("<4sII", b"glTF", 2, 12 + 8 + len(json_blob) + 8 + bin_byte_length))
         fh.write(struct.pack("<I4s", len(json_blob), b"JSON"))
         fh.write(json_blob)
-        fh.write(struct.pack("<I4s", len(bin_blob), b"BIN\x00"))
-        fh.write(bin_blob)
+        fh.write(struct.pack("<I4s", bin_byte_length, b"BIN\x00"))
+        for chunk in bin_parts:
+            fh.write(chunk)
     return path

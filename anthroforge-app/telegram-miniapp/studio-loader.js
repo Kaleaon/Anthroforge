@@ -755,6 +755,11 @@
 
   async function importPackMeshes(relPath, packCategory, filterFn, buildToken) {
     var BABYLON = window.BABYLON;
+    if (ctx && typeof ctx.ensureBabylonPlugin === 'function') {
+      await ctx.ensureBabylonPlugin('loaders');
+    } else if (typeof window.ensureBabylonPlugin === 'function') {
+      await window.ensureBabylonPlugin('loaders');
+    }
     var ab = await fetchGlbBuffer(relPath);
     if (buildToken !== activeBuildToken) return [];
 
