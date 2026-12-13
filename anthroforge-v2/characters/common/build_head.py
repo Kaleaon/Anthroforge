@@ -58,17 +58,12 @@ from mathutils import Matrix, Vector
 from mathutils.bvhtree import BVHTree
 
 _CHARS_DIR = str(Path(__file__).resolve().parent.parent)
-if _CHARS_DIR not in sys.path:
-    sys.path.insert(0, _CHARS_DIR)
+_V2 = str(Path(__file__).resolve().parents[2])
+for _p in (_CHARS_DIR, _V2):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 from common.spatial import SpatialIndex  # noqa: E402
-
-
-def world_co(o):
-    M = np.array(o.matrix_world)
-    co = np.empty(len(o.data.vertices) * 3)
-    o.data.vertices.foreach_get("co", co)
-    co = co.reshape(-1, 3)
-    return co @ M[:3, :3].T + M[:3, 3], M
+from v2_common.geom import world_co  # noqa: E402
 
 
 def set_world(o, W, M):
