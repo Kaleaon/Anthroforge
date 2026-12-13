@@ -51,6 +51,32 @@
     "body.himbo.bubble_butt": 0.35,
     "body.himbo.butt_saggy": 0.15,
     "head.brow.projection": -25.0,
+    "head.muzzle.length": 45.0,
+    "head.muzzle.width": 15.0,
+    "head.muzzle.taper": 10.0,
+    "head.muzzle.depth": 15.0,
+    "head.nose.size": 10.0,
+    "head.cranium.width": -25.0,
+    "head.cranium.length": -10.0,
+    "head.stop.angle": 10.0,
+    "head.forehead.width": 5.0,
+    "head.ear.width": -10.0,
+    "head.ear.spread": -5.0,
+    "head.ear.tilt": 5.0,
+    "head.ear.tip_point": 15.0,
+    "head.jaw.depth": 25.0,
+    "head.jaw.width": 10.0,
+    "head.cheek.width": -25.0,
+    "head.ruff.volume": 35.0,
+    "head.eye.size": -25.0,
+    "head.eye.spacing": -5.0,
+    "head.eye.forwardness": -10.0,
+    "head.brow.thickness": -20.0,
+    "head.brow.continuity": -20.0,
+    "head.brow.shelf": 5.0,
+    "head.brow.position": -10.0,
+    "head.brow.padding": 10.0,
+    "head.brow.scowl": 10.0,
     "body.neck.mass": 0.95
   },
   "species_preset": {
@@ -104,7 +130,24 @@
       "BrowScowl": 10
     },
     "head_scale": "-100..+100 spec values, species-head-spec.md names ",
-    "head_note": "BrowProjection is carried as the canonical slider head.brow.projection (brow-study scale -50..+150), not duplicated here. EarHeight/EarPlacementHeight are the spec names in force when these presets were written; the vertical extension later renamed them EarLength/EarBaseHeight."
+    "head_note": "Canonical head.* sliders are populated directly in character.sliders and mirrored in head_sliders for spec provenance. BrowProjection is carried as head.brow.projection (-50..+150).",
+    "expression_gains": {
+      "channels": {
+        "brow": 0.7,
+        "lids": 0.9,
+        "snarl": 1.1,
+        "lips": 0.9,
+        "jaw": 1.0,
+        "ears": 1.1,
+        "whisker": 0.5
+      },
+      "exceptions": {
+        "expr.brow.inner_raise": 0.5
+      },
+      "ceilings": {},
+      "flehmen": false,
+      "slow_blink_tempo": 1.0
+    }
   },
   "parts": [],
   "fur": {

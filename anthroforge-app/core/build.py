@@ -44,12 +44,15 @@ from .anatomy import AnatomyLibrary, validate_character_anatomy
 from .bases import BasePackage, BaseRegistry
 from .character import Character
 from .errors import GeometryError
+from .expressions import evaluate_expressions
 from .fur import FurLibrary
 from .geometry import (
     build_gltf_material_spec,
+    compute_body_gate_metrics,
     compute_vertex_normals,
     DEFAULT_FIELD_ORDER,
     DEFAULT_TISSUE_PROFILE,
+    build_head_morph_targets,
     compose_body_fields,
     compose_head_fields,
     count_flips,
@@ -127,21 +130,27 @@ SPEC_HEAD_SLIDER_MAP: dict[str, str] = {
 
 @dataclass
 class _CachedLibraryEntry:
-    sliders_sig: tuple[tuple[str, int, int], ...]
+    sliders_sig: dict[str, tuple[int, int]]
     sliders: SliderRegistry
-    couplings_sig: tuple[tuple[str, int, int], ...]
+    couplings_sig: dict[str, tuple[int, int]]
     couplings: CouplingRegistry
-    bases_sig: tuple[tuple[str, int, int], ...]
+    bases_sig: dict[str, tuple[int, int]]
     bases: BaseRegistry
-    materials_sig: tuple[tuple[str, int, int], ...] | None
+    materials_sig: dict[str, tuple[int, int]] | None
     materials: MaterialRegistry | None
-    fur_sig: tuple[tuple[str, int, int], ...] | None
+    fur_sig: dict[str, tuple[int, int]] | None
     fur: FurLibrary | None
+    sliders_dir_str: str
+    couplings_dir_str: str
+    bases_dir_str: str
+    materials_dir_str: str
+    fur_dir_str: str
     library: "Library"
 
 
 _LIBRARY_CACHE_LOCK = threading.RLock()
 _LIBRARY_CACHE: dict[str, _CachedLibraryEntry] = {}
+_LIBRARY_PATH_CACHE: dict[str, str] = {}
 _SKIN_WEIGHTS_CACHE: dict[tuple[int, float], tuple[RigSpec, dict[str, Any], np.ndarray, np.ndarray]] = {}
 _SUBMESH_TOPO_CACHE: dict[
     tuple[int, int, str], tuple[np.ndarray, np.ndarray, np.ndarray]
@@ -205,20 +214,19 @@ def _cached_rig_and_weights(
     return entry
 
 
-def _json_folder_signature(folder: Path) -> tuple[tuple[str, int, int], ...] | None:
-    """Return sorted (name, st_mtime_ns, st_size) tuples for *.json files in folder."""
+def _json_folder_signature(folder: str | Path) -> dict[str, tuple[int, int]] | None:
+    """Return {name: (st_mtime_ns, st_size)} mapping for *.json files in folder."""
     try:
         with os.scandir(folder) as it:
-            entries = []
+            sig: dict[str, tuple[int, int]] = {}
             for entry in it:
-                if not entry.name.endswith(".json"):
-                    continue
-                st = entry.stat()
-                entries.append((entry.name, st.st_mtime_ns, st.st_size))
+                name = entry.name
+                if name.endswith(".json"):
+                    st = entry.stat(follow_symlinks=False)
+                    sig[name] = (st.st_mtime_ns, st.st_size)
     except OSError:
         return None
-    entries.sort(key=lambda item: item[0])
-    return tuple(entries)
+    return sig
 
 
 @dataclass
@@ -270,22 +278,36 @@ class Library:
         """Load the library registries, reusing cached registries while the
         JSON file timestamps and byte sizes in sliders/, couplings/, bases/,
         materials/, and fur/ are unchanged."""
-        lib_path = Path(library).resolve()
-        cache_key = str(lib_path)
-        sliders_dir = lib_path / "sliders"
-        couplings_dir = lib_path / "couplings"
-        bases_dir = lib_path / "bases"
-        materials_dir = lib_path / "materials"
-        fur_dir = lib_path / "fur"
+        raw_key = str(library)
 
         with _LIBRARY_CACHE_LOCK:
-            sliders_sig = _json_folder_signature(sliders_dir)
-            couplings_sig = _json_folder_signature(couplings_dir)
-            bases_sig = _json_folder_signature(bases_dir)
-            materials_sig = _json_folder_signature(materials_dir) if materials_dir.is_dir() else None
-            fur_sig = _json_folder_signature(fur_dir) if fur_dir.is_dir() else None
+            cache_key = _LIBRARY_PATH_CACHE.get(raw_key)
+            if cache_key is None:
+                cache_key = str(Path(library).resolve())
+                if len(_LIBRARY_PATH_CACHE) >= 64:
+                    _LIBRARY_PATH_CACHE.clear()
+                _LIBRARY_PATH_CACHE[raw_key] = cache_key
 
             entry = _LIBRARY_CACHE.get(cache_key)
+            if entry is not None:
+                sliders_dir_s = entry.sliders_dir_str
+                couplings_dir_s = entry.couplings_dir_str
+                bases_dir_s = entry.bases_dir_str
+                materials_dir_s = entry.materials_dir_str
+                fur_dir_s = entry.fur_dir_str
+            else:
+                sliders_dir_s = os.path.join(cache_key, "sliders")
+                couplings_dir_s = os.path.join(cache_key, "couplings")
+                bases_dir_s = os.path.join(cache_key, "bases")
+                materials_dir_s = os.path.join(cache_key, "materials")
+                fur_dir_s = os.path.join(cache_key, "fur")
+
+            sliders_sig = _json_folder_signature(sliders_dir_s)
+            couplings_sig = _json_folder_signature(couplings_dir_s)
+            bases_sig = _json_folder_signature(bases_dir_s)
+            materials_sig = _json_folder_signature(materials_dir_s)
+            fur_sig = _json_folder_signature(fur_dir_s)
+
             if (
                 entry is not None
                 and sliders_sig is not None
@@ -298,6 +320,12 @@ class Library:
                 and entry.fur_sig == fur_sig
             ):
                 return entry.library
+
+            sliders_dir = Path(sliders_dir_s)
+            couplings_dir = Path(couplings_dir_s)
+            bases_dir = Path(bases_dir_s)
+            materials_dir = Path(materials_dir_s)
+            fur_dir = Path(fur_dir_s)
 
             sliders = (
                 entry.sliders
@@ -314,29 +342,25 @@ class Library:
                 if (entry is not None and bases_sig is not None and entry.bases_sig == bases_sig)
                 else BaseRegistry(bases_dir)
             )
-            if materials_dir.is_dir():
+            if entry is not None and entry.materials_sig == materials_sig:
+                materials = entry.materials
+            else:
                 materials = (
-                    entry.materials
-                    if (entry is not None and materials_sig is not None and entry.materials_sig == materials_sig)
-                    else MaterialRegistry.from_folder(materials_dir)
+                    MaterialRegistry.from_folder(materials_dir)
+                    if materials_dir.is_dir()
+                    else None
                 )
+            if entry is not None and entry.fur_sig == fur_sig:
+                fur = entry.fur
             else:
-                materials = None
-            if fur_dir.is_dir():
-                fur = (
-                    entry.fur
-                    if (entry is not None and fur_sig is not None and entry.fur_sig == fur_sig)
-                    else FurLibrary(fur_dir)
-                )
-            else:
-                fur = None
+                fur = FurLibrary(fur_dir) if fur_dir.is_dir() else None
             # Re-stat after loading if any signature was None (impossible if load succeeded,
             # but keeps types crisp).
-            sliders_sig = sliders_sig if sliders_sig is not None else (_json_folder_signature(sliders_dir) or ())
-            couplings_sig = couplings_sig if couplings_sig is not None else (_json_folder_signature(couplings_dir) or ())
-            bases_sig = bases_sig if bases_sig is not None else (_json_folder_signature(bases_dir) or ())
+            sliders_sig = sliders_sig if sliders_sig is not None else (_json_folder_signature(sliders_dir_s) or {})
+            couplings_sig = couplings_sig if couplings_sig is not None else (_json_folder_signature(couplings_dir_s) or {})
+            bases_sig = bases_sig if bases_sig is not None else (_json_folder_signature(bases_dir_s) or {})
 
-            part_folders = cls._part_folders_for(lib_path)
+            part_folders = cls._part_folders_for(Path(cache_key))
             anatomy = (
                 AnatomyLibrary.from_folders_cached(part_folders, require_mesh_files=True)
                 if part_folders
@@ -361,6 +385,11 @@ class Library:
                 materials=materials,
                 fur_sig=fur_sig,
                 fur=fur,
+                sliders_dir_str=sliders_dir_s,
+                couplings_dir_str=couplings_dir_s,
+                bases_dir_str=bases_dir_s,
+                materials_dir_str=materials_dir_s,
+                fur_dir_str=fur_dir_s,
                 library=lib,
             )
             return lib
@@ -370,6 +399,7 @@ class Library:
         """Clear the shared Library cache (primarily for tests)."""
         with _LIBRARY_CACHE_LOCK:
             _LIBRARY_CACHE.clear()
+            _LIBRARY_PATH_CACHE.clear()
 
 
 @dataclass
@@ -998,10 +1028,11 @@ def build_character(
                     morph_weights.append(0.0)
                 break
 
-    # 2. Layered Head Composition & Part Re-Seating
+    # 2. Layered Head & FACS Expression Composition + Part Re-Seating
     head_id_raw = character.base.get("head", "")
     head_base = None
     head_res = None
+    expr_res = None
     preset_head_warnings: list[str] = []
     if head_id_raw:
         loaded_head = library.bases.load(head_id_raw)
@@ -1010,16 +1041,32 @@ def build_character(
             head_vals, preset_head_warnings = _resolve_head_sliders(
                 character, effective.sliders, library.sliders
             )
+            expr_res = evaluate_expressions(
+                effective.sliders,
+                head_vals,
+                library.sliders,
+                character.species_preset,
+            )
+            preset_head_warnings.extend(expr_res.warnings)
             head_res = compose_head_fields(
-                head_base, head_vals, library.sliders, WORKSPACE_ROOT
+                head_base,
+                head_vals,
+                library.sliders,
+                WORKSPACE_ROOT,
+                expr_slider_values=expr_res.fine_sliders,
             )
 
-    applied = sorted(set(body_res.applied) | set(head_res.applied if head_res else ()))
-    unapplied = sorted(set(body_res.unapplied) | set(head_res.unapplied if head_res else ()))
+    applied_set = set(body_res.applied) | set(head_res.applied if head_res else ())
+    if expr_res is not None:
+        applied_set.update(expr_res.active_masters.keys())
+    applied = sorted(applied_set)
+    unapplied = sorted(
+        (set(body_res.unapplied) | set(head_res.unapplied if head_res else ())) - applied_set
+    )
 
     # 3. Finite, Fold, & Degenerate-Face Gates (body + head)
     nonfinite_vertices = int((~np.isfinite(positions).all(axis=1)).sum())
-    if head_res is not None:
+    if head_res is not None and head_res.applied:
         for hpos in head_res.meshes.values():
             nonfinite_vertices += int((~np.isfinite(hpos).all(axis=1)).sum())
     if nonfinite_vertices:
@@ -1028,7 +1075,9 @@ def build_character(
             f"{nonfinite_vertices} vertices contain NaN or infinity"
         )
     body_rest_m = get_rest_mesh_metrics(base.positions, base.triangles)
-    body_def_dmask = degenerate_face_mask(positions, base.triangles)
+    body_def_dmask, body_def_fn, canonical_normals = compute_body_gate_metrics(
+        positions, base.triangles
+    )
     base_degenerate_faces = body_rest_m["degen_count"]
     degenerate_faces = int(body_def_dmask.sum())
     new_degenerate_faces = int((body_def_dmask & ~body_rest_m["degen_mask"]).sum())
@@ -1040,7 +1089,7 @@ def build_character(
     dots = np.einsum(
         "ij,ij->i",
         body_rest_m["normals"],
-        face_normals(positions, base.triangles),
+        body_def_fn,
     )
     body_dots = dots[base.body_face_mask]
     flips_body = int((body_dots < 0).sum())
@@ -1068,7 +1117,7 @@ def build_character(
             f"body signed volume {body_volume_m3!r} m^3"
         )
 
-    # 4. Skinned + PBR + Multi-Node GLB Export
+    # 4. Skinned + PBR + Multi-Node GLB Export (resting deformed head + named blink/FACS morph targets)
     # Keep exact export_positions(positions) Y-up coordinates (pelvis near Y=0)
     # and anchor the 36-bone rig root at y_offset=z_floor so body, head_mount,
     # skeleton, and attached parts share one aligned coordinate frame.
@@ -1097,8 +1146,8 @@ def build_character(
             "primitives": len(part_prims),
             "mesh_files": [p.name for p in mesh_paths],
         })
-
     head_glb_meshes: dict[str, tuple[np.ndarray, np.ndarray]] | None = None
+    head_morph_targets: dict[str, list[tuple[str, np.ndarray]]] | None = None
     head_mount = None
     if head_res is not None and head_base is not None:
         head_glb_meshes = {}
@@ -1108,6 +1157,9 @@ def build_character(
                 continue
             h_arr = mp.positions if head_is_neutral else head_res.meshes[mname]
             head_glb_meshes[mname] = (h_arr, mp.triangles)
+        head_morph_targets = build_head_morph_targets(
+            head_base, library.sliders, WORKSPACE_ROOT
+        )
         head_mount = head_base.neck_mount
 
     material_ids: list[str] = []
@@ -1144,6 +1196,7 @@ def build_character(
                 extra_primitives=extra_primitives,
                 head_meshes=head_glb_meshes,
                 head_mount=head_mount,
+                head_morph_targets=head_morph_targets,
                 convert_frame1=False,
             )
         else:
@@ -1160,6 +1213,7 @@ def build_character(
                 extra_primitives=extra_primitives,
                 head_meshes=head_glb_meshes,
                 head_mount=head_mount,
+                head_morph_targets=head_morph_targets,
                 convert_frame1=False,
             )
     else:
@@ -1174,6 +1228,7 @@ def build_character(
             extra_primitives=extra_primitives,
             head_meshes=head_glb_meshes,
             head_mount=head_mount,
+            head_morph_targets=head_morph_targets,
             convert_frame1=False,
         )
     qa = run_qa_gauntlet(glb) if run_qa else None
