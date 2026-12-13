@@ -33,7 +33,7 @@
 
   const NOISE_SIZE = 256;
 
-  BABYLON.Effect.ShadersStore['shellfurVertexShader'] = /* glsl */`
+  const VERTEX_SHADER_SRC = /* glsl */`
     attribute vec3 position;
     attribute vec3 normal;
     #ifdef PATTERN_UV
@@ -84,7 +84,7 @@
       #endif
     }`;
 
-  BABYLON.Effect.ShadersStore['shellfurFragmentShader'] = /* glsl */`
+  const FRAGMENT_SHADER_SRC = /* glsl */`
     uniform sampler2D uNoise;
     uniform float uDensity;
     uniform float uPatternScale;
@@ -139,6 +139,17 @@
       gl_FragColor = vec4(col, 1.0);
     }`;
 
+  function ensureShaders() {
+    if (typeof BABYLON === 'undefined' || !BABYLON.Effect || !BABYLON.Effect.ShadersStore) return;
+    if (!BABYLON.Effect.ShadersStore['shellfurVertexShader']) {
+      BABYLON.Effect.ShadersStore['shellfurVertexShader'] = VERTEX_SHADER_SRC;
+    }
+    if (!BABYLON.Effect.ShadersStore['shellfurFragmentShader']) {
+      BABYLON.Effect.ShadersStore['shellfurFragmentShader'] = FRAGMENT_SHADER_SRC;
+    }
+  }
+  ensureShaders();
+
   /** Shared tiling RGBA noise texture (per-strand randomness source). */
   function getNoiseTexture(scene) {
     const key = '__shellfurNoise';
@@ -160,18 +171,20 @@
     return tex;
   }
 
-  const DEFAULTS = {
-    shells: 16,
-    furLength: 0.04,
-    density: 0.6,
-    patternScale: 200,
-    bend: 0.3,                    // 0 = straight out, 1 = strong droop
-    bendDir: new BABYLON.Vector3(0, -1, 0),  // local space
-    fuzz: 0.7,                    // 0 disables the fuzz shell
-    rootColor: new BABYLON.Color3(0.13, 0.08, 0.045),
-    tipColor: new BABYLON.Color3(0.55, 0.38, 0.22),
-    lightDir: new BABYLON.Vector3(0.4, 0.8, 0.45).normalize() // toward light, world
-  };
+  function getDefaults() {
+    return {
+      shells: 16,
+      furLength: 0.04,
+      density: 0.6,
+      patternScale: 200,
+      bend: 0.3,                    // 0 = straight out, 1 = strong droop
+      bendDir: new BABYLON.Vector3(0, -1, 0),  // local space
+      fuzz: 0.7,                    // 0 disables the fuzz shell
+      rootColor: new BABYLON.Color3(0.13, 0.08, 0.045),
+      tipColor: new BABYLON.Color3(0.55, 0.38, 0.22),
+      lightDir: new BABYLON.Vector3(0.4, 0.8, 0.45).normalize() // toward light, world
+    };
+  }
 
   /**
    * Attach shell fur to a mesh. The source mesh stays as the "skin" base;
@@ -179,7 +192,8 @@
    * Returns a handle { setParam, setShellCount, dispose, meshes, params }.
    */
   function attach(scene, source, options) {
-    const params = Object.assign({}, DEFAULTS, options || {});
+    ensureShaders();
+    const params = Object.assign({}, getDefaults(), options || {});
     const noise = getNoiseTexture(scene);
     const hasUV = source.isVerticesDataPresent(BABYLON.VertexBuffer.UVKind);
     const hasBones = !!(source.skeleton &&
@@ -327,5 +341,9 @@
     };
   }
 
-  global.ShellFur = { attach, getNoiseTexture, DEFAULTS };
+  global.ShellFur = {
+    attach,
+    getNoiseTexture,
+    get DEFAULTS() { return getDefaults(); }
+  };
 })(window);
