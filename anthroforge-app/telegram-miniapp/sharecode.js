@@ -125,6 +125,8 @@
   }
 
   var DEFAULT_SCULPT_STEP = 1e-4; // 0.1 mm in metres
+  var MIN_SCULPT_OFFSET_M = -3.2768; // -32768 * 0.1 mm (signed Int16 min)
+  var MAX_SCULPT_OFFSET_M = 3.2767;  // +32767 * 0.1 mm (signed Int16 max)
   var SCULPT_STEPS = [1e-4, 2e-4, 5e-4, 1e-3, 2e-3, 5e-3, 1e-2, 2e-2, 5e-2, 1e-1];
   var MAX_SCULPT_FLOATS = 65535 * 3;
   var DEFAULT_MAX_SHARE_CHARS = 4096;
@@ -133,17 +135,37 @@
     return (typeof v === 'number' && isFinite(v) && v !== 0) ? v : 0;
   }
 
+  function clampSculptCoord(v) {
+    var f = finiteCoord(v);
+    if (f < MIN_SCULPT_OFFSET_M) return MIN_SCULPT_OFFSET_M;
+    if (f > MAX_SCULPT_OFFSET_M) return MAX_SCULPT_OFFSET_M;
+    return f;
+  }
+
   function resampleLoftOffsets(offsets, rings, targetSteps, sidesOrOpts) {
     if (!offsets || typeof offsets.length !== 'number') return null;
     if (typeof rings !== 'number' || !isFinite(rings) || rings < 1 || Math.floor(rings) !== rings) return null;
     if (typeof targetSteps !== 'number' || !isFinite(targetSteps) || targetSteps < 3 || Math.floor(targetSteps) !== targetSteps) return null;
     var opts = (sidesOrOpts && typeof sidesOrOpts === 'object') ? sidesOrOpts : { sides: sidesOrOpts };
-    var numSides = (typeof opts.sides === 'number' && isFinite(opts.sides) && opts.sides >= 1 && Math.floor(opts.sides) === opts.sides) ? opts.sides : 1;
+    var hasExplicitSides = typeof opts.sides === 'number' && isFinite(opts.sides) && opts.sides >= 1 && Math.floor(opts.sides) === opts.sides;
+    var numSides = hasExplicitSides ? opts.sides : 1;
     var welded = !!opts.welded;
     var sideRingFloats = numSides * rings * 3;
     if (offsets.length % sideRingFloats !== 0) return null;
+    var srcOffsets = offsets;
     var srcStride = offsets.length / sideRingFloats;
     if (srcStride < 2) return null;
+    // Detect legacy 2-sided DOUBLESIDE Ribbon buffers (e.g. 2 * rings * (36+1) * 3 = 2220 floats,
+    // where srcStride = 2 * odd >= 10 -> srcStride % 4 === 2) when importing onto a welded single-shell loft.
+    if (welded && !hasExplicitSides && targetSteps % 2 === 0 && srcStride % 4 === 2 && srcStride >= 10) {
+      var halfLen = offsets.length / 2;
+      var frontNonZero = false;
+      for (var fi = 0; fi < halfLen; fi++) {
+        if (finiteCoord(offsets[fi]) !== 0) { frontNonZero = true; break; }
+      }
+      srcOffsets = frontNonZero ? offsets.slice(0, halfLen) : offsets.slice(halfLen);
+      srcStride = srcStride / 2;
+    }
     var srcSteps = welded
       ? ((srcStride % 2 === 1 && targetSteps % 2 === 0 && srcStride >= 4) ? (srcStride - 1) : srcStride)
       : (srcStride - 1);
@@ -151,7 +173,7 @@
     var dstStride = welded ? targetSteps : (targetSteps + 1);
     var out = new Array(numSides * rings * dstStride * 3);
     if (srcStride === dstStride && srcSteps === targetSteps) {
-      for (var k = 0; k < out.length; k++) out[k] = finiteCoord(offsets[k]);
+      for (var k = 0; k < out.length; k++) out[k] = finiteCoord(srcOffsets[k]);
       return out;
     }
     var srcSideFloats = rings * srcStride * 3;
@@ -171,8 +193,8 @@
           var p1 = srcRingBase + s1 * 3;
           var dstPos = dstRingBase + j * 3;
           for (var c = 0; c < 3; c++) {
-            var v0 = finiteCoord(offsets[p0 + c]);
-            var v1 = finiteCoord(offsets[p1 + c]);
+            var v0 = finiteCoord(srcOffsets[p0 + c]);
+            var v1 = finiteCoord(srcOffsets[p1 + c]);
             var interp = v0 * (1 - alpha) + v1 * alpha;
             out[dstPos + c] = interp === 0 ? 0 : interp;
           }
@@ -279,33 +301,28 @@
     var nFloats = arr.length - (arr.length % 3);
     var nVerts = nFloats / 3;
     if (nVerts <= 0 || nFloats > MAX_SCULPT_FLOATS) return null;
-    var maxAbs = 0;
+    var anyNonZero = false;
     for (var i = 0; i < nFloats; i++) {
-      var fv = finiteCoord(arr[i]);
-      var absV = Math.abs(fv);
-      if (absV > maxAbs) maxAbs = absV;
+      if (clampSculptCoord(arr[i]) !== 0) { anyNonZero = true; break; }
     }
-    if (maxAbs === 0) return null;
-    var qStep = stepM;
-    if (maxAbs / qStep > 32767) {
-      qStep = Math.ceil((maxAbs / 32767) * 1e6) / 1e6;
-    }
+    if (!anyNonZero) return null;
+    var qStep = (typeof stepM === 'number' && isFinite(stepM) && stepM > 0) ? stepM : DEFAULT_SCULPT_STEP;
     var vs = [], zs = [];
     var prev = 0, maxDv = 0, maxZ = 0;
     for (var v = 0; v < nVerts; v++) {
-      var x = finiteCoord(arr[v * 3]);
-      var y = finiteCoord(arr[v * 3 + 1]);
-      var z = finiteCoord(arr[v * 3 + 2]);
-      var qx = Math.max(-32767, Math.min(32767, Math.round(x / qStep)));
-      var qy = Math.max(-32767, Math.min(32767, Math.round(y / qStep)));
-      var qz = Math.max(-32767, Math.min(32767, Math.round(z / qStep)));
+      var x = clampSculptCoord(arr[v * 3]);
+      var y = clampSculptCoord(arr[v * 3 + 1]);
+      var z = clampSculptCoord(arr[v * 3 + 2]);
+      var qx = Math.max(-32768, Math.min(32767, Math.round(x / qStep)));
+      var qy = Math.max(-32768, Math.min(32767, Math.round(y / qStep)));
+      var qz = Math.max(-32768, Math.min(32767, Math.round(z / qStep)));
       if (qx !== 0 || qy !== 0 || qz !== 0) {
         var dv = v - prev;
         prev = v;
         if (dv > maxDv) maxDv = dv;
-        var zx = (qx << 1) ^ (qx >> 15);
-        var zy = (qy << 1) ^ (qy >> 15);
-        var zz = (qz << 1) ^ (qz >> 15);
+        var zx = ((qx << 1) ^ (qx >> 15)) & 0xFFFF;
+        var zy = ((qy << 1) ^ (qy >> 15)) & 0xFFFF;
+        var zz = ((qz << 1) ^ (qz >> 15)) & 0xFFFF;
         if (zx > maxZ) maxZ = zx;
         if (zy > maxZ) maxZ = zy;
         if (zz > maxZ) maxZ = zz;
