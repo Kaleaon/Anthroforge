@@ -662,3 +662,147 @@ def test_build_character_deduplicates_safe_and_range_warnings(tmp_path, library)
     assert len(range_warns) == 1
     assert len(rep.warnings) == len(set(rep.warnings))
 
+
+def test_analyze_primitive_components_shells_conflicts_nonmanifold_and_fallbacks(monkeypatch):
+    import sys
+
+    v2_root = APP.parent / "anthroforge-v2"
+    qa_dir = str(v2_root / "qa-gauntlet")
+    if qa_dir not in sys.path:
+        sys.path.insert(0, qa_dir)
+    import validate_glb as v1
+
+    # Helper: outward-oriented tetrahedron with volume = (0.2^3)/6 = 1/750 m^3
+    tet_pos = np.array([
+        [0.0, 0.0, 0.0],
+        [0.2, 0.0, 0.0],
+        [0.0, 0.2, 0.0],
+        [0.0, 0.0, 0.2],
+    ], dtype=np.float64)
+    tet_tris = np.array([
+        [0, 2, 1], [0, 1, 3], [1, 2, 3], [0, 3, 2],
+    ], dtype=np.int64)
+    tet_vol = (0.2 ** 3) / 6.0
+
+    # 1. Empty, non-finite, and all-degenerate welded inputs
+    zero_expected = {
+        "components": 0,
+        "closed_components": 0,
+        "negative_volume_components": 0,
+        "boundary_edges": 0,
+        "nonmanifold_edges": 0,
+        "winding_conflicts": 0,
+        "signed_volume_m3": 0.0,
+    }
+    assert v1.analyze_primitive_components(np.zeros((0, 3)), np.zeros((0, 3), dtype=np.int64)) == zero_expected
+    nan_pos = tet_pos.copy()
+    nan_pos[0, 0] = np.nan
+    assert v1.analyze_primitive_components(nan_pos, tet_tris) == zero_expected
+    degen_pos = np.array([[0.0, 0.0, 0.0], [1e-9, 0.0, 0.0], [0.0, 1e-9, 0.0]], dtype=np.float64)
+    assert v1.analyze_primitive_components(degen_pos, np.array([[0, 1, 2]], dtype=np.int64)) == zero_expected
+
+    # 2. Open-plus-closed shells including a mirrored (negative-volume) closed tetrahedron
+    #    plus seam-split duplicate vertices on the positive shell
+    pos_open = np.array([
+        [3.0, 0.0, 0.0],
+        [3.5, 0.0, 0.0],
+        [3.0, 0.5, 0.0],
+    ], dtype=np.float64)
+    tris_open = np.array([[0, 1, 2]], dtype=np.int64)
+
+    # Duplicate vertex 0 with sub-tolerance jitter to exercise stable mergesort representative welding
+    pos_closed_pos = np.vstack([tet_pos, tet_pos[0:1] + 1e-9])
+    tris_closed_pos = np.array([
+        [0, 2, 1], [4, 1, 3], [1, 2, 3], [4, 3, 2],
+    ], dtype=np.int64)
+
+    # Mirrored tetrahedron (scale [-1, 1, 1] + translate [+1.5, 0, 0], scaled 2x so net volume != 0)
+    pos_closed_neg = (tet_pos * np.array([-2.0, 2.0, 2.0])) + np.array([1.5, 0.0, 0.0])
+    tris_closed_neg = tet_tris.copy()
+
+    combined_pos = np.vstack([pos_closed_pos, pos_closed_neg, pos_open])
+    off1 = len(pos_closed_pos)
+    off2 = off1 + len(pos_closed_neg)
+    combined_tris = np.vstack([tris_closed_pos, tris_closed_neg + off1, tris_open + off2])
+
+    res_mixed = v1.analyze_primitive_components(combined_pos, combined_tris)
+    assert res_mixed["components"] == 3
+    assert res_mixed["closed_components"] == 2
+    assert res_mixed["negative_volume_components"] == 1
+    assert res_mixed["boundary_edges"] == 3
+    assert res_mixed["nonmanifold_edges"] == 0
+    assert res_mixed["winding_conflicts"] == 0
+    # Signed volume includes only the two closed shells (+1*tet_vol - 8*tet_vol = -7*tet_vol)
+    assert res_mixed["signed_volume_m3"] == pytest.approx(tet_vol - 8.0 * tet_vol, rel=1e-12)
+
+    # 3. Open-only primitive skips volume math and returns 0.0 signed volume
+    res_open_only = v1.analyze_primitive_components(pos_open, tris_open)
+    assert res_open_only["components"] == 1
+    assert res_open_only["closed_components"] == 0
+    assert res_open_only["negative_volume_components"] == 0
+    assert res_open_only["boundary_edges"] == 3
+    assert res_open_only["signed_volume_m3"] == 0.0
+
+    # 4. Winding conflicts (duplicate directed edge) and nonmanifold edge (3 tris on one edge)
+    fan_pos = np.array([
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, -1.0, 0.0],
+        [0.0, 0.0, 1.0],
+    ], dtype=np.float64)
+    # All three triangles share undirected edge (0, 1) with the SAME directed edge (0 -> 1):
+    # - 1 nonmanifold edge (count == 3 > 2)
+    # - 1 distinct conflicting directed edge (0 -> 1 appears 3 times -> counts as 1 conflict)
+    # - 6 boundary edges: (1,2),(2,0),(1,3),(3,0),(1,4),(4,0)
+    fan_tris = np.array([
+        [0, 1, 2],
+        [0, 1, 3],
+        [0, 1, 4],
+    ], dtype=np.int64)
+    res_fan = v1.analyze_primitive_components(fan_pos, fan_tris)
+    assert res_fan["components"] == 1
+    assert res_fan["closed_components"] == 0
+    assert res_fan["nonmanifold_edges"] == 1
+    assert res_fan["winding_conflicts"] == 1
+    assert res_fan["boundary_edges"] == 6
+
+    # 5. Integer-packing overflow fallbacks
+    # 5a. Natural coordinate-span overflow: span_x * span_y * span_z >= 2**62
+    #     At 2e4 m with weld_tol=1e-6, each axis span is ~2e10 so span_x*span_y*span_z ~8e30 >> 2**62
+    far_offset = np.array([2e4, 2e4, 2e4], dtype=np.float64)
+    far_pos = np.vstack([tet_pos, tet_pos + far_offset])
+    far_tris = np.vstack([tet_tris, tet_tris + 4])
+    res_far = v1.analyze_primitive_components(far_pos, far_tris)
+    assert res_far["components"] == 2
+    assert res_far["closed_components"] == 2
+    assert res_far["negative_volume_components"] == 0
+    assert res_far["boundary_edges"] == 0
+    assert res_far["nonmanifold_edges"] == 0
+    assert res_far["winding_conflicts"] == 0
+    assert res_far["signed_volume_m3"] == pytest.approx(2.0 * tet_vol, rel=1e-9)
+
+    # 5b. Force vertex-weld fallback, edge-key fallback, and both simultaneously on a
+    #     complex primitive (mixed shells + nonmanifold + winding conflicts)
+    all_pos = np.vstack([combined_pos, fan_pos + np.array([10.0, 0.0, 0.0])])
+    all_tris = np.vstack([combined_tris, fan_tris + len(combined_pos)])
+    res_packed = v1.analyze_primitive_components(all_pos, all_tris)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(v1, "_MAX_WELD_SPAN_PRODUCT", 0)
+        res_weld_fb = v1.analyze_primitive_components(all_pos, all_tris)
+    with monkeypatch.context() as mp:
+        mp.setattr(v1, "_MAX_EDGE_KEY_BITS", 0)
+        res_edge_fb = v1.analyze_primitive_components(all_pos, all_tris)
+    with monkeypatch.context() as mp:
+        mp.setattr(v1, "_MAX_WELD_SPAN_PRODUCT", 0)
+        mp.setattr(v1, "_MAX_EDGE_KEY_BITS", 0)
+        res_both_fb = v1.analyze_primitive_components(all_pos, all_tris)
+
+    for label, fb in [("weld_fb", res_weld_fb), ("edge_fb", res_edge_fb), ("both_fb", res_both_fb)]:
+        for k in res_packed:
+            if isinstance(res_packed[k], float):
+                assert fb[k] == pytest.approx(res_packed[k], rel=1e-12, abs=1e-15), f"{label}.{k}"
+            else:
+                assert fb[k] == res_packed[k], f"{label}.{k}"
+
