@@ -22,8 +22,12 @@ from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 
 sys.path.insert(0, str(Path(__file__).parent))
+_V2 = str(Path(__file__).resolve().parents[3])
+if _V2 not in sys.path:
+    sys.path.insert(0, _V2)
 import kaleaon_fields as F
 from kaleaon_io import group_weights, set_world, world_co
+from v2_common.geom import islands  # noqa: E402
 
 CHAR = Path(__file__).resolve().parent.parent
 V = {k: float(v) for k, v in json.loads(
@@ -97,26 +101,6 @@ th = objs["Throat"]
 HW, HMx = world_co(th)
 HW[:, 1] = hinge[1] + (HW[:, 1] - hinge[1]) * (1.0 + (f_jl - 1.0) * 0.5)
 set_world(th, HW, HMx)
-
-
-def islands(o):
-    n = len(o.data.vertices)
-    parent = list(range(n))
-
-    def find(a):
-        while parent[a] != a:
-            parent[a] = parent[parent[a]]
-            a = parent[a]
-        return a
-
-    for e in o.data.edges:
-        a, b = find(e.vertices[0]), find(e.vertices[1])
-        if a != b:
-            parent[a] = b
-    groups = {}
-    for i in range(n):
-        groups.setdefault(find(i), []).append(i)
-    return list(groups.values())
 
 
 def mesh_tris(o, W=None):
