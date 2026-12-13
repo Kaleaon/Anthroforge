@@ -5,12 +5,11 @@ flat studio, NO HDRI (v4 shipped no renders at all). Does not save the blend."""
 import bpy, math, os, sys
 from pathlib import Path
 from mathutils import Vector, Matrix
-
 _V2 = str(Path(__file__).resolve().parents[2])
 if _V2 not in sys.path:
     sys.path.insert(0, _V2)
 from v2_common.blender_scene import sun  # noqa: E402
-OUT = "/home/hatch/workspace/anthroforge-v2/base-head-v5"
+OUT = str(Path(__file__).resolve().parent.parent)
 bpy.ops.wm.open_mainfile(filepath=OUT + "/neutral_base_head_v5.blend")
 REF = ["Skull", "SkullMandible", "Muscles"]
 O = {o.name: o for o in bpy.data.objects}
