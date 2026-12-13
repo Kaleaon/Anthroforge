@@ -365,6 +365,7 @@ function createHarness(htmlRelPath) {
   context.globalThis = context;
   vm.createContext(context);
   vm.runInContext(fs.readFileSync(path.join(REPO_ROOT, 'anthroforge-app/telegram-miniapp/record.js'), 'utf8'), context);
+  vm.runInContext(fs.readFileSync(path.join(REPO_ROOT, 'anthroforge-app/telegram-miniapp/plan_rigs.js'), 'utf8'), context);
 
   const mainIdx = scriptMatches.findIndex((m) => m[1].includes('function rebuildAvatarGeometry'));
   assert.ok(mainIdx >= 0, `expected main script in ${htmlRelPath}`);

@@ -12,9 +12,9 @@ APP = Path(__file__).resolve().parent.parent
 
 def test_catalogue_shape_unchanged():
     tools = server.describe_tools()
-    assert len(tools) == 32  # 28 blueprint rows, some rows name several tools
+    assert len(tools) == 34  # 28 blueprint rows + plan_inspect & plan_switch
     live = {t["name"] for t in tools if t["status"] == "live"}
-    assert live == {"validate_character", "export_run"}
+    assert live == {"validate_character", "export_run", "plan_inspect", "plan_switch"}
     assert set(server.MVP_TOOL_NAMES) <= set(server.TOOL_NAMES)
 
 

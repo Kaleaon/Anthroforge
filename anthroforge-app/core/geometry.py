@@ -101,10 +101,10 @@ def clear_geometry_caches() -> None:
         _INSTANCE_CACHE.clear()
         _HEAD_INSTANCE_CACHE.clear()
         _HEAD_BINDING_CACHE.clear()
-        _HEAD_MESH_PREP_CACHE.clear()
-        _UV_SEAM_SPLIT_CACHE.clear()
         _REST_METRICS_CACHE.clear()
         _REPAIR_TOPO_CACHE.clear()
+        _HEAD_MESH_PREP_CACHE.clear()
+        _UV_SEAM_SPLIT_CACHE.clear()
         _MORPH_TARGET_CACHE.clear()
 
 
@@ -921,7 +921,8 @@ def signed_volume(positions: np.ndarray, triangles: np.ndarray) -> float:
     used[tris] = True
     shifted = pos - pos[used].mean(axis=0)
     a, b, c = shifted[tris[:, 0]], shifted[tris[:, 1]], shifted[tris[:, 2]]
-    return float(np.einsum("ij,ij->i", a, _cross3(b, c)).sum() / 6.0)
+    cr = _cross3(b, c)
+    return float((a[:, 0] * cr[:, 0] + a[:, 1] * cr[:, 1] + a[:, 2] * cr[:, 2]).sum() / 6.0)
 
 def _get_repair_topo(
     base_positions: np.ndarray,
@@ -1964,11 +1965,11 @@ def compute_vertex_normals(positions: np.ndarray, triangles: np.ndarray) -> np.n
     n_v = len(pos)
     vn = np.empty((n_v, 3), dtype=np.float64)
     for c in range(3):
-        nc = fn[:, c]
+        fc = fn[:, c]
         vn[:, c] = (
-            np.bincount(i0, weights=nc, minlength=n_v)
-            + np.bincount(i1, weights=nc, minlength=n_v)
-            + np.bincount(i2, weights=nc, minlength=n_v)
+            np.bincount(i0, weights=fc, minlength=n_v)
+            + np.bincount(i1, weights=fc, minlength=n_v)
+            + np.bincount(i2, weights=fc, minlength=n_v)
         )
     ln = np.linalg.norm(vn, axis=1, keepdims=True)
     unit = np.where(ln > 1e-12, vn / np.maximum(ln, 1e-12), np.array([0.0, 1.0, 0.0]))
@@ -2054,18 +2055,19 @@ def split_uv_seams(
     else:
         tris_i64 = tris.astype(np.int64, copy=False)
         uv_tris_i64 = uv_tris.astype(np.int64, copy=False)
+        uv_c = np.ascontiguousarray(uv, dtype=np.float64)
 
         # Determine per-triangle UV orientation sign (0 = positive/degenerate, 1 = mirrored negative)
         # so shared-texel mirror seams split cleanly for opposite tangent handedness.
-        duv1 = uv[uv_tris_i64[:, 1]] - uv[uv_tris_i64[:, 0]]
-        duv2 = uv[uv_tris_i64[:, 2]] - uv[uv_tris_i64[:, 0]]
+        duv1 = uv_c[uv_tris_i64[:, 1]] - uv_c[uv_tris_i64[:, 0]]
+        duv2 = uv_c[uv_tris_i64[:, 2]] - uv_c[uv_tris_i64[:, 0]]
         det = duv1[:, 0] * duv2[:, 1] - duv2[:, 0] * duv1[:, 1]
         mirrored_flag = (det < -1e-12).astype(np.int64)
         corner_mirror = np.repeat(mirrored_flag, 3)
 
         v_flat = tris_i64.ravel()
         uv_flat = uv_tris_i64.ravel()
-        n_uv = np.int64(len(uv))
+        n_uv = np.int64(len(uv_c))
         keys = (v_flat * n_uv + uv_flat) * 2 + corner_mirror
         unique_keys, inverse = np.unique(keys, return_inverse=True)
 
@@ -2085,6 +2087,7 @@ def split_uv_seams(
             w_v = w_v[order]
             w_uv = w_uv[order]
             inverse = remap[inverse]
+        wedge_uv = np.ascontiguousarray(uv_c[w_uv], dtype=np.float32)
         wedge_tris = np.ascontiguousarray(inverse.reshape(-1, 3), dtype=np.uint32)
         if can_cache_split:
             w_v.setflags(write=False)
@@ -2371,6 +2374,300 @@ def _validate_and_prepare_mesh(
     return pos, vn, idx
 
 
+def _closed_loft_tube(
+    centers: np.ndarray,
+    radii_x: np.ndarray,
+    radii_y: np.ndarray,
+    *,
+    sides: int = 16,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Build a watertight, outward-wound closed lofted tube in glTF Y-up coords."""
+    centers = np.asarray(centers, dtype=np.float64)
+    rx = np.asarray(radii_x, dtype=np.float64)
+    ry = np.asarray(radii_y, dtype=np.float64)
+    m = len(centers)
+    if m < 2:
+        raise GeometryError("_closed_loft_tube requires at least 2 stations")
+
+    # Compute smooth tangents and orthonormal frames via parallel transport.
+    tangents = np.zeros((m, 3), dtype=np.float64)
+    tangents[0] = centers[1] - centers[0]
+    tangents[-1] = centers[-1] - centers[-2]
+    if m > 2:
+        tangents[1:-1] = centers[2:] - centers[:-2]
+    tnorm = np.linalg.norm(tangents, axis=1, keepdims=True)
+    tangents = np.where(tnorm > 1e-12, tangents / np.maximum(tnorm, 1e-12), np.array([0.0, -1.0, 0.0]))
+
+    # Initial reference normal
+    t0 = tangents[0]
+    ref = np.array([1.0, 0.0, 0.0]) if abs(t0[0]) < 0.85 else np.array([0.0, 1.0, 0.0])
+    u = np.cross(t0, ref)
+    u /= max(float(np.linalg.norm(u)), 1e-12)
+    v = np.cross(t0, u)
+    v /= max(float(np.linalg.norm(v)), 1e-12)
+
+    angles = np.linspace(0.0, 2.0 * np.pi, sides, endpoint=False)
+    cos_a = np.cos(angles)
+    sin_a = np.sin(angles)
+
+    rings = np.empty((m, sides, 3), dtype=np.float64)
+    for k in range(m):
+        tk = tangents[k]
+        if k > 0:
+            # Project previous u onto plane orthogonal to tk
+            u_proj = u - np.dot(u, tk) * tk
+            un = float(np.linalg.norm(u_proj))
+            if un > 1e-9:
+                u = u_proj / un
+            else:
+                ref_k = np.array([1.0, 0.0, 0.0]) if abs(tk[0]) < 0.85 else np.array([0.0, 1.0, 0.0])
+                u = np.cross(tk, ref_k)
+                u /= max(float(np.linalg.norm(u)), 1e-12)
+            v = np.cross(tk, u)
+            v /= max(float(np.linalg.norm(v)), 1e-12)
+        rings[k] = (
+            centers[k][None, :]
+            + (rx[k] * cos_a)[:, None] * u[None, :]
+            + (ry[k] * sin_a)[:, None] * v[None, :]
+        )
+
+    start_bevel_off = max(min(rx[0], ry[0]) * 0.25, 0.004)
+    start_cap_off = max(min(rx[0], ry[0]) * 0.48, 0.008)
+    end_bevel_off = max(min(rx[-1], ry[-1]) * 0.25, 0.004)
+    end_cap_off = max(min(rx[-1], ry[-1]) * 0.48, 0.008)
+
+    start_bevel = (
+        (centers[0] - tangents[0] * start_bevel_off)[None, :]
+        + 0.62 * (rings[0] - centers[0][None, :])
+    )
+    end_bevel = (
+        (centers[-1] + tangents[-1] * end_bevel_off)[None, :]
+        + 0.62 * (rings[-1] - centers[-1][None, :])
+    )
+    start_cap = centers[0] - tangents[0] * start_cap_off
+    end_cap = centers[-1] + tangents[-1] * end_cap_off
+
+    all_rings = np.concatenate([start_bevel[None, :, :], rings, end_bevel[None, :, :]], axis=0)
+    m_all = len(all_rings)
+    verts = np.vstack([all_rings.reshape(-1, 3), start_cap[None, :], end_cap[None, :]])
+    start_idx = m_all * sides
+    end_idx = m_all * sides + 1
+
+    tris: list[tuple[int, int, int]] = []
+    for k in range(m_all - 1):
+        b0 = k * sides
+        b1 = (k + 1) * sides
+        for j in range(sides):
+            jn = (j + 1) % sides
+            tris.append((b0 + j, b1 + j, b1 + jn))
+            tris.append((b0 + j, b1 + jn, b0 + jn))
+    for j in range(sides):
+        jn = (j + 1) % sides
+        tris.append((start_idx, j, jn))
+        b_last = (m_all - 1) * sides
+        tris.append((end_idx, b_last + jn, b_last + j))
+
+    tri_arr = np.asarray(tris, dtype=np.int64)
+    if signed_volume(verts, tri_arr) < 0.0:
+        tri_arr = tri_arr[:, [0, 2, 1]]
+    return verts, tri_arr
+
+
+def build_plan_lower_body(
+    body_plan: str,
+    leg_style: str = "plantigrade",
+    plan_sliders: dict[str, float] | None = None,
+) -> dict[str, Any]:
+    """Build watertight modular lower-body + collar meshes in glTF Y-up space.
+
+    Returns a dict with:
+      - ``meshes``: ``{node_name: (positions_gltf, triangles)}``
+      - ``torso_offset_y``: vertical shift (metres) for hm08 upper body if used
+      - ``head_mount_override``: optional Frame-1 ``{"translation": [x, depth, height]}``
+      - ``ground_y``: minimum Y across all generated plan meshes (0.0)
+      - ``barrel_pitch_rad``: barrel pitch angle for quadruped plans
+    """
+    ps = plan_sliders or {}
+    fore_scale = float(ps.get("plan.foreleg.length", 1.0))
+    hind_scale = float(ps.get("plan.hindleg.length", 1.0))
+    serpent_len = float(ps.get("serpent.length", 1.0))
+    serpent_girth = float(ps.get("serpent.girth", 1.0))
+
+    meshes: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+    barrel_pitch_rad = 0.0
+    torso_offset_y = 0.0
+    head_mount_override: dict[str, Any] | None = None
+
+    if body_plan == "plan.quadruped_taur":
+        fore_drop = 0.96 * fore_scale
+        hind_drop = 0.96 * hind_scale
+        barrel_span = 0.86
+        barrel_pitch_rad = float(np.arctan2(fore_drop - hind_drop, barrel_span))
+        z_front = 0.14
+        z_rear = z_front - barrel_span
+
+        # Fitted barrel collar at the taur pelvis/barrel junction
+        collar_c = np.array([
+            [0.0, fore_drop + 0.12, 0.02],
+            [0.0, fore_drop + 0.04, 0.01],
+            [0.0, fore_drop - 0.05, -0.02],
+        ])
+        meshes["plan_collar"] = _closed_loft_tube(
+            collar_c, np.array([0.19, 0.23, 0.24]), np.array([0.16, 0.21, 0.22]), sides=18
+        )
+
+        # Horizontal equine barrel (pitched between fore_drop and hind_drop)
+        ts = np.linspace(0.0, 1.0, 7)
+        barrel_c = np.stack([
+            np.zeros_like(ts),
+            fore_drop * (1.0 - ts) + hind_drop * ts - 0.02,
+            (z_front + 0.08) * (1.0 - ts) + (z_rear - 0.08) * ts,
+        ], axis=1)
+        barrel_rx = np.array([0.21, 0.25, 0.24, 0.23, 0.24, 0.25, 0.20])
+        barrel_ry = np.array([0.20, 0.26, 0.27, 0.25, 0.25, 0.26, 0.20])
+        meshes["plan_barrel"] = _closed_loft_tube(barrel_c, barrel_rx, barrel_ry, sides=18)
+
+        # Independent foreleg and hindleg pairs grounded at y = 0
+        for side_name, sx in (("L", 0.17), ("R", -0.17)):
+            f_y = np.array([fore_drop - 0.04, fore_drop * 0.62, fore_drop * 0.30, 0.05, 0.018])
+            f_z = np.array([z_front, z_front + 0.02, z_front - 0.01, z_front + 0.02, z_front + 0.03])
+            f_c = np.stack([np.full(5, sx), f_y, f_z], axis=1)
+            f_r = np.array([0.085, 0.062, 0.046, 0.042, 0.050])
+            meshes[f"plan_foreleg_{side_name}"] = _closed_loft_tube(f_c, f_r, f_r, sides=14)
+
+            h_y = np.array([hind_drop - 0.04, hind_drop * 0.64, hind_drop * 0.34, 0.05, 0.018])
+            h_z = np.array([z_rear, z_rear + 0.06, z_rear - 0.07, z_rear - 0.01, z_rear + 0.01])
+            h_c = np.stack([np.full(5, sx), h_y, h_z], axis=1)
+            h_r = np.array([0.095, 0.068, 0.048, 0.044, 0.052])
+            meshes[f"plan_hindleg_{side_name}"] = _closed_loft_tube(h_c, h_r, h_r, sides=14)
+
+        tail_c = np.array([
+            [0.0, hind_drop + 0.02, z_rear - 0.08],
+            [0.0, hind_drop - 0.12, z_rear - 0.26],
+            [0.0, max(0.18, hind_drop - 0.38), z_rear - 0.36],
+        ])
+        meshes["plan_tail"] = _closed_loft_tube(
+            tail_c, np.array([0.048, 0.056, 0.028]), np.array([0.048, 0.056, 0.028]), sides=12
+        )
+        torso_offset_y = fore_drop - 0.96
+
+    elif body_plan == "plan.quadruped_feral":
+        fore_drop = 0.78 * fore_scale
+        hind_drop = 0.78 * hind_scale
+        barrel_span = 0.84
+        barrel_pitch_rad = float(np.arctan2(fore_drop - hind_drop, barrel_span))
+        z_front = 0.42
+        z_rear = z_front - barrel_span
+
+        ts = np.linspace(0.0, 1.0, 7)
+        barrel_c = np.stack([
+            np.zeros_like(ts),
+            fore_drop * (1.0 - ts) + hind_drop * ts,
+            (z_front + 0.06) * (1.0 - ts) + (z_rear - 0.06) * ts,
+        ], axis=1)
+        barrel_rx = np.array([0.19, 0.22, 0.21, 0.18, 0.19, 0.20, 0.16])
+        barrel_ry = np.array([0.19, 0.24, 0.23, 0.19, 0.19, 0.21, 0.16])
+        meshes["plan_barrel"] = _closed_loft_tube(barrel_c, barrel_rx, barrel_ry, sides=18)
+
+        # Horizontal neck collar at forequarters for species head mount
+        neck_c = np.array([
+            [0.0, fore_drop + 0.04, z_front + 0.02],
+            [0.0, fore_drop + 0.14, z_front + 0.14],
+            [0.0, fore_drop + 0.22, z_front + 0.26],
+        ])
+        meshes["plan_collar"] = _closed_loft_tube(
+            neck_c, np.array([0.14, 0.12, 0.105]), np.array([0.15, 0.12, 0.105]), sides=16
+        )
+
+        is_digi = leg_style == "digitigrade"
+        for side_name, sx in (("L", 0.15), ("R", -0.15)):
+            f_y = np.array([fore_drop - 0.03, fore_drop * 0.58, fore_drop * 0.26, 0.055, 0.018])
+            f_z = np.array([z_front, z_front - 0.03, z_front + (0.04 if is_digi else 0.01), z_front + 0.03, z_front + 0.035])
+            f_c = np.stack([np.full(5, sx), f_y, f_z], axis=1)
+            f_r = np.array([0.074, 0.054, 0.042, 0.040, 0.041])
+            meshes[f"plan_foreleg_{side_name}"] = _closed_loft_tube(f_c, f_r, f_r, sides=14)
+
+            h_y = np.array([hind_drop - 0.03, hind_drop * 0.62, hind_drop * 0.30, 0.04, 0.016])
+            h_z = np.array([z_rear, z_rear + 0.07, z_rear - (0.08 if is_digi else 0.03), z_rear - 0.01, z_rear + 0.02])
+            h_c = np.stack([np.full(5, sx), h_y, h_z], axis=1)
+            h_r = np.array([0.084, 0.060, 0.044, 0.040, 0.048])
+            meshes[f"plan_hindleg_{side_name}"] = _closed_loft_tube(h_c, h_r, h_r, sides=14)
+
+        tail_c = np.array([
+            [0.0, hind_drop + 0.02, z_rear - 0.05],
+            [0.0, hind_drop - 0.06, z_rear - 0.30],
+            [0.0, max(0.14, hind_drop - 0.16), z_rear - 0.55],
+        ])
+        meshes["plan_tail"] = _closed_loft_tube(
+            tail_c, np.array([0.052, 0.062, 0.026]), np.array([0.052, 0.062, 0.026]), sides=12
+        )
+        head_mount_override = {"translation": [0.0, z_front + 0.30, fore_drop + 0.24]}
+
+    elif body_plan == "plan.naga":
+        base_rad = 0.165 * serpent_girth
+        total_len = 2.8 * serpent_len
+        pelvis_y = 0.94
+
+        # Fitted pelvic girdle/collar bridging hm08 upper torso to serpent column
+        collar_c = np.array([
+            [0.0, pelvis_y + 0.10, 0.0],
+            [0.0, pelvis_y, 0.0],
+            [0.0, pelvis_y - 0.12, -0.02],
+        ])
+        meshes["plan_collar"] = _closed_loft_tube(
+            collar_c,
+            np.array([0.185, max(0.18, base_rad * 1.06), base_rad * 1.02]),
+            np.array([0.145, max(0.15, base_rad * 0.96), base_rad * 0.96]),
+            sides=20,
+        )
+
+        # Segmented serpent column descending smoothly to ventral ground contact at y = 0
+        n_st = 24
+        s_t = np.linspace(0.0, 1.0, n_st)
+        radii = base_rad * (1.0 - 0.80 * (s_t ** 1.25))
+        radii = np.maximum(radii, 0.024)
+        # Smoothly ease from pelvis_y down to ventral ground contact (y = radii[k]),
+        # then coil continuously backward along -Z without kinks or self-folds.
+        y_vals = np.empty(n_st, dtype=np.float64)
+        z_vals = np.empty(n_st, dtype=np.float64)
+        x_vals = np.empty(n_st, dtype=np.float64)
+        z_join = -0.58 * serpent_len
+        for k, t_k in enumerate(s_t):
+            if t_k <= 0.42:
+                u = t_k / 0.42
+                ease = u * u * (3.0 - 2.0 * u)
+                y_vals[k] = pelvis_y * (1.0 - ease) + radii[k] * ease
+                z_vals[k] = z_join * (u * u)
+                x_vals[k] = 0.0
+            else:
+                u = (t_k - 0.42) / 0.58
+                y_vals[k] = radii[k]
+                z_vals[k] = z_join - 0.52 * total_len * u
+                x_vals[k] = 0.24 * np.sin(u * 1.6 * np.pi) * (1.0 - 0.30 * u) * min(1.0, u * 2.5)
+        serp_c = np.stack([x_vals, y_vals, z_vals], axis=1)
+        meshes["plan_serpent"] = _closed_loft_tube(serp_c, radii, radii * 0.92, sides=20)
+
+    # Shift all generated plan meshes so the lowest vertex sits at y = 0.0
+    ground_y = 0.0
+    if meshes:
+        min_y = min(float(v[:, 1].min()) for v, _ in meshes.values())
+        if abs(min_y) > 1e-6:
+            shift = np.array([0.0, -min_y, 0.0], dtype=np.float64)
+            meshes = {k: (v + shift, t) for k, (v, t) in meshes.items()}
+            torso_offset_y -= min_y
+            if head_mount_override is not None:
+                head_mount_override["translation"][2] -= min_y
+        ground_y = min(float(v[:, 1].min()) for v, _ in meshes.values())
+
+    return {
+        "meshes": meshes,
+        "torso_offset_y": float(torso_offset_y),
+        "head_mount_override": head_mount_override,
+        "ground_y": float(ground_y),
+        "barrel_pitch_rad": float(barrel_pitch_rad),
+    }
+
+
 def write_glb(
     path: str | Path,
     positions: np.ndarray,
@@ -2385,6 +2682,8 @@ def write_glb(
     compute_missing_tangents: bool = True,
     head_meshes: dict[str, tuple[np.ndarray, np.ndarray]] | None = None,
     head_mount: dict[str, Any] | None = None,
+    extra_meshes: dict[str, tuple[np.ndarray, np.ndarray]] | None = None,
+    include_body: bool = True,
     skin: dict[str, Any] | None = None,
     morph_targets: list[dict[str, Any]] | None = None,
     morph_weights: list[float] | None = None,
@@ -2401,7 +2700,8 @@ def write_glb(
     textures and ``KHR_materials_*`` extensions, single-armature 36-bone glTF
     ``skins`` (``JOINTS_0``/``WEIGHTS_0``/``inverseBindMatrices``), float32
     ``morph_targets`` (POSITION deltas + targetNames + weights), attached
-    modular ``extra_primitives``, and multi-node ``head_meshes``.
+    modular ``extra_primitives``, multi-node ``head_meshes``, and modular
+    body-plan ``extra_meshes`` (with optional ``include_body=False``).
     """
     import copy
     import hashlib
@@ -2595,30 +2895,32 @@ def write_glb(
     body_joints = skin["joints_0"] if skin is not None else None
     body_weights = skin["weights_0"] if skin is not None else None
 
-    if primitives is not None:
-        if not primitives:
-            raise GeometryError("write_glb: primitives list cannot be empty")
-        prepared_prims = [_validate_and_prepare_prim(p) for p in primitives]
-    else:
-        prepared_prims = [
-            _validate_and_prepare_prim(
-                {
-                    "positions": positions,
-                    "triangles": triangles,
-                    "normals": normals,
-                    "uvs": uvs,
-                    "uv_triangles": uv_triangles,
-                    "tangents": tangents,
-                    "colors": colors,
-                    "joints_0": body_joints,
-                    "weights_0": body_weights,
-                    "morph_targets": morph_targets,
-                    "material": 0 if materials else None,
-                    "compute_missing_tangents": compute_missing_tangents,
-                    "convert_frame1": convert_frame1,
-                }
-            )
-        ]
+    prepared_prims: list[dict[str, Any]] = []
+    if include_body:
+        if primitives is not None:
+            if not primitives:
+                raise GeometryError("write_glb: primitives list cannot be empty")
+            prepared_prims = [_validate_and_prepare_prim(p) for p in primitives]
+        else:
+            prepared_prims = [
+                _validate_and_prepare_prim(
+                    {
+                        "positions": positions,
+                        "triangles": triangles,
+                        "normals": normals,
+                        "uvs": uvs,
+                        "uv_triangles": uv_triangles,
+                        "tangents": tangents,
+                        "colors": colors,
+                        "joints_0": body_joints,
+                        "weights_0": body_weights,
+                        "morph_targets": morph_targets,
+                        "material": 0 if materials else None,
+                        "compute_missing_tangents": compute_missing_tangents,
+                        "convert_frame1": convert_frame1,
+                    }
+                )
+            ]
 
     bin_parts: list[bytes | memoryview] = []
     views: list[dict[str, Any]] = []
@@ -2651,6 +2953,7 @@ def write_glb(
         target: int | None = None,
         *,
         with_minmax: bool = False,
+        minmax: tuple[list[float], list[float]] | None = None,
     ) -> int:
         contig = np.ascontiguousarray(arr)
         raw_bytes = memoryview(contig).cast("B")
@@ -2661,7 +2964,10 @@ def write_glb(
             "count": int(contig.size if acc_type == "SCALAR" else len(contig)),
             "type": acc_type,
         }
-        if with_minmax:
+        if minmax is not None:
+            acc["min"] = minmax[0]
+            acc["max"] = minmax[1]
+        elif with_minmax:
             acc["min"] = contig.min(axis=0).tolist()
             acc["max"] = contig.max(axis=0).tolist()
         acc_idx = len(accessors)
@@ -2824,7 +3130,11 @@ def write_glb(
         body_mesh_entry["weights"] = weights_list
         body_mesh_entry["extras"] = {"targetNames": target_names}
 
-    meshes: list[dict[str, Any]] = [body_mesh_entry]
+    meshes: list[dict[str, Any]] = []
+    body_mesh_idx: int | None = None
+    if include_body:
+        body_mesh_idx = 0
+        meshes.append(body_mesh_entry)
 
     # Attached modular part meshes (each part primitive becomes a named skinned mesh object)
     # Give extra_primitives a dedicated untextured vertex-color PBR material when custom
@@ -2895,8 +3205,9 @@ def write_glb(
     skins_json: list[dict[str, Any]] = []
 
     if skin is None:
-        nodes.append({"mesh": 0, "name": mesh_name})
-        scene_roots.append(0)
+        if body_mesh_idx is not None:
+            nodes.append({"mesh": body_mesh_idx, "name": mesh_name})
+            scene_roots.append(len(nodes) - 1)
         for ep_name, m_idx, _ in extra_mesh_indices:
             nodes.append({"mesh": m_idx, "name": ep_name})
             scene_roots.append(len(nodes) - 1)
@@ -2945,9 +3256,10 @@ def write_glb(
 
         # Parent skinned mesh nodes under the Armature container node (standard Blender glTF layout)
         armature_children = list(root_joint_indices)
-        body_node_idx = len(nodes)
-        nodes.append({"name": mesh_name, "mesh": 0, "skin": 0})
-        armature_children.append(body_node_idx)
+        if body_mesh_idx is not None:
+            body_node_idx = len(nodes)
+            nodes.append({"name": mesh_name, "mesh": body_mesh_idx, "skin": 0})
+            armature_children.append(body_node_idx)
 
         for ep_name, m_idx, ep_skinned in extra_mesh_indices:
             ep_node: dict[str, Any] = {"name": ep_name, "mesh": m_idx}
@@ -2959,6 +3271,43 @@ def write_glb(
 
         nodes[armature_node_idx]["children"] = armature_children
 
+    if extra_meshes:
+        for ename, (epos, etris) in extra_meshes.items():
+            e_pos, e_vn, e_idx = _validate_and_prepare_mesh(
+                ename, epos, etris, coord_mode="gltf"
+            )
+            ax = np.abs(e_pos[:, 0].astype(np.float64))
+            up = e_pos[:, 1].astype(np.float64)
+            fwd = e_pos[:, 2].astype(np.float64)
+            c_fwd = 0.5 * (float(fwd.min()) + float(fwd.max()))
+            theta = np.arctan2(ax, fwd - c_fwd) / np.pi
+            v_span = max(float(up.max() - up.min()), 1e-8)
+            e_uv = np.clip(
+                np.stack([0.02 + 0.96 * theta, 0.02 + 0.96 * (up - up.min()) / v_span], axis=1),
+                0.0,
+                1.0,
+            ).astype(np.float32)
+            e_tan = compute_tangents(
+                e_pos.astype(np.float64),
+                e_vn.astype(np.float64),
+                e_uv.astype(np.float64),
+                e_idx.reshape(-1, 3).astype(np.int64),
+            )
+            e_prim = {
+                "attributes": {
+                    "POSITION": _add_accessor(e_pos, 5126, "VEC3", 34962, with_minmax=True),
+                    "NORMAL": _add_accessor(e_vn, 5126, "VEC3", 34962),
+                    "TEXCOORD_0": _add_accessor(e_uv, 5126, "VEC2", 34962, with_minmax=True),
+                    "TANGENT": _add_accessor(e_tan, 5126, "VEC4", 34962),
+                },
+                "indices": _add_accessor(e_idx.ravel(), 5125, "SCALAR", 34963),
+                "mode": 4,
+                "material": 0,
+            }
+            meshes.append({"name": ename, "primitives": [e_prim]})
+            enode_idx = len(nodes)
+            nodes.append({"mesh": len(meshes) - 1, "name": ename})
+            scene_roots.append(enode_idx)
     if head_meshes:
         head_root_idx = len(nodes)
         head_root_node: dict[str, Any] = {"name": "head_root", "children": []}

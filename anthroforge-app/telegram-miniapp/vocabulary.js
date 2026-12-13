@@ -33,6 +33,24 @@
     "head_map": {
       "web_v2": "af_head_neutral_v2"
     },
+    "body_plan_map": {
+      "biped": "plan.biped",
+      "plan.biped": "plan.biped",
+      "taur": "plan.quadruped_taur",
+      "centaur": "plan.quadruped_taur",
+      "quadruped_taur": "plan.quadruped_taur",
+      "plan.quadruped_taur": "plan.quadruped_taur",
+      "feral": "plan.quadruped_feral",
+      "quadruped_feral": "plan.quadruped_feral",
+      "plan.quadruped_feral": "plan.quadruped_feral",
+      "naga": "plan.naga",
+      "serpent": "plan.naga",
+      "plan.naga": "plan.naga"
+    },
+    "leg_style_map": {
+      "plantigrade": "plantigrade",
+      "digitigrade": "digitigrade"
+    },
     "slider_map": {
       "bodyslide.samson": ["body.build.muscle", 0.01],
       "bodyslide.samuel": ["body.belly.protrusion", 0.01],
@@ -84,6 +102,26 @@
     }
     out.base = baseOut;
 
+    if (typeof record.body_plan === 'string') {
+      out.body_plan = AF_VOCABULARY.body_plan_map[record.body_plan] || record.body_plan;
+    }
+    if (typeof record.leg_style === 'string') {
+      out.leg_style = AF_VOCABULARY.leg_style_map[record.leg_style] || record.leg_style;
+    }
+    if (record.plan_sliders && typeof record.plan_sliders === 'object' && !Array.isArray(record.plan_sliders)) {
+      var psOut = {};
+      Object.keys(record.plan_sliders).forEach(function (pid) {
+        var pmap = record.plan_sliders[pid];
+        if (pmap && typeof pmap === 'object' && !Array.isArray(pmap)) {
+          var mappedPid = AF_VOCABULARY.body_plan_map[pid] || pid;
+          var copy = {};
+          Object.keys(pmap).forEach(function (sk) { copy[sk] = pmap[sk]; });
+          psOut[mappedPid] = copy;
+        }
+      });
+      out.plan_sliders = psOut;
+    }
+
     var slidersOut = {};
     var carried = {};
     var unmapped = {};
@@ -98,7 +136,7 @@
       }
       var isWeb = WEB_PREFIXES.some(function (p) { return sid.indexOf(p) === 0; });
       if (!isWeb) {
-        // Already canonical (body.* / head.* registry ids): pass through.
+        // Already canonical (body.* / head.* / plan.* / serpent.* registry ids): pass through.
         slidersOut[sid] = value;
         return;
       }

@@ -1,0 +1,38 @@
+{
+  "id": "plan.foreleg.length",
+  "label": "Quadruped Foreleg Length",
+  "group": "plan/limbs",
+  "semantics": "Independent foreleg length scale for quadruped taur and feral body plans; drives forequarter height and barrel pitch without coupling to hindleg length (BODY_PLANS.md §3.4).",
+  "region": {
+    "landmarks": ["fore_hip", "fore_knee", "fore_ankle", "fore_foot"],
+    "mask_rule": "quadruped foreleg pair"
+  },
+  "range": {
+    "min": 0.5,
+    "max": 1.5,
+    "default": 1.0,
+    "safe_min": 0.65,
+    "safe_max": 1.35,
+    "units": "scale",
+    "endpoint_anchor": "1.0 = neutral foreleg drop; 0.5..1.5 pitches barrel against hindleg length"
+  },
+  "symmetry": "bilateral_x",
+  "provenance": {
+    "licence": "CC0",
+    "method": "parametric_plan_rig",
+    "source": "anthroforge-v2/BODY_PLANS.md §3.4"
+  },
+  "instances": {},
+  "plan_instances": {
+    "plan.quadruped_taur": {
+      "kind": "procedural_limb_length",
+      "limb_role": "foreleg",
+      "base_drop_m": 0.96
+    },
+    "plan.quadruped_feral": {
+      "kind": "procedural_limb_length",
+      "limb_role": "foreleg",
+      "base_drop_m": 0.78
+    }
+  }
+}
