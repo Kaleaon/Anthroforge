@@ -688,6 +688,7 @@
         var tipColor = isRuff ? cSecondary : BABYLON.Color3.Lerp(cPrimary, cSecondary, 0.22);
 
         var handle = global.ShellFur.attach(scene, mesh, {
+          mobile: false,
           shells: shellCount,
           furLength: getFurLengthForMesh(mesh.name),
           density: 0.78,

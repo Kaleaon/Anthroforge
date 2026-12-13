@@ -2517,8 +2517,8 @@
           s.z * 0.68,
           steps,
           (theta, cosT, sinT) => {
-            const furWave = Math.cos(theta * 8 + rIdx) * 0.016 * (sinT > 0 ? 1.4 : 0.5);
-            return { addX: cosT * furWave, addZ: sinT * furWave };
+            const sternumPuff = sinT > 0 ? Math.pow(sinT, 1.35) * 0.014 : 0.002;
+            return { addX: cosT * sternumPuff * 0.35, addZ: sinT * sternumPuff };
           }
         ));
         createOrganicLoftMesh('chestRuffLoft', ruffRings, 'Chest', {
@@ -2785,7 +2785,7 @@
           const browProjection = hs.brow || 1.0;
 
           if (s.cheek > 0 && sinT < 0.15 && sinT > -0.75) {
-            const ruffShape = Math.pow(Math.abs(cosT), 2) * (1 + Math.cos(theta * 6) * 0.22);
+            const ruffShape = Math.pow(Math.abs(cosT), 2);
             x += Math.sign(cosT) * ruffShape * 0.058 * cheekTuftMul * s.cheek * cheekFullness;
             y -= ruffShape * 0.018 * s.cheek * cheekFullness;
           }
@@ -3352,8 +3352,6 @@
               let modR = 0;
               if (isDragon && sinT > 0.75) {
                 modR = 0.035 * (1 - uGlobal * 0.5);
-              } else if (!isCyber && !isDragon) {
-                modR = Math.cos(theta * 7 + uGlobal * 6) * r * 0.08;
               }
               return { addX: cosT * modR, addY: sinT * modR };
             }
