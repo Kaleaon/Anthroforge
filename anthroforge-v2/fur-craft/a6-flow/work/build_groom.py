@@ -102,7 +102,7 @@ while pq:
         nd = d + w
         if nd < pot[v]:
             pot[v] = nd; heapq.heappush(pq, (nd, v))
-print("potential max %.3f m, unreachable %d" % (pot.max(), int((pot >= INF/2).sum())))
+print(f"potential max {pot.max():.3f} m, unreachable {int((pot >= INF/2).sum()):d}")
 
 # ---------------------------------------------------------------- raw flow = -grad(potential)
 face_flow = np.zeros((len(HF), 3))

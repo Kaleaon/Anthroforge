@@ -115,7 +115,7 @@ class _CachedLibraryEntry:
     couplings: CouplingRegistry
     bases_sig: tuple[tuple[str, int, int], ...]
     bases: BaseRegistry
-    library: "Library"
+    library: Library
 
 
 _LIBRARY_CACHE_LOCK = threading.RLock()

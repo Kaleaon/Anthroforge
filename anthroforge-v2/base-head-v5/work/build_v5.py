@@ -408,7 +408,7 @@ for s0 in sorted(hole_adj):
 def loop_lip_dist(lp):
     P = V[lp]
     return float(np.mean([np.min(np.linalg.norm(lip - p, axis=1)) for p in P]))
-loop_info = sorted(((loop_lip_dist(lp), len(lp)) for lp in loops))
+loop_info = sorted((loop_lip_dist(lp), len(lp)) for lp in loops)
 LOG["kept_mesh_boundary_loops"] = [(round(d, 4), n) for d, n in loop_info]
 hole_loop = min(loops, key=loop_lip_dist)
 LOG["hole_loop_len"] = len(hole_loop)

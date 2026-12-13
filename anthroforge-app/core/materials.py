@@ -16,7 +16,7 @@ import math
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 from .errors import MaterialRecordError
 
@@ -303,7 +303,7 @@ class MaterialRecord:
             return "OPAQUE"
         return str(self.pbr.get("alpha", {}).get("mode", "OPAQUE"))
 
-    def alpha_cutoff(self) -> Optional[float]:
+    def alpha_cutoff(self) -> float | None:
         if self.alpha_mode() != "MASK":
             return None
         return float(self.pbr["alpha"]["cutoff"])
@@ -392,7 +392,7 @@ class MaterialRegistry:
         self._records = dict(records)
 
     @classmethod
-    def from_folder(cls, folder: str | Path) -> "MaterialRegistry":
+    def from_folder(cls, folder: str | Path) -> MaterialRegistry:
         folder = Path(folder)
         if not folder.is_dir():
             raise MaterialRecordError(f"material folder not found: {folder}")
@@ -415,7 +415,7 @@ class MaterialRegistry:
     def __contains__(self, material_id: str) -> bool:
         return material_id in self._records
 
-    def find(self, material_id: str) -> Optional[MaterialRecord]:
+    def find(self, material_id: str) -> MaterialRecord | None:
         return self._records.get(material_id)
 
     def get(self, material_id: str) -> MaterialRecord:
