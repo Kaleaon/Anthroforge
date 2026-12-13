@@ -441,8 +441,9 @@ def test_base_packages_carry_finite_nonzero_uvs(bases):
     for bid in ("makehuman_hm08", "makehuman_hm08_masculine"):
         pkg = bases.load(bid)
         assert pkg.uvs is not None
-        assert pkg.uvs.shape == (pkg.n_verts, 2)
-        assert pkg.uvs.dtype == np.float32
+        assert pkg.uv_triangles is not None
+        assert pkg.uvs.ndim == 2 and pkg.uvs.shape[1] == 2
+        assert pkg.uv_triangles.shape == pkg.triangles.shape
         assert np.isfinite(pkg.uvs).all()
         assert float(np.ptp(pkg.uvs, axis=0).max()) > 0.5
 
