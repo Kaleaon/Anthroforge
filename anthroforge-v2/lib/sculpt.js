@@ -154,13 +154,42 @@
     return { offsets: offsets, indices: flat };
   }
 
+  function spatialHashTableSize(count) {
+    var target = Math.max(16, count * 2);
+    var size = 16;
+    while (size < target && size < (1 << 24)) size <<= 1;
+    return size;
+  }
+
   function buildBilateralMirrorMap(positions, tolerance) {
-    var tol = tolerance || 2.5e-4;
+    var tol = (typeof tolerance === 'number' && tolerance > 0) ? tolerance : 2.5e-4;
     var tolSq = tol * tol;
     var numVerts = (positions.length / 3) | 0;
     var mirrorIndex = new Int32Array(numVerts);
     var sideSign = new Int8Array(numVerts);
     mirrorIndex.fill(-1);
+    if (numVerts === 0) {
+      return { mirrorIndex: mirrorIndex, sideSign: sideSign };
+    }
+
+    // Slightly expand cell size by 1e-6 relative margin so vertices within exact
+    // Euclidean distance <= tol never miss a 27-cell neighborhood due to float ULP.
+    var invCell = 1 / (tol * (1 + 1e-6));
+    var tableSize = spatialHashTableSize(numVerts);
+    var mask = tableSize - 1;
+    var head = new Int32Array(tableSize);
+    head.fill(-1);
+    var next = new Int32Array(numVerts);
+
+    // Insert all vertices in ascending index order; prepend produces descending u chains.
+    for (var i = 0; i < numVerts; i++) {
+      var icx = Math.floor(positions[i * 3] * invCell) | 0;
+      var icy = Math.floor(positions[i * 3 + 1] * invCell) | 0;
+      var icz = Math.floor(positions[i * 3 + 2] * invCell) | 0;
+      var ih = (Math.imul(icx, 73856093) ^ Math.imul(icy, 19349663) ^ Math.imul(icz, 83492791)) & mask;
+      next[i] = head[ih];
+      head[ih] = i;
+    }
 
     for (var v = 0; v < numVerts; v++) {
       var vx = positions[v * 3];
@@ -174,16 +203,29 @@
       sideSign[v] = vx > 0 ? 1 : -1;
       if (mirrorIndex[v] !== -1) continue;
       var targetX = -vx;
+      var qcx = Math.floor(targetX * invCell) | 0;
+      var qcy = Math.floor(vy * invCell) | 0;
+      var qcz = Math.floor(vz * invCell) | 0;
       var bestIdx = -1;
       var bestDistSq = tolSq;
-      for (var u = v + 1; u < numVerts; u++) {
-        var dx = positions[u * 3] - targetX;
-        var dy = positions[u * 3 + 1] - vy;
-        var dz = positions[u * 3 + 2] - vz;
-        var dSq = dx * dx + dy * dy + dz * dz;
-        if (dSq <= bestDistSq) {
-          bestDistSq = dSq;
-          bestIdx = u;
+      for (var ox = -1; ox <= 1; ox++) {
+        var hx = Math.imul((qcx + ox) | 0, 73856093);
+        for (var oy = -1; oy <= 1; oy++) {
+          var hxy = hx ^ Math.imul((qcy + oy) | 0, 19349663);
+          for (var oz = -1; oz <= 1; oz++) {
+            var h = (hxy ^ Math.imul((qcz + oz) | 0, 83492791)) & mask;
+            for (var u = head[h]; u !== -1; u = next[u]) {
+              if (u <= v) break;
+              var dx = positions[u * 3] - targetX;
+              var dy = positions[u * 3 + 1] - vy;
+              var dz = positions[u * 3 + 2] - vz;
+              var dSq = dx * dx + dy * dy + dz * dz;
+              if (dSq < bestDistSq || (dSq === bestDistSq && u > bestIdx)) {
+                bestDistSq = dSq;
+                bestIdx = u;
+              }
+            }
+          }
         }
       }
       if (bestIdx !== -1) {
@@ -313,13 +355,8 @@
       computeNormalsInto(positions, indices, normals);
     }
 
-    // Coat countershading vertex colors
-    var cols = colorsState || { primary: '#e09f5a', secondary: '#fff3e0', accent: '#3b2314' };
-    var cPrimary = BABYLON.Color3.FromHexString(cols.primary || '#e09f5a');
-    var cSecondary = BABYLON.Color3.FromHexString(cols.secondary || '#fff3e0');
-    var cAccent = BABYLON.Color3.FromHexString(cols.accent || '#3b2314');
-    var colors = new Float32Array(totalVerts * 4);
-
+    // Coat countershading vertex colors & cached blend weights (wSecondary, wAccent)
+    var coatBlendWeights = new Float32Array(totalVerts * 2);
     for (var vi = 0; vi < totalVerts; vi++) {
       var px = positions[vi * 3];
       var py = positions[vi * 3 + 1];
@@ -327,38 +364,44 @@
       var ringIdx = Math.floor(vi / ringLen);
       var vNorm = ringIdx / Math.max(1, numRings - 1);
 
-      var cr = cPrimary.r, cg = cPrimary.g, cb = cPrimary.b;
+      var wS = 0;
+      var wA = 0;
 
       if (opts.ventralCountershade) {
         var frontFactor = Math.max(0, Math.min(1, (pz / (opts.maxZ || 0.16) - 0.15) * 1.35));
         var centerFactor = Math.max(0, 1 - Math.abs(px) / (opts.ventralWidth || 0.15));
         var bellyBlend = frontFactor * centerFactor * (opts.ventralStrength !== undefined ? opts.ventralStrength : 0.88);
-        cr += (cSecondary.r - cr) * bellyBlend;
-        cg += (cSecondary.g - cg) * bellyBlend;
-        cb += (cSecondary.b - cb) * bellyBlend;
+        var keep1 = 1 - bellyBlend;
+        wS = wS * keep1 + bellyBlend;
+        wA = wA * keep1;
       }
 
       if (opts.undersideCountershade) {
         var underFactor = Math.max(0, Math.min(1, (-py / 0.10 + 0.2) * 0.85)) * 0.75;
-        cr += (cSecondary.r - cr) * underFactor;
-        cg += (cSecondary.g - cg) * underFactor;
-        cb += (cSecondary.b - cb) * underFactor;
+        var keep2 = 1 - underFactor;
+        wS = wS * keep2 + underFactor;
+        wA = wA * keep2;
       }
 
       if (opts.tipAccentStart !== undefined) {
         var tipT = Math.max(0, Math.min(1, (vNorm - opts.tipAccentStart) / (1 - opts.tipAccentStart)));
-        var tipCol = opts.tipUseSecondary ? cSecondary : cAccent;
         var tipBlend = tipT * (opts.tipStrength !== undefined ? opts.tipStrength : 0.9);
-        cr += (tipCol.r - cr) * tipBlend;
-        cg += (tipCol.g - cg) * tipBlend;
-        cb += (tipCol.b - cb) * tipBlend;
+        var keep3 = 1 - tipBlend;
+        if (opts.tipUseSecondary) {
+          wS = wS * keep3 + tipBlend;
+          wA = wA * keep3;
+        } else {
+          wS = wS * keep3;
+          wA = wA * keep3 + tipBlend;
+        }
       }
 
-      colors[vi * 4] = cr;
-      colors[vi * 4 + 1] = cg;
-      colors[vi * 4 + 2] = cb;
-      colors[vi * 4 + 3] = 1.0;
+      coatBlendWeights[vi * 2] = wS;
+      coatBlendWeights[vi * 2 + 1] = wA;
     }
+
+    var colors = new Float32Array(totalVerts * 4);
+    fillCoatColorsFromWeights(BABYLON, coatBlendWeights, colorsState, colors);
 
     var mesh = new BABYLON.Mesh(name, scene);
     var vData = new BABYLON.VertexData();
@@ -371,6 +414,7 @@
 
     mesh.metadata = {
       coatColors: colors,
+      coatBlendWeights: coatBlendWeights,
       weldedLoft: true,
       numRings: numRings,
       ringLen: ringLen,
@@ -381,8 +425,54 @@
     return mesh;
   }
 
+  function writeMeshColors(BABYLON, mesh, colors) {
+    var hasBuf = typeof mesh.isVerticesDataPresent === 'function'
+      ? mesh.isVerticesDataPresent(BABYLON.VertexBuffer.ColorKind)
+      : !!mesh.getVerticesData(BABYLON.VertexBuffer.ColorKind);
+    if (hasBuf && typeof mesh.updateVerticesData === 'function') {
+      mesh.updateVerticesData(BABYLON.VertexBuffer.ColorKind, colors, true);
+    } else {
+      mesh.setVerticesData(BABYLON.VertexBuffer.ColorKind, colors, true);
+    }
+  }
+
+  function fillCoatColorsFromWeights(BABYLON, weights, colorsState, outColors) {
+    var cols = colorsState || { primary: '#e09f5a', secondary: '#fff3e0', accent: '#3b2314' };
+    var cPrimary = BABYLON.Color3.FromHexString(cols.primary || '#e09f5a');
+    var cSecondary = BABYLON.Color3.FromHexString(cols.secondary || '#fff3e0');
+    var cAccent = BABYLON.Color3.FromHexString(cols.accent || '#3b2314');
+    var numVerts = (weights.length / 2) | 0;
+    for (var vi = 0; vi < numVerts; vi++) {
+      var wS = weights[vi * 2];
+      var wA = weights[vi * 2 + 1];
+      var wP = 1 - wS - wA;
+      var o = vi * 4;
+      outColors[o] = cPrimary.r * wP + cSecondary.r * wS + cAccent.r * wA;
+      outColors[o + 1] = cPrimary.g * wP + cSecondary.g * wS + cAccent.g * wA;
+      outColors[o + 2] = cPrimary.b * wP + cSecondary.b * wS + cAccent.b * wA;
+      outColors[o + 3] = 1.0;
+    }
+    return outColors;
+  }
+
+  function updateLoftCoatColors(BABYLON, mesh, colorsState, options) {
+    if (!mesh || !mesh.metadata || !mesh.metadata.coatBlendWeights) return false;
+    var weights = mesh.metadata.coatBlendWeights;
+    var numVerts = (weights.length / 2) | 0;
+    var coatColors = mesh.metadata.coatColors;
+    if (!coatColors || coatColors.length !== numVerts * 4) {
+      coatColors = new Float32Array(numVerts * 4);
+      mesh.metadata.coatColors = coatColors;
+    }
+    fillCoatColorsFromWeights(BABYLON, weights, colorsState, coatColors);
+    if (!options || !options.skipVertexUpload) {
+      writeMeshColors(BABYLON, mesh, coatColors);
+    }
+    return true;
+  }
+
   function weldMeshVertices(BABYLON, mesh, epsilon) {
-    var eps = epsilon || 1e-5;
+    var eps = (typeof epsilon === 'number' && epsilon > 0) ? epsilon : 1e-5;
     var epsSq = eps * eps;
     var oldPos = mesh.getVerticesData(BABYLON.VertexBuffer.PositionKind);
     var oldIdx = mesh.getIndices();
@@ -398,17 +488,36 @@
     var newUVList = [];
     var uniqueCount = 0;
 
+    var invCell = 1 / (eps * (1 + 1e-6));
+    var tableSize = spatialHashTableSize(oldCount);
+    var mask = tableSize - 1;
+    var head = new Int32Array(tableSize);
+    head.fill(-1);
+    var next = new Int32Array(oldCount);
+
     for (var i = 0; i < oldCount; i++) {
       var x = oldPos[i * 3], y = oldPos[i * 3 + 1], z = oldPos[i * 3 + 2];
       if (Math.abs(x) < 1e-6) x = 0;
+      var gcx = Math.floor(x * invCell) | 0;
+      var gcy = Math.floor(y * invCell) | 0;
+      var gcz = Math.floor(z * invCell) | 0;
       var found = -1;
-      for (var u = 0; u < uniqueCount; u++) {
-        var dx = newPosList[u * 3] - x;
-        var dy = newPosList[u * 3 + 1] - y;
-        var dz = newPosList[u * 3 + 2] - z;
-        if (dx * dx + dy * dy + dz * dz <= epsSq) {
-          found = u;
-          break;
+      for (var ox = -1; ox <= 1; ox++) {
+        var hx = Math.imul((gcx + ox) | 0, 73856093);
+        for (var oy = -1; oy <= 1; oy++) {
+          var hxy = hx ^ Math.imul((gcy + oy) | 0, 19349663);
+          for (var oz = -1; oz <= 1; oz++) {
+            var h = (hxy ^ Math.imul((gcz + oz) | 0, 83492791)) & mask;
+            for (var u = head[h]; u !== -1; u = next[u]) {
+              if (found !== -1 && u >= found) continue;
+              var dx = newPosList[u * 3] - x;
+              var dy = newPosList[u * 3 + 1] - y;
+              var dz = newPosList[u * 3 + 2] - z;
+              if (dx * dx + dy * dy + dz * dz <= epsSq) {
+                found = u;
+              }
+            }
+          }
         }
       }
       if (found !== -1) {
@@ -426,6 +535,9 @@
         } else {
           newUVList.push(0, 0);
         }
+        var insH = (Math.imul(gcx, 73856093) ^ Math.imul(gcy, 19349663) ^ Math.imul(gcz, 83492791)) & mask;
+        next[uniqueCount] = head[insH];
+        head[insH] = uniqueCount;
         uniqueCount++;
       }
     }
@@ -637,7 +749,7 @@
 
     var basePositions = new Float32Array(positions);
     var csr = buildUniqueNeighborsCSR(numVerts, indices);
-    var sym = buildBilateralMirrorMap(basePositions, 5e-4);
+    var sym = symAdjusted ? buildBilateralMirrorMap(basePositions, 5e-4) : preMirror;
 
     // Compute cross-section axis centers & regional skull thickness per vertex
     var axisCenters = new Float32Array(numVerts * 3);
@@ -1479,7 +1591,7 @@
       var coat = mesh.metadata.coatColors;
       var cache = mesh.metadata.sculptCache;
       if (!cache || !cache.sculptMask) {
-        mesh.setVerticesData(BABYLON.VertexBuffer.ColorKind, coat, true);
+        writeMeshColors(BABYLON, mesh, coat);
         return;
       }
       var mask = cache.sculptMask;
@@ -1489,7 +1601,7 @@
         if (mask[check] > 1e-4) { hasMask = true; break; }
       }
       if (!hasMask) {
-        mesh.setVerticesData(BABYLON.VertexBuffer.ColorKind, coat, true);
+        writeMeshColors(BABYLON, mesh, coat);
         if (mesh.metadata.defaultMaterial) mesh.material = mesh.metadata.defaultMaterial;
         return;
       }
@@ -1502,7 +1614,7 @@
         tinted[v * 4 + 2] = coat[v * 4 + 2] * keep + 0.16 * m;
         tinted[v * 4 + 3] = 1.0;
       }
-      mesh.setVerticesData(BABYLON.VertexBuffer.ColorKind, tinted, true);
+      writeMeshColors(BABYLON, mesh, tinted);
       var defMat = mesh.metadata.defaultMaterial || mesh.material;
       if (defMat && !defMat.useVertexColors) {
         var sc = getScene ? getScene() : null;
@@ -2443,6 +2555,7 @@
     buildUniqueNeighborsCSR: buildUniqueNeighborsCSR,
     buildBilateralMirrorMap: buildBilateralMirrorMap,
     createWeldedLoftMesh: createWeldedLoftMesh,
+    updateLoftCoatColors: updateLoftCoatColors,
     weldMeshVertices: weldMeshVertices,
     computeEyeEllipsoidRatio: computeEyeEllipsoidRatio,
     computeRegionalSkullThickness: computeRegionalSkullThickness,

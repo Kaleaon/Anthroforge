@@ -229,6 +229,16 @@ def band(v: float, lo: float, hi: float) -> str:
     return "PASS" if lo <= v <= hi else "miss"
 
 
+def _rough(prof: np.ndarray, used: np.ndarray) -> float:
+    """High-frequency roughness (std of 5-point moving-average residual, in mm)."""
+    p = prof[used]
+    if len(p) < 6:
+        return float("nan")
+    k = np.ones(5) / 5
+    sm = np.convolve(np.pad(p, 2, mode="edge"), k, "valid")
+    return float(np.std(p - sm) * 1000.0)
+
+
 def grade(
     pos: np.ndarray,
     lmts: dict,
