@@ -102,12 +102,18 @@ def _freeze_head_instance_field(hfld: "HeadInstanceField") -> "HeadInstanceField
     return hfld
 
 
+_HEAD_MESH_PREP_CACHE: dict[tuple[str, tuple[int, ...], tuple[int, ...], bytes], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
+_UV_SEAM_SPLIT_CACHE: dict[tuple[int, int, tuple[int, ...], bytes], tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+
+
 def clear_geometry_caches() -> None:
     """Clear all geometry caches (primarily for tests)."""
     with _CACHE_LOCK:
         _INSTANCE_CACHE.clear()
         _HEAD_INSTANCE_CACHE.clear()
         _HEAD_BINDING_CACHE.clear()
+        _HEAD_MESH_PREP_CACHE.clear()
+        _UV_SEAM_SPLIT_CACHE.clear()
         _REST_METRICS_CACHE.clear()
         _REPAIR_TOPO_CACHE.clear()
         _HEAD_GLB_MESH_CACHE.clear()
@@ -1286,7 +1292,9 @@ def signed_volume(positions: np.ndarray, triangles: np.ndarray) -> float:
         raise GeometryError("triangle index is outside the vertex array")
     if not np.isfinite(pos).all():
         raise GeometryError("positions contain non-finite values")
-    shifted = pos - pos.mean(axis=0)
+    used = np.zeros(len(pos), dtype=bool)
+    used[tris] = True
+    shifted = pos - pos[used].mean(axis=0)
     a, b, c = shifted[tris[:, 0]], shifted[tris[:, 1]], shifted[tris[:, 2]]
     return float(np.einsum("ij,ij->i", a, _cross3(b, c)).sum() / 6.0)
 
@@ -2326,15 +2334,16 @@ def compute_vertex_normals(positions: np.ndarray, triangles: np.ndarray) -> np.n
         raise GeometryError("compute_vertex_normals: positions contain non-finite values")
 
     i0, i1, i2 = tris[:, 0], tris[:, 1], tris[:, 2]
-    fn = _cross3(pos[i1] - pos[i0], pos[i2] - pos[i0])
-    n = len(pos)
-    vn = np.empty_like(pos, dtype=np.float64)
-    for axis in range(3):
-        f_ax = fn[:, axis]
-        vn[:, axis] = (
-            np.bincount(i0, weights=f_ax, minlength=n)
-            + np.bincount(i1, weights=f_ax, minlength=n)
-            + np.bincount(i2, weights=f_ax, minlength=n)
+    v0 = pos[i0]
+    fn = _cross3(pos[i1] - v0, pos[i2] - v0)
+    n_v = len(pos)
+    vn = np.empty((n_v, 3), dtype=np.float64)
+    for c in range(3):
+        nc = fn[:, c]
+        vn[:, c] = (
+            np.bincount(i0, weights=nc, minlength=n_v)
+            + np.bincount(i1, weights=nc, minlength=n_v)
+            + np.bincount(i2, weights=nc, minlength=n_v)
         )
     ln = np.linalg.norm(vn, axis=1, keepdims=True)
     unit = np.where(ln > 1e-12, vn / np.maximum(ln, 1e-12), np.array([0.0, 1.0, 0.0]))
@@ -2446,7 +2455,6 @@ def split_uv_seams(
         pair_keys = unique_keys // 2
         w_v = pair_keys // n_uv
         w_uv = pair_keys % n_uv
-
         # Keep the first wedge of each canonical vertex in original 0..N-1 order
         # (appending seam-split duplicates after N-1) so canonical indices like
         # base.navel remain valid in exported POSITION/NORMAL buffers.
@@ -2460,7 +2468,6 @@ def split_uv_seams(
             w_v = w_v[order]
             w_uv = w_uv[order]
             inverse = remap[inverse]
-
         wedge_uv = np.ascontiguousarray(uv[w_uv], dtype=np.float32)
         wedge_tris = np.ascontiguousarray(inverse.reshape(-1, 3), dtype=np.uint32)
         if uv_ro:
