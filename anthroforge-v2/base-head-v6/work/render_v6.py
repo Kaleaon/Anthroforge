@@ -11,12 +11,17 @@ Jaw, TeethLower, and Tongue all rotate purely via rotation_euler!
 """
 import math
 from pathlib import Path
+import sys
 
 import bpy
 from mathutils import Vector
 
 HERE = Path(__file__).resolve().parent
 OUT = HERE.parent
+_V2 = str(OUT.parent)
+if _V2 not in sys.path:
+    sys.path.insert(0, _V2)
+from v2_common.blender_scene import sun  # noqa: E402
 RENDERS = OUT / "renders"
 RENDERS.mkdir(parents=True, exist_ok=True)
 
@@ -40,18 +45,9 @@ bg.inputs["Color"].default_value = (0.16, 0.16, 0.17, 1.0)
 bg.inputs["Strength"].default_value = 1.15
 
 
-def sun(name, rot, energy, color=(1, 1, 1)):
-    d = bpy.data.lights.new(name, "SUN")
-    d.energy = energy
-    d.color = color
-    o = bpy.data.objects.new(name, d)
-    o.rotation_euler = rot
-    scene.collection.objects.link(o)
-
-
-sun("KeySun", (math.radians(55), math.radians(10), math.radians(35)), 3.2)
-sun("FillSun", (math.radians(70), math.radians(-15), math.radians(-120)), 1.1, (0.9, 0.95, 1.0))
-sun("BackSun", (math.radians(100), math.radians(20), math.radians(160)), 1.6, (1.0, 0.98, 0.92))
+sun(scene, "KeySun", (math.radians(55), math.radians(10), math.radians(35)), 3.2)
+sun(scene, "FillSun", (math.radians(70), math.radians(-15), math.radians(-120)), 1.1, (0.9, 0.95, 1.0))
+sun(scene, "BackSun", (math.radians(100), math.radians(20), math.radians(160)), 1.6, (1.0, 0.98, 0.92))
 
 clay = bpy.data.materials.new("Clay")
 bsdf = clay.node_tree.nodes["Principled BSDF"]
