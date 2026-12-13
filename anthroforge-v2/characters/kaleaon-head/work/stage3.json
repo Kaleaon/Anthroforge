@@ -12,7 +12,7 @@
  "margin_crossings_after_blend": 0,
  "smile": {
   "rim_gap_before_max": 0.0008246319344278069,
-  "rim_gap_before_mean": 0.0006185210575561473,
+  "rim_gap_before_mean": 0.0006187187912684237,
   "rim_gap_after_max": 0.0006000101568165038,
   "max_lift_L": 0.01
  },
@@ -20,17 +20,17 @@
  "fold": {
   "TissueHead": {
    "exterior_pairs": 9989,
-   "exterior_min_dot": -0.9999999808034699,
-   "exterior_below_0.01": 98,
+   "exterior_min_dot": -0.9997488907404852,
+   "exterior_below_0.01": 33,
    "cage_pairs": 956,
-   "cage_below_0.01": 164
+   "cage_below_0.01": 165
   },
   "Jaw": {
    "exterior_pairs": 5598,
-   "exterior_min_dot": -0.9999410646435736,
-   "exterior_below_0.01": 78,
+   "exterior_min_dot": 0.06049426856259804,
+   "exterior_below_0.01": 0,
    "cage_pairs": 956,
-   "cage_below_0.01": 150
+   "cage_below_0.01": 141
   }
  }
 }
