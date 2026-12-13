@@ -2428,6 +2428,7 @@
     }
   ]
 };
-  global.AFLibraryBundle = DATA;
+  var prev = (global.AFLibraryBundle && typeof global.AFLibraryBundle === 'object') ? global.AFLibraryBundle : {};
+  global.AFLibraryBundle = Object.assign({}, prev, DATA);
   if (typeof module !== 'undefined' && module.exports) module.exports = DATA;
 })(typeof window !== 'undefined' ? window : globalThis);

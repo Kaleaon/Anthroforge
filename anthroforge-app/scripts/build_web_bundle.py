@@ -198,7 +198,8 @@ def write_js_iife(out_path: Path, header_comment: str, global_name: str, payload
         f"(function (global) {{\n"
         f"  'use strict';\n"
         f"  var DATA = {body};\n"
-        f"  global.{global_name} = DATA;\n"
+        f"  var prev = (global.{global_name} && typeof global.{global_name} === 'object') ? global.{global_name} : {{}};\n"
+        f"  global.{global_name} = Object.assign({{}}, prev, DATA);\n"
         f"  if (typeof module !== 'undefined' && module.exports) module.exports = DATA;\n"
         f"}})(typeof window !== 'undefined' ? window : globalThis);\n"
     )

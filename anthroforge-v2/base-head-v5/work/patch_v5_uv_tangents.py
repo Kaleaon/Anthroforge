@@ -270,7 +270,7 @@ def patch_head_v5_glb(glb_path: Path = GLB_PATH) -> dict:
 
             # 2. Ensure single-tile [0, 1] mirror-symmetric TEXCOORD_0
             uv_updated = False
-            if "TEXCOORD_0" not in attrs:
+            if "TEXCOORD_0" not in attrs or node_name in ("Ear_L", "Ear_R"):
                 if node_name == "TissueHead":
                     uv = project_cylindrical_symmetric_uv(pos, ATLAS_BOXES["TissueHead"])
                 elif node_name == "Jaw":
