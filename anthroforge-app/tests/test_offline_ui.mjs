@@ -44,8 +44,12 @@ const v2Html = readFileSync(V2_HTML_PATH, 'utf8');
 const v2Urls = extractTagUrls(v2Html);
 const v2External = v2Urls.filter((u) => /^https?:\/\//i.test(u.url));
 assert.deepEqual(v2External, [], `v2 HTML must have zero external script/link URLs, found: ${JSON.stringify(v2External)}`);
-for (const required of ['lib/tailwind.js', 'lib/babylon.js', 'lib/babylonjs.loaders.min.js', 'lib/babylonjs.serializers.min.js']) {
-  assert.ok(v2Urls.some((u) => u.url === required), `v2 HTML must load vendored ${required}`);
+assert.ok(v2Html.includes('<style id="tailwind-built">'), 'v2 HTML must embed precompiled Tailwind CSS');
+assert.ok(v2Urls.some((u) => u.url === 'lib/babylon.js' && u.defer), 'v2 HTML must load deferred vendored lib/babylon.js');
+for (const lazyLocal of ['lib/babylonjs.loaders.min.js', 'lib/babylonjs.serializers.min.js']) {
+  assert.ok(v2Html.includes(`'${lazyLocal}'`), `v2 HTML must reference local on-demand plugin ${lazyLocal}`);
+  const resolved = path.resolve(path.dirname(V2_HTML_PATH), lazyLocal);
+  assert.ok(existsSync(resolved), `v2 HTML local on-demand plugin missing on disk: ${lazyLocal} -> ${resolved}`);
 }
 for (const entry of v2Urls) {
   const resolved = path.resolve(path.dirname(V2_HTML_PATH), entry.url);
