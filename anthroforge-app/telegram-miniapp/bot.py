@@ -17,9 +17,15 @@ Long-polls the dedicated AnthroForge bot (@anthroforge_bot):
 Token is read from ~/workspace/telegram-user/.private/bots/anthroforge.json
 on each start and is never printed or logged. Stdlib only.
 """
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+import heapq
 import json
 import os
+import signal
 import sys
+import tempfile
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -28,11 +34,17 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 TOKEN_FILE = "/home/hatch/workspace/telegram-user/.private/bots/anthroforge.json"
 RECEIVED = os.path.join(HERE, "received")
 OFFSET_FILE = os.path.join(HERE, ".offset")
-APP_ROOT = "/home/hatch/workspace/anthroforge-app"
-sys.path.insert(0, APP_ROOT)
+APP_ROOT = os.path.dirname(HERE)
+if APP_ROOT not in sys.path:
+    sys.path.insert(0, APP_ROOT)
 
 from core import sharecode  # noqa: E402
 from core.errors import ShareCodeError  # noqa: E402
+
+MAX_WORKERS = 8
+SEND_TIMEOUT = 15
+POLL_TIMEOUT = 15
+POLL_HTTP_TIMEOUT = 18
 
 
 def load_token():
@@ -40,8 +52,42 @@ def load_token():
         return json.load(f)["token"]
 
 
-TOKEN = load_token()
-API = f"https://api.telegram.org/bot{TOKEN}/"
+TOKEN = None
+API = None
+
+
+def api_base():
+    global TOKEN, API
+    if API:
+        return API
+    if TOKEN is None:
+        TOKEN = load_token()
+    API = f"https://api.telegram.org/bot{TOKEN}/"
+    return API
+
+
+def _atomic_write_text(path, text):
+    target = os.path.abspath(path)
+    parent = os.path.dirname(target)
+    os.makedirs(parent, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(
+        prefix=f".{os.path.basename(target)}.",
+        suffix=".tmp",
+        dir=parent,
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, target)
+    except BaseException:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
+    return target
 
 
 def app_url():
@@ -55,12 +101,12 @@ def app_url():
     return None
 
 
-def api(method, params=None, timeout=45):
+def api(method, params=None, timeout=SEND_TIMEOUT):
     body = urllib.parse.urlencode({
         k: (json.dumps(v) if isinstance(v, (dict, list)) else v)
         for k, v in (params or {}).items()
     }).encode()
-    req = urllib.request.Request(API + method, data=body)
+    req = urllib.request.Request(api_base() + method, data=body)
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.load(r)
 
@@ -70,7 +116,7 @@ def send(chat_id, text, reply_markup=None):
     if reply_markup:
         params["reply_markup"] = reply_markup
     try:
-        api("sendMessage", params, timeout=30)
+        api("sendMessage", params, timeout=SEND_TIMEOUT)
     except Exception as exc:  # never let a reply failure kill the loop
         print(f"sendMessage failed: {exc}", flush=True)
 
@@ -90,6 +136,7 @@ WELCOME = (
 
 _SLIDER_REGISTRY = None
 _REGISTRY_TRIED = False
+_REGISTRY_LOCK = threading.Lock()
 
 
 def slider_registry():
@@ -101,16 +148,20 @@ def slider_registry():
     global _SLIDER_REGISTRY, _REGISTRY_TRIED
     if _REGISTRY_TRIED:
         return _SLIDER_REGISTRY
-    _REGISTRY_TRIED = True
-    try:
-        from core.sliders import SliderRegistry
-        _SLIDER_REGISTRY = SliderRegistry.from_folder(
-            os.path.join(APP_ROOT, "library", "sliders"))
-    except Exception as exc:  # pragma: no cover - environment failure
-        print(f"slider registry unavailable, saving without validation: {exc}",
-              flush=True)
-        _SLIDER_REGISTRY = None
-    return _SLIDER_REGISTRY
+    with _REGISTRY_LOCK:
+        if _REGISTRY_TRIED:
+            return _SLIDER_REGISTRY
+        try:
+            from core.sliders import SliderRegistry
+            _SLIDER_REGISTRY = SliderRegistry.from_folder(
+                os.path.join(APP_ROOT, "library", "sliders"))
+        except Exception as exc:  # pragma: no cover - environment failure
+            print(f"slider registry unavailable, saving without validation: {exc}",
+                  flush=True)
+            _SLIDER_REGISTRY = None
+        finally:
+            _REGISTRY_TRIED = True
+        return _SLIDER_REGISTRY
 
 
 def handle_start(chat_id):
@@ -151,7 +202,9 @@ def summarise(code, chat_id):
         send(chat_id, "\n".join(lines))
         return
     os.makedirs(RECEIVED, exist_ok=True)
-    path = ch.save(os.path.join(RECEIVED, f"{ch.id}.afchar.json"))
+    target = os.path.join(RECEIVED, f"{ch.id}.afchar.json")
+    payload = json.dumps(ch.to_dict(), indent=2, ensure_ascii=False) + "\n"
+    path = _atomic_write_text(target, payload)
     sliders = ch.sliders
     headline = []
     for key in ("body.build.muscle", "body.belly.protrusion",
@@ -195,30 +248,199 @@ def handle_update(upd):
         send(chat_id, "Send /app to open the creator, or paste an AF1- share code and I'll save that character.")
 
 
-def main():
-    offset = 0
+class OffsetTracker:
+    """Tracks in-flight update_ids and commits `.offset` atomically once contiguous earlier updates finish."""
+
+    def __init__(self, offset_file, initial_offset=0):
+        self._offset_file = offset_file
+        self._committed = int(initial_offset)
+        self._lock = threading.Lock()
+        self._pending = []
+        self._pending_set = set()
+        self._completed = set()
+
+    @property
+    def committed(self):
+        with self._lock:
+            return self._committed
+
+    def register(self, update_id):
+        with self._lock:
+            if update_id in self._pending_set or update_id < self._committed:
+                return
+            heapq.heappush(self._pending, update_id)
+            self._pending_set.add(update_id)
+
+    def mark_done(self, update_id):
+        with self._lock:
+            if update_id not in self._pending_set:
+                return self._committed
+            self._completed.add(update_id)
+            return self._advance_locked()
+
+    def flush(self):
+        with self._lock:
+            return self._advance_locked()
+
+    def _advance_locked(self):
+        advanced = False
+        while self._pending and self._pending[0] in self._completed:
+            uid = heapq.heappop(self._pending)
+            self._pending_set.discard(uid)
+            self._completed.discard(uid)
+            if uid + 1 > self._committed:
+                self._committed = uid + 1
+                advanced = True
+        if advanced and self._offset_file:
+            try:
+                _atomic_write_text(self._offset_file, str(self._committed))
+            except OSError as exc:
+                print(f"offset write failed: {exc}", flush=True)
+        return self._committed
+
+
+def _chat_key(upd):
+    msg = upd.get("message") or {}
+    chat_id = (msg.get("chat") or {}).get("id")
+    if chat_id is not None:
+        return chat_id
+    return ("__no_chat__", upd.get("update_id"))
+
+
+class ChatDispatcher:
+    """Bounded worker pool that serializes updates per chat_id while running distinct chats concurrently."""
+
+    def __init__(self, handler, offset_tracker=None, max_workers=MAX_WORKERS):
+        self._handler = handler
+        self._offset_tracker = offset_tracker
+        self._executor = ThreadPoolExecutor(
+            max_workers=max_workers,
+            thread_name_prefix="bot-worker",
+        )
+        self._lock = threading.Lock()
+        self._idle = threading.Condition(self._lock)
+        self._queues = {}
+        self._active = set()
+        self._in_flight = 0
+        self._closed = False
+
+    def submit(self, upd):
+        key = _chat_key(upd)
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("ChatDispatcher is shut down")
+            q = self._queues.get(key)
+            if q is None:
+                q = deque()
+                self._queues[key] = q
+            q.append(upd)
+            self._in_flight += 1
+            if key not in self._active:
+                self._active.add(key)
+                self._executor.submit(self._run_chat, key)
+
+    def _run_chat(self, key):
+        while True:
+            with self._lock:
+                q = self._queues.get(key)
+                if not q:
+                    self._queues.pop(key, None)
+                    self._active.discard(key)
+                    if self._in_flight == 0:
+                        self._idle.notify_all()
+                    return
+                upd = q.popleft()
+            uid = upd.get("update_id")
+            succeeded = False
+            try:
+                self._handler(upd)
+                succeeded = True
+            except Exception as exc:
+                print(f"update {uid} failed: {exc}", flush=True)
+            finally:
+                if succeeded and uid is not None and self._offset_tracker is not None:
+                    self._offset_tracker.mark_done(uid)
+                with self._lock:
+                    self._in_flight -= 1
+                    has_more = bool(self._queues.get(key))
+                    if not has_more:
+                        self._queues.pop(key, None)
+                        self._active.discard(key)
+                        re_submit = False
+                    elif not self._closed:
+                        re_submit = True
+                        self._executor.submit(self._run_chat, key)
+                    else:
+                        re_submit = False
+                    if self._in_flight == 0:
+                        self._idle.notify_all()
+            if not has_more or re_submit:
+                return
+
+    def shutdown(self, wait=True):
+        with self._lock:
+            self._closed = True
+            if wait:
+                self._idle.wait_for(lambda: self._in_flight == 0)
+        self._executor.shutdown(wait=wait)
+
+
+def _read_initial_offset(offset_file):
     try:
-        offset = int(open(OFFSET_FILE).read().strip())
+        with open(offset_file) as f:
+            return int(f.read().strip())
     except Exception:
-        offset = 0
+        return 0
+
+
+def main(stop_event=None, max_workers=MAX_WORKERS, register_signals=True):
+    api_base()
+    if stop_event is None:
+        stop_event = threading.Event()
+
+    prev_handlers = {}
+    if register_signals and threading.current_thread() is threading.main_thread():
+        def _handle_stop(signum, _frame):
+            stop_event.set()
+
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            prev_handlers[sig] = signal.getsignal(sig)
+            signal.signal(sig, _handle_stop)
+
+    poll_offset = _read_initial_offset(OFFSET_FILE)
+    tracker = OffsetTracker(OFFSET_FILE, initial_offset=poll_offset)
+    dispatcher = ChatDispatcher(
+        handle_update,
+        offset_tracker=tracker,
+        max_workers=max_workers,
+    )
     print("anthroforge bot backend polling…", flush=True)
-    while True:
-        try:
-            resp = api("getUpdates", {
-                "offset": offset, "timeout": 30,
-                "allowed_updates": ["message"],
-            }, timeout=45)
-            for upd in resp.get("result", []):
-                offset = upd["update_id"] + 1
-                try:
-                    with open(OFFSET_FILE, "w") as f:
-                        f.write(str(offset))
-                except OSError:
-                    pass
-                handle_update(upd)
-        except Exception as exc:
-            print(f"poll error: {exc}", flush=True)
-            time.sleep(5)
+    try:
+        while not stop_event.is_set():
+            try:
+                resp = api("getUpdates", {
+                    "offset": poll_offset,
+                    "timeout": POLL_TIMEOUT,
+                    "allowed_updates": ["message"],
+                }, timeout=POLL_HTTP_TIMEOUT)
+                for upd in resp.get("result", []):
+                    if stop_event.is_set():
+                        break
+                    uid = upd["update_id"]
+                    if uid + 1 > poll_offset:
+                        poll_offset = uid + 1
+                    tracker.register(uid)
+                    dispatcher.submit(upd)
+            except Exception as exc:
+                if stop_event.is_set():
+                    break
+                print(f"poll error: {exc}", flush=True)
+                stop_event.wait(5)
+    finally:
+        dispatcher.shutdown(wait=True)
+        tracker.flush()
+        for sig, prev in prev_handlers.items():
+            signal.signal(sig, prev)
 
 
 if __name__ == "__main__":
