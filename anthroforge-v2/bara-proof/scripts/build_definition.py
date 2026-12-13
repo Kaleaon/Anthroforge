@@ -71,6 +71,7 @@ sys.path.insert(0, str(APP))
 from osdparse import load_osd  # noqa: E402
 from body_machinery.axes import sstep, torso_params  # noqa: E402
 from body_machinery.labels import label_mesh  # noqa: E402
+from body_machinery.loops import _rough  # noqa: E402
 from body_machinery.osd import (  # noqa: E402
     BODY_END,
     DM_M,
@@ -225,15 +226,6 @@ def blend_torso_only(torso_f):
 def radius_of(P, ax):
     rel = P[:, :2] - ax
     return np.linalg.norm(rel, axis=1)
-
-
-def _rough(prof, used):
-    p = prof[used]
-    if len(p) < 6:
-        return float("nan")
-    k = np.ones(5) / 5
-    sm = np.convolve(np.pad(p, 2, mode="edge"), k, "valid")
-    return float(np.std(p - sm) * 1000.0)
 
 
 def core_window(F, n_body, frac=0.5):
