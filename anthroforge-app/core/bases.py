@@ -43,6 +43,11 @@ def _freeze_base_package(pkg: "BasePackage") -> "BasePackage":
     _freeze_array(pkg.positions)
     _freeze_array(pkg.triangles)
     for attr in (
+        "uvs",
+        "uv_triangles",
+        "mirror_partners",
+        "vertex_regions",
+        "face_group_ids",
         "macro_weights",
         "region_weights",
         "torso_h",
