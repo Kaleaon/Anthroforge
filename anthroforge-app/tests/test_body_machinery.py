@@ -621,3 +621,210 @@ def test_region_weights_w3_and_grade_match_committed_bara_proof_artifacts():
         if isinstance(ref_val, (int, float)) and key in score_base:
             assert score_base[key] == pytest.approx(ref_val, abs=1e-9)
 
+
+def test_body_machinery_extracted_helpers_rough_belly_field_residuals():
+    """Unit tests for ``_rough``, ``belly_mask``, ``field_eval``, and
+    ``shipped_residuals`` extracted into ``body_machinery``."""
+    # _rough: < 6 points -> nan; flat profile == 0 mm < jagged profile
+    assert np.isnan(bm._rough(np.zeros(5), np.ones(5, dtype=bool)))
+    smooth = np.full(32, 0.05)
+    jagged = smooth.copy()
+    jagged[::2] += 0.005
+    used = np.ones(32, dtype=bool)
+    r_smooth = bm._rough(smooth, used)
+    r_jagged = bm._rough(jagged, used)
+    assert r_smooth == pytest.approx(0.0, abs=1e-12)
+    assert r_jagged > 1.5
+
+    # belly_mask: 1.0 at navel / inner core, 0.0 outside r = 0.35 * L
+    L = 0.6
+    h_star = 0.35
+    hv = np.array([h_star, h_star + 0.05, h_star + 0.30, h_star + 0.60])
+    thv = np.zeros_like(hv)
+    rv = np.full_like(hv, 0.15)
+    w = bm.belly_mask(hv, thv, rv, L, h_star)
+    assert w[0] == pytest.approx(1.0)
+    assert w[1] == pytest.approx(1.0)
+    assert 0.0 < w[2] < 1.0
+    assert w[3] == pytest.approx(0.0)
+
+    # field_eval: constant field recovery + explicit subset idx
+    H = np.linspace(0.0, 1.0, 25)
+    TH = np.linspace(0.0, 0.5, 25)
+    DR = np.full(25, 0.03)
+    DZ = np.full(25, -0.02)
+    arc = lambda t, h: t * 0.18
+    dr_q, dz_q = bm.field_eval(
+        np.array([0.2, 0.5, 0.8]),
+        np.array([0.1, -0.2, 0.3]),
+        H=H,
+        TH=TH,
+        DR=DR,
+        DZ=DZ,
+        SIG_H=0.08,
+        SIG_A=0.05,
+        arc=arc,
+    )
+    assert np.allclose(dr_q, 0.03, atol=1e-6)
+    assert np.allclose(dz_q, -0.02, atol=1e-6)
+    dr_sub, dz_sub = bm.field_eval(
+        np.array([0.5]),
+        np.array([0.2]),
+        H=H,
+        TH=TH,
+        DR=DR,
+        DZ=DZ,
+        SIG_H=0.08,
+        SIG_A=0.05,
+        arc=arc,
+        idx=np.arange(0, 25, 2),
+    )
+    assert dr_sub[0] == pytest.approx(0.03)
+    assert dz_sub[0] == pytest.approx(-0.02)
+
+    # shipped_residuals: identical source/target -> ~0 forward & backward residuals
+    pts = np.array(
+        [
+            [0.0, 0.0, 0.0],
+            [0.2, 0.0, 0.0],
+            [0.0, 0.2, 0.0],
+            [0.2, 0.2, 0.0],
+        ]
+    )
+    tris = np.array([[0, 1, 2], [1, 3, 2]])
+    surf = bm.ParamSurface(pts, tris)
+    mh_w = np.ones(len(pts))
+    act_idx = np.arange(len(pts))
+    res = bm.shipped_residuals(
+        np.zeros_like(pts),
+        mh_pos=pts,
+        mh_ctr=np.zeros(2),
+        mh_axis=np.zeros((2, 2)),
+        mh_crotch=0.0,
+        L_mh=1.0,
+        act_idx=act_idx,
+        mh_w=mh_w,
+        src_surf=surf,
+        mh_tris=tris,
+        src_verts=act_idx,
+        sk_w_all=mh_w,
+        skP_fat=pts,
+        param_coords=lambda p, *_: (p, None),
+        pct_cm=lambda d: {"p50": float(np.median(d) * 100.0), "max": float(np.max(d) * 100.0)},
+    )
+    assert res["forward_hm08_to_source"]["max"] == pytest.approx(0.0, abs=1e-12)
+    assert res["backward_source_to_hm08_matched"]["max"] == pytest.approx(0.0, abs=1e-12)
+    assert res["backward_coverage"] == pytest.approx(1.0)
+    assert res["backward_n"] == len(pts)
+
+    # Verify shipped_residuals works cleanly without scipy installed.
+    no_scipy_probe = (
+        "import sys, numpy as np\n"
+        f"sys.path.insert(0, {str(V2)!r})\n"
+        "sys.modules['scipy'] = None\n"
+        "sys.modules['scipy.spatial'] = None\n"
+        "import body_machinery as bm\n"
+        "pts = np.array([[0.,0.,0.],[0.2,0.,0.],[0.,0.2,0.],[0.2,0.2,0.]])\n"
+        "tris = np.array([[0,1,2],[1,3,2]])\n"
+        "surf = bm.ParamSurface(pts, tris)\n"
+        "w = np.ones(4); idx = np.arange(4)\n"
+        "res = bm.shipped_residuals(np.zeros_like(pts), mh_pos=pts, mh_ctr=np.zeros(2), "
+        "mh_axis=np.zeros((2,2)), mh_crotch=0.0, L_mh=1.0, act_idx=idx, mh_w=w, "
+        "src_surf=surf, mh_tris=tris, src_verts=idx, sk_w_all=w, skP_fat=pts, "
+        "param_coords=lambda p, *_: (p, None), pct_cm=lambda d: float(np.max(d)))\n"
+        "assert res['backward_n'] == 4 and res['forward_hm08_to_source'] < 1e-12\n"
+    )
+    subprocess.run([sys.executable, "-c", no_scipy_probe], check=True)
+
+
+def test_v2_common_geom_import_and_helpers():
+    """``v2_common.geom`` imports with zero ``bpy``, zero ``scipy``, zero file
+    reads, and zero stdout/stderr, and its pure geometry helpers work cleanly."""
+    probe = (
+        "import builtins, sys\n"
+        f"sys.path.insert(0, {str(V2)!r})\n"
+        "sys.modules['bpy'] = None\n"
+        "sys.modules['scipy'] = None\n"
+        "real_open = builtins.open\n"
+        "opened = []\n"
+        "def guarded_open(file, *a, **kw):\n"
+        "    s = str(file)\n"
+        "    if not s.endswith(('.py', '.pyc')):\n"
+        "        opened.append(s)\n"
+        "    return real_open(file, *a, **kw)\n"
+        "builtins.open = guarded_open\n"
+        "import v2_common\n"
+        "from v2_common import geom\n"
+        "assert opened == [], f'unexpected file reads on import: {opened}'\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", probe],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert proc.stdout == ""
+    assert proc.stderr == ""
+
+    from v2_common import geom
+
+    # loop_roughness
+    assert geom.loop_roughness(np.zeros((7, 3))) is None
+    ang = np.linspace(0.0, 2.0 * np.pi, 64, endpoint=False)
+    circle = np.stack([np.cos(ang), np.sin(ang), np.zeros_like(ang)], axis=1)
+    noisy = circle.copy()
+    noisy[::2, :2] *= 1.15
+    assert geom.loop_roughness(circle) < 0.02
+    assert geom.loop_roughness(noisy) > geom.loop_roughness(circle) * 3.0
+
+    # world_co
+    class _FakeVerts:
+        def __init__(self, coords):
+            self._coords = np.asarray(coords, dtype=np.float64)
+
+        def __len__(self):
+            return len(self._coords)
+
+        def foreach_get(self, attr, out):
+            assert attr == "co"
+            out[:] = self._coords.ravel()
+
+    class _FakeEdge:
+        def __init__(self, a, b):
+            self.vertices = (a, b)
+
+    class _FakeMesh:
+        def __init__(self, coords, edges):
+            self.vertices = _FakeVerts(coords)
+            self.edges = [_FakeEdge(a, b) for a, b in edges]
+
+    class _FakeObj:
+        def __init__(self, coords, edges, mat):
+            self.data = _FakeMesh(coords, edges)
+            self.matrix_world = mat
+
+    M = np.array(
+        [
+            [0.0, -1.0, 0.0, 1.0],
+            [1.0, 0.0, 0.0, 2.0],
+            [0.0, 0.0, 1.0, 3.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ]
+    )
+    obj = _FakeObj([[1.0, 0.0, 0.0], [0.0, 2.0, 0.0]], [(0, 1)], M)
+    wco, M_out = geom.world_co(obj)
+    assert np.allclose(M_out, M)
+    assert np.allclose(wco, [[1.0, 3.0, 3.0], [-1.0, 2.0, 3.0]])
+
+    # islands
+    iso_obj = _FakeObj(np.zeros((5, 3)), [(0, 1), (1, 2), (3, 4)], np.eye(4))
+    comps = sorted(sorted(c) for c in geom.islands(iso_obj))
+    assert comps == [[0, 1, 2], [3, 4]]
+
+    # tri_tri
+    p1, p2, p3 = np.array([0.0, 0.0, 0.0]), np.array([2.0, 0.0, 0.0]), np.array([0.0, 2.0, 0.0])
+    q1, q2, q3 = np.array([0.5, 0.5, -1.0]), np.array([0.5, 0.5, 1.0]), np.array([1.5, 0.5, 0.0])
+    assert geom.tri_tri(p1, p2, p3, q1, q2, q3) is True
+    assert geom.tri_tri(p1, p2, p3, p1 + [0, 0, 1], p2 + [0, 0, 1], p3 + [0, 0, 1]) is False
+
+

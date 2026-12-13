@@ -36,6 +36,11 @@ from core.expressions import (  # noqa: E402
     SPECIES_EXPRESSION_PROFILES,
 )
 from core.geometry import count_flips, export_head_positions  # noqa: E402
+from scripts.build_head_instances import (  # noqa: E402
+    lap_smooth_field,
+    symmetrize_ear_pair,
+    symmetrize_x,
+)
 
 SLIDERS_DIR = APP / "library" / "sliders"
 INSTANCES_DIR = APP / "library" / "instances"
@@ -47,22 +52,6 @@ MINIAPP_PACK_PATH = APP / "telegram-miniapp" / "head_v5_pack.instance.json"
 def sstep(x: np.ndarray | float, a: float, b: float) -> np.ndarray:
     t = np.clip((np.asarray(x, dtype=np.float64) - a) / (b - a), 0.0, 1.0)
     return t * t * (3.0 - 2.0 * t)
-
-
-def lap_smooth_field(arr: np.ndarray, edges: np.ndarray, iters: int = 4) -> np.ndarray:
-    out = np.asarray(arr, dtype=np.float64).copy()
-    if len(edges) == 0 or iters <= 0:
-        return out
-    cnt = np.ones(len(out), dtype=np.float64)
-    np.add.at(cnt, edges[:, 0], 1.0)
-    np.add.at(cnt, edges[:, 1], 1.0)
-    div = cnt[:, None] if out.ndim == 2 else cnt
-    for _ in range(iters):
-        acc = out.copy()
-        np.add.at(acc, edges[:, 0], out[edges[:, 1]])
-        np.add.at(acc, edges[:, 1], out[edges[:, 0]])
-        out = acc / div
-    return out
 
 
 def group_weight(
@@ -87,39 +76,6 @@ def spatial_smooth_field(pos: np.ndarray, field: np.ndarray, sigma: float = 0.02
     d2 = np.sum((pos[:, None, :] - pos[None, :, :]) ** 2, axis=2)
     K = np.exp(-0.5 * d2 / (sigma * sigma))
     return (K @ field) / np.maximum(K.sum(axis=1, keepdims=True), 1e-12)
-
-
-def symmetrize_x(pos: np.ndarray, delta: np.ndarray) -> np.ndarray:
-    out = delta.copy()
-    mirrored = pos.copy()
-    mirrored[:, 0] *= -1.0
-    d2 = np.sum((pos[:, None, :] - mirrored[None, :, :]) ** 2, axis=2)
-    partner = np.argmin(d2, axis=1)
-    min_d = np.sqrt(d2[np.arange(len(pos)), partner])
-    valid = min_d < 1e-3
-    if np.any(valid):
-        avg = out.copy()
-        avg[valid, 0] = 0.5 * (out[valid, 0] - out[partner[valid], 0])
-        avg[valid, 1] = 0.5 * (out[valid, 1] + out[partner[valid], 1])
-        avg[valid, 2] = 0.5 * (out[valid, 2] + out[partner[valid], 2])
-        out = avg
-    midline = np.abs(pos[:, 0]) < 1e-5
-    out[midline, 0] = 0.0
-    return out
-
-
-def symmetrize_ear_pair(
-    pos_l: np.ndarray,
-    pos_r: np.ndarray,
-    delta_l: np.ndarray,
-) -> tuple[np.ndarray, np.ndarray]:
-    mir_l = pos_l.copy()
-    mir_l[:, 0] *= -1.0
-    d2 = np.sum((pos_r[:, None, :] - mir_l[None, :, :]) ** 2, axis=2)
-    idx = np.argmin(d2, axis=1)
-    delta_r = delta_l[idx].copy()
-    delta_r[:, 0] *= -1.0
-    return delta_l.astype(np.float64), delta_r.astype(np.float64)
 
 
 def _scale_to_zero_flips(

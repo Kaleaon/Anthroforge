@@ -30,6 +30,7 @@ for _p in (str(V2), str(APP)):
 from body_machinery.axes import axis_at_3d  # noqa: E402
 from body_machinery.osd import BODY_END  # noqa: E402
 from core.geometry import face_normals  # noqa: E402
+from v2_common.blender_scene import evaluated as _evaluated  # noqa: E402
 
 WORK = HERE / "work"
 RENDERS = HERE / "renders"
@@ -63,22 +64,13 @@ blocks = human.data.shape_keys.key_blocks
 M = np.array(human.matrix_world)
 
 
-def evaluated():
-    bpy.context.view_layer.update()
-    dg = bpy.context.evaluated_depsgraph_get()
-    ev = human.evaluated_get(dg)
-    co = np.empty(len(ev.data.vertices) * 3)
-    ev.data.vertices.foreach_get("co", co)
-    return co.reshape(-1, 3) @ M[:3, :3].T + M[:3, 3]
-
-
 def set_state(active=None):
     for tag, key in keys.items():
         blocks[key.name].value = 1.0 if tag == active else 0.0
 
 
 set_state()
-base = evaluated()
+base = _evaluated(human, M)
 
 dg = bpy.context.evaluated_depsgraph_get()
 ev = human.evaluated_get(dg)
@@ -93,7 +85,7 @@ res = {"body_triangles": int(len(tris))}
 positions = {}
 for tag in TARGETS:
     set_state(tag)
-    pos = evaluated()
+    pos = _evaluated(human, M)
     positions[tag] = pos
     dots = np.einsum("ij,ij->i", face_normals(base, tris), face_normals(pos, tris))
     res[tag] = {"flips": int((dots < 0).sum()),
