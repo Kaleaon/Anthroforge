@@ -1,16 +1,15 @@
 #!/usr/bin/env python3
 """Shared Blender IO helpers for the Kaleaon staged build."""
 from collections import defaultdict
+from pathlib import Path
+import sys
 
 import numpy as np
 
-
-def world_co(o):
-    M = np.array(o.matrix_world)
-    co = np.empty(len(o.data.vertices) * 3)
-    o.data.vertices.foreach_get("co", co)
-    co = co.reshape(-1, 3)
-    return co @ M[:3, :3].T + M[:3, 3], M
+_V2 = str(Path(__file__).resolve().parents[3])
+if _V2 not in sys.path:
+    sys.path.insert(0, _V2)
+from v2_common.geom import world_co  # noqa: E402
 
 
 def set_world(o, W, M):
