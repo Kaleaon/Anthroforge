@@ -1,0 +1,61 @@
+{
+  "format": "anthroforge.material",
+  "version": 1,
+  "category": "skin_variant",
+  "display_name": "Scar Tissue",
+  "gltf_export": "As a decal/patch material it exports as ordinary PBR; the displacement is the first casualty (bake to normal on export).",
+  "id": "scar_tissue",
+  "intended_parts": [
+    "scar decals/patches over skin_smooth or skin_furred_base regions",
+    "old wound sites",
+    "brand/mark variants (deliberate marks use the same record)"
+  ],
+  "justification": "Scar is collagen laid down fast and in one direction: fewer blood vessels (paler, less SSS, less red in the profile), no pores or hair follicles (smooth stipple-free normal, aligned streaks instead), and a tighter, slightly shinier surface than surrounding skin — hence roughness BELOW skin_smooth despite being 'damaged' tissue. The derived-colour rule matters more than the exemplar hex: a scar must read as a variant of THIS character's skin, on any species tint. Fresh scars (weeks) break the rule toward red/purple — a 'scar_fresh' variant with SSS 0.4 and saturation restored is the known extension, not in v1.",
+  "normal": {
+    "recipe": "aligned fibre streaks along the scar's long axis (collagen laid down in one direction, unlike skin's basket-weave), strength 0.35; no pores",
+    "source": "procedural",
+    "strength": 0.35
+  },
+  "pbr": {
+    "base_color": {
+      "rule": "DERIVED, not absolute: take the host skin colour, raise lightness ~15%, cut saturation ~35%. Absolute exemplar on default skin_smooth: #c39a83.",
+      "srgb_default": "#c39a83"
+    },
+    "coat": {
+      "roughness": 0.4,
+      "weight": 0.0
+    },
+    "displacement_mm": {
+      "default": 1.0,
+      "high": 1.5,
+      "low": 0.5,
+      "note": "Hypertrophic default: scars sit PROUD of the surface. Atrophic (sunken) scars use the negative of this range — a per-instance sign flip, not a new record."
+    },
+    "ior": 1.42,
+    "metallic": 0.0,
+    "roughness": {
+      "default": 0.38,
+      "high": 0.48,
+      "low": 0.3
+    },
+    "sheen": {
+      "roughness": 0.6,
+      "weight": 0.15
+    },
+    "specular_level": 0.5,
+    "subsurface": {
+      "radius_rgb": [
+        1.0,
+        0.45,
+        0.32
+      ],
+      "scale_mm": 1.8,
+      "weight": 0.15
+    }
+  },
+  "textures_on_disk": [],
+  "provenance": {
+    "source": "anthroforge-v2/materials-lab/materials.json",
+    "generated_by": "anthroforge-app/scripts/build_material_library.py"
+  }
+}
