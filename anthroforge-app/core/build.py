@@ -187,8 +187,8 @@ class Library:
             sliders_sig = _json_folder_signature(sliders_dir)
             couplings_sig = _json_folder_signature(couplings_dir)
             bases_sig = _json_folder_signature(bases_dir)
-            materials_sig = _json_folder_signature(materials_dir)
-            fur_sig = _json_folder_signature(fur_dir)
+            materials_sig = _json_folder_signature(materials_dir) if materials_dir.is_dir() else None
+            fur_sig = _json_folder_signature(fur_dir) if fur_dir.is_dir() else None
 
             entry = _LIBRARY_CACHE.get(cache_key)
             if (
@@ -219,20 +219,22 @@ class Library:
                 if (entry is not None and bases_sig is not None and entry.bases_sig == bases_sig)
                 else BaseRegistry(bases_dir)
             )
-            materials = (
-                entry.materials
-                if (entry is not None and entry.materials_sig == materials_sig)
-                else (
-                    MaterialRegistry.from_folder(materials_dir)
-                    if materials_dir.is_dir()
-                    else None
+            if materials_dir.is_dir():
+                materials = (
+                    entry.materials
+                    if (entry is not None and materials_sig is not None and entry.materials_sig == materials_sig)
+                    else MaterialRegistry.from_folder(materials_dir)
                 )
-            )
-            fur = (
-                entry.fur
-                if (entry is not None and entry.fur_sig == fur_sig)
-                else (FurLibrary(fur_dir) if fur_dir.is_dir() else None)
-            )
+            else:
+                materials = None
+            if fur_dir.is_dir():
+                fur = (
+                    entry.fur
+                    if (entry is not None and fur_sig is not None and entry.fur_sig == fur_sig)
+                    else FurLibrary(fur_dir)
+                )
+            else:
+                fur = None
             # Re-stat after loading if any signature was None (impossible if load succeeded,
             # but keeps types crisp).
             sliders_sig = sliders_sig if sliders_sig is not None else (_json_folder_signature(sliders_dir) or ())
@@ -421,8 +423,21 @@ def _extract_group_submesh(
                 return positions[used_verts], normals[used_verts], sub_tris, sub_uv_tris
     sub_tris_global = triangles[face_mask]
     sub_uv_tris = np.ascontiguousarray(uv_triangles[face_mask])
-    used_verts, inv = np.unique(sub_tris_global.ravel(), return_inverse=True)
-    sub_tris = np.ascontiguousarray(inv.reshape(-1, 3))
+    n_verts = len(positions)
+    used = np.zeros(n_verts, dtype=bool)
+    used[sub_tris_global] = True
+    if used.all():
+        used_verts = np.arange(n_verts, dtype=np.int64)
+        sub_tris = np.ascontiguousarray(sub_tris_global)
+        sub_pos = positions
+        sub_nrm = normals
+    else:
+        used_verts = np.flatnonzero(used)
+        remap = np.empty(n_verts, dtype=np.int64)
+        remap[used_verts] = np.arange(len(used_verts), dtype=np.int64)
+        sub_tris = np.ascontiguousarray(remap[sub_tris_global])
+        sub_pos = positions[used_verts]
+        sub_nrm = normals[used_verts]
     if cacheable:
         used_verts.setflags(write=False)
         sub_tris.setflags(write=False)
@@ -431,8 +446,6 @@ def _extract_group_submesh(
             if len(_SUBMESH_TOPO_CACHE) >= 64:
                 _SUBMESH_TOPO_CACHE.pop(next(iter(_SUBMESH_TOPO_CACHE)))
             _SUBMESH_TOPO_CACHE[skey] = (triangles, uv_triangles, used_verts, sub_tris, sub_uv_tris)
-    sub_pos = positions[used_verts]
-    sub_nrm = normals[used_verts]
     return sub_pos, sub_nrm, sub_tris, sub_uv_tris
 
 
