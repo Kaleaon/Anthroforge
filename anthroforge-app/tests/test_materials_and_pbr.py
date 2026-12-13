@@ -449,7 +449,7 @@ def test_hm08_export_has_outward_normals_ccw_winding_and_anterior_markings(
     and composite ventral markings (e.g. Sen's chest crescent) onto the anterior chest."""
     sen = Character.load(LIB / "presets" / "sen.afchar.json")
     out_glb = tmp_path / "sen_outward.glb"
-    build_character(sen, library, out_path=out_glb, run_qa=False, texture_size=256)
+    rep_sen = build_character(sen, library, out_path=out_glb, run_qa=False, texture_size=256)
 
     raw = out_glb.read_bytes()
     json_len = struct.unpack_from("<I", raw, 12)[0]
@@ -482,8 +482,10 @@ def test_hm08_export_has_outward_normals_ccw_winding_and_anterior_markings(
     fn = np.cross(tri_pos[:, 1] - tri_pos[:, 0], tri_pos[:, 2] - tri_pos[:, 0])
     outward_dot = np.einsum("ij,ij->i", tri_pos.mean(axis=1) - pos.mean(axis=0), fn).sum()
     assert outward_dot > 0.0
+    # Normalize by physical export_scale to locate canonical hm08 body landmarks
+    pos_unit = pos / float(rep_sen.export_scale)
     # Anterior belly near navel in glTF Y-up Z-forward space (|x| < 0.03, z > 0.12, 0.20 < y < 0.35) points +Z forward
-    anterior_belly = (np.abs(pos[:, 0]) < 0.03) & (pos[:, 2] > 0.12) & (pos[:, 1] > 0.20) & (pos[:, 1] < 0.35)
+    anterior_belly = (np.abs(pos_unit[:, 0]) < 0.03) & (pos_unit[:, 2] > 0.12) & (pos_unit[:, 1] > 0.20) & (pos_unit[:, 1] < 0.35)
     assert np.any(anterior_belly)
     assert float(nrm[anterior_belly, 2].mean()) > 0.7
 
@@ -493,8 +495,8 @@ def test_hm08_export_has_outward_normals_ccw_winding_and_anterior_markings(
     tex = np.asarray(Image.open(io.BytesIO(img_bytes)).convert("RGB"), dtype=np.float32) / 255.0
     h, w, _ = tex.shape
 
-    ant_pec = (np.abs(pos[:, 0]) < 0.09) & (pos[:, 2] > 0.06) & (pos[:, 1] > 0.38) & (pos[:, 1] < 0.46)
-    dor_back = (np.abs(pos[:, 0]) < 0.09) & (pos[:, 2] < -0.06) & (pos[:, 1] > 0.38) & (pos[:, 1] < 0.46)
+    ant_pec = (np.abs(pos_unit[:, 0]) < 0.09) & (pos_unit[:, 2] > 0.06) & (pos_unit[:, 1] > 0.38) & (pos_unit[:, 1] < 0.46)
+    dor_back = (np.abs(pos_unit[:, 0]) < 0.09) & (pos_unit[:, 2] < -0.06) & (pos_unit[:, 1] > 0.38) & (pos_unit[:, 1] < 0.46)
     assert np.any(ant_pec) and np.any(dor_back)
 
     def sample_luma(mask: np.ndarray) -> float:

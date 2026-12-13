@@ -63,6 +63,9 @@ _INSTANCE_CACHE: dict[tuple, tuple[tuple, "InstanceField"]] = {}
 _HEAD_INSTANCE_CACHE: dict[tuple, tuple[tuple[int, int], "HeadInstanceField"]] = {}
 _HEAD_BINDING_CACHE: dict[str, tuple["BasePackage", dict[str, Any]]] = {}
 _REST_METRICS_CACHE: dict[tuple[int, int], dict[str, Any]] = {}
+_SEAM_SPLIT_CACHE: dict[tuple, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+_HEAD_EXPORT_CACHE: dict[tuple, tuple] = {}
+_PRIM_EXPORT_CACHE: dict[tuple, dict] = {}
 _REPAIR_TOPO_CACHE: dict[tuple[int, int, int, int], dict[str, Any]] = {}
 _MAX_DERIVED_CACHE_ENTRIES = 64
 
@@ -105,6 +108,9 @@ def clear_geometry_caches() -> None:
         _UV_SEAM_SPLIT_CACHE.clear()
         _REST_METRICS_CACHE.clear()
         _REPAIR_TOPO_CACHE.clear()
+        _SEAM_SPLIT_CACHE.clear()
+        _HEAD_EXPORT_CACHE.clear()
+        _PRIM_EXPORT_CACHE.clear()
         _MORPH_TARGET_CACHE.clear()
 
 
@@ -921,7 +927,8 @@ def signed_volume(positions: np.ndarray, triangles: np.ndarray) -> float:
     used[tris] = True
     shifted = pos - pos[used].mean(axis=0)
     a, b, c = shifted[tris[:, 0]], shifted[tris[:, 1]], shifted[tris[:, 2]]
-    return float(np.einsum("ij,ij->i", a, _cross3(b, c)).sum() / 6.0)
+    cr = _cross3(b, c)
+    return float((a[:, 0] * cr[:, 0] + a[:, 1] * cr[:, 1] + a[:, 2] * cr[:, 2]).sum() / 6.0)
 
 def _get_repair_topo(
     base_positions: np.ndarray,
@@ -1487,21 +1494,49 @@ def compose_body_fields(
                 else:
                     stage_inc += term
 
-            # If power_belly is active via body.belly.pot without body.belly.protrusion,
-            # apply the power_belly core lift + posture tilt increment onto the abdomen.
-            if (
-                "body.belly.protrusion" not in applied_set
-                and abs(float(effective_sliders.get("body.belly.pot", 0.0))) >= 1e-12
-                and (abs(core_share) > 1e-12 or abs(tilt_deg) > 1e-12)
-                and base.posture_tilt is not None
-            ):
-                pot_w = float(effective_sliders["body.belly.pot"])
-                term = (tilt_deg * abs(pot_w)) * base.posture_tilt
-                if stage_inc is None:
-                    stage_inc = term
-                else:
-                    stage_inc += term
-                applied_set.add("body.belly.pot")
+            # If body.belly.protrusion is absent, map general belly preset sliders
+            # (body.belly.pot / body.himbo.torso_belly) onto the base's composite belly
+            # shape (when instanced) plus power_belly posture tilt.
+            if "body.belly.protrusion" not in applied_set:
+                pot_w = float(effective_sliders.get("body.belly.pot", 0.0))
+                tb_w = float(effective_sliders.get("body.himbo.torso_belly", 0.0))
+                belly_drive = max(
+                    0.25 * pot_w if pot_w > 1e-12 else 0.0,
+                    0.22 * tb_w if tb_w > 1e-12 else 0.0,
+                )
+                if belly_drive > 1e-12:
+                    belly_rec = slider_registry.find("body.belly.protrusion") if slider_registry else None
+                    belly_inst = (belly_rec.instances or {}).get(base.id) if belly_rec else None
+                    if belly_inst is not None:
+                        loader = instance_loader or load_instance
+                        bfld = loader(
+                            "body.belly.protrusion", belly_inst, base.id, base.n_verts,
+                            workspace_root, variant=belly_variant, source_verts=base.source_n_verts,
+                        )
+                        bw, _ = bfld.clamp(min(1.0, belly_drive))
+                        d_drape = bfld.at(bw)
+                        if (abs(core_share) > 1e-12 or abs(tilt_deg) > 1e-12) and bfld.sag is not None:
+                            sag_term = (bw ** bfld.gamma) * bfld.sag if bw > 0.0 else 0.0
+                            d_core = bw * bfld.linear + 0.20 * sag_term
+                            routed = drape_share * d_drape + core_share * d_core
+                            if base.posture_tilt is not None and abs(tilt_deg) > 1e-12:
+                                routed = routed + (tilt_deg * bw) * base.posture_tilt
+                            term = routed * rfac[:, None]
+                        else:
+                            term = d_drape * rfac[:, None]
+                        stage_inc = term if stage_inc is None else (stage_inc + term)
+                        if abs(pot_w) >= 1e-12:
+                            applied_set.add("body.belly.pot")
+                        if abs(tb_w) >= 1e-12:
+                            applied_set.add("body.himbo.torso_belly")
+                    elif (
+                        abs(pot_w) >= 1e-12
+                        and (abs(core_share) > 1e-12 or abs(tilt_deg) > 1e-12)
+                        and base.posture_tilt is not None
+                    ):
+                        term = (tilt_deg * abs(pot_w)) * base.posture_tilt
+                        stage_inc = term if stage_inc is None else (stage_inc + term)
+                        applied_set.add("body.belly.pot")
 
         if stage_inc is not None and np.any(stage_inc):
             body_Moved = True
@@ -1970,7 +2005,7 @@ def compute_vertex_normals(positions: np.ndarray, triangles: np.ndarray) -> np.n
             + np.bincount(i1, weights=nc, minlength=n_v)
             + np.bincount(i2, weights=nc, minlength=n_v)
         )
-    ln = np.linalg.norm(vn, axis=1, keepdims=True)
+    ln = np.sqrt(vn[:, 0] ** 2 + vn[:, 1] ** 2 + vn[:, 2] ** 2)[:, None]
     unit = np.where(ln > 1e-12, vn / np.maximum(ln, 1e-12), np.array([0.0, 1.0, 0.0]))
     return np.ascontiguousarray(unit, dtype=np.float32)
 
@@ -2114,9 +2149,9 @@ def compute_tangents(
     ``normals`` and ``w`` in ``{-1.0, +1.0}`` encodes bitangent handedness
     (``B = w * cross(N, T)``).
     """
-    pos = np.asarray(positions, dtype=np.float64)
-    nrm = np.asarray(normals, dtype=np.float64)
-    uv = np.asarray(uvs, dtype=np.float64)
+    pos = np.asarray(positions, dtype=np.float32)
+    nrm = np.asarray(normals, dtype=np.float32)
+    uv = np.asarray(uvs, dtype=np.float32)
     tris = np.asarray(triangles)
 
     if pos.ndim != 2 or pos.shape[1:] != (3,) or not len(pos):
@@ -2385,8 +2420,14 @@ def write_glb(
     compute_missing_tangents: bool = True,
     head_meshes: dict[str, tuple[np.ndarray, np.ndarray]] | None = None,
     head_mount: dict[str, Any] | None = None,
+    export_scale: float = 1.0,
+    include_skin: bool = False,
+    materials_spec: dict[str, Any] | None = None,
+    fur_profile: dict[str, Any] | None = None,
+    part_meshes: list[dict[str, Any]] | None = None,
+    fur_meshes: list[dict[str, Any]] | None = None,
     skin: dict[str, Any] | None = None,
-    morph_targets: list[dict[str, Any]] | None = None,
+    morph_targets: list[dict[str, Any]] | dict[str, np.ndarray] | None = None,
     morph_weights: list[float] | None = None,
     extra_primitives: list[dict[str, Any]] | None = None,
     colors: np.ndarray | None = None,
@@ -2399,14 +2440,55 @@ def write_glb(
     ``POSITION``, ``NORMAL``, and ``uint32`` ``indices``). Supports UV seam
     splitting, MikkTSpace ``TANGENT`` (``VEC4``) attributes, embedded PNG PBR
     textures and ``KHR_materials_*`` extensions, single-armature 36-bone glTF
-    ``skins`` (``JOINTS_0``/``WEIGHTS_0``/``inverseBindMatrices``), float32
-    ``morph_targets`` (POSITION deltas + targetNames + weights), attached
-    modular ``extra_primitives``, and multi-node ``head_meshes``.
+    ``skins`` (``JOINTS_0``/``WEIGHTS_0``/``inverseBindMatrices``), physical
+    ``export_scale``, float32 ``morph_targets`` (POSITION deltas + targetNames
+    + weights), attached modular ``extra_primitives`` / ``part_meshes`` /
+    ``fur_meshes``, and multi-node ``head_meshes``.
     """
     import copy
     import hashlib
     import json as _json
     import struct
+
+    from .rig import (
+        build_pbr_materials,
+        compute_body_skin_weights,
+        compute_head_mesh_skin_weights,
+        compute_rig_layout,
+        material_index_for_head_mesh,
+    )
+
+    scale = float(export_scale)
+    if not np.isfinite(scale) or scale <= 0.0:
+        raise GeometryError(
+            f"write_glb: export_scale must be a positive finite number, got {export_scale!r}"
+        )
+
+    use_rig_fallback = bool(include_skin) and skin is None
+    has_skin = (skin is not None) or use_rig_fallback
+    joint_world: np.ndarray | None = None
+    skin_idx: int | None = 0 if has_skin else None
+    bone_specs: list[dict[str, Any]] = []
+    ibms_fallback: np.ndarray | None = None
+    bone_node_indices: dict[str, int] = {}
+    if use_rig_fallback:
+        bone_specs, joint_world, ibms_fallback = compute_rig_layout(export_scale=scale)
+
+    normalized_morph_targets: list[dict[str, Any]] | None
+    if isinstance(morph_targets, dict):
+        normalized_morph_targets = [
+            {
+                "name": str(tname),
+                "positions": np.ascontiguousarray(
+                    export_positions(tdelta) * scale if scale != 1.0 else export_positions(tdelta),
+                    dtype=np.float32,
+                ),
+                "weight": 0.0,
+            }
+            for tname, tdelta in morph_targets.items()
+        ]
+    else:
+        normalized_morph_targets = morph_targets
 
     def _validate_and_prepare_prim(p_dict: dict) -> dict:
         src_pos, src_tris = _validate_mesh_arrays(
@@ -2416,10 +2498,51 @@ def write_glb(
             require_non_empty=True,
             require_integer_indices=True,
         )
+        p_normals = p_dict.get("normals")
+        p_uvs = p_dict.get("uvs")
+        p_uv_tris = p_dict.get("uv_triangles")
+        p_tangents = p_dict.get("tangents")
+        auto_tan = bool(p_dict.get("compute_missing_tangents", compute_missing_tangents))
+        p_convert = bool(p_dict.get("convert_frame1", convert_frame1))
+        has_extra_arrays = (
+            p_dict.get("colors") is not None
+            or p_dict.get("joints_0") is not None
+            or p_dict.get("weights_0") is not None
+            or bool(p_dict.get("morph_targets"))
+        )
+
+        src_pos_c = np.ascontiguousarray(src_pos)
+        src_tris_c = np.ascontiguousarray(src_tris)
+        prim_key = None
+        if not has_extra_arrays:
+            prim_key = (
+                src_pos_c.shape,
+                src_tris_c.shape,
+                scale,
+                p_convert,
+                bool(use_rig_fallback),
+                auto_tan,
+                hashlib.blake2b(memoryview(src_pos_c), digest_size=16).digest(),
+                hashlib.blake2b(memoryview(src_tris_c), digest_size=16).digest(),
+                hashlib.blake2b(memoryview(np.ascontiguousarray(p_normals)), digest_size=16).digest()
+                if p_normals is not None else None,
+                hashlib.blake2b(memoryview(np.ascontiguousarray(p_uvs)), digest_size=16).digest()
+                if p_uvs is not None else None,
+                hashlib.blake2b(memoryview(np.ascontiguousarray(p_uv_tris)), digest_size=16).digest()
+                if p_uv_tris is not None else None,
+                hashlib.blake2b(memoryview(np.ascontiguousarray(p_tangents)), digest_size=16).digest()
+                if p_tangents is not None else None,
+            )
+            with _CACHE_LOCK:
+                cached_prim = _PRIM_EXPORT_CACHE.get(prim_key)
+            if cached_prim is not None:
+                return {**cached_prim, "material": p_dict.get("material")}
+
         # Convert Frame-1 [x, depth, height] -> glTF [x, height(+Y), depth(+Z)]
         # WITHOUT reversing triangle indices (restores outward right-handed winding).
-        p_convert = bool(p_dict.get("convert_frame1", convert_frame1))
-        exp_pos = export_positions(src_pos) if p_convert else src_pos
+        exp_pos = export_positions(src_pos_c) if p_convert else src_pos_c
+        if p_convert and scale != 1.0:
+            exp_pos = exp_pos * scale
 
         pos_f32 = np.ascontiguousarray(exp_pos, dtype=np.float32)
         if not np.isfinite(pos_f32).all():
@@ -2429,19 +2552,14 @@ def write_glb(
             )
 
         orig_n = len(pos_f32)
-        p_normals = p_dict.get("normals")
-        p_uvs = p_dict.get("uvs")
-        p_uv_tris = p_dict.get("uv_triangles")
-        p_tangents = p_dict.get("tangents")
-        auto_tan = bool(p_dict.get("compute_missing_tangents", compute_missing_tangents))
         w_v: np.ndarray | None = None
 
         if p_uvs is not None and p_uv_tris is not None:
             pos_f32, vn_f32, uv_f32, idx_u32, w_v = split_uv_seams(
-                exp_pos, src_tris, p_uvs, p_uv_tris, normals=p_normals, return_vertex_map=True
+                exp_pos, src_tris_c, p_uvs, p_uv_tris, normals=p_normals, return_vertex_map=True
             )
         else:
-            idx_u32 = np.ascontiguousarray(src_tris, dtype=np.uint32)
+            idx_u32 = np.ascontiguousarray(src_tris_c, dtype=np.uint32)
             if p_normals is not None:
                 vn_f32 = np.ascontiguousarray(p_normals, dtype=np.float32)
                 if vn_f32.shape != pos_f32.shape or not np.isfinite(vn_f32).all():
@@ -2510,6 +2628,10 @@ def write_glb(
                 raise GeometryError("write_glb: WEIGHTS_0 contains non-finite values")
             j_u16 = j_arr
             w_f32 = w_arr
+        elif use_rig_fallback and joint_world is not None:
+            j_u16, w_f32 = compute_body_skin_weights(
+                pos_f32.astype(np.float64), joint_world, export_scale=scale
+            )
 
         p_targets_in = p_dict.get("morph_targets")
         p_targets_out: list[dict[str, Any]] | None = None
@@ -2579,7 +2701,7 @@ def write_glb(
                         "weight": t.get("weight", 0.0),
                     })
 
-        return {
+        prepared = {
             "pos": pos_f32,
             "nrm": vn_f32,
             "uv": uv_f32,
@@ -2589,8 +2711,13 @@ def write_glb(
             "weights": w_f32,
             "targets": p_targets_out,
             "idx": idx_u32,
-            "material": p_dict.get("material"),
         }
+        if prim_key is not None:
+            with _CACHE_LOCK:
+                if len(_PRIM_EXPORT_CACHE) >= 32:
+                    _PRIM_EXPORT_CACHE.clear()
+                _PRIM_EXPORT_CACHE[prim_key] = prepared
+        return {**prepared, "material": p_dict.get("material")}
 
     body_joints = skin["joints_0"] if skin is not None else None
     body_weights = skin["weights_0"] if skin is not None else None
@@ -2612,7 +2739,7 @@ def write_glb(
                     "colors": colors,
                     "joints_0": body_joints,
                     "weights_0": body_weights,
-                    "morph_targets": morph_targets,
+                    "morph_targets": normalized_morph_targets,
                     "material": 0 if materials else None,
                     "compute_missing_tangents": compute_missing_tangents,
                     "convert_frame1": convert_frame1,
@@ -2661,12 +2788,34 @@ def write_glb(
             "count": int(contig.size if acc_type == "SCALAR" else len(contig)),
             "type": acc_type,
         }
-        if with_minmax:
+        if with_minmax and len(contig):
             acc["min"] = contig.min(axis=0).tolist()
             acc["max"] = contig.max(axis=0).tolist()
         acc_idx = len(accessors)
         accessors.append(acc)
         return acc_idx
+
+    def _cylindrical_uvs_and_tangents(
+        pos_f32: np.ndarray, nrm_f32: np.ndarray, idx_u32: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray]:
+        ax = np.abs(pos_f32[:, 0].astype(np.float64))
+        up = pos_f32[:, 1].astype(np.float64)
+        fwd = pos_f32[:, 2].astype(np.float64)
+        c_fwd = 0.5 * (float(fwd.min()) + float(fwd.max()))
+        theta = np.arctan2(ax, fwd - c_fwd) / np.pi
+        v_span = max(float(up.max() - up.min()), 1e-8)
+        uv_f32 = np.clip(
+            np.stack([0.02 + 0.96 * theta, 0.02 + 0.96 * (up - up.min()) / v_span], axis=1),
+            0.0,
+            1.0,
+        ).astype(np.float32)
+        tan_f32 = compute_tangents(
+            pos_f32.astype(np.float64),
+            nrm_f32.astype(np.float64),
+            uv_f32.astype(np.float64),
+            idx_u32.reshape(-1, 3).astype(np.int64),
+        )
+        return uv_f32, tan_f32
 
     def _emit_prepared_prim(prep: dict[str, Any]) -> dict[str, Any]:
         pos_acc = _add_accessor(prep["pos"], 5126, "VEC3", 34962, with_minmax=True)
@@ -2730,6 +2879,7 @@ def write_glb(
         return tex_idx
 
     gltf_materials: list[dict[str, Any]] = []
+    mat_map: dict[str, int] = {"body": 0}
     if materials:
         for m_i, m_in in enumerate(materials):
             m_copy = copy.deepcopy(m_in)
@@ -2798,6 +2948,18 @@ def write_glb(
                         gltf_materials.append(cloned)
                     gp["material"] = stripped_clone_map[m_idx]
 
+        # Append fallback material for socketed parts when present; fur layers
+        # share the calibrated PBR skin/fur material (index 0) when supplied.
+        if part_meshes:
+            rig_mats, rig_map = build_pbr_materials(materials_spec, fur_profile)
+            if "part_accent" in rig_map:
+                mat_map["part_accent"] = len(gltf_materials)
+                gltf_materials.append(rig_mats[rig_map["part_accent"]])
+        if fur_meshes:
+            mat_map["fur_coat"] = 0
+    elif materials_spec or fur_profile or head_meshes or part_meshes or fur_meshes or include_skin:
+        gltf_materials, mat_map = build_pbr_materials(materials_spec, fur_profile)
+
     if not gltf_materials:
         gltf_materials = [{
             "name": "body",
@@ -2808,9 +2970,11 @@ def write_glb(
             },
             "doubleSided": False,
         }]
-        for gp in gltf_prims:
-            if "material" not in gp:
-                gp["material"] = 0
+        mat_map = {"body": 0}
+
+    for gp in gltf_prims:
+        if "material" not in gp:
+            gp["material"] = mat_map.get("body", 0)
 
     body_mesh_entry: dict[str, Any] = {"name": mesh_name, "primitives": gltf_prims}
     first_targets = next((p["targets"] for p in prepared_prims if p["targets"]), None)
@@ -2893,9 +3057,13 @@ def write_glb(
     nodes: list[dict[str, Any]] = []
     scene_roots: list[int] = []
     skins_json: list[dict[str, Any]] = []
+    armature_node_idx: int | None = None
 
     if skin is None:
-        nodes.append({"mesh": 0, "name": mesh_name})
+        body_node: dict[str, Any] = {"mesh": 0, "name": mesh_name}
+        if skin_idx is not None:
+            body_node["skin"] = skin_idx
+        nodes.append(body_node)
         scene_roots.append(0)
         for ep_name, m_idx, _ in extra_mesh_indices:
             nodes.append({"mesh": m_idx, "name": ep_name})
@@ -2958,18 +3126,21 @@ def write_glb(
             armature_children.append(ep_ni)
 
         nodes[armature_node_idx]["children"] = armature_children
-
     if head_meshes:
         head_root_idx = len(nodes)
         head_root_node: dict[str, Any] = {"name": "head_root", "children": []}
+        mount_t = [0.0, 0.0, 0.0]
+        mount_s = [1.0, 1.0, 1.0]
         if head_mount:
             if "translation" in head_mount:
-                tx, ty_d, tz_h = (float(x) for x in head_mount["translation"])
-                head_root_node["translation"] = [tx, tz_h, ty_d]
+                tx, ty_d, tz_h = (float(x) * scale for x in head_mount["translation"])
+                mount_t = [tx, tz_h, ty_d]
+                head_root_node["translation"] = mount_t
             if "rotation" in head_mount:
                 head_root_node["rotation"] = [float(x) for x in head_mount["rotation"]]
             if "scale" in head_mount:
-                head_root_node["scale"] = [float(x) for x in head_mount["scale"]]
+                mount_s = [float(x) for x in head_mount["scale"]]
+                head_root_node["scale"] = mount_s
         nodes.append(head_root_node)
         scene_roots.append(head_root_idx)
         bone_idx_by_name = (
@@ -2978,46 +3149,71 @@ def write_glb(
             else {}
         )
         for mname, (hpos, htris) in head_meshes.items():
-            can_cache_h = (
+            can_fast_h = (
                 isinstance(hpos, np.ndarray)
                 and isinstance(htris, np.ndarray)
                 and not hpos.flags.writeable
                 and not htris.flags.writeable
             )
-            h_key = (id(hpos), id(htris))
-            cached_h = None
-            if can_cache_h:
+            if can_fast_h:
+                h_key: Any = (
+                    id(hpos),
+                    id(htris),
+                    scale,
+                    bool(use_rig_fallback),
+                    tuple(mount_t),
+                    tuple(mount_s),
+                )
                 with _CACHE_LOCK:
                     cached_h = _HEAD_MESH_PREP_CACHE.get(h_key)
+                hpos_c = hpos
+                htris_c = htris
+            else:
+                hpos_c = np.ascontiguousarray(hpos)
+                htris_c = np.ascontiguousarray(htris)
+                h_key = (
+                    mname,
+                    hpos_c.shape,
+                    htris_c.shape,
+                    scale,
+                    bool(use_rig_fallback),
+                    tuple(mount_t),
+                    tuple(mount_s),
+                    hashlib.blake2b(memoryview(hpos_c), digest_size=16).digest(),
+                    hashlib.blake2b(memoryview(htris_c), digest_size=16).digest(),
+                )
+                with _CACHE_LOCK:
+                    cached_h = _HEAD_EXPORT_CACHE.get(h_key)
             if cached_h is not None:
-                h_pos, h_vn, h_uv, h_tan, h_idx = cached_h
+                h_pos, h_vn, h_idx, h_uv, h_tan, hj, hw = cached_h
             else:
                 h_pos, h_vn, h_idx = _validate_and_prepare_mesh(
-                    mname, hpos, htris, coord_mode="blender_zup")
-                # Shared-texel cylindrical single-tile [0, 1] UVs + MikkTSpace tangents
-                ax = np.abs(h_pos[:, 0].astype(np.float64))
-                up = h_pos[:, 1].astype(np.float64)
-                fwd = h_pos[:, 2].astype(np.float64)
-                c_fwd = 0.5 * (float(fwd.min()) + float(fwd.max()))
-                theta = np.arctan2(ax, fwd - c_fwd) / np.pi
-                v_span = max(float(up.max() - up.min()), 1e-8)
-                h_uv = np.clip(
-                    np.stack([0.02 + 0.96 * theta, 0.02 + 0.96 * (up - up.min()) / v_span], axis=1),
-                    0.0,
-                    1.0,
-                ).astype(np.float32)
-                h_tan = compute_tangents(
-                    h_pos.astype(np.float64),
-                    h_vn.astype(np.float64),
-                    h_uv.astype(np.float64),
-                    h_idx.reshape(-1, 3).astype(np.int64),
+                    mname, hpos_c, htris_c, coord_mode="blender_zup"
                 )
-                if can_cache_h:
-                    with _CACHE_LOCK:
-                        if len(_HEAD_MESH_PREP_CACHE) > 128:
+                if scale != 1.0:
+                    h_pos = (h_pos.astype(np.float64) * scale).astype(np.float32)
+                h_uv, h_tan = _cylindrical_uvs_and_tangents(h_pos, h_vn, h_idx)
+                hj = hw = None
+                if use_rig_fallback and joint_world is not None:
+                    hpos_world = (
+                        h_pos.astype(np.float64) * np.array(mount_s, dtype=np.float64)[None, :]
+                        + np.array(mount_t, dtype=np.float64)[None, :]
+                    )
+                    hj, hw = compute_head_mesh_skin_weights(
+                        mname, hpos_world, joint_world, export_scale=scale
+                    )
+                    hj = np.ascontiguousarray(hj, dtype=np.uint16)
+                    hw = np.ascontiguousarray(hw, dtype=np.float32)
+                entry_h = (h_pos, h_vn, h_idx, h_uv, h_tan, hj, hw)
+                with _CACHE_LOCK:
+                    if can_fast_h:
+                        if len(_HEAD_MESH_PREP_CACHE) >= 256:
                             _HEAD_MESH_PREP_CACHE.clear()
-                        _HEAD_MESH_PREP_CACHE[h_key] = (h_pos, h_vn, h_uv, h_tan, h_idx)
-
+                        _HEAD_MESH_PREP_CACHE[h_key] = entry_h
+                    else:
+                        if len(_HEAD_EXPORT_CACHE) >= 256:
+                            _HEAD_EXPORT_CACHE.clear()
+                        _HEAD_EXPORT_CACHE[h_key] = entry_h
             h_attrs: dict[str, int] = {
                 "POSITION": _add_accessor(h_pos, 5126, "VEC3", 34962, with_minmax=True),
                 "NORMAL": _add_accessor(h_vn, 5126, "VEC3", 34962),
@@ -3033,25 +3229,131 @@ def write_glb(
                     b_i = bone_idx_by_name["Ear_R"]
                 else:
                     b_i = bone_idx_by_name.get("Head", 0)
-                hj = np.zeros((len(h_pos), 4), dtype=np.uint16)
-                hj[:, 0] = b_i
-                hw = np.zeros((len(h_pos), 4), dtype=np.float32)
-                hw[:, 0] = 1.0
+                hj_s = np.zeros((len(h_pos), 4), dtype=np.uint16)
+                hj_s[:, 0] = b_i
+                hw_s = np.zeros((len(h_pos), 4), dtype=np.float32)
+                hw_s[:, 0] = 1.0
+                h_attrs["JOINTS_0"] = _add_accessor(hj_s, 5123, "VEC4", 34962)
+                h_attrs["WEIGHTS_0"] = _add_accessor(hw_s, 5126, "VEC4", 34962)
+            elif hj is not None and hw is not None:
                 h_attrs["JOINTS_0"] = _add_accessor(hj, 5123, "VEC4", 34962)
                 h_attrs["WEIGHTS_0"] = _add_accessor(hw, 5126, "VEC4", 34962)
+            h_mat_i = (
+                0
+                if materials
+                else (material_index_for_head_mesh(mname, mat_map) if len(gltf_materials) > 1 else 0)
+            )
             h_prim = {
                 "attributes": h_attrs,
                 "indices": _add_accessor(h_idx.ravel(), 5125, "SCALAR", 34963),
                 "mode": 4,
-                "material": 0,
+                "material": h_mat_i,
             }
             meshes.append({"name": mname, "primitives": [h_prim]})
             child_idx = len(nodes)
             child_node: dict[str, Any] = {"mesh": len(meshes) - 1, "name": mname}
-            if skin is not None:
-                child_node["skin"] = 0
+            if skin_idx is not None:
+                child_node["skin"] = skin_idx
             nodes.append(child_node)
             head_root_node["children"].append(child_idx)
+
+    # 3. Socketed part meshes (already in glTF world space)
+    for part in (part_meshes or ()):
+        p_pos, p_vn, p_idx = _validate_and_prepare_mesh(
+            part["name"], part["positions"], part["triangles"], coord_mode="gltf"
+        )
+        p_uv, p_tan = _cylindrical_uvs_and_tangents(p_pos, p_vn, p_idx)
+        p_attrs: dict[str, int] = {
+            "POSITION": _add_accessor(p_pos, 5126, "VEC3", 34962, with_minmax=True),
+            "NORMAL": _add_accessor(p_vn, 5126, "VEC3", 34962),
+            "TEXCOORD_0": _add_accessor(p_uv, 5126, "VEC2", 34962, with_minmax=True),
+            "TANGENT": _add_accessor(p_tan, 5126, "VEC4", 34962),
+        }
+        if has_skin and part.get("joints") is not None and part.get("weights") is not None:
+            p_attrs["JOINTS_0"] = _add_accessor(
+                np.ascontiguousarray(part["joints"], dtype=np.uint16), 5123, "VEC4", 34962
+            )
+            p_attrs["WEIGHTS_0"] = _add_accessor(
+                np.ascontiguousarray(part["weights"], dtype=np.float32), 5126, "VEC4", 34962
+            )
+        p_mat_i = mat_map.get(part.get("material", "part_accent"), 0)
+        p_prim = {
+            "attributes": p_attrs,
+            "indices": _add_accessor(p_idx.ravel(), 5125, "SCALAR", 34963),
+            "mode": 4,
+            "material": p_mat_i,
+        }
+        meshes.append({"name": part["name"], "primitives": [p_prim]})
+        pnode: dict[str, Any] = {"mesh": len(meshes) - 1, "name": part["name"]}
+        if skin_idx is not None:
+            pnode["skin"] = skin_idx
+        p_idx_node = len(nodes)
+        nodes.append(pnode)
+        if armature_node_idx is not None:
+            nodes[armature_node_idx]["children"].append(p_idx_node)
+        else:
+            scene_roots.append(p_idx_node)
+
+    # 4. Fur layer meshes (already in glTF world space)
+    for fur_m in (fur_meshes or ()):
+        f_pos, f_vn, f_idx = _validate_and_prepare_mesh(
+            fur_m["name"], fur_m["positions"], fur_m["triangles"], coord_mode="gltf"
+        )
+        f_uv, f_tan = _cylindrical_uvs_and_tangents(f_pos, f_vn, f_idx)
+        f_attrs: dict[str, int] = {
+            "POSITION": _add_accessor(f_pos, 5126, "VEC3", 34962, with_minmax=True),
+            "NORMAL": _add_accessor(f_vn, 5126, "VEC3", 34962),
+            "TEXCOORD_0": _add_accessor(f_uv, 5126, "VEC2", 34962, with_minmax=True),
+            "TANGENT": _add_accessor(f_tan, 5126, "VEC4", 34962),
+        }
+        if has_skin and fur_m.get("joints") is not None and fur_m.get("weights") is not None:
+            f_attrs["JOINTS_0"] = _add_accessor(
+                np.ascontiguousarray(fur_m["joints"], dtype=np.uint16), 5123, "VEC4", 34962
+            )
+            f_attrs["WEIGHTS_0"] = _add_accessor(
+                np.ascontiguousarray(fur_m["weights"], dtype=np.float32), 5126, "VEC4", 34962
+            )
+        f_mat_i = mat_map.get(fur_m.get("material", "fur_coat"), 0)
+        f_prim = {
+            "attributes": f_attrs,
+            "indices": _add_accessor(f_idx.ravel(), 5125, "SCALAR", 34963),
+            "mode": 4,
+            "material": f_mat_i,
+        }
+        meshes.append({"name": fur_m["name"], "primitives": [f_prim]})
+        fnode: dict[str, Any] = {"mesh": len(meshes) - 1, "name": fur_m["name"]}
+        if skin_idx is not None:
+            fnode["skin"] = skin_idx
+        f_idx_node = len(nodes)
+        nodes.append(fnode)
+        if armature_node_idx is not None:
+            nodes[armature_node_idx]["children"].append(f_idx_node)
+        else:
+            scene_roots.append(f_idx_node)
+
+    # 5. Fallback 36-bone skeleton nodes and skin when include_skin=True without explicit skin dict
+    if use_rig_fallback and ibms_fallback is not None:
+        for spec in bone_specs:
+            ni = len(nodes)
+            bone_node_indices[spec["name"]] = ni
+            nodes.append({
+                "name": spec["name"],
+                "translation": spec["translation"],
+            })
+        for spec in bone_specs:
+            parent_name = spec["parent"]
+            if parent_name is not None:
+                p_ni = bone_node_indices[parent_name]
+                nodes[p_ni].setdefault("children", []).append(bone_node_indices[spec["name"]])
+            else:
+                scene_roots.append(bone_node_indices[spec["name"]])
+        ibm_acc = _add_accessor(ibms_fallback, 5126, "MAT4", None, with_minmax=False)
+        skins_json.append({
+            "name": "AnthroForgeRig36",
+            "skeleton": bone_node_indices["Root"],
+            "joints": [bone_node_indices[spec["name"]] for spec in bone_specs],
+            "inverseBindMatrices": ibm_acc,
+        })
 
     bin_byte_length = offset
     gltf: dict[str, Any] = {
@@ -3094,3 +3396,48 @@ def write_glb(
         for chunk in bin_parts:
             fh.write(chunk)
     return path
+
+
+def export_web_morph_pack_glb(
+    path: str | Path,
+    base: BasePackage,
+    slider_registry: Any,
+    workspace_root: str | Path,
+) -> tuple[Path, list[dict[str, Any]]]:
+    """Emit a compact float32 GLB morph pack for ``base`` containing positions-only
+    morph targets (LIN and, when gravity-coupled, SAG) for every instanced slider
+    on that base (INTEGRATION.md §3.2)."""
+    targets: dict[str, np.ndarray] = {}
+    manifest: list[dict[str, Any]] = []
+    for sid in slider_registry.ids():
+        rec = slider_registry.get(sid)
+        inst = (rec.instances or {}).get(base.id)
+        if inst is None:
+            continue
+        fld = load_instance(
+            sid, inst, base.id, base.n_verts, workspace_root,
+            source_verts=base.source_n_verts,
+        )
+        lin_name = f"{sid}__LIN"
+        targets[lin_name] = fld.linear
+        entry: dict[str, Any] = {
+            "slider_id": sid,
+            "base_id": base.id,
+            "linear_target": lin_name,
+            "sag_target": None,
+            "gamma": float(fld.gamma),
+            "max_value": float(fld.max_value or 1.0),
+        }
+        if fld.sag is not None:
+            sag_name = f"{sid}__SAG"
+            targets[sag_name] = fld.sag
+            entry["sag_target"] = sag_name
+        manifest.append(entry)
+    out = write_glb(
+        path,
+        base.positions,
+        base.triangles,
+        include_skin=True,
+        morph_targets=targets,
+    )
+    return out, manifest

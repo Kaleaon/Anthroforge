@@ -96,8 +96,8 @@ function assertMapClose(actual, expected, label, tol = 1e-9) {
   }
 }
 
-// 1. Verify all 6 canonical presets in presets.js decode and match Python Core to 1e-9
-assert.equal(AFPresets.presets.length, 6, 'expected 6 canonical presets in presets.js');
+// 1. Verify all 15 canonical presets in presets.js decode and match Python Core to 1e-9
+assert.equal(AFPresets.presets.length, 15, 'expected 15 canonical presets in presets.js');
 for (const p of AFPresets.presets) {
   const decoded = await AFShareCode.decodeShareCode(p.share_code);
   const jsEff = AFCouplings.evaluateEffectiveVector(bundle.sliders, bundle.couplings, decoded.sliders || {});
