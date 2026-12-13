@@ -64,6 +64,8 @@ _HEAD_INSTANCE_CACHE: dict[tuple, tuple[tuple[int, int], "HeadInstanceField"]] =
 _HEAD_BINDING_CACHE: dict[str, tuple["BasePackage", dict[str, Any]]] = {}
 _REST_METRICS_CACHE: dict[tuple[int, int], dict[str, Any]] = {}
 _REPAIR_TOPO_CACHE: dict[tuple[int, int, int, int], dict[str, Any]] = {}
+_UV_SEAM_MAP_CACHE: dict[tuple[int, int, int], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
+_HEAD_EXPORT_CACHE: dict[tuple[int, int], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, tuple[list[float], list[float]], tuple[list[float], list[float]]]] = {}
 _MAX_DERIVED_CACHE_ENTRIES = 64
 
 
@@ -85,8 +87,18 @@ def _freeze_head_instance_field(hfld: "HeadInstanceField") -> "HeadInstanceField
 
 
 _HEAD_MESH_PREP_CACHE: dict[
-    tuple[int, int], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]
+    tuple[int, int],
+    tuple[
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        tuple[list[float], list[float]],
+        tuple[list[float], list[float]],
+    ],
 ] = {}
+_HEAD_SKIN_CACHE: dict[tuple[int, int], tuple[np.ndarray, np.ndarray]] = {}
 _UV_SEAM_SPLIT_CACHE: dict[
     tuple[int, int, int, int], tuple[np.ndarray, np.ndarray, np.ndarray]
 ] = {}
@@ -102,9 +114,12 @@ def clear_geometry_caches() -> None:
         _HEAD_INSTANCE_CACHE.clear()
         _HEAD_BINDING_CACHE.clear()
         _HEAD_MESH_PREP_CACHE.clear()
+        _HEAD_SKIN_CACHE.clear()
         _UV_SEAM_SPLIT_CACHE.clear()
         _REST_METRICS_CACHE.clear()
         _REPAIR_TOPO_CACHE.clear()
+        _UV_SEAM_MAP_CACHE.clear()
+        _HEAD_EXPORT_CACHE.clear()
         _MORPH_TARGET_CACHE.clear()
 
 
@@ -903,7 +918,12 @@ def export_head_positions(positions: np.ndarray) -> np.ndarray:
     return np.stack([-arr[:, 0], arr[:, 2], arr[:, 1]], axis=1)
 
 
-def signed_volume(positions: np.ndarray, triangles: np.ndarray) -> float:
+def signed_volume(
+    positions: np.ndarray,
+    triangles: np.ndarray,
+    *,
+    cross: np.ndarray | None = None,
+) -> float:
     """Signed volume (m^3) of a closed triangle shell via centroid-shifted divergence."""
     pos = np.asarray(positions, dtype=np.float64)
     tris = np.asarray(triangles, dtype=np.int64)
@@ -917,6 +937,8 @@ def signed_volume(positions: np.ndarray, triangles: np.ndarray) -> float:
         raise GeometryError("triangle index is outside the vertex array")
     if not np.isfinite(pos).all():
         raise GeometryError("positions contain non-finite values")
+    if cross is not None:
+        return float(np.einsum("ij,ij->i", pos[tris[:, 0]], cross).sum() / 6.0)
     used = np.zeros(len(pos), dtype=bool)
     used[tris] = True
     shifted = pos - pos[used].mean(axis=0)
@@ -1705,7 +1727,7 @@ def compose_head_fields(
 
     # Fast path when no head sliders are active: exact rest meshes (0.0 m parity)
     if not applied:
-        rest_meshes = {name: mp.positions.copy() for name, mp in head_base.meshes.items()}
+        rest_meshes = {name: mp.positions for name, mp in head_base.meshes.items()}
         rest_degen = sum(
             get_rest_mesh_metrics(mp.positions, mp.triangles)["degen_count"]
             for mp in head_base.meshes.values()
@@ -1970,7 +1992,7 @@ def compute_vertex_normals(positions: np.ndarray, triangles: np.ndarray) -> np.n
             + np.bincount(i1, weights=nc, minlength=n_v)
             + np.bincount(i2, weights=nc, minlength=n_v)
         )
-    ln = np.linalg.norm(vn, axis=1, keepdims=True)
+    ln = np.sqrt(np.einsum("ij,ij->i", vn, vn))[:, None]
     unit = np.where(ln > 1e-12, vn / np.maximum(ln, 1e-12), np.array([0.0, 1.0, 0.0]))
     return np.ascontiguousarray(unit, dtype=np.float32)
 
@@ -2386,12 +2408,19 @@ def write_glb(
     head_meshes: dict[str, tuple[np.ndarray, np.ndarray]] | None = None,
     head_mount: dict[str, Any] | None = None,
     skin: dict[str, Any] | None = None,
-    morph_targets: list[dict[str, Any]] | None = None,
+    skin_joints: np.ndarray | None = None,
+    skin_weights: np.ndarray | None = None,
+    joint_positions: np.ndarray | None = None,
+    joint_names: list[str] | tuple[str, ...] | None = None,
+    joint_parents: list[int | None] | tuple[int | None, ...] | None = None,
+    morph_targets: dict[str, np.ndarray] | list[dict[str, Any]] | None = None,
     morph_weights: list[float] | None = None,
     extra_primitives: list[dict[str, Any]] | None = None,
     colors: np.ndarray | None = None,
     mesh_name: str = "body",
     convert_frame1: bool = True,
+    export_scale: float = 1.0,
+    ground: bool = False,
 ) -> Path:
     """Write a self-contained binary glTF 2.0 (GLB) file.
 
@@ -2399,14 +2428,88 @@ def write_glb(
     ``POSITION``, ``NORMAL``, and ``uint32`` ``indices``). Supports UV seam
     splitting, MikkTSpace ``TANGENT`` (``VEC4``) attributes, embedded PNG PBR
     textures and ``KHR_materials_*`` extensions, single-armature 36-bone glTF
-    ``skins`` (``JOINTS_0``/``WEIGHTS_0``/``inverseBindMatrices``), float32
+    ``skins`` (via ``skin`` dict or ``skin_joints``/``skin_weights``/
+    ``joint_positions``/``joint_names``/``joint_parents``), float32
     ``morph_targets`` (POSITION deltas + targetNames + weights), attached
-    modular ``extra_primitives``, and multi-node ``head_meshes``.
+    modular ``extra_primitives``, grounding (``ground=True``), uniform metric
+    scaling (``export_scale``), and multi-node ``head_meshes``.
     """
     import copy
     import hashlib
-    import json as _json
-    import struct
+
+    scale = float(export_scale)
+    if not np.isfinite(scale) or scale <= 0.0:
+        raise GeometryError(f"write_glb: export_scale must be finite and > 0, got {export_scale!r}")
+
+    # Determine grounding offset before export (axis 2 for Frame-1, axis 1 for Y-up)
+    y_ground_shift = 0.0
+    if ground:
+        src_root_pos = np.asarray(positions, dtype=np.float64)
+        if src_root_pos.ndim == 2 and src_root_pos.shape[1] == 3 and len(src_root_pos):
+            y_ground_shift = float(src_root_pos[:, 2 if convert_frame1 else 1].min())
+
+    # Normalize legacy/prebaked joint_* kwargs into the unified `skin` dict when `skin` is omitted
+    if (
+        skin is None
+        and joint_positions is not None
+        and joint_names is not None
+        and joint_parents is not None
+        and (
+            (skin_joints is not None and skin_weights is not None)
+            or (
+                primitives is not None
+                and any(
+                    (
+                        p.get("skin_joints") is not None
+                        and p.get("skin_weights") is not None
+                    )
+                    or (
+                        p.get("joints_0") is not None
+                        and p.get("weights_0") is not None
+                    )
+                    for p in primitives
+                )
+            )
+        )
+    ):
+        jp_in = np.asarray(joint_positions, dtype=np.float64)
+        n_joints = len(joint_names)
+        if jp_in.shape != (n_joints, 3) or len(joint_parents) != n_joints:
+            raise GeometryError(
+                f"write_glb: joint_positions {jp_in.shape} and joint_parents ({len(joint_parents)}) "
+                f"must match joint_names ({n_joints})"
+            )
+        if not np.isfinite(jp_in).all():
+            raise GeometryError("write_glb: joint_positions contain non-finite values")
+        jp_yup = export_positions(jp_in).astype(np.float64) if convert_frame1 else jp_in.copy()
+        if ground:
+            jp_yup[:, 1] -= y_ground_shift
+        if scale != 1.0:
+            jp_yup *= scale
+        b_names = [str(n) for n in joint_names]
+        b_parents = {
+            b_names[j]: (None if joint_parents[j] is None else b_names[int(joint_parents[j])])
+            for j in range(n_joints)
+        }
+        b_local = {}
+        for j in range(n_joints):
+            pj = joint_parents[j]
+            lt = jp_yup[j] if pj is None else (jp_yup[j] - jp_yup[int(pj)])
+            b_local[b_names[j]] = [float(lt[0]), float(lt[1]), float(lt[2])]
+        ibms_arr = np.zeros((n_joints, 16), dtype=np.float32)
+        ibms_arr[:, 0] = 1.0
+        ibms_arr[:, 5] = 1.0
+        ibms_arr[:, 10] = 1.0
+        ibms_arr[:, 15] = 1.0
+        ibms_arr[:, 12:15] = (-jp_yup).astype(np.float32)
+        skin = {
+            "bone_names": b_names,
+            "parents": b_parents,
+            "local_translations": b_local,
+            "inverse_bind_matrices": ibms_arr,
+            "joints_0": skin_joints,
+            "weights_0": skin_weights,
+        }
 
     def _validate_and_prepare_prim(p_dict: dict) -> dict:
         src_pos, src_tris = _validate_mesh_arrays(
@@ -2420,6 +2523,12 @@ def write_glb(
         # WITHOUT reversing triangle indices (restores outward right-handed winding).
         p_convert = bool(p_dict.get("convert_frame1", convert_frame1))
         exp_pos = export_positions(src_pos) if p_convert else src_pos
+        if ground or scale != 1.0:
+            exp_pos = np.asarray(exp_pos, dtype=np.float64).copy()
+            if ground:
+                exp_pos[:, 1] -= y_ground_shift
+            if scale != 1.0:
+                exp_pos *= scale
 
         pos_f32 = np.ascontiguousarray(exp_pos, dtype=np.float32)
         if not np.isfinite(pos_f32).all():
@@ -2493,7 +2602,11 @@ def write_glb(
             col_f32 = col_arr
 
         p_joints = p_dict.get("joints_0")
+        if p_joints is None:
+            p_joints = p_dict.get("skin_joints")
         p_weights = p_dict.get("weights_0")
+        if p_weights is None:
+            p_weights = p_dict.get("skin_weights")
         j_u16: np.ndarray | None = None
         w_f32: np.ndarray | None = None
         if p_joints is not None and p_weights is not None:
@@ -2512,6 +2625,22 @@ def write_glb(
             w_f32 = w_arr
 
         p_targets_in = p_dict.get("morph_targets")
+        if isinstance(p_targets_in, dict):
+            converted_targets: list[dict[str, Any]] = []
+            for tname, tdelta in p_targets_in.items():
+                d_arr = np.asarray(tdelta, dtype=np.float64)
+                if d_arr.shape != (orig_n, 3) or not np.isfinite(d_arr).all():
+                    raise GeometryError(
+                        f"write_glb: morph target {tname!r} must be finite with shape ({orig_n}, 3)"
+                    )
+                d_yup = (export_positions(d_arr) if p_convert else d_arr) * scale
+                converted_targets.append({
+                    "name": str(tname),
+                    "positions": np.ascontiguousarray(d_yup, dtype=np.float32),
+                    "weight": 0.0,
+                })
+            p_targets_in = converted_targets
+
         p_targets_out: list[dict[str, Any]] | None = None
         if p_targets_in:
             p_targets_out = []
@@ -2520,7 +2649,8 @@ def write_glb(
             for t in p_targets_in:
                 t_raw = t["positions"]
                 can_cache_t = (
-                    isinstance(t_raw, np.ndarray)
+                    scale == 1.0
+                    and isinstance(t_raw, np.ndarray)
                     and t_raw.dtype == np.float32
                     and not t_raw.flags.writeable
                     and (w_v is None or wv_ro)
@@ -2592,8 +2722,8 @@ def write_glb(
             "material": p_dict.get("material"),
         }
 
-    body_joints = skin["joints_0"] if skin is not None else None
-    body_weights = skin["weights_0"] if skin is not None else None
+    body_joints = skin.get("joints_0") if skin is not None else None
+    body_weights = skin.get("weights_0") if skin is not None else None
 
     if primitives is not None:
         if not primitives:
@@ -2651,6 +2781,7 @@ def write_glb(
         target: int | None = None,
         *,
         with_minmax: bool = False,
+        minmax: tuple[list[float], list[float]] | None = None,
     ) -> int:
         contig = np.ascontiguousarray(arr)
         raw_bytes = memoryview(contig).cast("B")
@@ -2661,7 +2792,10 @@ def write_glb(
             "count": int(contig.size if acc_type == "SCALAR" else len(contig)),
             "type": acc_type,
         }
-        if with_minmax:
+        if minmax is not None:
+            acc["min"] = minmax[0]
+            acc["max"] = minmax[1]
+        elif with_minmax:
             acc["min"] = contig.min(axis=0).tolist()
             acc["max"] = contig.max(axis=0).tolist()
         acc_idx = len(accessors)
@@ -2964,12 +3098,19 @@ def write_glb(
         head_root_node: dict[str, Any] = {"name": "head_root", "children": []}
         if head_mount:
             if "translation" in head_mount:
+                # Convert Frame-1 [x, depth, height] -> grounded & scaled glTF [x, height(+Y), depth(+Z)]
                 tx, ty_d, tz_h = (float(x) for x in head_mount["translation"])
-                head_root_node["translation"] = [tx, tz_h, ty_d]
+                wy = (tz_h - y_ground_shift) * scale if ground else tz_h * scale
+                head_root_node["translation"] = [float(tx * scale), float(wy), float(ty_d * scale)]
             if "rotation" in head_mount:
                 head_root_node["rotation"] = [float(x) for x in head_mount["rotation"]]
             if "scale" in head_mount:
-                head_root_node["scale"] = [float(x) for x in head_mount["scale"]]
+                head_root_node["scale"] = [float(x) * scale for x in head_mount["scale"]]
+            elif scale != 1.0:
+                head_root_node["scale"] = [scale, scale, scale]
+        elif scale != 1.0:
+            head_root_node["scale"] = [scale, scale, scale]
+
         nodes.append(head_root_node)
         scene_roots.append(head_root_idx)
         bone_idx_by_name = (
@@ -2990,7 +3131,7 @@ def write_glb(
                 with _CACHE_LOCK:
                     cached_h = _HEAD_MESH_PREP_CACHE.get(h_key)
             if cached_h is not None:
-                h_pos, h_vn, h_uv, h_tan, h_idx = cached_h
+                h_pos, h_vn, h_uv, h_tan, h_idx, h_pos_mm, h_uv_mm = cached_h
             else:
                 h_pos, h_vn, h_idx = _validate_and_prepare_mesh(
                     mname, hpos, htris, coord_mode="blender_zup")
@@ -3012,16 +3153,20 @@ def write_glb(
                     h_uv.astype(np.float64),
                     h_idx.reshape(-1, 3).astype(np.int64),
                 )
+                h_pos_mm = (h_pos.min(axis=0).tolist(), h_pos.max(axis=0).tolist())
+                h_uv_mm = (h_uv.min(axis=0).tolist(), h_uv.max(axis=0).tolist())
                 if can_cache_h:
                     with _CACHE_LOCK:
                         if len(_HEAD_MESH_PREP_CACHE) > 128:
                             _HEAD_MESH_PREP_CACHE.clear()
-                        _HEAD_MESH_PREP_CACHE[h_key] = (h_pos, h_vn, h_uv, h_tan, h_idx)
+                        _HEAD_MESH_PREP_CACHE[h_key] = (
+                            h_pos, h_vn, h_uv, h_tan, h_idx, h_pos_mm, h_uv_mm
+                        )
 
             h_attrs: dict[str, int] = {
-                "POSITION": _add_accessor(h_pos, 5126, "VEC3", 34962, with_minmax=True),
+                "POSITION": _add_accessor(h_pos, 5126, "VEC3", 34962, minmax=h_pos_mm),
                 "NORMAL": _add_accessor(h_vn, 5126, "VEC3", 34962),
-                "TEXCOORD_0": _add_accessor(h_uv, 5126, "VEC2", 34962, with_minmax=True),
+                "TEXCOORD_0": _add_accessor(h_uv, 5126, "VEC2", 34962, minmax=h_uv_mm),
                 "TANGENT": _add_accessor(h_tan, 5126, "VEC4", 34962),
             }
             if skin is not None:
@@ -3033,10 +3178,22 @@ def write_glb(
                     b_i = bone_idx_by_name["Ear_R"]
                 else:
                     b_i = bone_idx_by_name.get("Head", 0)
-                hj = np.zeros((len(h_pos), 4), dtype=np.uint16)
-                hj[:, 0] = b_i
-                hw = np.zeros((len(h_pos), 4), dtype=np.float32)
-                hw[:, 0] = 1.0
+                hs_key = (len(h_pos), b_i)
+                with _CACHE_LOCK:
+                    hs_cached = _HEAD_SKIN_CACHE.get(hs_key)
+                if hs_cached is not None:
+                    hj, hw = hs_cached
+                else:
+                    hj = np.zeros((len(h_pos), 4), dtype=np.uint16)
+                    hj[:, 0] = b_i
+                    hw = np.zeros((len(h_pos), 4), dtype=np.float32)
+                    hw[:, 0] = 1.0
+                    hj.setflags(write=False)
+                    hw.setflags(write=False)
+                    with _CACHE_LOCK:
+                        if len(_HEAD_SKIN_CACHE) > 128:
+                            _HEAD_SKIN_CACHE.clear()
+                        _HEAD_SKIN_CACHE[hs_key] = (hj, hw)
                 h_attrs["JOINTS_0"] = _add_accessor(hj, 5123, "VEC4", 34962)
                 h_attrs["WEIGHTS_0"] = _add_accessor(hw, 5126, "VEC4", 34962)
             h_prim = {
@@ -3091,6 +3248,5 @@ def write_glb(
         fh.write(struct.pack("<I4s", len(json_blob), b"JSON"))
         fh.write(json_blob)
         fh.write(struct.pack("<I4s", bin_byte_length, b"BIN\x00"))
-        for chunk in bin_parts:
-            fh.write(chunk)
+        fh.write(b"".join(bin_parts))
     return path

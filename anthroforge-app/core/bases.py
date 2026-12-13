@@ -45,6 +45,9 @@ def _freeze_base_package(pkg: "BasePackage") -> "BasePackage":
     for attr in (
         "uvs",
         "uv_triangles",
+        "mirror_partners",
+        "vertex_regions",
+        "face_group_ids",
         "macro_weights",
         "region_weights",
         "torso_h",
@@ -56,6 +59,11 @@ def _freeze_base_package(pkg: "BasePackage") -> "BasePackage":
         "tissue_lin",
         "tissue_sag",
         "posture_tilt",
+        "skin_joints",
+        "skin_weights",
+        "joint_landmark_indices",
+        "joint_landmark_offsets",
+        "joint_rest_positions",
     ):
         _freeze_array(getattr(pkg, attr))
     for mp in pkg.meshes.values():
@@ -152,6 +160,13 @@ class BasePackage:
     tissue_lin: np.ndarray | None = None             # (n_verts, 3) float64
     tissue_sag: np.ndarray | None = None             # (n_verts, 3) float64
     posture_tilt: np.ndarray | None = None           # (n_verts, 3) float64
+
+    # Prebaked 36-bone skin weights and joint re-seating landmarks
+    skin_joints: np.ndarray | None = None            # (n_verts, 4) uint8
+    skin_weights: np.ndarray | None = None           # (n_verts, 4) float32
+    joint_landmark_indices: np.ndarray | None = None # (36, K) int32
+    joint_landmark_offsets: np.ndarray | None = None # (36, 3) float64
+    joint_rest_positions: np.ndarray | None = None   # (36, 3) float64
 
     # Multi-mesh head fields (populated for base-head-v5)
     kind: str = "body"                               # "body" | "head"
@@ -354,6 +369,11 @@ class BaseRegistry:
                 tissue_lin = opt_arr("tissue_lin", np.float64)
                 tissue_sag = opt_arr("tissue_sag", np.float64)
                 posture_tilt = opt_arr("posture_tilt", np.float64)
+                skin_joints = opt_arr("skin_joints", np.uint8)
+                skin_weights = opt_arr("skin_weights", np.float32)
+                joint_landmark_indices = opt_arr("joint_landmark_indices", np.int32)
+                joint_landmark_offsets = opt_arr("joint_landmark_offsets", np.float64)
+                joint_rest_positions = opt_arr("joint_rest_positions", np.float64)
 
                 meshes: dict[str, MeshPart] = {}
                 for mesh_meta in rec.get("meshes", ()):
@@ -461,6 +481,11 @@ class BaseRegistry:
             tissue_lin=tissue_lin,
             tissue_sag=tissue_sag,
             posture_tilt=posture_tilt,
+            skin_joints=skin_joints,
+            skin_weights=skin_weights,
+            joint_landmark_indices=joint_landmark_indices,
+            joint_landmark_offsets=joint_landmark_offsets,
+            joint_rest_positions=joint_rest_positions,
             kind=kind,
             meshes=meshes,
             vertex_groups=vertex_groups,

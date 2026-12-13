@@ -143,12 +143,14 @@ def _export_run(arguments: dict) -> dict:
         adult_content_enabled=bool(arguments.get("adult_content_enabled", False)),
         body_plan=arguments.get("body_plan"),
         include_anatomy_layers=bool(arguments.get("include_anatomy_layers", True)),
+        include_morph_targets=bool(arguments.get("include_morph_targets", False)),
     )
     return {
         "ok": report.ok,
         "character_id": report.character_id,
         "base_id": report.base_id,
         "head_base_id": report.head_base_id,
+        "export_scale": report.export_scale,
         "glb_path": report.glb_path,
         "applied": report.applied,
         "unapplied": report.unapplied,

@@ -46,6 +46,7 @@ from .character import Character
 from .errors import GeometryError
 from .fur import FurLibrary
 from .geometry import (
+    _triangle_cross,
     build_gltf_material_spec,
     compute_vertex_normals,
     DEFAULT_FIELD_ORDER,
@@ -64,12 +65,15 @@ from .geometry import (
 from .markings import bake_character_surface_maps, generate_eye_texture_png
 from .materials import MaterialRegistry, is_hex_color
 from .rig import (
+    CONTRACT_BONES,
+    RIG_PARENTS,
     RigSpec,
     assemble_part_primitives,
     clean_nondegenerate_triangles,
     compute_seam_unified_weights,
     frame1_delta_to_gltf_yup,
     frame1_to_gltf_yup,
+    reseat_joints,
 )
 from .sliders import ClampWarning, CouplingRegistry, SliderRegistry
 
@@ -397,6 +401,7 @@ class BuildReport:
     new_degenerate_faces: int | None = None
     body_volume_m3: float | None = None
     nonfinite_vertices: int = 0
+    export_scale: float = 1.0
     material_ids: list[str] = field(default_factory=list)
     marking_layers: list[str] = field(default_factory=list)
     embedded_textures: int = 0
@@ -460,7 +465,12 @@ def _merge_warnings(report, effective) -> list[str]:
     return [w.message for w in (*report.warnings, *effective.warnings)]
 
 
-def run_qa_gauntlet(glb_path: str | Path, *, role: str = "avatar") -> dict | None:
+def run_qa_gauntlet(
+    glb_path: str | Path,
+    *,
+    role: str = "avatar",
+    strict_character: bool = False,
+) -> dict | None:
     """Run the QA gauntlet on one GLB and return its verdict summary,
     or None when the gauntlet is not available on this machine."""
     if not QA_GAUNTLET.is_file():
@@ -470,18 +480,18 @@ def run_qa_gauntlet(glb_path: str | Path, *, role: str = "avatar") -> dict | Non
     glb_path = Path(glb_path)
     with tempfile.TemporaryDirectory() as td:
         out_dir = Path(td) / "results"
-        proc = subprocess.run(
-            [
-                sys.executable,
-                str(QA_GAUNTLET),
-                str(glb_path),
-                "--role",
-                role,
-                "--out",
-                str(out_dir),
-            ],
-            capture_output=True, text=True, timeout=300,
-        )
+        cmd = [
+            sys.executable,
+            str(QA_GAUNTLET),
+            str(glb_path),
+            "--role",
+            role,
+            "--out",
+            str(out_dir),
+        ]
+        if strict_character:
+            cmd.append("--strict-character")
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
         results = sorted(out_dir.glob("*.qa.json")) if out_dir.is_dir() else []
         if not results:
             return {"error": (proc.stderr or proc.stdout or "gauntlet produced no result")[-500:],
@@ -848,6 +858,24 @@ def _resolve_head_sliders(
     return head_vals, preset_warnings
 
 
+def _resolve_export_scale(character: Character) -> float:
+    """Extract validated uniform export scale from ``character.species_preset``."""
+    sp = character.species_preset
+    if isinstance(sp, dict) and sp.get("export_scale") is not None:
+        try:
+            scale = float(sp["export_scale"])
+        except (TypeError, ValueError) as exc:
+            raise GeometryError(
+                f"character {character.id!r}: invalid export_scale {sp['export_scale']!r}"
+            ) from exc
+        if not np.isfinite(scale) or scale <= 0.0:
+            raise GeometryError(
+                f"character {character.id!r}: export_scale must be finite and > 0, got {scale!r}"
+            )
+        return scale
+    return 1.0
+
+
 def build_character(
     character: Character,
     library: Library,
@@ -860,6 +888,7 @@ def build_character(
     body_plan: str | None = None,
     texture_size: int | None = None,
     include_anatomy_layers: bool = True,
+    include_morph_targets: bool = False,
 ) -> BuildReport:
     """Evaluate a character onto its base, assemble parts, and export a
     self-contained 36-bone skinned & PBR GLB.
@@ -1028,7 +1057,9 @@ def build_character(
             f"{nonfinite_vertices} vertices contain NaN or infinity"
         )
     body_rest_m = get_rest_mesh_metrics(base.positions, base.triangles)
-    body_def_dmask = degenerate_face_mask(positions, base.triangles)
+    body_cross = _triangle_cross(positions, base.triangles)
+    body_mag = np.sqrt(np.einsum("ij,ij->i", body_cross, body_cross))
+    body_def_dmask = ~np.isfinite(body_mag) | (body_mag <= 1e-12)
     base_degenerate_faces = body_rest_m["degen_count"]
     degenerate_faces = int(body_def_dmask.sum())
     new_degenerate_faces = int((body_def_dmask & ~body_rest_m["degen_mask"]).sum())
@@ -1037,10 +1068,16 @@ def build_character(
         degenerate_faces += head_res.degenerate_faces
         new_degenerate_faces += head_res.new_degenerate_faces
 
+    body_fn = np.divide(
+        body_cross,
+        body_mag[:, None],
+        out=np.zeros_like(body_cross),
+        where=body_mag[:, None] > 0.0,
+    )
     dots = np.einsum(
         "ij,ij->i",
         body_rest_m["normals"],
-        face_normals(positions, base.triangles),
+        body_fn,
     )
     body_dots = dots[base.body_face_mask]
     flips_body = int((body_dots < 0).sum())
@@ -1052,8 +1089,16 @@ def build_character(
     if head_res is not None and min_all_dot is not None:
         min_all_dot = min(min_all_dot, head_res.min_surface_dot)
     body_tris = base.triangles[base.body_face_mask]
+    # export_positions permutes (x, y, z) -> (x, z, y) with det = -1, so
+    # (P a) x (P b) = -P (a x b). Reuse body_cross for signed_volume & vertex normals.
+    body_cross_yup = -body_cross[:, [0, 2, 1]]
+    pos_yup_unscaled = export_positions(positions)
     body_volume_m3 = (
-        signed_volume(export_positions(positions), body_tris)
+        signed_volume(
+            pos_yup_unscaled,
+            body_tris,
+            cross=body_cross_yup[base.body_face_mask],
+        )
         if len(body_tris) else None
     )
     if strict and (
@@ -1068,17 +1113,83 @@ def build_character(
             f"body signed volume {body_volume_m3!r} m^3"
         )
 
-    # 4. Skinned + PBR + Multi-Node GLB Export
-    # Keep exact export_positions(positions) Y-up coordinates (pelvis near Y=0)
-    # and anchor the 36-bone rig root at y_offset=z_floor so body, head_mount,
-    # skeleton, and attached parts share one aligned coordinate frame.
-    z_slice = base.positions[:base.body_end, 2] if base.body_end > 0 else base.positions[:, 2]
-    z_floor = float(z_slice.min()) if len(z_slice) else 0.0
-    pos_yup = export_positions(positions)
+    # 4. Skinned + PBR + Multi-Node Grounded & Scaled Y-Up GLB Export
+    export_scale = _resolve_export_scale(character)
+    y_ground_shift = float(positions[:, 2].min()) if len(positions) else 0.0
+    pos_yup = pos_yup_unscaled.astype(np.float64, copy=True)
+    pos_yup[:, 1] -= y_ground_shift
+    if export_scale != 1.0:
+        pos_yup *= export_scale
 
-    rig, skin_dict, joints_0, weights_0 = _cached_rig_and_weights(base.positions, z_floor)
+    # When include_morph_targets=True, emit exact unbaked active body slider fields (fld.at(1.0)).
+    # Otherwise retain the default LIN/SAG morph targets scaled to export_scale.
+    if include_morph_targets:
+        morph_targets = []
+        morph_weights = []
+        for sid in sorted(effective.sliders):
+            if sid.startswith("head.") or abs(float(effective.sliders[sid])) < 1e-12:
+                continue
+            rec = library.sliders.find(sid)
+            inst = (rec.instances or {}).get(base.id) if rec else None
+            if inst is None:
+                continue
+            variant = belly_variant if sid == "body.belly.protrusion" else None
+            fld = _cached_build_load_instance(
+                sid,
+                inst,
+                base.id,
+                base.n_verts,
+                WORKSPACE_ROOT,
+                variant=variant,
+                source_verts=base.source_n_verts,
+            )
+            delta_yup = frame1_delta_to_gltf_yup(fld.at(1.0)) * export_scale
+            morph_targets.append({
+                "name": sid,
+                "positions": np.ascontiguousarray(delta_yup, dtype=np.float32),
+            })
+            morph_weights.append(0.0)
+    elif export_scale != 1.0 and morph_targets:
+        morph_targets = [
+            {
+                "name": mt["name"],
+                "positions": np.ascontiguousarray(mt["positions"] * np.float32(export_scale), dtype=np.float32),
+            }
+            for mt in morph_targets
+        ]
 
-    # Assemble validated character.parts onto the 36-bone rig
+    has_prebaked_rig = (
+        base.skin_joints is not None
+        and base.skin_weights is not None
+        and base.joint_landmark_indices is not None
+        and base.joint_landmark_offsets is not None
+    )
+    if has_prebaked_rig:
+        joint_positions_f1 = reseat_joints(
+            positions,
+            base.joint_landmark_indices,
+            base.joint_landmark_offsets,
+        )
+        jp_yup_unscaled = export_positions(joint_positions_f1).astype(np.float64)
+        jp_yup_unscaled[:, 1] -= y_ground_shift
+        rig_unscaled = RigSpec.from_world_positions(jp_yup_unscaled, height_scale=1.0)
+        if export_scale != 1.0:
+            rig = RigSpec.from_world_positions(jp_yup_unscaled * export_scale, height_scale=export_scale)
+        else:
+            rig = rig_unscaled
+        joints_0 = base.skin_joints.astype(np.uint16, copy=False)
+        weights_0 = base.skin_weights.astype(np.float32, copy=False)
+        skin_dict = rig.to_skin_dict(joints_0, weights_0)
+    else:
+        rig_unscaled, _, joints_0, weights_0 = _cached_rig_and_weights(base.positions, 0.0)
+        rig = (
+            RigSpec.canonical(height_scale=export_scale, y_offset=0.0)
+            if export_scale != 1.0
+            else rig_unscaled
+        )
+        skin_dict = rig.to_skin_dict(joints_0, weights_0)
+
+    # Assemble validated character.parts onto the grounded 36-bone rig (and apply export_scale)
     extra_primitives: list[dict[str, Any]] = []
     assembled_parts: list[dict[str, Any]] = []
     for resolved in anat.resolved_parts:
@@ -1088,7 +1199,10 @@ def build_character(
         mesh_paths = library.anatomy.resolve_mesh_paths(pid, slot=slot)
         if manifest is None or not mesh_paths:
             continue
-        part_prims = assemble_part_primitives(pid, slot, manifest, mesh_paths, rig)
+        part_prims = assemble_part_primitives(pid, slot, manifest, mesh_paths, rig_unscaled)
+        if export_scale != 1.0:
+            for pp in part_prims:
+                pp["positions"] = np.asarray(pp["positions"], dtype=np.float64) * export_scale
         extra_primitives.extend(part_prims)
         assembled_parts.append({
             "part": pid,
@@ -1108,13 +1222,39 @@ def build_character(
                 continue
             h_arr = mp.positions if head_is_neutral else head_res.meshes[mname]
             head_glb_meshes[mname] = (h_arr, mp.triangles)
-        head_mount = head_base.neck_mount
+        if head_base.neck_mount is not None:
+            hm = dict(head_base.neck_mount)
+            if "translation" in hm:
+                tx, ty_d, tz_h = (float(x) for x in hm["translation"])
+                hm["translation"] = [
+                    tx * export_scale,
+                    ty_d * export_scale,
+                    (tz_h - y_ground_shift) * export_scale,
+                ]
+            if "scale" in hm:
+                hm["scale"] = [float(x) * export_scale for x in hm["scale"]]
+            elif export_scale != 1.0:
+                hm["scale"] = [export_scale, export_scale, export_scale]
+            head_mount = hm
 
     material_ids: list[str] = []
     marking_layers: list[str] = []
     embedded_textures = 0
     if base.has_uvs and base.uv_triangles is not None:
-        canonical_normals = compute_vertex_normals(pos_yup, base.triangles)
+        i0, i1, i2 = base.triangles[:, 0], base.triangles[:, 1], base.triangles[:, 2]
+        n_v = len(pos_yup)
+        vn_acc = np.empty((n_v, 3), dtype=np.float64)
+        for c in range(3):
+            nc = body_cross_yup[:, c]
+            vn_acc[:, c] = (
+                np.bincount(i0, weights=nc, minlength=n_v)
+                + np.bincount(i1, weights=nc, minlength=n_v)
+                + np.bincount(i2, weights=nc, minlength=n_v)
+            )
+        ln_v = np.sqrt(np.einsum("ij,ij->i", vn_acc, vn_acc))[:, None]
+        canonical_normals = np.divide(
+            vn_acc, ln_v, out=np.zeros_like(vn_acc), where=ln_v > 1e-12
+        ).astype(np.float32)
         if library.materials is not None:
             prims, gltf_mats, material_ids, marking_layers, embedded_textures = (
                 _build_pbr_primitives_and_materials(
@@ -1176,7 +1316,8 @@ def build_character(
             head_mount=head_mount,
             convert_frame1=False,
         )
-    qa = run_qa_gauntlet(glb) if run_qa else None
+
+    qa = run_qa_gauntlet(glb, strict_character=True) if run_qa else None
     warnings = _merge_warnings(report, effective) + instance_warnings + preset_head_warnings
     if unapplied:
         warnings.append(
@@ -1214,6 +1355,7 @@ def build_character(
         new_degenerate_faces=new_degenerate_faces,
         body_volume_m3=body_volume_m3,
         nonfinite_vertices=nonfinite_vertices,
+        export_scale=export_scale,
         material_ids=material_ids,
         marking_layers=marking_layers,
         embedded_textures=embedded_textures,
