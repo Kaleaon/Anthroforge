@@ -409,6 +409,8 @@ def _extract_group_submesh(
     face_mask: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Extract a compact (positions, normals, local_tris, uv_tris) submesh for a face mask."""
+    if bool(face_mask.all()):
+        return positions, normals, triangles, uv_triangles
     sub_tris_global = triangles[face_mask]
     sub_uv_tris = uv_triangles[face_mask]
     used_verts, inv = np.unique(sub_tris_global.ravel(), return_inverse=True)
