@@ -20,6 +20,14 @@ from mathutils.bvhtree import BVHTree
 HERE = Path(__file__).resolve().parent
 V5D = HERE.parent
 V4D = V5D.parent / "base-head-v4"
+V2 = V5D.parent
+if str(V2) not in sys.path:
+    sys.path.insert(0, str(V2))
+from v2_common.geom import loop_roughness  # noqa: E402
+from v2_common.head_measure import (  # noqa: E402
+    measure,
+    muzzle_surface_true as _v2_muzzle_surface_true,
+)
 
 argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
 ap = argparse.ArgumentParser()
@@ -71,87 +79,8 @@ def cent(vs):
     return c / len(vs)
 
 
-def measure(tissue, ears, eye_objs, pal_obj, jaw_obj=None, ear_excl=None):
-    tv = [tissue.matrix_world @ v.co for v in tissue.data.vertices]
-    tvx = [v for i, v in enumerate(tv) if not ear_excl or i not in ear_excl]
-    nose = max(v.y for v in tv)
-    occ = min(v.y for v in tv)
-    L = nose - occ
-    top = max(v.z for v in tv)
-    pal = max(v.z for v in [pal_obj.matrix_world @ v.co for v in pal_obj.data.vertices] if v.y > 0.18)
-    evs = []
-    for eo in eye_objs:
-        evs += [eo.matrix_world @ v.co for v in eo.data.vertices]
-    el = [v for v in evs if v.x < 0]
-    er = [v for v in evs if v.x >= 0]
-    cl, cr = cent(el), cent(er)
-    ec = (cl + cr) / 2
-    ball = max(
-        max(v.x for v in el) - min(v.x for v in el),
-        max(v.y for v in el) - min(v.y for v in el),
-        max(v.z for v in el) - min(v.z for v in el),
-    )
-    ycan = ec.y + 0.5 * (nose - ec.y)
-    sec = [v for v in tv if abs(v.y - ycan) < 0.02]
-    cran = [v for v in tvx if ec.y - 0.42 <= v.y <= ec.y - 0.06 and v.z >= top - 0.11]
-    estats = []
-    for eo in ears:
-        vs = [eo.matrix_world @ v.co for v in eo.data.vertices]
-        low = sorted(vs, key=lambda v: v.z)[:max(8, len(vs) // 7)]
-        b = cent(low)
-        tip = max(vs, key=lambda v: (v - b).length)
-        estats.append((b, tip, (tip - b).length))
-    eb = (estats[0][0] + estats[1][0]) / 2 if estats else Vector((0, 0, pal + 0.25))
-    r = {
-        "L": round(L, 4),
-        "ZB": round(max(v.x for v in tvx) - min(v.x for v in tvx), 4),
-        "CraniumWidth_domeShell": round(max(v.x for v in cran) - min(v.x for v in cran), 4) if cran else None,
-        "MuzzleWidth": round(max(v.x for v in sec) - min(v.x for v in sec), 4) if sec else None,
-        "MuzzleDepth": round((max(v.z for v in sec) - pal), 4) if sec else None,
-        "SkullHeight_domeRise": round(top - ec.z, 4),
-        "MuzzleFrac_antOrbit": round((nose - (ec.y + ball / 2)) / L, 4),
-        "OrbitDiameter": round(ball, 4),
-        "Interorbital": round(abs(cl.x - cr.x) - ball, 4),
-        "OrbitHeight": round(ec.z - pal, 4),
-        "OrbitRise": round((max((v.z for v in tv if abs(v.y - ec.y) < 0.03), default=ec.z) - ec.z), 4),
-        "EarLength": round((estats[0][2] + estats[1][2]) / 2, 4) if estats else None,
-        "EarBaseHeight_abovePalate": round(eb.z - pal, 4) if estats else None,
-        "EarBase_belowSkullTop": round(top - eb.z, 4) if estats else None,
-        "EarTip_aboveSkullTop": round(max(estats[0][1].z, estats[1][1].z) - top, 4) if estats else None,
-        "eye_centre": [round(v, 4) for v in ec],
-        "pal_z": round(pal, 4),
-    }
-    hinge_y = eb.y - 0.02
-    r["EarTipHeight_abovePalate"] = round((max(estats[0][1].z, estats[1][1].z) - pal), 4) if estats else None
-    if jaw_obj is not None:
-        jw = [jaw_obj.matrix_world @ v.co for v in jaw_obj.data.vertices]
-        band = [v for v in jw if hinge_y - 0.03 <= v.y <= hinge_y + 0.05]
-        r["JawLength"] = round(max(v.y for v in jw) - hinge_y, 4)
-        r["JawWidth"] = round(max(v.x for v in band) - min(v.x for v in band), 4) if band else None
-        r["RamusDepth"] = round(max(v.z for v in band) - min(v.z for v in band), 4) if band else None
-        r["FullHeadHeight"] = round(top - min(v.z for v in jw), 4)
-    return r
-
-
 def key5(c):
     return (round(float(c[0]), 5), round(float(c[1]), 5), round(float(c[2]), 5))
-
-
-def loop_roughness(pts):
-    pts = [np.array(p) for p in pts]
-    if len(pts) < 8:
-        return None
-    unused = pts[1:]
-    order = [pts[0]]
-    while unused:
-        d = [np.linalg.norm(p - order[-1]) for p in unused]
-        order.append(unused.pop(int(np.argmin(d))))
-    arr = np.array(order)
-    sm = np.zeros_like(arr)
-    for k in (-2, -1, 0, 1, 2):
-        sm += np.roll(arr, k, axis=0)
-    sm /= 5.0
-    return float(np.linalg.norm(arr - sm, axis=1).mean())
 
 
 def surface_metrics():
@@ -302,33 +231,12 @@ def section(P, F, y):
     return {"width": round(float(max(xs) - min(xs)), 4), "chord_len": round(chord, 4), "n_pts": len(xs)}
 
 
-def muzzle_surface_true():
-    O = {o.name: o for o in bpy.data.objects if o.type == "MESH"}
-    T = world_verts(O["TissueHead"])
-    J = world_verts(O["Jaw"])
-    TF = polys_of(O["TissueHead"])
-    JF = [tuple(i + len(T) for i in f) for f in polys_of(O["Jaw"])]
-    evs = []
-    for nm in ("Eyeball_L", "Eyeball_R"):
-        evs += [O[nm].matrix_world @ v.co for v in O[nm].data.vertices]
-    el = [v for v in evs if v.x < 0]
-    er = [v for v in evs if v.x >= 0]
-    ec = (cent(el) + cent(er)) / 2
-    nose = float(T[:, 1].max())
-    ycan = float(ec.y + 0.5 * (nose - ec.y))
-    M = np.vstack([T, J])
-    MF = TF + JF
-    sm = section(M, MF, ycan)
-    st = section(T, TF, ycan)
-    return {"ycan": round(ycan, 5), "merged": sm, "tissue_only": st}
-
-
 # ---------------- v4 (reference)
 load_head_scene(V4D, "neutral_base_head_v4")
 O4 = {o.name: o for o in bpy.data.objects if o.type == "MESH"}
 m4 = measure(O4["TissueHead"], [O4["Ear_L"], O4["Ear_R"]], [O4["Eyeball_L"], O4["Eyeball_R"]], O4["TeethUpper"], O4["Jaw"])
 s4 = surface_metrics()
-mw4 = muzzle_surface_true()
+mw4 = _v2_muzzle_surface_true(world_verts=world_verts, polys_of=polys_of, cent=cent, section=section)
 print("V4 measure", json.dumps(m4))
 print("V4 surface", json.dumps(s4))
 print("V4 muzzleST", json.dumps(mw4))
@@ -338,7 +246,7 @@ load_head_scene(V5D, "neutral_base_head_v5")
 O5 = {o.name: o for o in bpy.data.objects if o.type == "MESH"}
 m5 = measure(O5["TissueHead"], [O5["Ear_L"], O5["Ear_R"]], [O5["Eyeball_L"], O5["Eyeball_R"]], O5["TeethUpper"], O5["Jaw"])
 s5 = surface_metrics()
-mw5 = muzzle_surface_true()
+mw5 = _v2_muzzle_surface_true(world_verts=world_verts, polys_of=polys_of, cent=cent, section=section)
 tv5 = teeth_verify("TeethUpper", ["TeethLower"])
 print("V5 measure", json.dumps(m5))
 print("V5 surface", json.dumps(s5))

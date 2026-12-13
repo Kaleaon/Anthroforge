@@ -2074,7 +2074,6 @@ def split_uv_seams(
             w_v = w_v[order]
             w_uv = w_uv[order]
             inverse = remap[inverse]
-
         wedge_tris = np.ascontiguousarray(inverse.reshape(-1, 3), dtype=np.uint32)
         with _CACHE_LOCK:
             if len(_UV_SEAM_CACHE) >= _MAX_DERIVED_CACHE_ENTRIES:

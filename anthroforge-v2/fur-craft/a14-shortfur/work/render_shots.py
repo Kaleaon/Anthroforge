@@ -1,6 +1,14 @@
 """A14 render-only pass: opens the saved comparison blend, shoots in
 judging order (cheap close-ups first, shell-heavy shots last)."""
-import bpy, time
+import bpy, sys
+from functools import partial
+from pathlib import Path
+
+_HERE = str(Path(__file__).resolve().parent)
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+from shot_common import shoot as _shoot
+
 ROOT = "/home/hatch/workspace/anthroforge-v2/fur-craft/a14-shortfur"
 bpy.ops.wm.open_mainfile(filepath=ROOT + "/shortfur_compare.blend")
 scene = bpy.context.scene
@@ -9,14 +17,7 @@ scene.cycles.use_denoising = True
 scene.cycles.transparent_max_bounces = 32
 scene.render.image_settings.file_format = 'PNG'
 
-def shoot(cam_name, out, w, h, samples):
-    t0 = time.time()
-    scene.camera = bpy.data.objects[cam_name]
-    scene.render.resolution_x = w; scene.render.resolution_y = h
-    scene.cycles.samples = samples
-    scene.render.filepath = ROOT + "/renders/" + out
-    bpy.ops.render.render(write_still=True)
-    print(f"A14 SHOT {out} {time.time()-t0:.0f}s", flush=True)
+shoot = partial(_shoot, scene, ROOT)
 
 shoot("CamClose_ctrl", "render_close_ctrl", 880, 880, 64)
 shoot("CamClose_t1", "render_close_t1", 880, 880, 64)
