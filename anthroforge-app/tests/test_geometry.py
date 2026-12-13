@@ -368,6 +368,8 @@ def test_run_qa_gauntlet_matches_cli_for_valid_corrupt_and_missing_glbs(tmp_path
             "file": glb_path.name,
             "role": data.get("role", "avatar"),
             "status": status,
+            "skin": data.get("skin"),
+            "morph_targets_total": data.get("morph_targets_total"),
             "parses": data.get("parses"),
             "nan_vertices": data.get("nan_vertices"),
             "degenerate_triangles": data.get("degenerate_triangles"),
