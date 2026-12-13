@@ -16,12 +16,21 @@ Kinds:
 Deps: PIL + numpy only. Run: python3 generate_markings.py
 Outputs land in ./out/
 """
+import argparse
 import json
 import math
 import os
+import sys
+from pathlib import Path
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
+
+_APP_ROOT = Path(__file__).resolve().parents[2] / "anthroforge-app"
+if str(_APP_ROOT) not in sys.path:
+    sys.path.insert(0, str(_APP_ROOT))
+
+from core.surface_patterns import composite_color, generate_pattern  # noqa: E402
 
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "out")
 SIZE = 1024
@@ -203,13 +212,14 @@ def preview_sheet(stripes_mask, rosettes_mask, spots_mask):
         sheet.paste(img.resize((P, P)), (x, y))
         dr.text((x + 6, y + P + 8), label, fill=(230, 230, 230))
 
-    sil = silhouette()
+    sz = stripes_mask.size[0]
+    sil = silhouette(size=sz)
     on_animal = Image.composite(composite(stripes_mask),
-                                Image.new("RGB", (SIZE, SIZE), PAPER), sil)
-    tiled = Image.new("L", (SIZE, SIZE))
-    small = spots_mask.resize((SIZE // 2, SIZE // 2))
-    for dx in (0, SIZE // 2):
-        for dy in (0, SIZE // 2):
+                                Image.new("RGB", (sz, sz), PAPER), sil)
+    tiled = Image.new("L", (sz, sz))
+    small = spots_mask.resize((sz // 2, sz // 2))
+    for dx in (0, sz // 2):
+        for dy in (0, sz // 2):
             tiled.paste(small, (dx, dy))
 
     panel(stripes_mask.convert("RGB"), 0, 0, "1 stripes mask (generator: stripes)")
@@ -221,10 +231,100 @@ def preview_sheet(stripes_mask, rosettes_mask, spots_mask):
     return sheet
 
 
+def scales_feathers_preview_sheet(size=512):
+    """Build a contact sheet showcasing scales, feathers, and expanded markings."""
+    p = 384
+    cols, rows = 4, 3
+    sheet = Image.new("RGB", (p * cols + (cols + 1) * 8, p * rows + rows * 28 + 16), PAPER)
+    dr = ImageDraw.Draw(sheet)
+
+    def panel(img, col, row, label):
+        x, y = 8 + col * (p + 8), 8 + row * (p + 28)
+        sheet.paste(img.resize((p, p)), (x, y))
+        dr.text((x + 6, y + p + 6), label, fill=(230, 230, 230))
+
+    hex_res = generate_pattern("scales_hex", {"cols": 14}, seed=101, size=size)
+    dia_res = generate_pattern("scales_diamond", {"cols": 16, "keel": 0.4}, seed=202, size=size)
+    ven_res = generate_pattern("ventral_scutes", {"bands": 14}, seed=303, size=size)
+    fea_res = generate_pattern("feathers_layered", {"cols": 10}, seed=404, size=size)
+
+    pie_res = generate_pattern("piebald", {"coverage": 0.42}, seed=505, size=size)
+    cnt_res = generate_pattern("countershade", {"midpoint": 0.52}, seed=606, size=size)
+    sad_res = generate_pattern("saddle", {"width": 0.62, "height": 0.70}, seed=707, size=size)
+    str_res = generate_pattern("stripes", {"count": 42}, seed=4177, size=size, mirror=True)
+
+    # Row 0: Scales & Feathers colour composites (using calibrated materials.json hues)
+    panel(
+        Image.fromarray(composite_color("#232a21", hex_res.mask, "#4a5d3b"), "RGB"),
+        0, 0, "scales_hex (albedo composite)",
+    )
+    panel(
+        Image.fromarray(composite_color("#2e241b", dia_res.mask, "#9c7c48"), "RGB"),
+        1, 0, "scales_diamond (keeled composite)",
+    )
+    panel(
+        Image.fromarray(composite_color("#7c6848", ven_res.mask, "#c8b38a"), "RGB"),
+        2, 0, "ventral_scutes (belly plates)",
+    )
+    panel(
+        Image.fromarray(composite_color("#282321", fea_res.mask, "#7a5c43"), "RGB"),
+        3, 0, "feathers_layered (plumage)",
+    )
+
+    # Row 1: OpenGL (+Y) tangent-space normal maps
+    panel(hex_res.to_pil_normal(), 0, 1, "scales_hex (OpenGL +Y normal)")
+    panel(dia_res.to_pil_normal(), 1, 1, "scales_diamond (OpenGL +Y normal)")
+    panel(ven_res.to_pil_normal(), 2, 1, "ventral_scutes (OpenGL +Y normal)")
+    panel(fea_res.to_pil_normal(), 3, 1, "feathers_layered (OpenGL +Y normal)")
+
+    # Row 2: Expanded coat markings
+    panel(
+        Image.fromarray(composite_color("#c89b6a", pie_res.mask, "#f2ece1"), "RGB"),
+        0, 2, "piebald (organic blotches)",
+    )
+    panel(
+        Image.fromarray(composite_color("#6b4c33", cnt_res.mask, "#e2cfb5"), "RGB"),
+        1, 2, "countershade (dorsal/ventral)",
+    )
+    panel(
+        Image.fromarray(composite_color("#c89b6a", sad_res.mask, "#3a2c22"), "RGB"),
+        2, 2, "saddle (dorsal field)",
+    )
+    panel(
+        Image.fromarray(composite_color("#c89b6a", str_res.mask, "#241407"), "RGB"),
+        3, 2, "stripes (mirror=True)",
+    )
+
+    return sheet, {
+        "scales_hex": hex_res,
+        "scales_diamond": dia_res,
+        "ventral_scutes": ven_res,
+        "feathers_layered": fea_res,
+        "piebald": pie_res,
+        "countershade": cnt_res,
+        "saddle": sad_res,
+    }
+
+
 # ---------------------------------------------------------------- main
 
-def main():
-    os.makedirs(OUT, exist_ok=True)
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        description="Generate AnthroForge procedural markings, scales, and feather previews."
+    )
+    parser.add_argument("--out", default=OUT, help="Output directory (default: ./out)")
+    parser.add_argument("--size", type=int, default=SIZE, help="Base texture resolution")
+    parser.add_argument(
+        "--skip-scales-feathers",
+        action="store_true",
+        help="Only emit legacy stripes/rosettes/spots masks and preview_sheet.png",
+    )
+    args = parser.parse_args(argv)
+
+    out_dir = args.out
+    size = args.size
+    os.makedirs(out_dir, exist_ok=True)
+
     stripe_params = {"seed": 4177, "count": 46, "width_px": 15,
                      "branch_prob": 0.4, "softness": 0.35,
                      "colour": "#241407"}
@@ -233,25 +333,35 @@ def main():
     spot_params = {"seed": 51, "cols": 9, "radius_px": 26,
                    "density": 0.9, "softness": 0.25}
 
-    stripes = gen_stripes(stripe_params)
-    rosettes = gen_spots(rosette_params, rosettes=True)
-    spots = gen_spots(spot_params, rosettes=False)
+    stripes = gen_stripes(stripe_params, size=size)
+    rosettes = gen_spots(rosette_params, size=size, rosettes=True)
+    spots = gen_spots(spot_params, size=size, rosettes=False)
 
-    stripes.save(os.path.join(OUT, "stripes_mask.png"))
-    rosettes.save(os.path.join(OUT, "rosettes_mask.png"))
-    spots.save(os.path.join(OUT, "spots_mask.png"))
+    stripes.save(os.path.join(out_dir, "stripes_mask.png"))
+    rosettes.save(os.path.join(out_dir, "rosettes_mask.png"))
+    spots.save(os.path.join(out_dir, "spots_mask.png"))
     preview_sheet(stripes, rosettes, spots).save(
-        os.path.join(OUT, "preview_sheet.png"))
-    with open(os.path.join(OUT, "params.json"), "w") as f:
-        json.dump({"stripes": stripe_params, "rosettes": rosette_params,
-                   "spots": spot_params}, f, indent=2)
+        os.path.join(out_dir, "preview_sheet.png"))
+
+    params_doc = {"stripes": stripe_params, "rosettes": rosette_params,
+                  "spots": spot_params}
+
+    if not args.skip_scales_feathers:
+        sf_sheet, sf_results = scales_feathers_preview_sheet(size=min(size, 512))
+        sf_sheet.save(os.path.join(out_dir, "scales_feathers_preview_sheet.png"))
+        for name, res in sf_results.items():
+            res.save_pngs(out_dir, prefix=name)
+            params_doc[name] = {"seed": res.seed, "params": res.params}
+
+    with open(os.path.join(out_dir, "params.json"), "w") as f:
+        json.dump(params_doc, f, indent=2)
 
     for name, img in (("stripes", stripes), ("rosettes", rosettes),
                       ("spots", spots)):
         a = np.asarray(img)
         print(f"{name}: coverage={100 * (a > 32).mean():.1f}%  "
               f"mean_strength={a.mean() / 255:.3f}")
-    print("wrote:", sorted(os.listdir(OUT)))
+    print("wrote:", sorted(os.listdir(out_dir)))
 
 
 if __name__ == "__main__":
