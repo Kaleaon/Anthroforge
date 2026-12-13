@@ -106,7 +106,68 @@
   "fur": {
     "profile": "species.bear.coat"
   },
-  "materials": {},
+  "materials": {
+    "skin": {
+      "material": "skin_furred_base",
+      "palette": "bear.brown_moon",
+      "base": "#4A3525",
+      "sheen_tint": "#77603C"
+    },
+    "slots": {
+      "nose": {
+        "material": "nose_leather",
+        "base": "#1F1917",
+        "coat_weight": 0.65
+      },
+      "eyes": {
+        "material": "eye",
+        "iris_base": "#C78A2D",
+        "pupil": "round"
+      },
+      "teeth": {
+        "material": "teeth_enamel"
+      },
+      "mouth": {
+        "material": "tongue_mouth",
+        "coat_weight": 0.9
+      },
+      "claws": {
+        "material": "claw_keratin",
+        "base": "#2B241E"
+      },
+      "fur_card": {
+        "material": "fur_card",
+        "base": "#4A3525",
+        "sheen_tint": "#77603C"
+      }
+    },
+    "layers": [
+      {
+        "id": "moon_bear_chest_crescent",
+        "stack": "markings",
+        "kind": "preset",
+        "preset": "marking.bear.chest_crescent",
+        "regions": [
+          "torso.front"
+        ],
+        "colour": "#EFE6D2",
+        "opacity": 0.95,
+        "mirror": true
+      },
+      {
+        "id": "bear_muzzle_tan",
+        "stack": "markings",
+        "kind": "preset",
+        "preset": "marking.bear.muzzle_tan",
+        "regions": [
+          "muzzle"
+        ],
+        "colour": "#7A5C3E",
+        "opacity": 0.75,
+        "mirror": true
+      }
+    ]
+  },
   "identity": {},
   "provenance": {
     "source": "anthroforge-v2/presets-titan-batch1.md"
