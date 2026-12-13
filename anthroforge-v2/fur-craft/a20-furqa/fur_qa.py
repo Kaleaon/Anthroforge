@@ -217,34 +217,107 @@ def project(verts, view):
     return verts[:, [u, v]] * np.array([s, 1]), verts[:, axes[view][2]]
 
 
+_RASTER_CHUNK_PIXELS = 262_144
+
+
 def rasterize(pts2d, tris, res, extent):
     """Return (mask, summed_area_m2, mask_area_m2)."""
     lo, hi = extent
     scale = res / (hi - lo)
     P = (pts2d - lo) * scale
     mask = np.zeros((res, res), dtype=bool)
-    summed_px = 0.0
+    px_m2 = ((hi - lo) / res) ** 2
+    tris = np.asarray(tris, dtype=np.intp)
+    if tris.size == 0:
+        return mask, 0.0, 0.0
     T = P[tris]
     area2 = np.abs((T[:, 1, 0] - T[:, 0, 0]) * (T[:, 2, 1] - T[:, 0, 1])
                    - (T[:, 2, 0] - T[:, 0, 0]) * (T[:, 1, 1] - T[:, 0, 1])) / 2
     summed_px = float(area2.sum())
-    for tri in T:
-        mn = np.maximum(tri.min(axis=0).astype(int), 0)
-        mx = np.minimum(tri.max(axis=0).astype(int) + 1, res)
-        if (mx <= mn).any():
+
+    finite = np.isfinite(T).all(axis=(1, 2))
+    if not finite.any():
+        return mask, summed_px * px_m2, 0.0
+    T_fin = T if finite.all() else T[finite]
+
+    tmin = T_fin.min(axis=1)
+    tmax = T_fin.max(axis=1)
+    mn = np.clip(tmin, 0.0, float(res)).astype(np.int64)
+    mx = np.minimum(np.clip(tmax, -1.0, float(res)).astype(np.int64) + 1, res)
+
+    x0, y0 = T_fin[:, 0, 0], T_fin[:, 0, 1]
+    x1, y1 = T_fin[:, 1, 0], T_fin[:, 1, 1]
+    x2, y2 = T_fin[:, 2, 0], T_fin[:, 2, 1]
+    d = (y1 - y2) * (x0 - x2) + (x2 - x1) * (y0 - y2)
+
+    valid = (mx[:, 0] > mn[:, 0]) & (mx[:, 1] > mn[:, 1]) & (np.abs(d) >= 1e-12) & np.isfinite(d)
+    if not valid.any():
+        return mask, summed_px * px_m2, 0.0
+
+    mn = mn[valid]
+    mx = mx[valid]
+    x0, y0 = x0[valid], y0[valid]
+    x1, y1 = x1[valid], y1[valid]
+    x2, y2 = x2[valid], y2[valid]
+    d = d[valid]
+
+    dy12 = y1 - y2
+    dx21 = x2 - x1
+    dy20 = y2 - y0
+    dx02 = x0 - x2
+
+    w = mx[:, 0] - mn[:, 0]
+    h = mx[:, 1] - mn[:, 1]
+    counts = w * h
+    cum = np.cumsum(counts)
+    n_valid = len(counts)
+    chunk_limit = max(1, int(_RASTER_CHUNK_PIXELS))
+
+    start = 0
+    while start < n_valid:
+        base = int(cum[start - 1]) if start > 0 else 0
+        end = int(np.searchsorted(cum, base + chunk_limit, side="right"))
+        if end <= start:
+            # Single triangle whose bounding box exceeds chunk_limit: process in row strips
+            i = start
+            w_i = int(w[i])
+            strip_h = max(1, chunk_limit // w_i)
+            xs_row = np.arange(mn[i, 0], mx[i, 0], dtype=np.int64)
+            cx_row = xs_row + 0.5
+            dx_row = cx_row - x2[i]
+            for y_lo in range(int(mn[i, 1]), int(mx[i, 1]), strip_h):
+                y_hi = min(y_lo + strip_h, int(mx[i, 1]))
+                ys_strip = np.arange(y_lo, y_hi, dtype=np.int64)[:, None]
+                dy_strip = (ys_strip + 0.5) - y2[i]
+                a = (dy12[i] * dx_row[None, :] + dx21[i] * dy_strip) / d[i]
+                b = (dy20[i] * dx_row[None, :] + dx02[i] * dy_strip) / d[i]
+                c = 1 - a - b
+                inside = (a >= 0) & (b >= 0) & (c >= 0)
+                mask[y_lo:y_hi, mn[i, 0]:mx[i, 0]] |= inside
+            start += 1
             continue
-        ys, xs = np.mgrid[mn[1]:mx[1], mn[0]:mx[0]]
-        cx, cy = xs + 0.5, ys + 0.5
-        (x0, y0), (x1, y1), (x2, y2) = tri
-        d = (y1 - y2) * (x0 - x2) + (x2 - x1) * (y0 - y2)
-        if abs(d) < 1e-12:
-            continue
-        a = ((y1 - y2) * (cx - x2) + (x2 - x1) * (cy - y2)) / d
-        b = ((y2 - y0) * (cx - x2) + (x0 - x2) * (cy - y2)) / d
+
+        c_counts = counts[start:end]
+        total_px = int(cum[end - 1]) - base
+        local_tri = np.repeat(np.arange(end - start, dtype=np.intp), c_counts)
+        tri_idx = local_tri + start
+        offsets = np.cumsum(c_counts) - c_counts
+        local_idx = np.arange(total_px, dtype=np.int64) - offsets[local_tri]
+        dy_px, dx_px = np.divmod(local_idx, w[tri_idx])
+        xs = mn[tri_idx, 0] + dx_px
+        ys = mn[tri_idx, 1] + dy_px
+
+        dx = (xs + 0.5) - x2[tri_idx]
+        dy = (ys + 0.5) - y2[tri_idx]
+        d_px = d[tri_idx]
+        a = (dy12[tri_idx] * dx + dx21[tri_idx] * dy) / d_px
+        b = (dy20[tri_idx] * dx + dx02[tri_idx] * dy) / d_px
         c = 1 - a - b
         inside = (a >= 0) & (b >= 0) & (c >= 0)
-        mask[mn[1]:mx[1], mn[0]:mx[0]] |= inside
-    px_m2 = ((hi - lo) / res) ** 2
+        if inside.any():
+            mask[ys[inside], xs[inside]] = True
+        start = end
+
     return mask, summed_px * px_m2, float(mask.sum()) * px_m2
 
 
@@ -348,11 +421,16 @@ def score_lod(fur, res):
         if img is not None:
             tex_stats[name] = texture_metrics(img)
             mat_alpha[name] = tex_stats[name]["strand_fill_alpha"]
-    def alpha_of(tri_idx):
-        m = fur["tri_mat"][tri_idx]
-        if m < 0 or m >= len(fur["material_names"]):
-            return 0.8
-        return mat_alpha.get(fur["material_names"][m], 0.8)
+    mat_lookup = np.array(
+        [mat_alpha.get(name, 0.8) for name in fur["material_names"]],
+        dtype=np.float64,
+    )
+    tri_mat = np.asarray(fur["tri_mat"], dtype=np.int64)[:len(tris)]
+    if len(mat_lookup) > 0:
+        valid_mat = (tri_mat >= 0) & (tri_mat < len(mat_lookup))
+        ta = np.where(valid_mat, mat_lookup[np.where(valid_mat, tri_mat, 0)], 0.8)
+    else:
+        ta = np.full(len(tris), 0.8, dtype=np.float64)
     # views
     views = ["+x", "-x", "+z", "-z", "+y", "-y"]
     diag = []
@@ -369,7 +447,6 @@ def score_lod(fur, res):
         covs[view] = mask_area / hull if hull > 0 else 0.0
         areas[view] = mask_area
         # alpha-weighted summed area
-        ta = np.array([alpha_of(i) for i in range(len(tris))])
         T = pts2d[tris]
         a2 = np.abs((T[:, 1, 0] - T[:, 0, 0]) * (T[:, 2, 1] - T[:, 0, 1])
                     - (T[:, 2, 0] - T[:, 0, 0]) * (T[:, 1, 1] - T[:, 0, 1])) / 2
