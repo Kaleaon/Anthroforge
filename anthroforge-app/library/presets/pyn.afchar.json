@@ -79,7 +79,81 @@
   "fur": {
     "profile": "species.fennec.coat"
   },
-  "materials": {},
+  "materials": {
+    "skin": {
+      "material": "skin_furred_base",
+      "palette": "fennec.cream_sand",
+      "base": "#D9BD8F",
+      "sheen_tint": "#FAF5E8"
+    },
+    "slots": {
+      "bare_skin": {
+        "material": "skin_smooth",
+        "base": "#DFC2B0"
+      },
+      "nose": {
+        "material": "nose_leather",
+        "base": "#2A201C",
+        "coat_weight": 0.6
+      },
+      "eyes": {
+        "material": "eye",
+        "iris_base": "#3B281E",
+        "pupil": "vertical_slit"
+      },
+      "teeth": {
+        "material": "teeth_enamel"
+      },
+      "mouth": {
+        "material": "tongue_mouth",
+        "coat_weight": 0.85
+      },
+      "claws": {
+        "material": "claw_keratin",
+        "base": "#3A2F28"
+      },
+      "fur_card": {
+        "material": "fur_card",
+        "base": "#E6D7B8",
+        "sheen_tint": "#FAF5E8"
+      }
+    },
+    "layers": [
+      {
+        "id": "fennec_ventral_cream",
+        "stack": "markings",
+        "kind": "generator",
+        "regions": [
+          "torso.front",
+          "muzzle",
+          "ears.inner",
+          "feet"
+        ],
+        "generator": {
+          "kind": "countershade",
+          "params": {
+            "colour": "#F7F1E0",
+            "softness": 0.35
+          }
+        },
+        "opacity": 0.9,
+        "mirror": true
+      },
+      {
+        "id": "fennec_facial_tear_lines",
+        "stack": "markings",
+        "kind": "preset",
+        "preset": "marking.fennec.tear_stripe",
+        "regions": [
+          "head.face",
+          "muzzle"
+        ],
+        "colour": "#9C7A54",
+        "opacity": 0.75,
+        "mirror": true
+      }
+    ]
+  },
   "identity": {},
   "provenance": {
     "source": "anthroforge-v2/presets-titan-batch1.md"
