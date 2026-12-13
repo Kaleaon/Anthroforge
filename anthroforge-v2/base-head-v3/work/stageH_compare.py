@@ -1,5 +1,11 @@
-import bpy, os
+import bpy, os, sys
+from pathlib import Path
 from mathutils import Vector, Matrix
+
+_HERE = str(Path(__file__).resolve().parent)
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+from v3_render_common import place  # noqa: E402
 OUT="/home/hatch/workspace/anthroforge-v2/base-head-v3"
 def append_from(path, names):
     with bpy.data.libraries.load(path, link=False) as (src,dst):
@@ -31,16 +37,7 @@ world.node_tree.links.new(mix.outputs['Shader'], wo.inputs['Surface'])
 clay=bpy.data.materials.new("Clay")
 bsdf=clay.node_tree.nodes["Principled BSDF"]; bsdf.inputs["Base Color"].default_value=(0.72,0.62,0.52,1); bsdf.inputs["Roughness"].default_value=0.55
 bsdf.inputs["Subsurface Weight"].default_value=0.25
-def place(objs, xoff):
-    vs=[]
-    for ob in objs: vs += [ob.matrix_world @ v.co for v in ob.data.vertices]
-    L=max(v.y for v in vs)-min(v.y for v in vs)
-    c=Vector((sum(v.x for v in vs)/len(vs), sum(v.y for v in vs)/len(vs), sum(v.z for v in vs)/len(vs)))
-    M=Matrix.Translation(Vector((xoff,0,0))) @ Matrix.Scale(1.0/L,4) @ Matrix.Translation(-c)
-    for ob in objs:
-        ob.matrix_world = M @ ob.matrix_world
-        ob.data.materials.clear(); ob.data.materials.append(clay)
-place(v1,-1.18); place(v2,0.0); place(v3,1.18)
+place(v1, -1.18, clay); place(v2, 0.0, clay); place(v3, 1.18, clay)
 cd=bpy.data.cameras.new('C'); cd.lens=58
 cam=bpy.data.objects.new('C', cd); scene.collection.objects.link(cam); scene.camera=cam
 cam.location=Vector((0,3.8,0.12))

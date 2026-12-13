@@ -25,8 +25,12 @@ import bpy
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).parent))
+_CHARS = str(Path(__file__).resolve().parent.parent.parent)
+if _CHARS not in sys.path:
+    sys.path.insert(0, _CHARS)
 import kaleaon_fields as F
 from kaleaon_io import world_co, set_world
+from common.spatial import SpatialIndex
 
 CHAR = Path(__file__).resolve().parent.parent
 V = {k: float(v) for k, v in json.loads(
@@ -63,10 +67,11 @@ def ear_measure(ear, base_pt, tip_idx):
             "bbox": np.round(np.ptp(EW, axis=0), 4).tolist()}
 
 
+tw2_index = SpatialIndex(TW2)
 for sname in ("L", "R"):
     ear = objs[f"Ear_{sname}"]
     EW2, EM2 = world_co(ear)
-    d = np.sqrt(((EW2[:, None, :] - TW2[None, :, :]) ** 2).sum(-1)).min(axis=1)
+    d, _ = tw2_index.query(EW2)
     base_mask = d < np.percentile(d, 25)
     base = EW2[base_mask].mean(axis=0)
     idx0 = int(np.argmin(np.linalg.norm(TW - base, axis=1)))
