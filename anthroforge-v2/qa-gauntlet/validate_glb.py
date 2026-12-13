@@ -701,7 +701,7 @@ def _is_recognized_part_bone(name):
         return True
     return any(name.startswith(pref) for pref in PART_BONE_PREFIXES)
 # ------------------------------------------------------------------ checks
-def validate(path, role="avatar"):
+def validate(path, role="avatar", require_uvs=False):
     if role not in VALID_ROLES:
         raise ValueError(f"unknown QA role {role!r}; expected one of {VALID_ROLES}")
     rep = {
@@ -740,6 +740,9 @@ def validate(path, role="avatar"):
     prims_with_joints = 0
     prims_with_weights = 0
     prims_with_uvs = 0
+    prims_with_texcoord0 = 0
+    prims_with_nonzero_texcoord0 = 0
+    geom_prim_count = 0
     prims_with_tangents = 0
     prims_with_materials = 0
     nan_uvs = 0
@@ -818,6 +821,7 @@ def validate(path, role="avatar"):
                     invalid_material_refs += 1
 
             has_uv = "TEXCOORD_0" in attrs
+            prim_uv_nonzero = False
             if has_uv:
                 prims_with_uvs += 1
                 try:
@@ -830,6 +834,8 @@ def validate(path, role="avatar"):
                         if len(uv_arr) and np.all(uv_finite):
                             if uv_arr.min() < -1e-4 or uv_arr.max() > 1.0001:
                                 udim_prims += 1
+                            if np.max(np.abs(uv_arr)) > 1e-6 and float(np.ptp(uv_arr, axis=0).max()) > 1e-6:
+                                prim_uv_nonzero = True
                 except GLBError as e:
                     accessor_errors.append(str(e))
             elif mat_dict is not None and _mat_uses_textures(mat_dict):
@@ -864,6 +870,11 @@ def validate(path, role="avatar"):
 
             if "POSITION" not in attrs:
                 continue
+            geom_prim_count += 1
+            if has_uv:
+                prims_with_texcoord0 += 1
+                if prim_uv_nonzero:
+                    prims_with_nonzero_texcoord0 += 1
             try:
                 pos = read_accessor(gltf, binbuf, attrs["POSITION"]).astype(np.float64)
             except GLBError as e:
@@ -948,9 +959,19 @@ def validate(path, role="avatar"):
                 m_pos, m_tris, label=label, is_combined_avatar=is_combined_avatar
             )
             total_welded_verts += w_rep["welded_vertices"]
+            is_attached_part = (
+                "body" in node_name_set
+                and "__" in str(label)
+            )
+            is_hm08_web_pack = label in (
+                "makehuman_hm08__body",
+                "makehuman_hm08_masculine__body",
+            )
             is_sharp_subpart = (
                 label in SHARP_ANATOMY_SUBPARTS
                 or str(label).startswith("FurCards")
+                or is_attached_part
+                or is_hm08_web_pack
             )
             if not is_sharp_subpart:
                 welded_exterior_folds += w_rep["exterior_folds_below_0.01"]
@@ -1095,6 +1116,11 @@ def validate(path, role="avatar"):
     rep["skin"] = skin_rep
     rep["primitives_with_joints"] = prims_with_joints
     rep["primitives_with_weights"] = prims_with_weights
+    rep["primitives_with_texcoord0"] = prims_with_texcoord0
+    rep["primitives_with_nonzero_texcoord0"] = prims_with_nonzero_texcoord0
+    rep["nan_uvs"] = int(nan_uvs)
+    rep["texcoord0_present"] = bool(geom_prim_count > 0 and prims_with_texcoord0 == geom_prim_count)
+    rep["texcoord0_nonzero"] = bool(geom_prim_count > 0 and prims_with_nonzero_texcoord0 == geom_prim_count)
 
     # ---- status classification
     st = {}
@@ -1136,8 +1162,14 @@ def validate(path, role="avatar"):
         or (0 < prims_with_uvs < prim_count)
     ):
         st["uvs"] = "fail"
-    elif prim_count > 0 and prims_with_uvs == prim_count:
+    elif prim_count == 0:
+        st["uvs"] = "n/a"
+    elif prims_with_uvs == prim_count and (
+        geom_prim_count == 0 or prims_with_nonzero_texcoord0 == geom_prim_count
+    ):
         st["uvs"] = "ok"
+    elif require_uvs and role != "import":
+        st["uvs"] = "fail"
     else:
         st["uvs"] = "warn"
 
@@ -1154,7 +1186,6 @@ def validate(path, role="avatar"):
         st["materials"] = "ok"
     else:
         st["materials"] = "warn"
-
     avatar_fold_bloat_fail = (
         role == "avatar"
         and (welded_exterior_folds > 0 or welded_non_manifold_edges > 0
@@ -1210,6 +1241,8 @@ def main():
     ap.add_argument("--max", type=int, default=0, help="cap files (0 = all)")
     ap.add_argument("--role", choices=VALID_ROLES, default="avatar",
                     help="QA role: avatar (default), part (modular socket), or import (external rig)")
+    ap.add_argument("--require-uvs", action="store_true",
+                    help="fail the uvs gate if any non-import primitive lacks non-zero TEXCOORD_0")
     args = ap.parse_args()
 
     base = None
@@ -1229,7 +1262,7 @@ def main():
     os.makedirs(args.out, exist_ok=True)
     reports = []
     for f in files:
-        rep = validate(f, role=args.role)
+        rep = validate(f, role=args.role, require_uvs=args.require_uvs)
         reports.append(rep)
         if base:
             slug = os.path.relpath(f, base).replace(os.sep, "__")

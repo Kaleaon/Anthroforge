@@ -56,12 +56,19 @@ def _freeze_base_package(pkg: "BasePackage") -> "BasePackage":
         "tissue_lin",
         "tissue_sag",
         "posture_tilt",
+        "uvs",
+        "uv_triangles",
+        "mirror_partners",
+        "vertex_regions",
+        "face_group_ids",
+        "uv_seam_map",
     ):
         _freeze_array(getattr(pkg, attr))
     for mp in pkg.meshes.values():
         _freeze_array(mp.positions)
         _freeze_array(mp.triangles)
         _freeze_array(mp.edges)
+        _freeze_array(mp.uvs)
     for gmap in pkg.vertex_groups.values():
         for arr in gmap.values():
             _freeze_array(arr)
@@ -109,6 +116,7 @@ class MeshPart:
     triangles: np.ndarray      # (n_tris, 3) int64
     edges: np.ndarray          # (n_edges, 2) int32
     role: str = "surface"      # "surface" | "part" | "anatomy"
+    uvs: np.ndarray | None = None  # (n_verts, 2) float32, [0, 1]
 
     @property
     def n_verts(self) -> int:
@@ -152,6 +160,7 @@ class BasePackage:
     tissue_lin: np.ndarray | None = None             # (n_verts, 3) float64
     tissue_sag: np.ndarray | None = None             # (n_verts, 3) float64
     posture_tilt: np.ndarray | None = None           # (n_verts, 3) float64
+    uv_seam_map: np.ndarray | None = None            # optional (n_seams, 2) int32
 
     # Multi-mesh head fields (populated for base-head-v5)
     kind: str = "body"                               # "body" | "head"
@@ -354,6 +363,7 @@ class BaseRegistry:
                 tissue_lin = opt_arr("tissue_lin", np.float64)
                 tissue_sag = opt_arr("tissue_sag", np.float64)
                 posture_tilt = opt_arr("posture_tilt", np.float64)
+                uv_seam_map = opt_arr("uv_seam_map", np.int32)
 
                 meshes: dict[str, MeshPart] = {}
                 for mesh_meta in rec.get("meshes", ()):
@@ -366,12 +376,14 @@ class BaseRegistry:
                         medges = data[medges_key].astype(np.int32)
                     else:
                         medges = np.zeros((0, 2), dtype=np.int32)
+                    muvs = opt_arr(f"mesh__{mname}__uvs", np.float32)
                     meshes[mname] = MeshPart(
                         name=mname,
                         positions=mpos,
                         triangles=mtris,
                         edges=medges,
                         role=mrole,
+                        uvs=muvs,
                     )
 
                 layer_maps: dict[str, np.ndarray] = {}
@@ -400,10 +412,19 @@ class BaseRegistry:
                 f"base {rid!r}: source_verts ({source_n_verts}) cannot be smaller "
                 f"than package vertex count ({len(positions)})"
             )
-        if (uvs is None) != (uv_triangles is None):
+        if uv_triangles is not None and uvs is None:
             raise BaseRecordError(
                 f"base {rid!r}: uvs and uv_triangles must both be present or both absent"
             )
+        if uvs is not None and uv_triangles is None:
+            if (
+                uvs.ndim != 2
+                or uvs.shape != (len(positions), 2)
+                or not np.isfinite(uvs).all()
+            ):
+                raise BaseRecordError(
+                    f"base {rid!r}: uvs without uv_triangles must be finite with shape ({len(positions)}, 2)"
+                )
         if uvs is not None and uv_triangles is not None:
             if uvs.ndim != 2 or uvs.shape[1] != 2 or not np.isfinite(uvs).all():
                 raise BaseRecordError(f"base {rid!r}: invalid uvs array shape/finiteness")
@@ -461,6 +482,7 @@ class BaseRegistry:
             tissue_lin=tissue_lin,
             tissue_sag=tissue_sag,
             posture_tilt=posture_tilt,
+            uv_seam_map=uv_seam_map,
             kind=kind,
             meshes=meshes,
             vertex_groups=vertex_groups,
