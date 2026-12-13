@@ -282,7 +282,9 @@ class Library:
             sliders_sig = _json_folder_signature(sliders_dir)
             couplings_sig = _json_folder_signature(couplings_dir)
             bases_sig = _json_folder_signature(bases_dir)
-            materials_sig = _json_folder_signature(materials_dir) if materials_dir.is_dir() else None
+            materials_sig = (
+                _json_folder_signature(materials_dir) if materials_dir.is_dir() else None
+            )
             fur_sig = _json_folder_signature(fur_dir) if fur_dir.is_dir() else None
 
             entry = _LIBRARY_CACHE.get(cache_key)
@@ -314,22 +316,20 @@ class Library:
                 if (entry is not None and bases_sig is not None and entry.bases_sig == bases_sig)
                 else BaseRegistry(bases_dir)
             )
-            if materials_dir.is_dir():
-                materials = (
-                    entry.materials
-                    if (entry is not None and materials_sig is not None and entry.materials_sig == materials_sig)
-                    else MaterialRegistry.from_folder(materials_dir)
+            materials = (
+                entry.materials
+                if (entry is not None and entry.materials_sig == materials_sig)
+                else (
+                    MaterialRegistry.from_folder(materials_dir)
+                    if materials_dir.is_dir()
+                    else None
                 )
-            else:
-                materials = None
-            if fur_dir.is_dir():
-                fur = (
-                    entry.fur
-                    if (entry is not None and fur_sig is not None and entry.fur_sig == fur_sig)
-                    else FurLibrary(fur_dir)
-                )
-            else:
-                fur = None
+            )
+            fur = (
+                entry.fur
+                if (entry is not None and entry.fur_sig == fur_sig)
+                else (FurLibrary(fur_dir) if fur_dir.is_dir() else None)
+            )
             # Re-stat after loading if any signature was None (impossible if load succeeded,
             # but keeps types crisp).
             sliders_sig = sliders_sig if sliders_sig is not None else (_json_folder_signature(sliders_dir) or ())
@@ -370,6 +370,7 @@ class Library:
         """Clear the shared Library cache (primarily for tests)."""
         with _LIBRARY_CACHE_LOCK:
             _LIBRARY_CACHE.clear()
+            _SUBMESH_TOPO_CACHE.clear()
 
 
 @dataclass
