@@ -1932,8 +1932,16 @@ def compute_vertex_normals(positions: np.ndarray, triangles: np.ndarray) -> np.n
 
     tri_pos = pos[tris]
     fn = np.cross(tri_pos[:, 1] - tri_pos[:, 0], tri_pos[:, 2] - tri_pos[:, 0])
-    vn = np.zeros_like(pos, dtype=np.float64)
-    np.add.at(vn, tris.ravel(), np.repeat(fn, 3, axis=0))
+    n_verts = len(pos)
+    t0, t1, t2 = tris[:, 0], tris[:, 1], tris[:, 2]
+    vn = np.empty_like(pos, dtype=np.float64)
+    for axis in range(3):
+        w = fn[:, axis]
+        vn[:, axis] = (
+            np.bincount(t0, weights=w, minlength=n_verts)
+            + np.bincount(t1, weights=w, minlength=n_verts)
+            + np.bincount(t2, weights=w, minlength=n_verts)
+        )
     ln = np.linalg.norm(vn, axis=1, keepdims=True)
     unit = np.where(ln > 1e-12, vn / np.maximum(ln, 1e-12), np.array([0.0, 1.0, 0.0]))
     return np.ascontiguousarray(unit, dtype=np.float32)
@@ -2087,11 +2095,22 @@ def compute_tangents(
     sdir = (duv2[:, 1:2] * e1 - duv1[:, 1:2] * e2) * inv_det[:, None]
     tdir = (duv1[:, 0:1] * e2 - duv2[:, 0:1] * e1) * inv_det[:, None]
 
-    tan1 = np.zeros_like(pos)
-    tan2 = np.zeros_like(pos)
-    for corner in (i0, i1, i2):
-        np.add.at(tan1, corner, sdir)
-        np.add.at(tan2, corner, tdir)
+    n_verts = len(pos)
+    tan1 = np.empty_like(pos)
+    tan2 = np.empty_like(pos)
+    for axis in range(3):
+        sw = sdir[:, axis]
+        tw = tdir[:, axis]
+        tan1[:, axis] = (
+            np.bincount(i0, weights=sw, minlength=n_verts)
+            + np.bincount(i1, weights=sw, minlength=n_verts)
+            + np.bincount(i2, weights=sw, minlength=n_verts)
+        )
+        tan2[:, axis] = (
+            np.bincount(i0, weights=tw, minlength=n_verts)
+            + np.bincount(i1, weights=tw, minlength=n_verts)
+            + np.bincount(i2, weights=tw, minlength=n_verts)
+        )
 
     t_ortho = tan1 - nrm * np.einsum("ij,ij->i", nrm, tan1)[:, None]
     t_len = np.linalg.norm(t_ortho, axis=1)
