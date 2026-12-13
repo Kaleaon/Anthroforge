@@ -56,15 +56,14 @@ import bpy
 import numpy as np
 from mathutils import Matrix, Vector
 from mathutils.bvhtree import BVHTree
-from scipy.spatial import cKDTree
 
-
-def world_co(o):
-    M = np.array(o.matrix_world)
-    co = np.empty(len(o.data.vertices) * 3)
-    o.data.vertices.foreach_get("co", co)
-    co = co.reshape(-1, 3)
-    return co @ M[:3, :3].T + M[:3, 3], M
+_CHARS_DIR = str(Path(__file__).resolve().parent.parent)
+_V2 = str(Path(__file__).resolve().parents[2])
+for _p in (_CHARS_DIR, _V2):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+from common.spatial import SpatialIndex  # noqa: E402
+from v2_common.geom import world_co  # noqa: E402
 
 
 def set_world(o, W, M):
@@ -203,7 +202,7 @@ def build_head(char, vector, base, outdir, tongue_scale=1.0,
                         float,
                     )
                     _tw, _ = world_co(_target)
-                    _tree = cKDTree(_rw)
+                    _tree = SpatialIndex(_rw)
                     _dists, _nn = _tree.query(_tw)
                     for _g in _ref.vertex_groups:
                         if _tname == "Tongue" and not _g.name.startswith("Tongue"):
@@ -477,13 +476,14 @@ def build_head(char, vector, base, outdir, tongue_scale=1.0,
 
     # ------------------------------------------------------------- ears
     ear_report = {}
+    tw2_index = SpatialIndex(TW2)
     for sname in ("L", "R"):
         ear = objs[f"Ear_{sname}"]
         EW2, EM2 = world_co(ear)
         # base = ear verts nearest the DEFORMED skull surface (divergence
         # from Sen, see header); re-seat by the local surface delta so the
         # ear keeps its original offset from the skull
-        d = np.sqrt(((EW2[:, None, :] - TW2[None, :, :]) ** 2).sum(-1)).min(axis=1)
+        d, _ = tw2_index.query(EW2)
         base_mask = d < np.percentile(d, 25)
         ebase = EW2[base_mask].mean(axis=0)
         # material-point delta: the tissue vertex nearest the ear base
@@ -666,14 +666,13 @@ def build_head(char, vector, base, outdir, tongue_scale=1.0,
     rim_j_set = set()
     if len(tcage) > 0 and len(jcage) > 0:
         TP_b, JP_b = TW[tcage], JW0[jcage]
-        d_b = np.sqrt(((TP_b[:, None, :] - JP_b[None, :, :]) ** 2).sum(-1))
-        jmin_b = d_b.argmin(axis=1)
-        rim_ti = np.where(d_b[np.arange(len(TP_b)), jmin_b] < 0.0012 * L)[0]
+        d_b_min, jmin_b = SpatialIndex(JP_b).query(TP_b)
+        rim_ti = np.where(d_b_min < 0.0012 * L)[0]
         rim_ji = jmin_b[rim_ti]
 
         if len(rim_ti) > 0:
             rim_pts_jb = JP_b[rim_ji]
-            dj_b = np.sqrt(((JP_b[:, None, :] - rim_pts_jb[None, :, :]) ** 2).sum(-1)).min(axis=1)
+            dj_b, _ = SpatialIndex(rim_pts_jb).query(JP_b)
             grade_jc = np.exp(-((dj_b / (0.018 * L)) ** 2))
             JC_tis_target = eval_tissue_stack(JW0[jcage])
             JW_cur, JM_cur = world_co(jaw)
