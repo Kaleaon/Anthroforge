@@ -234,6 +234,7 @@ class Character:
         anatomy_library: AnatomyLibrary | None = None,
         body_plan: str | None = None,
         adult_content_enabled: bool | None = None,
+        strict_parts: bool = True,
         materials: Any | None = None,
         fur: Any | None = None,
     ) -> ValidationReport:
@@ -281,8 +282,13 @@ class Character:
                 lib,
                 body_plan=plan,
                 adult_content_enabled=adult,
+                strict_unknown=strict_parts,
             )
             report.errors.extend(anatomy_report.errors)
+            for warning in anatomy_report.warnings:
+                report.warnings.append(
+                    ClampWarning("anatomy_part", 0.0, 0.0, "anatomy", warning)
+                )
         if materials is not None:
             report.errors.extend(materials.validate_character_materials(self.materials))
         if fur is not None:

@@ -93,12 +93,20 @@
       Object.keys(state.sos || {}).forEach(function (k) { sliders['sos.' + k] = state.sos[k]; });
       Object.keys(state.drivers || {}).forEach(function (k) { sliders['driver.' + k] = state.drivers[k]; });
 
-      var parts = Object.keys(state.equipped || {}).map(function (slot) {
-        return { slot: slot, part: state.equipped[slot] };
-      });
+      var studioLoader = global.AFStudioLoader || null;
+      var parts = (studioLoader && typeof studioLoader.serializeEquippedParts === 'function')
+        ? studioLoader.serializeEquippedParts()
+        : Object.keys(state.equipped || {}).map(function (slot) {
+            return { slot: slot, part: state.equipped[slot] };
+          });
       if (Array.isArray(storedCanonicalParts) && storedCanonicalParts.length) {
         storedCanonicalParts.forEach(function (entry) {
-          parts.push(cloneJson(entry));
+          var alreadyPresent = parts.some(function (p) {
+            return p && entry && p.slot === entry.slot && p.part === entry.part;
+          });
+          if (!alreadyPresent) {
+            parts.push(cloneJson(entry));
+          }
         });
       }
 
@@ -140,6 +148,15 @@
         head_shape: cloneJson(state.headShape || {}),
         head_sculpt: headSculptPayload
       };
+      if (typeof state.adultContentEnabled === 'boolean' || studioLoader) {
+        identity.adult_content_enabled = !!state.adultContentEnabled;
+      }
+      if (studioLoader && state.equipped && typeof state.equipped === 'object') {
+        identity.web_equipped = cloneJson(state.equipped);
+      }
+      if (state.accessories && typeof state.accessories === 'object') {
+        identity.accessories = cloneJson(state.accessories);
+      }
       if (storedUnmappedSliders && Object.keys(storedUnmappedSliders).length) {
         identity.unmapped_sliders = cloneJson(storedUnmappedSliders);
       }
@@ -265,10 +282,19 @@
         });
       }
 
+      var studioLoader = global.AFStudioLoader || null;
+      if (typeof identity.adult_content_enabled === 'boolean') {
+        state.adultContentEnabled = identity.adult_content_enabled;
+      }
       if (identity.equipped && typeof identity.equipped === 'object' && !Array.isArray(identity.equipped) && state.equipped) {
         Object.keys(identity.equipped).forEach(function (slot) {
           if (slot in state.equipped && typeof identity.equipped[slot] === 'string' && identity.equipped[slot]) {
-            state.equipped[slot] = identity.equipped[slot];
+            var pid = identity.equipped[slot];
+            if (!state.adultContentEnabled && studioLoader && typeof studioLoader.isPartAdultOnly === 'function' && studioLoader.isPartAdultOnly(pid)) {
+              state.equipped[slot] = 'pelvis_smooth';
+            } else {
+              state.equipped[slot] = pid;
+            }
           }
         });
       }
@@ -278,13 +304,23 @@
         var isWebSlot = vocab && typeof vocab.isWebEquippedSlot === 'function'
           ? vocab.isWebEquippedSlot(entry.slot)
           : (state.equipped && entry.slot in state.equipped);
-        if (entry.slot && entry.part && state.equipped && entry.slot in state.equipped) {
-          state.equipped[entry.slot] = entry.part;
-        }
         if (!isWebSlot) {
           storedCanonicalParts.push(cloneJson(entry));
         }
       });
+      if (studioLoader && typeof studioLoader.restoreEquippedParts === 'function') {
+        studioLoader.restoreEquippedParts(record);
+      } else {
+        (record.parts || []).forEach(function (entry) {
+          if (entry && entry.slot && entry.part && state.equipped && entry.slot in state.equipped) {
+            if (!state.adultContentEnabled && studioLoader && typeof studioLoader.isPartAdultOnly === 'function' && studioLoader.isPartAdultOnly(entry.part)) {
+              state.equipped[entry.slot] = 'pelvis_smooth';
+            } else {
+              state.equipped[entry.slot] = entry.part;
+            }
+          }
+        });
+      }
 
       var sc = getShareCode();
       var sculptMod = getSculpt();
