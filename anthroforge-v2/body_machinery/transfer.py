@@ -11,6 +11,101 @@ from .axes import limb_params, sstep, torso_params
 from .labels import chain_of, seg_params
 
 
+def belly_mask(
+    hv: np.ndarray,
+    thv: np.ndarray,
+    rv: np.ndarray,
+    L: float,
+    h_star: float,
+) -> np.ndarray:
+    """Canonical mask (doc 6.1): geodesic falloff from navel, r = 0.35 L."""
+    dh = hv - h_star
+    da = np.abs(thv) * rv
+    rho = np.sqrt(dh ** 2 * L ** 2 + da ** 2) / (0.35 * L)
+    w = 0.5 * (1 + np.cos(np.pi * np.clip((rho - 0.65) / 0.35, 0, 1)))
+    w[rho <= 0.65] = 1.0
+    return w
+
+
+def field_eval(
+    hq: np.ndarray,
+    tq: np.ndarray,
+    *,
+    H: np.ndarray,
+    TH: np.ndarray,
+    DR: np.ndarray,
+    DZ: np.ndarray,
+    SIG_H: float,
+    SIG_A: float,
+    arc,
+    idx: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """2D Gaussian kernel evaluation of ``(DR, DZ)`` in ``(h, arc(|theta|, h))``."""
+    if idx is None:
+        idx = np.arange(len(H))
+    dh = (H[idx][:, None] - hq[None, :]) / SIG_H
+    da = (arc(TH[idx], H[idx])[:, None] - arc(np.abs(tq), hq)[None, :]) / SIG_A
+    w = np.exp(-0.5 * (dh ** 2 + da ** 2))
+    ws = w.sum(axis=0) + 1e-12
+    return (
+        (w * DR[idx][:, None]).sum(axis=0) / ws,
+        (w * DZ[idx][:, None]).sum(axis=0) / ws,
+    )
+
+
+def shipped_residuals(
+    delta: np.ndarray,
+    *,
+    mh_pos: np.ndarray,
+    mh_ctr: np.ndarray,
+    mh_axis: np.ndarray,
+    mh_crotch: float,
+    L_mh: float,
+    act_idx: np.ndarray,
+    mh_w: np.ndarray,
+    src_surf: ParamSurface,
+    mh_tris: np.ndarray,
+    src_verts: np.ndarray,
+    sk_w_all: np.ndarray,
+    skP_fat: np.ndarray,
+    param_coords,
+    pct_cm,
+) -> dict:
+    """Forward + coverage-matched backward surface residuals of the FINAL
+    field (result verts in param space vs source fat surface)."""
+    P_res, _ = param_coords(mh_pos + delta, mh_ctr, mh_axis, mh_crotch, L_mh)
+    core = act_idx[mh_w[act_idx] > 0.5]
+    _, d_fwd = src_surf.closest(P_res[core])
+    faces = []
+    for f in mh_tris:
+        if np.all(mh_w[f] > 0.003):
+            u = P_res[f][:, 0]
+            if np.max(u) - np.min(u) < 0.5:
+                faces.append(f)
+    surf = ParamSurface(P_res, np.array(faces))
+    src_core = src_verts[sk_w_all[src_verts] > 0.5]
+    pts_2d = P_res[np.unique(faces)][:, :2]
+    q_2d = skP_fat[src_core][:, :2]
+    try:
+        from scipy.spatial import cKDTree
+
+        dd_uv, _ = cKDTree(pts_2d).query(q_2d)
+    except ImportError:
+        dd_uv = np.empty(len(q_2d))
+        for s0 in range(0, len(q_2d), 256):
+            q = q_2d[s0 : s0 + 256]
+            d2 = np.sum((q[:, None, :] - pts_2d[None, :, :]) ** 2, axis=2)
+            dd_uv[s0 : s0 + 256] = np.sqrt(d2.min(axis=1))
+    matched = dd_uv < 0.05
+    _, d_bwd = surf.closest(skP_fat[src_core][matched])
+    return {
+        "forward_hm08_to_source": pct_cm(d_fwd),
+        "backward_source_to_hm08_matched": pct_cm(d_bwd),
+        "backward_coverage": float(matched.mean()),
+        "backward_n": int(matched.sum()),
+    }
+
+
 def pair_field(
     sa: np.ndarray,
     sb: np.ndarray,

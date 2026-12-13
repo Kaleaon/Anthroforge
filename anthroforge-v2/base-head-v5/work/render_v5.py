@@ -2,8 +2,14 @@
 three-quarter (-25 deg). Cycles CPU (Workbench/EEVEE need libEGL, absent on
 this VM), single clay material override, flat grey world + two sun lights --
 flat studio, NO HDRI (v4 shipped no renders at all). Does not save the blend."""
-import bpy, math, os
+import bpy, math, os, sys
+from pathlib import Path
 from mathutils import Vector, Matrix
+
+_V2 = str(Path(__file__).resolve().parents[2])
+if _V2 not in sys.path:
+    sys.path.insert(0, _V2)
+from v2_common.blender_scene import sun  # noqa: E402
 OUT = "/home/hatch/workspace/anthroforge-v2/base-head-v5"
 bpy.ops.wm.open_mainfile(filepath=OUT + "/neutral_base_head_v5.blend")
 REF = ["Skull", "SkullMandible", "Muscles"]
@@ -19,13 +25,9 @@ world = bpy.data.worlds.new('W'); scene.world = world
 bg = world.node_tree.nodes['Background']
 bg.inputs['Color'].default_value = (0.16, 0.16, 0.17, 1.0)
 bg.inputs['Strength'].default_value = 1.15
-def sun(name, rot, energy, color=(1, 1, 1)):
-    d = bpy.data.lights.new(name, 'SUN'); d.energy = energy; d.color = color
-    o = bpy.data.objects.new(name, d); o.rotation_euler = rot
-    scene.collection.objects.link(o)
-sun('KeySun', (math.radians(55), math.radians(10), math.radians(35)), 3.2)
-sun('FillSun', (math.radians(70), math.radians(-15), math.radians(-120)), 1.1, (0.9, 0.95, 1.0))
-sun('BackSun', (math.radians(100), math.radians(20), math.radians(160)), 1.6, (1.0, 0.98, 0.92))
+sun(scene, 'KeySun', (math.radians(55), math.radians(10), math.radians(35)), 3.2)
+sun(scene, 'FillSun', (math.radians(70), math.radians(-15), math.radians(-120)), 1.1, (0.9, 0.95, 1.0))
+sun(scene, 'BackSun', (math.radians(100), math.radians(20), math.radians(160)), 1.6, (1.0, 0.98, 0.92))
 clay = bpy.data.materials.new("Clay")
 bsdf = clay.node_tree.nodes["Principled BSDF"]
 bsdf.inputs["Base Color"].default_value = (0.72, 0.70, 0.68, 1)

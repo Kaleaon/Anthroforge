@@ -236,7 +236,6 @@ class Library:
                 fur = entry.fur
             else:
                 fur = FurLibrary(fur_dir)
-
             # Re-stat after loading if any signature was None (impossible if load succeeded,
             # but keeps types crisp).
             sliders_sig = sliders_sig if sliders_sig is not None else (_json_folder_signature(sliders_dir) or ())
@@ -413,10 +412,17 @@ def _extract_group_submesh(
         return positions, normals, triangles, uv_triangles
     sub_tris_global = triangles[face_mask]
     sub_uv_tris = uv_triangles[face_mask]
-    used_verts, inv = np.unique(sub_tris_global.ravel(), return_inverse=True)
+    n_verts = len(positions)
+    used = np.zeros(n_verts, dtype=bool)
+    used[sub_tris_global] = True
+    if used.all():
+        return positions, normals, sub_tris_global, sub_uv_tris
+    used_verts = np.flatnonzero(used)
+    remap = np.empty(n_verts, dtype=np.int64)
+    remap[used_verts] = np.arange(len(used_verts), dtype=np.int64)
     sub_pos = positions[used_verts]
     sub_nrm = normals[used_verts]
-    sub_tris = inv.reshape(-1, 3)
+    sub_tris = remap[sub_tris_global]
     return sub_pos, sub_nrm, sub_tris, sub_uv_tris
 
 
