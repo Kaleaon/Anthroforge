@@ -93,6 +93,22 @@ CARRIED_PREFIXES: dict[str, str] = {
     "driver.": "drivers",
 }
 
+# Procedural web UI equipment slots carried under identity.equipped
+# rather than canonical anatomy parts[].
+WEB_EQUIPPED_SLOTS: tuple[str, ...] = (
+    "head",
+    "ears",
+    "torso",
+    "armL",
+    "armR",
+    "legL",
+    "legR",
+    "wings",
+    "tail",
+    "pelvis",
+)
+_WEB_EQUIPPED_SLOT_SET = frozenset(WEB_EQUIPPED_SLOTS)
+
 _CANONICAL_TO_WEB: dict[str, tuple[str, float]] = {
     canonical: (web, 1.0 / scale)
     for web, (canonical, scale) in SLIDER_MAP.items()
@@ -162,12 +178,34 @@ def translate_record(record: dict) -> tuple[dict, list[str]]:
             sliders_out[sid] = value
     out["sliders"] = sliders_out
 
+    # -- parts: move procedural web slots into identity.equipped ----------
+    raw_parts = record.get("parts")
+    carried_equipped: dict[str, str] = {}
+    if isinstance(raw_parts, list):
+        parts_out: list[Any] = []
+        for entry in raw_parts:
+            if (
+                isinstance(entry, dict)
+                and isinstance(entry.get("slot"), str)
+                and entry["slot"] in _WEB_EQUIPPED_SLOT_SET
+                and isinstance(entry.get("part"), str)
+                and entry["part"]
+            ):
+                carried_equipped[entry["slot"]] = entry["part"]
+            else:
+                parts_out.append(entry)
+        out["parts"] = parts_out
+
     # -- carried values live under identity (free-form, preserved) --------
     identity_out: dict = dict(identity_in)
     for section, values in carried.items():
         merged = dict(identity_out.get(section) or {})
         merged.update(values)
         identity_out[section] = merged
+    if carried_equipped:
+        merged_equipped = dict(identity_out.get("equipped") or {})
+        merged_equipped.update(carried_equipped)
+        identity_out["equipped"] = merged_equipped
     if unmapped:
         merged_unmapped = dict(identity_out.get("unmapped_sliders") or {})
         merged_unmapped.update(unmapped)

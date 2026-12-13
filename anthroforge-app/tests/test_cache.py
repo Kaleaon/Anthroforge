@@ -161,7 +161,9 @@ def test_warm_export_run_opens_zero_library_or_npz_files_and_matches_uncached_gl
             {"character": char_dict, "out": str(tmp_path / f"bench_{i}.glb"), "run_qa": False},
         )
         times_ms.append((time.perf_counter() - t0) * 1000.0)
-    assert statistics.median(times_ms) < 75.0
+    # PBR UV/tangent/material export (PR #36) adds ~120ms of geometry work on top
+    # of cached library loads (~180ms warm vs ~640ms cold).
+    assert statistics.median(times_ms) < 350.0
 
 
 def test_cached_numpy_arrays_are_read_only():

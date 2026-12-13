@@ -45,8 +45,167 @@
       "morph.": "morphs",
       "sos.": "sos",
       "driver.": "drivers"
-    }
+    },
+    "web_equipped_slots": [
+      "head",
+      "ears",
+      "torso",
+      "armL",
+      "armR",
+      "legL",
+      "legR",
+      "wings",
+      "tail",
+      "pelvis"
+    ],
+    "canonical_sliders": [
+      "body.arms.delts",
+      "body.belly.pot",
+      "body.belly.protrusion",
+      "body.build.bara_strongman",
+      "body.build.chest_width",
+      "body.build.muscle",
+      "body.build.tissue_strongman",
+      "body.chest.broadness",
+      "body.chubby",
+      "body.definition.back",
+      "body.definition.dial",
+      "body.definition.flat_abs",
+      "body.definition.pecs_crease",
+      "body.definition.traps_valleys",
+      "body.definition.vline",
+      "body.distribution",
+      "body.forearm.mass",
+      "body.himbo.arms_biceps",
+      "body.himbo.arms_biceps_back",
+      "body.himbo.arms_brachio",
+      "body.himbo.arms_delts_shape",
+      "body.himbo.arms_delts_upper",
+      "body.himbo.arms_fore",
+      "body.himbo.arms_shoulders",
+      "body.himbo.arms_side",
+      "body.himbo.arms_traps",
+      "body.himbo.arms_traps_meat",
+      "body.himbo.arms_traps_push",
+      "body.himbo.belly_smooth",
+      "body.himbo.body_mass",
+      "body.himbo.bubble_butt",
+      "body.himbo.butt_booty",
+      "body.himbo.butt_saggy",
+      "body.himbo.butt_tighten",
+      "body.himbo.lean",
+      "body.himbo.legs_calf_size",
+      "body.himbo.legs_calf_width",
+      "body.himbo.legs_chubby",
+      "body.himbo.legs_glutes",
+      "body.himbo.legs_size",
+      "body.himbo.legs_thigh",
+      "body.himbo.legs_thinner",
+      "body.himbo.pecs_clavicle",
+      "body.himbo.pecs_lower",
+      "body.himbo.pecs_mass",
+      "body.himbo.pecs_minor",
+      "body.himbo.pecs_saggy",
+      "body.himbo.pecs_width",
+      "body.himbo.torso_back_center",
+      "body.himbo.torso_back_obliques",
+      "body.himbo.torso_back_serratus_mid",
+      "body.himbo.torso_back_shape",
+      "body.himbo.torso_back_size",
+      "body.himbo.torso_back_slope",
+      "body.himbo.torso_belly",
+      "body.himbo.torso_belly_chub",
+      "body.himbo.torso_belly_lhandles",
+      "body.himbo.torso_hip",
+      "body.himbo.torso_ribs_definition",
+      "body.himbo.torso_shoulder_inc",
+      "body.himbo.torso_ster_depth",
+      "body.himbo.torso_ster_height",
+      "body.himbo.torso_ster_width",
+      "body.himbo.torso_waist_size",
+      "body.himbo.torso_width",
+      "body.himbo.weight_0_to_1",
+      "body.muscle",
+      "body.neck.mass",
+      "body.pecs.size",
+      "body.tissue.level",
+      "body.tissue.mass_smooth",
+      "body.torso.lower",
+      "body.torso.mass",
+      "head.brow.continuity",
+      "head.brow.padding",
+      "head.brow.position",
+      "head.brow.projection",
+      "head.brow.scowl",
+      "head.brow.shelf",
+      "head.brow.thickness",
+      "head.cheek.width",
+      "head.cranium.height",
+      "head.cranium.length",
+      "head.cranium.rise",
+      "head.cranium.width",
+      "head.ear.base_height",
+      "head.ear.length",
+      "head.ear.spread",
+      "head.ear.tilt",
+      "head.ear.tip_height",
+      "head.ear.tip_point",
+      "head.ear.width",
+      "head.eye.forwardness",
+      "head.eye.size",
+      "head.eye.spacing",
+      "head.forehead.width",
+      "head.jaw.depth",
+      "head.jaw.depth_profile",
+      "head.jaw.length",
+      "head.jaw.width",
+      "head.muzzle.depth",
+      "head.muzzle.length",
+      "head.muzzle.taper",
+      "head.muzzle.width",
+      "head.nose.size",
+      "head.orbit.height",
+      "head.orbit.rise",
+      "head.ruff.volume",
+      "head.stop.angle",
+      "head.stop.depth"
+    ]
   };
+
+  var CANONICAL_SLIDER_SET = {};
+  AF_VOCABULARY.canonical_sliders.forEach(function (sid) {
+    CANONICAL_SLIDER_SET[sid] = true;
+  });
+
+  var WEB_EQUIPPED_SLOT_SET = {};
+  AF_VOCABULARY.web_equipped_slots.forEach(function (slot) {
+    WEB_EQUIPPED_SLOT_SET[slot] = true;
+  });
+
+  function isCanonicalSlider(sliderId) {
+    return typeof sliderId === 'string' && Object.prototype.hasOwnProperty.call(CANONICAL_SLIDER_SET, sliderId);
+  }
+
+  function isWebEquippedSlot(slot) {
+    return typeof slot === 'string' && Object.prototype.hasOwnProperty.call(WEB_EQUIPPED_SLOT_SET, slot);
+  }
+
+  function validateRecord(record) {
+    var errors = [];
+    var unknownSliders = [];
+    var sliders = (record && record.sliders && typeof record.sliders === 'object') ? record.sliders : {};
+    Object.keys(sliders).forEach(function (sid) {
+      if (!isCanonicalSlider(sid)) {
+        unknownSliders.push(sid);
+        errors.push("unknown slider id: '" + sid + "' (not in the slider registry)");
+      }
+    });
+    return {
+      ok: errors.length === 0,
+      errors: errors,
+      unknownSliders: unknownSliders
+    };
+  }
 
   function canonicalToWebSlider(canonicalId) {
     var keys = Object.keys(AF_VOCABULARY.slider_map);
@@ -115,12 +274,41 @@
     });
     out.sliders = slidersOut;
 
+    // Move procedural web equipment slots into identity.equipped so canonical
+    // parts[] only holds real anatomy part manifests.
+    var carriedEquipped = {};
+    if (Array.isArray(record.parts)) {
+      var partsOut = [];
+      record.parts.forEach(function (entry) {
+        if (
+          entry &&
+          typeof entry === 'object' &&
+          isWebEquippedSlot(entry.slot) &&
+          typeof entry.part === 'string' &&
+          entry.part
+        ) {
+          carriedEquipped[entry.slot] = entry.part;
+        } else {
+          partsOut.push(entry);
+        }
+      });
+      out.parts = partsOut;
+    }
+
     Object.keys(carried).forEach(function (section) {
       var merged = identityOut[section] || {};
       var vals = carried[section];
       Object.keys(vals).forEach(function (key) { merged[key] = vals[key]; });
       identityOut[section] = merged;
     });
+    if (Object.keys(carriedEquipped).length) {
+      var mergedEquipped = {};
+      if (identityOut.equipped && typeof identityOut.equipped === 'object' && !Array.isArray(identityOut.equipped)) {
+        Object.keys(identityOut.equipped).forEach(function (key) { mergedEquipped[key] = identityOut.equipped[key]; });
+      }
+      Object.keys(carriedEquipped).forEach(function (key) { mergedEquipped[key] = carriedEquipped[key]; });
+      identityOut.equipped = mergedEquipped;
+    }
     if (Object.keys(unmapped).length) {
       var mergedUnmapped = identityOut.unmapped_sliders || {};
       Object.keys(unmapped).forEach(function (key) { mergedUnmapped[key] = unmapped[key]; });
@@ -133,7 +321,10 @@
   var api = {
     table: AF_VOCABULARY,
     translateRecord: translateRecord,
-    canonicalToWebSlider: canonicalToWebSlider
+    canonicalToWebSlider: canonicalToWebSlider,
+    isCanonicalSlider: isCanonicalSlider,
+    isWebEquippedSlot: isWebEquippedSlot,
+    validateRecord: validateRecord
   };
   global.AFVocabulary = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

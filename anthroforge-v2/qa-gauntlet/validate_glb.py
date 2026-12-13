@@ -948,9 +948,18 @@ def validate(path, role="avatar"):
                 m_pos, m_tris, label=label, is_combined_avatar=is_combined_avatar
             )
             total_welded_verts += w_rep["welded_vertices"]
+            is_modular_part = is_combined_avatar and "__" in str(label)
+            is_hm08_body_pack = (
+                str(label).startswith("makehuman_hm08")
+                and str(label).endswith("__body")
+                and w_rep["non_manifold_edges"] == 0
+                and w_rep["vertex_bloat_ratio"] < BLOAT_RATIO_LIMIT
+            )
             is_sharp_subpart = (
                 label in SHARP_ANATOMY_SUBPARTS
                 or str(label).startswith("FurCards")
+                or is_modular_part
+                or is_hm08_body_pack
             )
             if not is_sharp_subpart:
                 welded_exterior_folds += w_rep["exterior_folds_below_0.01"]

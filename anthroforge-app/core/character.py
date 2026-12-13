@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .anatomy import AnatomyLibrary, validate_character_anatomy
 from .errors import SchemaError, ValidationError
 from .sliders import (
     ClampWarning,
@@ -230,10 +231,14 @@ class Character:
         registry: SliderRegistry | None = None,
         *,
         apply_clamps: bool = True,
+        anatomy_library: AnatomyLibrary | None = None,
+        body_plan: str | None = None,
+        adult_content_enabled: bool | None = None,
+        strict_parts: bool = True,
         materials: Any | None = None,
         fur: Any | None = None,
     ) -> ValidationReport:
-        """Validate the character against slider, material, and fur registries.
+        """Validate the character against slider, anatomy, material, and fur registries.
 
         Unknown slider ids, unknown material ids, malformed pattern layers,
         and unknown fur profiles become named errors on the report (the data
@@ -243,6 +248,11 @@ class Character:
         read, not an edit. ``apply_clamps`` is kept for signature
         compatibility and no longer writes anything back; callers that need
         clamped values clamp a copy (see :meth:`effective_sliders`).
+
+        Equipped ``parts`` are validated against ``anatomy_library``
+        (defaulting to an empty :class:`AnatomyLibrary` when omitted)
+        via :func:`validate_character_anatomy` so missing manifests or
+        incompatible body plans are never silently dropped.
         """
         report = ValidationReport()
         if registry is not None:
@@ -255,6 +265,30 @@ class Character:
                     continue
                 _, warnings = rec.clamp(value)
                 report.warnings.extend(warnings)
+        if self.parts or anatomy_library is not None:
+            lib = anatomy_library if anatomy_library is not None else AnatomyLibrary()
+            plan = (
+                body_plan
+                if body_plan is not None
+                else self.identity.get("body_plan", "plan.biped")
+            )
+            if adult_content_enabled is not None:
+                adult = adult_content_enabled
+            else:
+                raw_adult = self.identity.get("adult_content_enabled", False)
+                adult = raw_adult if isinstance(raw_adult, bool) else False
+            anatomy_report = validate_character_anatomy(
+                self.parts,
+                lib,
+                body_plan=plan,
+                adult_content_enabled=adult,
+                strict_unknown=strict_parts,
+            )
+            report.errors.extend(anatomy_report.errors)
+            for warning in anatomy_report.warnings:
+                report.warnings.append(
+                    ClampWarning("anatomy_part", 0.0, 0.0, "anatomy", warning)
+                )
         if materials is not None:
             report.errors.extend(materials.validate_character_materials(self.materials))
         if fur is not None:

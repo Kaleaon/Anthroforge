@@ -71,7 +71,7 @@ from .rig import (
     frame1_delta_to_gltf_yup,
     frame1_to_gltf_yup,
 )
-from .sliders import ClampWarning, CouplingRegistry, SliderRegistry
+from .sliders import CouplingRegistry, SliderRegistry
 
 APP_ROOT = Path(__file__).resolve().parent.parent
 WORKSPACE_ROOT = APP_ROOT.parent
@@ -425,39 +425,46 @@ def _character_body_plan(character: Character, body_plan: str | None = None) -> 
     return "plan.biped"
 
 
+def _character_adult_enabled(
+    character: Character, adult_content_enabled: bool | None = None
+) -> bool:
+    if adult_content_enabled is not None:
+        return bool(adult_content_enabled)
+    raw = (character.identity or {}).get("adult_content_enabled", False)
+    return raw if isinstance(raw, bool) else False
+
+
 def evaluate_character(
     character: Character,
     library: Library,
     *,
-    adult_content_enabled: bool = False,
+    adult_content_enabled: bool | None = None,
     body_plan: str | None = None,
-    strict_parts: bool = False,
+    strict_parts: bool = True,
 ):
     """Vector + anatomy validation half of the pipeline: validate + couple.
     Returns (ValidationReport, EffectiveVector)."""
+    resolved_plan = _character_body_plan(character, body_plan)
+    resolved_adult = _character_adult_enabled(character, adult_content_enabled)
     report = character.validate(
         library.sliders,
+        anatomy_library=library.anatomy,
+        body_plan=resolved_plan,
+        adult_content_enabled=resolved_adult,
+        strict_parts=strict_parts,
         materials=library.materials,
         fur=library.fur,
     )
-    resolved_plan = _character_body_plan(character, body_plan)
-    anat = validate_character_anatomy(
-        character.parts,
-        library.anatomy,
-        body_plan=resolved_plan,
-        adult_content_enabled=adult_content_enabled,
-        strict_unknown=strict_parts,
-    )
-    report.errors.extend(anat.errors)
-    for w in anat.warnings:
-        report.warnings.append(ClampWarning("anatomy_part", 0.0, 0.0, "anatomy", w))
     effective = character.effective_sliders(library.sliders, library.couplings)
     return report, effective
 
 
 def _merge_warnings(report, effective) -> list[str]:
     """Merge validation and coupling clamp/advisory warning messages."""
-    return [w.message for w in (*report.warnings, *effective.warnings)]
+    return [
+        w.message if hasattr(w, "message") else str(w)
+        for w in (*report.warnings, *effective.warnings)
+    ]
 
 
 def run_qa_gauntlet(glb_path: str | Path, *, role: str = "avatar") -> dict | None:
@@ -856,8 +863,9 @@ def build_character(
     belly_variant: str | None = None,
     strict: bool = False,
     run_qa: bool = True,
-    adult_content_enabled: bool = False,
+    adult_content_enabled: bool | None = None,
     body_plan: str | None = None,
+    strict_parts: bool = True,
     texture_size: int | None = None,
     include_anatomy_layers: bool = True,
 ) -> BuildReport:
@@ -870,12 +878,13 @@ def build_character(
     when the fold gate fails.
     """
     resolved_plan = _character_body_plan(character, body_plan)
+    resolved_adult = _character_adult_enabled(character, adult_content_enabled)
     report, effective = evaluate_character(
         character,
         library,
-        adult_content_enabled=adult_content_enabled,
+        adult_content_enabled=resolved_adult,
         body_plan=resolved_plan,
-        strict_parts=strict,
+        strict_parts=strict_parts,
     )
     report.raise_if_errors()
 
@@ -883,8 +892,8 @@ def build_character(
         character.parts,
         library.anatomy,
         body_plan=resolved_plan,
-        adult_content_enabled=adult_content_enabled,
-        strict_unknown=strict,
+        adult_content_enabled=resolved_adult,
+        strict_unknown=strict_parts,
     )
 
     # Read composition field_order & coupling parameters directly from library.couplings
