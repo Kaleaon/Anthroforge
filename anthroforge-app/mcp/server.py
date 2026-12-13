@@ -313,12 +313,29 @@ def _resolve_export_destination(arguments: dict[str, Any]) -> str:
 
 
 def _validate_character(arguments: dict[str, Any]) -> dict[str, Any]:
-    """#27: validate a character + return its effective vector."""
-    from core.build import Library, _merge_warnings, evaluate_character
+    """#27: validate a character (sliders + anatomy parts) + return its effective vector."""
+    from core.anatomy import validate_character_anatomy
+    from core.build import Library, _character_body_plan, _merge_warnings, evaluate_character
 
     character = _character_from_args(arguments)
     library = Library.load_cached()
-    report, effective = evaluate_character(character, library)
+    adult_enabled = bool(arguments.get("adult_content_enabled", False))
+    body_plan = arguments.get("body_plan")
+    strict_parts = bool(arguments.get("strict_parts", False))
+    report, effective = evaluate_character(
+        character,
+        library,
+        adult_content_enabled=adult_enabled,
+        body_plan=body_plan,
+        strict_parts=strict_parts,
+    )
+    anat = validate_character_anatomy(
+        character.parts,
+        library.anatomy,
+        body_plan=_character_body_plan(character, body_plan),
+        adult_content_enabled=adult_enabled,
+        strict_unknown=strict_parts,
+    )
     return {
         "ok": report.ok,
         "errors": report.errors,
@@ -326,12 +343,15 @@ def _validate_character(arguments: dict[str, Any]) -> dict[str, Any]:
         "effective_sliders": effective.sliders,
         "derived": effective.derived,
         "identity": dict(report.identity),
+        "resolved_parts": anat.resolved_parts,
+        "unapplied_parts": anat.unapplied_parts,
     }
 
 
 def _export_run(arguments: dict[str, Any]) -> dict[str, Any]:
-    """#20: evaluate a character onto its base, export a GLB, and run
-    the QA gauntlet. Rejects unsupported formats before writing any file."""
+    """#20: evaluate a character onto its base, assemble validated parts,
+    export a 36-bone skinned GLB, and run the QA gauntlet. Rejects unsupported
+    formats before writing any file."""
     from core.build import (
         Library,
         SUPPORTED_EXPORT_FORMATS,
@@ -366,6 +386,8 @@ def _export_run(arguments: dict[str, Any]) -> dict[str, Any]:
         belly_variant=arguments.get("belly_variant"),
         strict=bool(arguments.get("strict", False)),
         run_qa=bool(arguments.get("run_qa", True)),
+        adult_content_enabled=bool(arguments.get("adult_content_enabled", False)),
+        body_plan=arguments.get("body_plan"),
         include_anatomy_layers=bool(arguments.get("include_anatomy_layers", True)),
     )
     return {
@@ -377,6 +399,8 @@ def _export_run(arguments: dict[str, Any]) -> dict[str, Any]:
         "glb_path": report.glb_path,
         "applied": report.applied,
         "unapplied": report.unapplied,
+        "assembled_parts": report.assembled_parts,
+        "unapplied_parts": report.unapplied_parts,
         "flips_body": report.flips_body,
         "flips_head": report.flips_head,
         "flips_all": report.flips_all,

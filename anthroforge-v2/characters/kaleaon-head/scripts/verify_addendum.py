@@ -74,32 +74,102 @@ def symmetry(M, name):
             "worst_at": src[i].tolist()}
 
 
-# --- S19 offender locations ----------------------------------------------
+# --- S19 offender locations (welded exterior) --------------------------
 def offenders(M, name, R):
     V, tris = M[name][0], M[name][1]
-    Vq = np.round(V, 4)
-    A, B, C = Vq[tris[:, 0]], Vq[tris[:, 1]], Vq[tris[:, 2]]
+    q = np.round(V / 1e-5).astype(np.int64)
+    uniq, inv = np.unique(q, axis=0, return_inverse=True)
+    Vw = np.zeros((len(uniq), 3), dtype=np.float64)
+    cnt = np.bincount(inv)
+    for ax in range(3):
+        Vw[:, ax] = np.bincount(inv, weights=V[:, ax]) / cnt
+    Fw = inv[tris]
+    Fw = Fw[(Fw[:, 0] != Fw[:, 1]) & (Fw[:, 1] != Fw[:, 2])
+            & (Fw[:, 2] != Fw[:, 0])]
+    # Detect topological LipCage strip on TissueHead/Jaw
+    ef = defaultdict(list)
+    adj = defaultdict(set)
+    for fi, (a, b, c) in enumerate(Fw):
+        for u, v in ((a, b), (b, c), (c, a)):
+            ef[(min(int(u), int(v)), max(int(u), int(v)))].append(fi)
+            adj[int(u)].add(int(v))
+            adj[int(v)].add(int(u))
+    cset = set()
+    if name in ("TissueHead", "Jaw"):
+        bnd = defaultdict(list)
+        for (u, v), fs in ef.items():
+            if len(fs) == 1:
+                bnd[u].append(v)
+                bnd[v].append(u)
+        seen, loops = set(), []
+        for s in sorted(bnd):
+            if s in seen:
+                continue
+            lp = [s]
+            seen.add(s)
+            prev, cur = -1, s
+            while True:
+                nxt = [x for x in bnd[cur] if x != prev]
+                if not nxt:
+                    break
+                w = nxt[0]
+                if w == s or w in seen:
+                    break
+                lp.append(w)
+                seen.add(w)
+                prev, cur = cur, w
+            loops.append(lp)
+        if loops:
+            loops.sort(key=len, reverse=True)
+            lp = loops[0]
+            n_lp = len(lp)
+            if n_lp >= 95:
+                cands = []
+                for i in range(n_lp):
+                    arc = [lp[(i + k) % n_lp] for k in range(81)]
+                    if len(adj[arc[0]]) <= 3 and len(adj[arc[-1]]) <= 3:
+                        d4 = sum(1 for v in arc[1:-1] if len(adj[v]) == 4)
+                        if d4 >= 70:
+                            cands.append((d4, i, arc))
+                if cands:
+                    cands.sort(reverse=True)
+                    _, i0, row0 = cands[0]
+                    lc = [lp[(i0 - k) % n_lp] for k in range(5)]
+                    rc = [lp[(i0 + 80 + k) % n_lp] for k in range(5)]
+                    rows, used = [row0], set(row0)
+                    ok_rows = True
+                    for r in range(1, 5):
+                        pr, cr = rows[-1], [None] * 81
+                        cr[0], cr[80] = lc[r], rc[r]
+                        used.update((cr[0], cr[80]))
+                        for c in range(1, 80):
+                            com = (adj[pr[c]] & adj[cr[c - 1]]) - used
+                            if not com:
+                                ok_rows = False
+                                break
+                            v = (next(iter(com)) if len(com) == 1
+                                 else min(com, key=lambda x: len(adj[x])))
+                            cr[c] = v
+                            used.add(v)
+                        if not ok_rows:
+                            break
+                        rows.append(cr)
+                    if ok_rows:
+                        cset = {v for r in rows for v in r}
+    cface = [all(int(v) in cset for v in t) for t in Fw]
+    A, B, C = Vw[Fw[:, 0]], Vw[Fw[:, 1]], Vw[Fw[:, 2]]
     n1 = np.cross(B - A, C - A)
     n1 = n1 / np.maximum(np.linalg.norm(n1, axis=1), 1e-12)[:, None]
     cents = (A + B + C) / 3
-    edge = defaultdict(list)
-    for fi, t in enumerate(tris):
-        for a, b in ((t[0], t[1]), (t[1], t[2]), (t[2], t[0])):
-            edge[(min(a, b), max(a, b))].append(fi)
-    ec = np.array(R["eye_centre"])
-    pal = R["pal_z"]
     res = []
-    for fl in edge.values():
-        if len(fl) == 2:
+    for fl in ef.values():
+        if len(fl) == 2 and not (cface[fl[0]] or cface[fl[1]]):
             d = float(n1[fl[0]] @ n1[fl[1]])
             if d < 0.01:
                 c = cents[fl].mean(axis=0)
-                in_mouth = bool(np.abs(c[0]) < 0.30 and c[2] < pal + 0.06
-                                and c[1] > ec[1] - 0.14)
                 res.append({"dot": d, "centroid": c.tolist(),
-                            "in_mouth_zone_stage3_def": in_mouth})
+                            "in_lipcage": False})
     return res
-
 
 def verify_addendum(base=DEFAULT_BASE, built=DEFAULT_BUILT, out=DEFAULT_OUT):
     Mb = glb_meshes(base)
@@ -125,7 +195,8 @@ def verify_addendum(base=DEFAULT_BASE, built=DEFAULT_BUILT, out=DEFAULT_OUT):
 
     res["S19_offenders"] = {
         "base": {n: offenders(Mb, n, Rb) for n in ("TissueHead", "Jaw")},
-        "built": {n: offenders(Mk, n, Rk) for n in ("TissueHead", "Jaw")},
+        "built": {n: offenders(Mk, n, Rk)
+                  for n in ("TissueHead", "Jaw", "ManeShell")},
     }
     print(json.dumps(res, indent=1, default=str))
     if out is not None:

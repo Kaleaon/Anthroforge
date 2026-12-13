@@ -16,7 +16,7 @@ if _V2 not in sys.path:
     sys.path.insert(0, _V2)
 from v2_common.blender_scene import sun  # noqa: E402
 
-CHAR = "/home/hatch/workspace/anthroforge-v2/characters/kaleaon-head"
+CHAR = str(Path(__file__).resolve().parent.parent)
 bpy.ops.wm.open_mainfile(filepath=CHAR + "/kaleaon_head.blend")
 REF = ["Skull", "SkullMandible", "Muscles"]
 O = {o.name: o for o in bpy.data.objects}
