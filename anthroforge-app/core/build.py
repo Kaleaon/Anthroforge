@@ -225,16 +225,22 @@ class Library:
                 if (entry is not None and bases_sig is not None and entry.bases_sig == bases_sig)
                 else BaseRegistry(bases_dir)
             )
-            materials = (
-                entry.materials
-                if (entry is not None and entry.materials_sig == materials_sig)
-                else (MaterialRegistry.from_folder(materials_dir) if materials_dir.is_dir() else None)
-            )
-            fur = (
-                entry.fur
-                if (entry is not None and entry.fur_sig == fur_sig)
-                else (FurLibrary(fur_dir) if fur_dir.is_dir() else None)
-            )
+            if materials_dir.is_dir():
+                materials = (
+                    entry.materials
+                    if (entry is not None and materials_sig is not None and entry.materials_sig == materials_sig)
+                    else MaterialRegistry.from_folder(materials_dir)
+                )
+            else:
+                materials = None
+            if fur_dir.is_dir():
+                fur = (
+                    entry.fur
+                    if (entry is not None and fur_sig is not None and entry.fur_sig == fur_sig)
+                    else FurLibrary(fur_dir)
+                )
+            else:
+                fur = None
             # Re-stat after loading if any signature was None (impossible if load succeeded,
             # but keeps types crisp).
             sliders_sig = sliders_sig if sliders_sig is not None else (_json_folder_signature(sliders_dir) or ())
@@ -412,10 +418,13 @@ def _extract_group_submesh(
     """Extract a compact (positions, normals, local_tris, uv_tris) submesh for a face mask."""
     sub_tris_global = triangles[face_mask]
     sub_uv_tris = uv_triangles[face_mask]
-    used_mask = np.zeros(len(positions), dtype=bool)
-    used_mask[sub_tris_global] = True
-    used_verts = np.flatnonzero(used_mask)
-    remap = np.empty(len(positions), dtype=np.int64)
+    n_verts = len(positions)
+    used = np.zeros(n_verts, dtype=bool)
+    used[sub_tris_global] = True
+    if used.all():
+        return positions, normals, sub_tris_global, sub_uv_tris
+    used_verts = np.flatnonzero(used)
+    remap = np.empty(n_verts, dtype=np.int64)
     remap[used_verts] = np.arange(len(used_verts), dtype=np.int64)
     sub_pos = positions[used_verts]
     sub_nrm = normals[used_verts]

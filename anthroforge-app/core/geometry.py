@@ -87,12 +87,18 @@ def _freeze_head_instance_field(hfld: "HeadInstanceField") -> "HeadInstanceField
     return hfld
 
 
+_HEAD_MESH_PREP_CACHE: dict[tuple[str, tuple[int, ...], tuple[int, ...], bytes], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
+_UV_SEAM_SPLIT_CACHE: dict[tuple[int, int, tuple[int, ...], bytes], tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+
+
 def clear_geometry_caches() -> None:
     """Clear all geometry caches (primarily for tests)."""
     with _CACHE_LOCK:
         _INSTANCE_CACHE.clear()
         _HEAD_INSTANCE_CACHE.clear()
         _HEAD_BINDING_CACHE.clear()
+        _HEAD_MESH_PREP_CACHE.clear()
+        _UV_SEAM_SPLIT_CACHE.clear()
         _REST_METRICS_CACHE.clear()
         _REPAIR_TOPO_CACHE.clear()
         _SEAM_SPLIT_CACHE.clear()
@@ -1968,15 +1974,16 @@ def compute_vertex_normals(positions: np.ndarray, triangles: np.ndarray) -> np.n
         raise GeometryError("compute_vertex_normals: positions contain non-finite values")
 
     i0, i1, i2 = tris[:, 0], tris[:, 1], tris[:, 2]
-    fn = _cross3(pos[i1] - pos[i0], pos[i2] - pos[i0])
-    n_verts = len(pos)
-    vn = np.empty((n_verts, 3), dtype=np.float64)
-    for axis in range(3):
-        fc = fn[:, axis]
-        vn[:, axis] = (
-            np.bincount(i0, weights=fc, minlength=n_verts)
-            + np.bincount(i1, weights=fc, minlength=n_verts)
-            + np.bincount(i2, weights=fc, minlength=n_verts)
+    v0 = pos[i0]
+    fn = _cross3(pos[i1] - v0, pos[i2] - v0)
+    n_v = len(pos)
+    vn = np.empty((n_v, 3), dtype=np.float64)
+    for c in range(3):
+        nc = fn[:, c]
+        vn[:, c] = (
+            np.bincount(i0, weights=nc, minlength=n_v)
+            + np.bincount(i1, weights=nc, minlength=n_v)
+            + np.bincount(i2, weights=nc, minlength=n_v)
         )
     ln = np.sqrt(vn[:, 0] ** 2 + vn[:, 1] ** 2 + vn[:, 2] ** 2)[:, None]
     unit = np.where(ln > 1e-12, vn / np.maximum(ln, 1e-12), np.array([0.0, 1.0, 0.0]))
@@ -2041,21 +2048,18 @@ def split_uv_seams(
         if nrm.shape != pos.shape or not np.isfinite(nrm).all():
             raise GeometryError("split_uv_seams: normals must be finite with shape matching positions")
 
+    tris_i64 = np.ascontiguousarray(tris, dtype=np.int64)
+    uv_tris_i64 = np.ascontiguousarray(uv_tris, dtype=np.int64)
+
+    # Cache the pure-topology (w_v, w_uv, wedge_tris) seam split so warm
+    # repeated builds of the same base skip np.unique / argsort.
     import hashlib as _hashlib
-
-    tris_i64 = tris.astype(np.int64, copy=False)
-    uv_tris_i64 = uv_tris.astype(np.int64, copy=False)
-
-    seam_key = (
-        len(pos),
-        len(uv),
-        tris.shape,
-        _hashlib.blake2b(memoryview(np.ascontiguousarray(tris_i64)), digest_size=16).digest(),
-        _hashlib.blake2b(memoryview(np.ascontiguousarray(uv_tris_i64)), digest_size=16).digest(),
-        _hashlib.blake2b(memoryview(np.ascontiguousarray(uv)), digest_size=16).digest(),
-    )
+    _h = _hashlib.blake2b(tris_i64.view(np.uint8), digest_size=16)
+    _h.update(uv_tris_i64.view(np.uint8))
+    _h.update(np.ascontiguousarray(uv, dtype=np.float64).view(np.uint8))
+    seam_key = (len(pos), len(uv), tris_i64.shape, _h.digest())
     with _CACHE_LOCK:
-        cached_seam = _SEAM_SPLIT_CACHE.get(seam_key)
+        cached_seam = _UV_SEAM_SPLIT_CACHE.get(seam_key)
     if cached_seam is not None:
         w_v, w_uv, wedge_tris = cached_seam
     else:
@@ -2090,12 +2094,11 @@ def split_uv_seams(
             w_v = w_v[order]
             w_uv = w_uv[order]
             inverse = remap[inverse]
-
         wedge_tris = np.ascontiguousarray(inverse.reshape(-1, 3), dtype=np.uint32)
         with _CACHE_LOCK:
-            if len(_SEAM_SPLIT_CACHE) >= 32:
-                _SEAM_SPLIT_CACHE.clear()
-            _SEAM_SPLIT_CACHE[seam_key] = (w_v, w_uv, wedge_tris)
+            if len(_UV_SEAM_SPLIT_CACHE) >= 64:
+                _UV_SEAM_SPLIT_CACHE.clear()
+            _UV_SEAM_SPLIT_CACHE[seam_key] = (w_v, w_uv, wedge_tris)
 
     wedge_pos = np.ascontiguousarray(pos[w_v], dtype=np.float32)
     wedge_nrm = np.ascontiguousarray(nrm[w_v], dtype=np.float32)
@@ -2139,10 +2142,12 @@ def compute_tangents(
 
     tris_i64 = tris.astype(np.int64, copy=False)
     i0, i1, i2 = tris_i64[:, 0], tris_i64[:, 1], tris_i64[:, 2]
-    e1 = pos[i1] - pos[i0]
-    e2 = pos[i2] - pos[i0]
-    duv1 = uv[i1] - uv[i0]
-    duv2 = uv[i2] - uv[i0]
+    p0 = pos[i0]
+    e1 = pos[i1] - p0
+    e2 = pos[i2] - p0
+    uv0 = uv[i0]
+    duv1 = uv[i1] - uv0
+    duv2 = uv[i2] - uv0
 
     det = duv1[:, 0] * duv2[:, 1] - duv2[:, 0] * duv1[:, 1]
     valid = np.abs(det) > 1e-12
@@ -2152,8 +2157,8 @@ def compute_tangents(
     tdir = (duv1[:, 0:1] * e2 - duv2[:, 0:1] * e1) * inv_det[:, None]
 
     n_verts = len(pos)
-    tan1 = np.empty((n_verts, 3), dtype=np.float32)
-    tan2 = np.empty((n_verts, 3), dtype=np.float32)
+    tan1 = np.empty_like(pos)
+    tan2 = np.empty_like(pos)
     for axis in range(3):
         sc = sdir[:, axis]
         tc = tdir[:, axis]
@@ -2171,15 +2176,17 @@ def compute_tangents(
     t_ortho = tan1 - nrm * (nrm[:, 0] * tan1[:, 0] + nrm[:, 1] * tan1[:, 1] + nrm[:, 2] * tan1[:, 2])[:, None]
     t_len = np.sqrt(t_ortho[:, 0] ** 2 + t_ortho[:, 1] ** 2 + t_ortho[:, 2] ** 2)
 
-    ref_x = np.broadcast_to(np.array([1.0, 0.0, 0.0], dtype=np.float32), pos.shape)
-    ref_z = np.broadcast_to(np.array([0.0, 0.0, 1.0], dtype=np.float32), pos.shape)
-    fallback_axis = np.where(np.abs(nrm[:, 0:1]) < 0.9, ref_x, ref_z)
-    fallback = _cross3(nrm, fallback_axis)
-    fb_len = np.sqrt(fallback[:, 0] ** 2 + fallback[:, 1] ** 2 + fallback[:, 2] ** 2)[:, None]
-    fallback = fallback / np.maximum(fb_len, np.float32(1e-12))
-
     good = t_len > 1e-8
-    t_unit = np.where(good[:, None], t_ortho / np.maximum(t_len[:, None], np.float32(1e-12)), fallback)
+    if good.all():
+        t_unit = t_ortho / t_len[:, None]
+    else:
+        ref_x = np.broadcast_to(np.array([1.0, 0.0, 0.0], dtype=np.float32), pos.shape)
+        ref_z = np.broadcast_to(np.array([0.0, 0.0, 1.0], dtype=np.float32), pos.shape)
+        fallback_axis = np.where(np.abs(nrm[:, 0:1]) < 0.9, ref_x, ref_z)
+        fallback = _cross3(nrm, fallback_axis)
+        fb_len = np.sqrt(fallback[:, 0] ** 2 + fallback[:, 1] ** 2 + fallback[:, 2] ** 2)[:, None]
+        fallback = fallback / np.maximum(fb_len, np.float32(1e-12))
+        t_unit = np.where(good[:, None], t_ortho / np.maximum(t_len[:, None], np.float32(1e-12)), fallback)
 
     cross_nt = _cross3(nrm, t_unit)
     handed = np.where((cross_nt[:, 0] * tan2[:, 0] + cross_nt[:, 1] * tan2[:, 1] + cross_nt[:, 2] * tan2[:, 2]) < 0.0, np.float32(-1.0), np.float32(1.0))
@@ -2187,7 +2194,7 @@ def compute_tangents(
     out = np.empty((n_verts, 4), dtype=np.float32)
     out[:, :3] = t_unit
     out[:, 3] = handed
-    return np.ascontiguousarray(out, dtype=np.float32)
+    return out
 
 def build_gltf_material_spec(
     record: "object",
