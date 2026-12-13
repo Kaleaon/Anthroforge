@@ -1,20 +1,62 @@
-"""MCP surface: the catalogue is intact; validate_character and
-export_run are live and delegate to the Core; the rest stay stubs."""
+"""MCP surface: live-only tool discovery, stdio JSON-RPC 2.0 transport,
+structured §4.6 error envelopes, web-vocabulary translation, and format guards."""
 
+import io
+import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
+from core.build import Library, build_character, evaluate_character
+from core.character import Character
 from mcp import server
 
 APP = Path(__file__).resolve().parent.parent
 
 
-def test_catalogue_shape_unchanged():
-    tools = server.describe_tools()
-    assert len(tools) == 32  # 28 blueprint rows, some rows name several tools
-    live = {t["name"] for t in tools if t["status"] == "live"}
-    assert live == {"validate_character", "export_run"}
+def _web_character_dict(**overrides) -> dict:
+    rec = {
+        "format": "anthroforge.character",
+        "version": 1,
+        "id": "chr_mcpweb000000000000000001",
+        "name": "Web Bara Character",
+        "base": {"body": "bara", "head": "web_v2"},
+        "sliders": {
+            "bodyslide.samson": 50,
+            "bodyslide.samuel": 30,
+            "bodyslide.meaner": 20,
+            "bodyslide.custom_unmapped": 7,
+            "morph.height": 1.08,
+            "sos.length": 1.1,
+            "driver.jawOpen": 10,
+        },
+        "species_preset": None,
+        "parts": [],
+        "fur": {},
+        "materials": {"colors": {"primary": "#4a3b2c"}},
+        "identity": {"source": "web-editor"},
+    }
+    rec.update(overrides)
+    return rec
+
+
+def test_tool_discovery_exposes_only_live_tools():
+    live_tools = server.list_tools()
+    names = {t["name"] for t in live_tools}
+    assert names == {"validate_character", "export_run"}
+    for tool in live_tools:
+        assert isinstance(tool["description"], str) and tool["description"]
+        assert tool["inputSchema"]["type"] == "object"
+
+    described = server.describe_tools()
+    assert {t["name"] for t in described} == {"validate_character", "export_run"}
+    assert all(t["status"] == "live" for t in described)
+
+    full = server.describe_tools(include_stubs=True)
+    assert len(full) == 32
+    assert {t["name"] for t in full if t["status"] == "live"} == {"validate_character", "export_run"}
     assert set(server.MVP_TOOL_NAMES) <= set(server.TOOL_NAMES)
 
 
@@ -22,6 +64,7 @@ def test_validate_character_live():
     out = server.call_tool("validate_character", {
         "path": str(APP / "library" / "presets" / "sen.afchar.json"),
     })
+    assert "error" not in out
     assert out["ok"] is True
     assert out["errors"] == []
     assert out["derived"]["tissue.level"] > 0.5
@@ -62,6 +105,7 @@ def test_export_run_live(tmp_path):
         "out": str(out_path),
     })
     assert result["ok"] is True
+    assert result["format"] == "glb"
     assert result["flips_body"] == 0
     assert result["flips_all"] == 0
     assert result["applied"] == ["body.belly.protrusion"]
@@ -90,8 +134,237 @@ def test_export_run_live(tmp_path):
     assert brand_res["flips_all"] == 0
 
 
-def test_stub_tools_still_raise_loudly():
-    with pytest.raises(NotImplementedError, match="stub"):
-        server.call_tool("parts_search", {})
-    with pytest.raises(KeyError, match="unknown MCP tool"):
-        server.call_tool("not_a_tool", {})
+def test_export_run_rejects_fbx_without_writing_file(tmp_path):
+    fbx_path = tmp_path / "should_not_exist.fbx"
+    result = server.call_tool("export_run", {
+        "character": {
+            "format": "anthroforge.character",
+            "version": 1,
+            "name": "FBX Rejection",
+            "sliders": {"body.belly.protrusion": 0.5},
+        },
+        "out": str(fbx_path),
+        "format": "fbx",
+        "run_qa": False,
+    })
+    assert "error" in result
+    err = result["error"]
+    assert err["code"] == "BAD_INPUT"
+    assert "fbx" in err["message"].lower()
+    assert err["details"]["supported_formats"] == ["glb"]
+    assert err["retryable"] is False
+    assert err["suggestion"]
+    assert not fbx_path.exists()
+
+
+def test_export_run_rejects_unsupported_extension_even_when_format_omitted(tmp_path):
+    fbx_path = tmp_path / "sneaky.fbx"
+    result = server.call_tool("export_run", {
+        "character": {
+            "format": "anthroforge.character",
+            "version": 1,
+            "name": "Extension Rejection",
+            "sliders": {},
+        },
+        "out": str(fbx_path),
+        "run_qa": False,
+    })
+    assert "error" in result
+    assert result["error"]["code"] == "BAD_INPUT"
+    assert not fbx_path.exists()
+
+
+@pytest.mark.parametrize("dest_key", ["out", "out_path", "output_path", "destination", "path"])
+def test_export_run_accepts_consistent_destination_parameters(tmp_path, dest_key):
+    target = tmp_path / f"dest_{dest_key}.glb"
+    res = server.call_tool("export_run", {
+        "character": {
+            "format": "anthroforge.character",
+            "version": 1,
+            "name": "Dest alias",
+            "sliders": {"body.belly.protrusion": 0.25},
+        },
+        dest_key: str(target),
+        "run_qa": False,
+    })
+    assert "error" not in res
+    assert res["ok"] is True
+    assert target.is_file()
+
+
+def test_export_run_rejects_conflicting_destination_parameters(tmp_path):
+    res = server.call_tool("export_run", {
+        "character": {"format": "anthroforge.character", "version": 1, "sliders": {}},
+        "out": str(tmp_path / "a.glb"),
+        "output_path": str(tmp_path / "b.glb"),
+        "run_qa": False,
+    })
+    assert "error" in res
+    assert res["error"]["code"] == "BAD_INPUT"
+    assert not (tmp_path / "a.glb").exists()
+    assert not (tmp_path / "b.glb").exists()
+
+
+def test_unknown_stub_and_bad_input_return_structured_error_envelopes():
+    for tool_name in ("parts_search", "not_a_tool"):
+        res = server.call_tool(tool_name, {})
+        assert "error" in res
+        err = res["error"]
+        assert err["code"] == "NOT_FOUND"
+        assert err["retryable"] is False
+        assert err["suggestion"]
+        assert "Traceback" not in err["message"]
+
+    missing_args = server.call_tool("validate_character", {})
+    assert missing_args["error"]["code"] == "BAD_INPUT"
+
+    bad_type = server.call_tool("validate_character", "not-a-dict")  # type: ignore[arg-type]
+    assert bad_type["error"]["code"] == "BAD_INPUT"
+
+    missing_file = server.call_tool("validate_character", {"path": "/nonexistent/char.afchar.json"})
+    assert missing_file["error"]["code"] == "NOT_FOUND"
+
+
+def test_web_saved_character_validates_and_exports_preserving_identity(tmp_path):
+    web_rec = _web_character_dict()
+    char = Character.from_dict(web_rec)
+    lib = Library.load(APP / "library")
+
+    # Direct core.build.evaluate_character
+    report, effective = evaluate_character(char, lib)
+    assert report.ok is True
+    assert report.errors == []
+    assert effective.sliders["body.build.muscle"] == pytest.approx(0.5)
+    assert report.identity["base_body"] == "bara"
+    assert report.identity["base_head"] == "web_v2"
+    assert report.identity["morphs"] == {"height": 1.08}
+    assert report.identity["sos"] == {"length": 1.1}
+    assert report.identity["drivers"] == {"jawOpen": 10}
+    assert report.identity["unmapped_sliders"] == {"bodyslide.custom_unmapped": 7}
+
+    # Direct core.build.build_character
+    glb_path = tmp_path / "web_bara.glb"
+    build_rep = build_character(char, lib, out_path=glb_path, run_qa=False)
+    assert build_rep.ok is True
+    assert build_rep.base_id == "makehuman_hm08"
+    assert build_rep.head_base_id == "base-head-v5"
+    assert build_rep.identity["base_body"] == "bara"
+    assert build_rep.identity["unmapped_sliders"] == {"bodyslide.custom_unmapped": 7}
+    assert glb_path.is_file() and glb_path.stat().st_size > 100_000
+
+    # Through MCP validate_character & export_run
+    mcp_val = server.call_tool("validate_character", {"character": web_rec})
+    assert mcp_val["ok"] is True
+    assert mcp_val["identity"]["base_body"] == "bara"
+    assert mcp_val["identity"]["morphs"] == {"height": 1.08}
+    assert mcp_val["identity"]["unmapped_sliders"] == {"bodyslide.custom_unmapped": 7}
+
+    mcp_glb = tmp_path / "mcp_web_bara.glb"
+    mcp_exp = server.call_tool("export_run", {
+        "character": web_rec,
+        "out": str(mcp_glb),
+        "run_qa": False,
+    })
+    assert mcp_exp["ok"] is True
+    assert mcp_exp["identity"]["unmapped_sliders"] == {"bodyslide.custom_unmapped": 7}
+    assert mcp_glb.is_file()
+
+
+def test_stdio_transport_lists_and_calls_every_live_tool(tmp_path):
+    out_glb = tmp_path / "stdio_export.glb"
+    out_fbx = tmp_path / "stdio_export.fbx"
+    web_rec = _web_character_dict()
+
+    requests = [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}},
+        {"jsonrpc": "2.0", "method": "notifications/initialized"},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+        {
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {"name": "validate_character", "arguments": {"character": web_rec}},
+        },
+        {
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "export_run",
+                "arguments": {"character": web_rec, "out": str(out_glb), "run_qa": False},
+            },
+        },
+        {
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "name": "export_run",
+                "arguments": {"character": web_rec, "out": str(out_fbx), "format": "fbx", "run_qa": False},
+            },
+        },
+        {
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": {"name": "parts_search", "arguments": {}},
+        },
+    ]
+
+    stdin_payload = "\n".join(json.dumps(r) for r in requests) + "\n"
+    proc = subprocess.run(
+        [sys.executable, "-m", "mcp"],
+        cwd=str(APP),
+        input=stdin_payload,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    responses = [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
+    assert len(responses) == 6  # notification produces no response
+
+    # 1. initialize
+    assert responses[0]["id"] == 1
+    assert responses[0]["result"]["protocolVersion"] == "2024-11-05"
+    assert "tools" in responses[0]["result"]["capabilities"]
+
+    # 2. tools/list — only live tools advertised
+    listed = responses[1]["result"]["tools"]
+    assert {t["name"] for t in listed} == {"validate_character", "export_run"}
+
+    # 3. validate_character over stdio
+    val_res = responses[2]["result"]
+    assert val_res["isError"] is False
+    val_payload = json.loads(val_res["content"][0]["text"])
+    assert val_payload["ok"] is True
+    assert val_payload["identity"]["base_body"] == "bara"
+
+    # 4. export_run GLB over stdio
+    exp_res = responses[3]["result"]
+    assert exp_res["isError"] is False
+    exp_payload = json.loads(exp_res["content"][0]["text"])
+    assert exp_payload["ok"] is True
+    assert out_glb.is_file()
+
+    # 5. export_run FBX over stdio -> structured error, no file written
+    fbx_res = responses[4]["result"]
+    assert fbx_res["isError"] is True
+    fbx_payload = json.loads(fbx_res["content"][0]["text"])
+    assert fbx_payload["error"]["code"] == "BAD_INPUT"
+    assert not out_fbx.exists()
+
+    # 6. hidden stub tool -> structured NOT_FOUND, zero NotImplementedError
+    stub_res = responses[5]["result"]
+    assert stub_res["isError"] is True
+    stub_payload = json.loads(stub_res["content"][0]["text"])
+    assert stub_payload["error"]["code"] == "NOT_FOUND"
+
+
+def test_stdio_handles_malformed_json_gracefully():
+    stdin = io.StringIO("{not json\n" + json.dumps({"jsonrpc": "2.0", "id": 9, "method": "ping"}) + "\n")
+    stdout = io.StringIO()
+    rc = server.serve_stdio(stdin=stdin, stdout=stdout)
+    assert rc == 0
+    lines = [json.loads(line) for line in stdout.getvalue().splitlines() if line.strip()]
+    assert lines[0]["error"]["code"] == -32700
+    assert lines[1] == {"jsonrpc": "2.0", "id": 9, "result": {}}

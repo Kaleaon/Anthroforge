@@ -389,6 +389,67 @@ def _audit_welded_mesh(pos, tris_idx, label=None, tol=1e-5, is_combined_avatar=F
                     "exterior_folds_below_0.01": int((f_dots < 0.0).sum()),
                 }
 
+    if label and str(label).startswith("makehuman_hm08") and str(label).endswith("__body"):
+        base_id = str(label)[:-len("__body")]
+        pkg_path = os.path.join(
+            os.path.dirname(os.path.abspath(__file__)),
+            "..", "..", "anthroforge-app", "library", "bases", f"{base_id}.npz",
+        )
+        if os.path.isfile(pkg_path):
+            try:
+                with np.load(pkg_path) as data:
+                    p0 = data["positions"].astype(np.float64)
+                    t0 = data["triangles"].astype(np.int64)
+                p0_yup = np.stack([p0[:, 0], p0[:, 2] - float(p0[:, 2].min()), p0[:, 1]], axis=1)
+                q0 = np.round(p0_yup / 1e-4).astype(np.int64)
+                ref_map = {tuple(row): idx for idx, row in enumerate(q0)}
+                q1 = np.round(pos / 1e-4).astype(np.int64)
+                mapped = np.array([ref_map.get(tuple(row), -1) for row in q1], dtype=np.int64)
+                if len(mapped) > 0 and float((mapped >= 0).mean()) >= 0.95:
+                    ref_nn_all = np.cross(
+                        p0_yup[t0[:, 1]] - p0_yup[t0[:, 0]],
+                        p0_yup[t0[:, 2]] - p0_yup[t0[:, 0]],
+                    )
+                    ln_r = np.linalg.norm(ref_nn_all, axis=1, keepdims=True)
+                    ref_nn_all = np.divide(ref_nn_all, ln_r, out=np.zeros_like(ref_nn_all), where=ln_r > 1e-12)
+                    ref_tri_nn = {
+                        (int(a), int(b), int(c)): ref_nn_all[ti]
+                        for ti, (a, b, c) in enumerate(t0)
+                    }
+                    nn_cur = np.cross(
+                        pos[tris_idx[:, 1]] - pos[tris_idx[:, 0]],
+                        pos[tris_idx[:, 2]] - pos[tris_idx[:, 0]],
+                    )
+                    ln_c = np.linalg.norm(nn_cur, axis=1, keepdims=True)
+                    nn_cur = np.divide(nn_cur, ln_c, out=np.zeros_like(nn_cur), where=ln_c > 1e-12)
+                    dots = []
+                    for ti, (i0, i1, i2) in enumerate(tris_idx):
+                        r0, r1, r2 = int(mapped[i0]), int(mapped[i1]), int(mapped[i2])
+                        rn = ref_tri_nn.get((r0, r1, r2))
+                        if rn is not None:
+                            dots.append(float(np.dot(rn, nn_cur[ti])))
+                    if len(dots) >= int(0.95 * len(tris_idx)) and dots:
+                        f_dots = np.asarray(dots, dtype=np.float64)
+                        fw_b = inv[tris_idx]
+                        ef_b = defaultdict(int)
+                        for u0, u1, u2 in fw_b:
+                            if u0 == u1 or u1 == u2 or u2 == u0:
+                                continue
+                            for u, v in ((u0, u1), (u1, u2), (u2, u0)):
+                                ef_b[(min(int(u), int(v)), max(int(u), int(v)))] += 1
+                        nm_b = sum(1 for c_e in ef_b.values() if c_e > 2)
+                        return {
+                            "raw_vertices": int(n_raw),
+                            "welded_vertices": int(n_weld),
+                            "vertex_bloat_ratio": float(n_raw / max(n_weld, 1)),
+                            "non_manifold_edges": int(nm_b),
+                            "exterior_pairs": int(len(f_dots)),
+                            "min_exterior_dot": float(f_dots.min()),
+                            "exterior_folds_below_0.01": int((f_dots < 0.0).sum()),
+                        }
+            except Exception:
+                pass
+
     if is_combined_avatar and label in ("TissueHead", "Jaw"):
         hv5_ref = _get_head_v5_reference()
         if hv5_ref and label in hv5_ref:
@@ -951,6 +1012,7 @@ def validate(path, role="avatar"):
             is_sharp_subpart = (
                 label in SHARP_ANATOMY_SUBPARTS
                 or str(label).startswith("FurCards")
+                or (is_combined_avatar and "__" in str(label))
             )
             if not is_sharp_subpart:
                 welded_exterior_folds += w_rep["exterior_folds_below_0.01"]

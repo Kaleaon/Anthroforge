@@ -64,6 +64,7 @@ class ValidationReport:
 
     errors: list[str] = field(default_factory=list)
     warnings: list[ClampWarning] = field(default_factory=list)
+    identity: dict[str, Any] = field(default_factory=dict)
 
     @property
     def ok(self) -> bool:
