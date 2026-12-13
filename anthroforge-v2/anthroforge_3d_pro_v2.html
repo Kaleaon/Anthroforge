@@ -1006,8 +1006,12 @@
     </div>
   </div>
 
-  <!-- Shared AnthroForge sculpt, codec, vocabulary, presets, record helper & studio engine (serve HTTP from repo root; file:// also works) -->
+  <!-- Shared AnthroForge sculpt, web packs, codec, vocabulary, presets, record helper & studio engine (serve HTTP from repo root; file:// also works) -->
   <script src="../anthroforge-app/telegram-miniapp/sculpt.js"></script>
+  <script>window.AF_PACK_BASE_DIR = '../anthroforge-app/telegram-miniapp';</script>
+  <script src="../anthroforge-app/telegram-miniapp/packs/library_bundle.js"></script>
+  <script src="../anthroforge-app/telegram-miniapp/couplings.js"></script>
+  <script src="../anthroforge-app/telegram-miniapp/studio-loader.js"></script>
   <script src="../anthroforge-app/telegram-miniapp/sharecode.js"></script>
   <script src="../anthroforge-app/telegram-miniapp/vocabulary.js"></script>
   <script src="../anthroforge-app/telegram-miniapp/presets.js"></script>

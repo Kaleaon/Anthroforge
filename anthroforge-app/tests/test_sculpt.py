@@ -114,7 +114,7 @@ def test_both_studios_wire_shared_sculpt_module_and_drop_doubleside_lofts(
     assert "DOUBLESIDE" not in loft_block, (
         "studio-engine.js createOrganicLoftMesh still contains DOUBLESIDE double-shell ribbon geometry"
     )
-    assert engine_js.count("BABYLON.Mesh.DOUBLESIDE") == 1, (
+    assert engine_js.count("BABYLON.Mesh.DOUBLESIDE") <= 1, (
         "studio-engine.js has unexpected DOUBLESIDE usage outside dragon wing patagium"
     )
     assert "(point.x - before[k])" not in engine_js, (

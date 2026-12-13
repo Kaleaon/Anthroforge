@@ -866,7 +866,7 @@
     }
 
     // ============================================================================
-    // 5. ORGANIC CROSS-SECTION WELDED LOFT ENGINE (SINGLE-MANIFOLD SHELL)
+    // 5. SHARED STATIC WEB-PACK LOADER BRIDGE (studio-loader.js + couplings.js + AFSculpt)
     // ============================================================================
     function createOrganicLoftMesh(name, rings, boneName, options = {}) {
       const chosenMat = options.material || materials.organicSkin;
@@ -899,6 +899,41 @@
         ring.push(new BABYLON.Vector3(center.x + x, center.y + yOff, center.z + z));
       }
       return ring;
+    }
+
+    let studioLoaderReady = false;
+
+    function ensureStudioLoaderInit() {
+      if (studioLoaderReady || !window.AFStudioLoader) return;
+      studioLoaderReady = true;
+      const loaderOpts = {
+        state,
+        scene,
+        camera,
+        materials,
+        rigNodes,
+        avatarSkeleton,
+        BONE_HIERARCHY,
+        BASE_BODY_PROFILES,
+        PART_CATALOG,
+        sculptController,
+        onBeginHeadRebuild: () => sculptController.beginHeadRebuild(),
+        onFinalizeHeadGeometry: () => sculptController.finalizeHeadGeometry(),
+        getAvatarMeshes: () => avatarMeshGroup,
+        setAvatarMeshes: (next) => { avatarMeshGroup = next; },
+        attachPartMesh,
+        refreshSkeletonBindPose,
+        updateMaterialsFromState,
+        refreshSkinWeightHeatmapView,
+        updateBoneOverlayVisibility,
+        updatePolyCounter,
+        renderSocketDropzones,
+        showToast
+      };
+      if (onDemandBabylonPlugins) {
+        loaderOpts.ensureBabylonPlugin = ensureBabylonPlugin;
+      }
+      window.AFStudioLoader.init(loaderOpts);
     }
 
     // ============================================================================
@@ -993,11 +1028,15 @@
         updateMaterialsFromState();
       }
       if (doCoatColors) {
-        updateAvatarCoatColorsFromState();
+        if (window.AFStudioLoader) {
+          window.AFStudioLoader.applyLiveColors();
+        } else {
+          updateAvatarCoatColorsFromState();
+        }
       }
       if (doSkinWeights) {
         avatarMeshGroup.forEach(m => {
-          if (m.metadata && m.metadata.boneName) {
+          if (m.metadata && m.metadata.boneName && !m.metadata.authoredPack) {
             computeMeshSkinWeights(m, m.metadata.boneName);
           }
         });
@@ -1088,6 +1127,14 @@
     }
 
     function rebuildAvatarSlots(slotNames, options = {}) {
+      if (window.AFStudioLoader) {
+        if (!studioLoaderReady) {
+          ensureStudioLoaderInit();
+          return;
+        }
+        window.AFStudioLoader.buildAvatar();
+        return;
+      }
       const slotSet = new Set(slotNames || []);
       const updateRigPose = !!options.updateRigPose;
       if (slotSet.size === 0 && !updateRigPose) return;
@@ -1178,6 +1225,14 @@
 
     function rebuildAvatarGeometry() {
       clearPendingAvatarUpdates();
+      if (window.AFStudioLoader) {
+        if (!studioLoaderReady) {
+          ensureStudioLoaderInit();
+          return;
+        }
+        window.AFStudioLoader.buildAvatar();
+        return;
+      }
       avatarMeshGroup.forEach(m => m.dispose());
       avatarMeshGroup = [];
       activeRuffMeshes = [];
@@ -2462,6 +2517,9 @@
     }
 
     function isPartEquipped(part) {
+      if (part.isToggleAccessory) {
+        return !!(state.accessories && state.accessories[part.slot]);
+      }
       if (part.slot === 'arm') {
         return state.equipped.armL === part.id || state.equipped.armR === part.id;
       }
@@ -2471,7 +2529,7 @@
       return state.equipped[part.slot] === part.id;
     }
 
-    function equipPart(partId, targetSlotKey = null) {
+    function _applyEquipPartCore(partId, targetSlotKey = null) {
       const part = PART_CATALOG.find(p => p.id === partId);
       if (!part) return;
 
@@ -2519,8 +2577,16 @@
       }
       renderPartsGrid();
       renderSocketDropzones();
-      document.getElementById('status-text').textContent = `Skinned ${part.name} (${part.species})`;
-      showToast(`✨ Lofted & 4-Bone Weighted: ${part.name}`);
+      document.getElementById('status-text').textContent = `Equipped ${part.name} (${part.badge})`;
+      showToast(`✨ Equipped: ${part.name}`);
+    }
+
+    function equipPart(partId, targetSlotKey = null) {
+      if (window.AFStudioLoader) {
+        window.AFStudioLoader.handleEquipPart(partId, targetSlotKey, _applyEquipPartCore);
+        return;
+      }
+      _applyEquipPartCore(partId, targetSlotKey);
     }
 
     function setDragHighlight3D(partId, active) {
@@ -2613,6 +2679,7 @@
 
         grid.appendChild(card);
       });
+      if (window.AFStudioLoader) window.AFStudioLoader.decoratePartCardsDom();
     }
 
     function renderSocketDropzones() {
@@ -2725,9 +2792,10 @@
       state.activeSpecies = speciesKey;
       if (enableCharacterName) state.characterName = '';
       state.baseBody = preset.baseBody || 'max';
-      state.equipped = { ...preset.equipped, pelvis: state.equipped.pelvis || 'pelvis_smooth' };
+      state.equipped = { ...preset.equipped, pelvis: (!state.adultContentEnabled && window.AFStudioLoader && window.AFStudioLoader.isPartAdultOnly(state.equipped.pelvis)) ? 'pelvis_smooth' : (state.equipped.pelvis || 'pelvis_smooth') };
       state.colors = { ...preset.colors };
       state.morphs = { ...preset.morphs };
+      if (window.AFStudioLoader) window.AFStudioLoader.applySpeciesAccessories(speciesKey);
 
       syncControlsFromState();
       updateBaseBodyButtons();
@@ -2792,6 +2860,7 @@
       document.getElementById('val-sos-curve').textContent = `${state.sos.curve}°`;
       document.getElementById('rng-sos-scrot').value = state.sos.scrot;
       document.getElementById('val-sos-scrot').textContent = state.sos.scrot.toFixed(2) + 'x';
+      if (window.AFStudioLoader) window.AFStudioLoader.syncCanonicalControlsFromState();
       sculptController.syncToolbarUI();
     }
 
@@ -2913,8 +2982,8 @@
       document.getElementById('btn-reset-cam').addEventListener('click', () => {
         camera.alpha = Math.PI / 2.22;
         camera.beta = Math.PI / 2.25;
-        camera.radius = 3.65;
-        camera.target.set(0, 1.15, 0);
+        camera.radius = 2.95;
+        camera.target.set(0, 0.92, 0);
       });
 
       document.querySelectorAll('.rtab-btn').forEach(btn => {
@@ -2974,15 +3043,19 @@
         document.getElementById('rng-head-' + k).addEventListener('input', (e) => {
           state.headShape[key] = parseFloat(e.target.value);
           document.getElementById('val-head-' + k).textContent = state.headShape[key].toFixed(2) + 'x';
-          scheduleAvatarUpdate({ slots: ['head'] });
+          if (window.AFStudioLoader) window.AFStudioLoader.applyLiveSliders();
+          else scheduleAvatarUpdate({ slots: ['head'] });
         });
       });
 
       document.getElementById('btn-reset-head-shape').addEventListener('click', () => {
         state.headShape = { width: 1.0, height: 1.0, muzzleWidth: 1.0, muzzleHeight: 1.0, jawWidth: 1.0, cheek: 1.0, brow: 1.0 };
         syncControlsFromState();
-        flushPendingAvatarUpdates();
-        rebuildAvatarSlots(['head']);
+        if (window.AFStudioLoader) window.AFStudioLoader.applyLiveSliders();
+        else {
+          flushPendingAvatarUpdates();
+          rebuildAvatarSlots(['head']);
+        }
       });
 
       const MORPH_DIRTY_MAP = {
@@ -2999,11 +3072,12 @@
         document.getElementById('rng-morph-' + m).addEventListener('input', (e) => {
           state.morphs[m] = parseFloat(e.target.value);
           document.getElementById('val-morph-' + m).textContent = state.morphs[m].toFixed(2) + 'x';
-          scheduleAvatarUpdate(MORPH_DIRTY_MAP[m]);
+          if (window.AFStudioLoader) window.AFStudioLoader.applyLiveSliders();
+          else scheduleAvatarUpdate(MORPH_DIRTY_MAP[m]);
         });
       });
 
-      // BodySlide .OSD Sliders (Samson, Samuel, Samael, Glutes)
+      // BodySlide .OSD Sliders — live coupled morph target influences (zero mesh rebuilds)
       const BODYSLIDE_DIRTY_MAP = {
         samson: { rigPose: true, slots: ['torso', 'armL', 'armR', 'legL', 'legR'] },
         samuel: { rigPose: true, slots: ['torso', 'legL', 'legR'] },
@@ -3016,7 +3090,8 @@
         document.getElementById('rng-bsd-' + k).addEventListener('input', (e) => {
           state.bodyslide[k] = parseFloat(e.target.value);
           document.getElementById('val-bsd-' + k).textContent = `${state.bodyslide[k]}%`;
-          scheduleAvatarUpdate(BODYSLIDE_DIRTY_MAP[k]);
+          if (window.AFStudioLoader) window.AFStudioLoader.applyLiveSliders();
+          else scheduleAvatarUpdate(BODYSLIDE_DIRTY_MAP[k]);
         });
       });
 
@@ -3069,15 +3144,19 @@
         });
         state.bodyslide = { samson: 0, samuel: 0, samael: 0, glutes: 25, traps: 15, meaner: 20 };
         state.sos = { length: 1.0, girth: 1.0, knot: 25, lift: 0, curve: 12, scrot: 1.0 };
+        state.coreSliders = {};
         syncControlsFromState();
-        rebuildAvatarGeometry();
+        if (window.AFStudioLoader) window.AFStudioLoader.applyLiveSliders();
+        else rebuildAvatarGeometry();
       });
 
       ['primary', 'secondary', 'accent', 'glow', 'claws'].forEach(k => {
         document.getElementById('col-' + k).addEventListener('input', (e) => {
           state.colors[k] = e.target.value;
           document.getElementById('hex-' + k).textContent = e.target.value.toUpperCase();
-          if (k === 'glow' || k === 'claws') {
+          if (window.AFStudioLoader) {
+            window.AFStudioLoader.applyLiveColors();
+          } else if (k === 'glow' || k === 'claws') {
             scheduleAvatarUpdate({ materials: true });
           } else {
             scheduleAvatarUpdate({ materials: true, coatColors: true });
@@ -3113,7 +3192,7 @@
 
       document.getElementById('btn-randomize').addEventListener('click', () => {
         const pickRandom = (slot) => {
-          const list = PART_CATALOG.filter(p => p.slot === slot);
+          const list = PART_CATALOG.filter(p => p.slot === slot && !p.isToggleAccessory && (!p.adultOnly || state.adultContentEnabled));
           return list[Math.floor(Math.random() * list.length)].id;
         };
         const bases = ['max', 'maxine', 'maxwell', 'bara'];
@@ -3399,7 +3478,7 @@
       syncControlsFromState();
       bindUIEvents();
       if (typeof opts.onDomReady === 'function') opts.onDomReady(studio);
-      if (window.__afScheduleResize) window.__afScheduleResize();
+      if (window.__afScheduleResize) window.__afScheduleResize(true);
     });
 
     return studio;

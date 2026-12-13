@@ -137,6 +137,8 @@ faces.append((b + 1, b + 4, b + 5, b + 2))
 
 mesh = bpy.data.meshes.new("CrestStrip")
 mesh.from_pydata([tuple(v) for v in verts], [], [tuple(f) for f in faces])
+if len(mesh.polygons):
+    mesh.polygons.foreach_set("use_smooth", [True] * len(mesh.polygons))
 mesh.update()
 crest = bpy.data.objects.new("CrestStrip", mesh)
 bpy.context.scene.collection.objects.link(crest)

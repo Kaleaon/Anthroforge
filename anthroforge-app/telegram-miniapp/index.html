@@ -14,12 +14,15 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-  <!-- Babylon.js Core, GLTF/GLB Loaders & Serializers -->
-  <script src="https://cdn.jsdelivr.net/npm/babylonjs@7.31.2/babylon.js"></script>
+  <!-- Babylon.js Core, GLTF/GLB Loaders & Serializers (with local offline fallback) -->
+  <script src="https://cdn.jsdelivr.net/npm/babylonjs@7.31.2/babylon.js" onerror="(function(){var d=document;['babylon.js','babylonjs.loaders.min.js','babylonjs.serializers.min.js'].forEach(function(f){var s=d.createElement('script');s.async=false;s.src='../../anthroforge-v2/lib/'+f;d.head.appendChild(s);});})()"></script>
   <script src="https://cdn.jsdelivr.net/npm/babylonjs-loaders@7.31.2/babylonjs.loaders.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/babylonjs-serializers@7.31.2/babylonjs.serializers.min.js"></script>
   <script src="pbr-studio.js"></script>
   <script src="sculpt.js"></script>
+  <script src="packs/library_bundle.js"></script>
+  <script src="couplings.js"></script>
+  <script src="studio-loader.js"></script>
   <style>
     :root {
       --bg-deep: #070b14;
@@ -1214,6 +1217,7 @@
   <script>
     (function () {
       'use strict';
+      window.AF_PACK_BASE_DIR = window.AF_PACK_BASE_DIR || '.';
       window.__afStudio = window.AFStudio.createStudio({
         enableCharacterName: false,
         exposeExtendedDebugHooks: true,
