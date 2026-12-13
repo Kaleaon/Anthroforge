@@ -313,13 +313,8 @@
       computeNormalsInto(positions, indices, normals);
     }
 
-    // Coat countershading vertex colors
-    var cols = colorsState || { primary: '#e09f5a', secondary: '#fff3e0', accent: '#3b2314' };
-    var cPrimary = BABYLON.Color3.FromHexString(cols.primary || '#e09f5a');
-    var cSecondary = BABYLON.Color3.FromHexString(cols.secondary || '#fff3e0');
-    var cAccent = BABYLON.Color3.FromHexString(cols.accent || '#3b2314');
-    var colors = new Float32Array(totalVerts * 4);
-
+    // Coat countershading vertex colors & cached blend weights (wSecondary, wAccent)
+    var coatBlendWeights = new Float32Array(totalVerts * 2);
     for (var vi = 0; vi < totalVerts; vi++) {
       var px = positions[vi * 3];
       var py = positions[vi * 3 + 1];
@@ -327,38 +322,44 @@
       var ringIdx = Math.floor(vi / ringLen);
       var vNorm = ringIdx / Math.max(1, numRings - 1);
 
-      var cr = cPrimary.r, cg = cPrimary.g, cb = cPrimary.b;
+      var wS = 0;
+      var wA = 0;
 
       if (opts.ventralCountershade) {
         var frontFactor = Math.max(0, Math.min(1, (pz / (opts.maxZ || 0.16) - 0.15) * 1.35));
         var centerFactor = Math.max(0, 1 - Math.abs(px) / (opts.ventralWidth || 0.15));
         var bellyBlend = frontFactor * centerFactor * (opts.ventralStrength !== undefined ? opts.ventralStrength : 0.88);
-        cr += (cSecondary.r - cr) * bellyBlend;
-        cg += (cSecondary.g - cg) * bellyBlend;
-        cb += (cSecondary.b - cb) * bellyBlend;
+        var keep1 = 1 - bellyBlend;
+        wS = wS * keep1 + bellyBlend;
+        wA = wA * keep1;
       }
 
       if (opts.undersideCountershade) {
         var underFactor = Math.max(0, Math.min(1, (-py / 0.10 + 0.2) * 0.85)) * 0.75;
-        cr += (cSecondary.r - cr) * underFactor;
-        cg += (cSecondary.g - cg) * underFactor;
-        cb += (cSecondary.b - cb) * underFactor;
+        var keep2 = 1 - underFactor;
+        wS = wS * keep2 + underFactor;
+        wA = wA * keep2;
       }
 
       if (opts.tipAccentStart !== undefined) {
         var tipT = Math.max(0, Math.min(1, (vNorm - opts.tipAccentStart) / (1 - opts.tipAccentStart)));
-        var tipCol = opts.tipUseSecondary ? cSecondary : cAccent;
         var tipBlend = tipT * (opts.tipStrength !== undefined ? opts.tipStrength : 0.9);
-        cr += (tipCol.r - cr) * tipBlend;
-        cg += (tipCol.g - cg) * tipBlend;
-        cb += (tipCol.b - cb) * tipBlend;
+        var keep3 = 1 - tipBlend;
+        if (opts.tipUseSecondary) {
+          wS = wS * keep3 + tipBlend;
+          wA = wA * keep3;
+        } else {
+          wS = wS * keep3;
+          wA = wA * keep3 + tipBlend;
+        }
       }
 
-      colors[vi * 4] = cr;
-      colors[vi * 4 + 1] = cg;
-      colors[vi * 4 + 2] = cb;
-      colors[vi * 4 + 3] = 1.0;
+      coatBlendWeights[vi * 2] = wS;
+      coatBlendWeights[vi * 2 + 1] = wA;
     }
+
+    var colors = new Float32Array(totalVerts * 4);
+    fillCoatColorsFromWeights(BABYLON, coatBlendWeights, colorsState, colors);
 
     var mesh = new BABYLON.Mesh(name, scene);
     var vData = new BABYLON.VertexData();
@@ -371,6 +372,7 @@
 
     mesh.metadata = {
       coatColors: colors,
+      coatBlendWeights: coatBlendWeights,
       weldedLoft: true,
       numRings: numRings,
       ringLen: ringLen,
@@ -379,6 +381,52 @@
       sides: 1
     };
     return mesh;
+  }
+
+  function writeMeshColors(BABYLON, mesh, colors) {
+    var hasBuf = typeof mesh.isVerticesDataPresent === 'function'
+      ? mesh.isVerticesDataPresent(BABYLON.VertexBuffer.ColorKind)
+      : !!mesh.getVerticesData(BABYLON.VertexBuffer.ColorKind);
+    if (hasBuf && typeof mesh.updateVerticesData === 'function') {
+      mesh.updateVerticesData(BABYLON.VertexBuffer.ColorKind, colors, true);
+    } else {
+      mesh.setVerticesData(BABYLON.VertexBuffer.ColorKind, colors, true);
+    }
+  }
+
+  function fillCoatColorsFromWeights(BABYLON, weights, colorsState, outColors) {
+    var cols = colorsState || { primary: '#e09f5a', secondary: '#fff3e0', accent: '#3b2314' };
+    var cPrimary = BABYLON.Color3.FromHexString(cols.primary || '#e09f5a');
+    var cSecondary = BABYLON.Color3.FromHexString(cols.secondary || '#fff3e0');
+    var cAccent = BABYLON.Color3.FromHexString(cols.accent || '#3b2314');
+    var numVerts = (weights.length / 2) | 0;
+    for (var vi = 0; vi < numVerts; vi++) {
+      var wS = weights[vi * 2];
+      var wA = weights[vi * 2 + 1];
+      var wP = 1 - wS - wA;
+      var o = vi * 4;
+      outColors[o] = cPrimary.r * wP + cSecondary.r * wS + cAccent.r * wA;
+      outColors[o + 1] = cPrimary.g * wP + cSecondary.g * wS + cAccent.g * wA;
+      outColors[o + 2] = cPrimary.b * wP + cSecondary.b * wS + cAccent.b * wA;
+      outColors[o + 3] = 1.0;
+    }
+    return outColors;
+  }
+
+  function updateLoftCoatColors(BABYLON, mesh, colorsState, options) {
+    if (!mesh || !mesh.metadata || !mesh.metadata.coatBlendWeights) return false;
+    var weights = mesh.metadata.coatBlendWeights;
+    var numVerts = (weights.length / 2) | 0;
+    var coatColors = mesh.metadata.coatColors;
+    if (!coatColors || coatColors.length !== numVerts * 4) {
+      coatColors = new Float32Array(numVerts * 4);
+      mesh.metadata.coatColors = coatColors;
+    }
+    fillCoatColorsFromWeights(BABYLON, weights, colorsState, coatColors);
+    if (!options || !options.skipVertexUpload) {
+      writeMeshColors(BABYLON, mesh, coatColors);
+    }
+    return true;
   }
 
   function weldMeshVertices(BABYLON, mesh, epsilon) {
@@ -1479,7 +1527,7 @@
       var coat = mesh.metadata.coatColors;
       var cache = mesh.metadata.sculptCache;
       if (!cache || !cache.sculptMask) {
-        mesh.setVerticesData(BABYLON.VertexBuffer.ColorKind, coat, true);
+        writeMeshColors(BABYLON, mesh, coat);
         return;
       }
       var mask = cache.sculptMask;
@@ -1489,7 +1537,7 @@
         if (mask[check] > 1e-4) { hasMask = true; break; }
       }
       if (!hasMask) {
-        mesh.setVerticesData(BABYLON.VertexBuffer.ColorKind, coat, true);
+        writeMeshColors(BABYLON, mesh, coat);
         if (mesh.metadata.defaultMaterial) mesh.material = mesh.metadata.defaultMaterial;
         return;
       }
@@ -1502,7 +1550,7 @@
         tinted[v * 4 + 2] = coat[v * 4 + 2] * keep + 0.16 * m;
         tinted[v * 4 + 3] = 1.0;
       }
-      mesh.setVerticesData(BABYLON.VertexBuffer.ColorKind, tinted, true);
+      writeMeshColors(BABYLON, mesh, tinted);
       var defMat = mesh.metadata.defaultMaterial || mesh.material;
       if (defMat && !defMat.useVertexColors) {
         var sc = getScene ? getScene() : null;
@@ -2443,6 +2491,7 @@
     buildUniqueNeighborsCSR: buildUniqueNeighborsCSR,
     buildBilateralMirrorMap: buildBilateralMirrorMap,
     createWeldedLoftMesh: createWeldedLoftMesh,
+    updateLoftCoatColors: updateLoftCoatColors,
     weldMeshVertices: weldMeshVertices,
     computeEyeEllipsoidRatio: computeEyeEllipsoidRatio,
     computeRegionalSkullThickness: computeRegionalSkullThickness,

@@ -1968,9 +1968,9 @@ def split_uv_seams(
 
     Returns ``(wedge_positions, wedge_normals, wedge_uvs, wedge_triangles)``.
     """
-    pos = np.asarray(positions, dtype=np.float64)
+    pos = np.asarray(positions)
     tris = np.asarray(triangles)
-    uv = np.asarray(uvs, dtype=np.float64)
+    uv_in = np.asarray(uvs)
     uv_tris = np.asarray(uv_triangles)
 
     if pos.ndim != 2 or pos.shape[1:] != (3,) or not len(pos):
@@ -1984,16 +1984,18 @@ def split_uv_seams(
     if tris.min() < 0 or tris.max() >= len(pos):
         raise GeometryError("split_uv_seams: triangle index is outside the vertex array")
 
-    if uv.ndim != 2 or uv.shape[1:] != (2,) or not len(uv):
-        raise GeometryError(f"split_uv_seams: uvs must have non-empty shape (K, 2), got {uv.shape}")
-    if not np.isfinite(uv).all():
+    if uv_in.ndim != 2 or uv_in.shape[1:] != (2,) or not len(uv_in):
+        raise GeometryError(f"split_uv_seams: uvs must have non-empty shape (K, 2), got {uv_in.shape}")
+    if not np.isfinite(uv_in).all():
         raise GeometryError("split_uv_seams: uvs contain non-finite values")
-    if uv.min() < -1e-6 or uv.max() > 1.0 + 1e-6:
+    uv_min = float(uv_in.min())
+    uv_max = float(uv_in.max())
+    if uv_min < -1e-6 or uv_max > 1.0 + 1e-6:
         raise GeometryError(
             f"split_uv_seams: UV coordinates must lie in single [0, 1] tile (no UDIMs); "
-            f"got range [{uv.min():.4f}, {uv.max():.4f}]"
+            f"got range [{uv_min:.4f}, {uv_max:.4f}]"
         )
-    uv = np.clip(uv, 0.0, 1.0)
+    uv = uv_in if (uv_min >= 0.0 and uv_max <= 1.0) else np.clip(uv_in, 0.0, 1.0)
 
     if uv_tris.shape != tris.shape:
         raise GeometryError(
@@ -2023,7 +2025,7 @@ def split_uv_seams(
     else:
         tris_c = np.ascontiguousarray(tris)
         uv_tris_c = np.ascontiguousarray(uv_tris)
-        uv_c = np.ascontiguousarray(uv)
+        uv_c = np.ascontiguousarray(uv, dtype=np.float64)
         import hashlib
         seam_key = (
             "hb",
@@ -2039,11 +2041,12 @@ def split_uv_seams(
     else:
         tris_i64 = tris_c.astype(np.int64, copy=False)
         uv_tris_i64 = uv_tris_c.astype(np.int64, copy=False)
+        uv_f64 = np.asarray(uv_c, dtype=np.float64)
 
         # Determine per-triangle UV orientation sign (0 = positive/degenerate, 1 = mirrored negative)
         # so shared-texel mirror seams split cleanly for opposite tangent handedness.
-        duv1 = uv_c[uv_tris_i64[:, 1]] - uv_c[uv_tris_i64[:, 0]]
-        duv2 = uv_c[uv_tris_i64[:, 2]] - uv_c[uv_tris_i64[:, 0]]
+        duv1 = uv_f64[uv_tris_i64[:, 1]] - uv_f64[uv_tris_i64[:, 0]]
+        duv2 = uv_f64[uv_tris_i64[:, 2]] - uv_f64[uv_tris_i64[:, 0]]
         det = duv1[:, 0] * duv2[:, 1] - duv2[:, 0] * duv1[:, 1]
         mirrored_flag = (det < -1e-12).astype(np.int64)
         corner_mirror = np.repeat(mirrored_flag, 3)
@@ -2095,9 +2098,9 @@ def compute_tangents(
     ``normals`` and ``w`` in ``{-1.0, +1.0}`` encodes bitangent handedness
     (``B = w * cross(N, T)``).
     """
-    pos = np.asarray(positions, dtype=np.float64)
-    nrm = np.asarray(normals, dtype=np.float64)
-    uv = np.asarray(uvs, dtype=np.float64)
+    pos = np.asarray(positions, dtype=np.float32)
+    nrm = np.asarray(normals, dtype=np.float32)
+    uv = np.asarray(uvs, dtype=np.float32)
     tris = np.asarray(triangles)
 
     if pos.ndim != 2 or pos.shape[1:] != (3,) or not len(pos):
@@ -2115,29 +2118,41 @@ def compute_tangents(
     if not (np.isfinite(pos).all() and np.isfinite(nrm).all() and np.isfinite(uv).all()):
         raise GeometryError("compute_tangents: inputs contain non-finite values")
 
-    nrm_len = np.sqrt(np.einsum("ij,ij->i", nrm, nrm))[:, None]
-    nrm = np.where(nrm_len > 1e-12, nrm / np.maximum(nrm_len, 1e-12), np.array([0.0, 1.0, 0.0]))
-
-    tris_i64 = tris.astype(np.int64, copy=False)
-    i0, i1, i2 = tris_i64[:, 0], tris_i64[:, 1], tris_i64[:, 2]
-    e1 = pos[i1] - pos[i0]
-    e2 = pos[i2] - pos[i0]
-    duv1 = uv[i1] - uv[i0]
-    duv2 = uv[i2] - uv[i0]
-
-    det = duv1[:, 0] * duv2[:, 1] - duv2[:, 0] * duv1[:, 1]
-    valid = np.abs(det) > 1e-12
-    inv_det = np.where(valid, 1.0 / np.where(valid, det, 1.0), 0.0)
-
-    sdir = (duv2[:, 1:2] * e1 - duv1[:, 1:2] * e2) * inv_det[:, None]
-    tdir = (duv1[:, 0:1] * e2 - duv2[:, 0:1] * e1) * inv_det[:, None]
-
     n_v = len(pos)
+    nrm_len = np.sqrt(nrm[:, 0] * nrm[:, 0] + nrm[:, 1] * nrm[:, 1] + nrm[:, 2] * nrm[:, 2])
+    nrm_unit = np.where(
+        (nrm_len > 1e-6)[:, None],
+        nrm / np.maximum(nrm_len, 1e-12)[:, None],
+        np.array([0.0, 1.0, 0.0], dtype=np.float32),
+    )
+
+    i0, i1, i2 = tris[:, 0], tris[:, 1], tris[:, 2]
+    p0 = pos[i0]
+    e1 = pos[i1] - p0
+    e2 = pos[i2] - p0
+    uv0 = uv[i0]
+    du1 = uv[i1, 0] - uv0[:, 0]
+    dv1 = uv[i1, 1] - uv0[:, 1]
+    du2 = uv[i2, 0] - uv0[:, 0]
+    dv2 = uv[i2, 1] - uv0[:, 1]
+
+    det = du1 * dv2 - du2 * dv1
+    inv_det = np.zeros_like(det)
+    valid = np.abs(det) > 1e-12
+    inv_det[valid] = 1.0 / det[valid]
+
+    f_dv2 = dv2 * inv_det
+    f_dv1 = dv1 * inv_det
+    f_du1 = du1 * inv_det
+    f_du2 = du2 * inv_det
+
     tan1 = np.empty((n_v, 3), dtype=np.float64)
     tan2 = np.empty((n_v, 3), dtype=np.float64)
     for c in range(3):
-        sc = sdir[:, c]
-        tc = tdir[:, c]
+        e1c = e1[:, c]
+        e2c = e2[:, c]
+        sc = f_dv2 * e1c - f_dv1 * e2c
+        tc = f_du1 * e2c - f_du2 * e1c
         tan1[:, c] = (
             np.bincount(i0, weights=sc, minlength=n_v)
             + np.bincount(i1, weights=sc, minlength=n_v)
@@ -2149,22 +2164,45 @@ def compute_tangents(
             + np.bincount(i2, weights=tc, minlength=n_v)
         )
 
-    t_ortho = tan1 - nrm * np.einsum("ij,ij->i", nrm, tan1)[:, None]
-    t_len = np.sqrt(np.einsum("ij,ij->i", t_ortho, t_ortho))
-
-    ref_x = np.broadcast_to(np.array([1.0, 0.0, 0.0]), pos.shape)
-    ref_z = np.broadcast_to(np.array([0.0, 0.0, 1.0]), pos.shape)
-    fallback_axis = np.where(np.abs(nrm[:, 0:1]) < 0.9, ref_x, ref_z)
-    fallback = _cross3(nrm, fallback_axis)
-    fallback /= np.maximum(np.sqrt(np.einsum("ij,ij->i", fallback, fallback))[:, None], 1e-12)
+    n64 = nrm_unit.astype(np.float64)
+    dot_nt = n64[:, 0] * tan1[:, 0] + n64[:, 1] * tan1[:, 1] + n64[:, 2] * tan1[:, 2]
+    t_ortho = tan1 - n64 * dot_nt[:, None]
+    t_len = np.sqrt(
+        t_ortho[:, 0] * t_ortho[:, 0]
+        + t_ortho[:, 1] * t_ortho[:, 1]
+        + t_ortho[:, 2] * t_ortho[:, 2]
+    )
 
     good = t_len > 1e-8
-    t_unit = np.where(good[:, None], t_ortho / np.maximum(t_len[:, None], 1e-12), fallback)
+    if good.all():
+        t_unit = t_ortho / t_len[:, None]
+    else:
+        inv_l = np.where(good, 1.0 / np.where(good, t_len, 1.0), 0.0)
+        t_unit = t_ortho * inv_l[:, None]
+        bad = ~good
+        nb = n64[bad]
+        use_x = np.abs(nb[:, 0]) < 0.9
+        fb = np.empty_like(nb)
+        fb[:, 0] = np.where(use_x, 0.0, nb[:, 1])
+        fb[:, 1] = np.where(use_x, nb[:, 2], -nb[:, 0])
+        fb[:, 2] = np.where(use_x, -nb[:, 1], 0.0)
+        fb /= np.maximum(
+            np.sqrt(fb[:, 0] * fb[:, 0] + fb[:, 1] * fb[:, 1] + fb[:, 2] * fb[:, 2])[:, None],
+            1e-12,
+        )
+        t_unit[bad] = fb
 
-    cross_nt = _cross3(nrm, t_unit)
-    handed = np.where(np.einsum("ij,ij->i", cross_nt, tan2) < 0.0, -1.0, 1.0)
-    handed = np.where(good, handed, 1.0)
-    return np.ascontiguousarray(np.concatenate([t_unit, handed[:, None]], axis=1), dtype=np.float32)
+    cx = n64[:, 1] * t_unit[:, 2] - n64[:, 2] * t_unit[:, 1]
+    cy = n64[:, 2] * t_unit[:, 0] - n64[:, 0] * t_unit[:, 2]
+    cz = n64[:, 0] * t_unit[:, 1] - n64[:, 1] * t_unit[:, 0]
+    handed = np.where((cx * tan2[:, 0] + cy * tan2[:, 1] + cz * tan2[:, 2]) < 0.0, -1.0, 1.0)
+    if not good.all():
+        handed = np.where(good, handed, 1.0)
+
+    out = np.empty((n_v, 4), dtype=np.float32)
+    out[:, :3] = t_unit
+    out[:, 3] = handed
+    return out
 
 def build_gltf_material_spec(
     record: "object",
