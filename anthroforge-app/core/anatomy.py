@@ -8,6 +8,9 @@ it does not invent meshes or pretend a metadata-only part is exportable.
 from __future__ import annotations
 
 import json
+import os
+import stat
+import threading
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path, PureWindowsPath
@@ -180,6 +183,35 @@ def validate_part_manifest(
     return errors
 
 
+@dataclass
+class _CachedAnatomyEntry:
+    manifest_sigs: tuple[tuple[str, int, int], ...]
+    # (part_root, raw_lod0, resolved_asset_path_or_none, asset_sig_or_none)
+    lod0_entries: tuple[tuple[Path, str, Path | None, tuple[int, int] | None], ...]
+    library: "AnatomyLibrary"
+
+
+_ANATOMY_CACHE_LOCK = threading.RLock()
+_ANATOMY_CACHE: dict[tuple[str, bool], _CachedAnatomyEntry] = {}
+
+
+def _stat_lod0_asset(
+    part_root: Path, raw_lod0: str
+) -> tuple[Path | None, tuple[int, int] | None]:
+    """Resolve and stat a part's lod0 asset inside part_root."""
+    portable_asset = Path(raw_lod0.replace("\\", "/"))
+    try:
+        asset_path = (part_root / portable_asset).resolve()
+        if not asset_path.is_relative_to(part_root):
+            return None, None
+        st = os.stat(asset_path)
+    except (OSError, RuntimeError, ValueError):
+        return None, None
+    if not stat.S_ISREG(st.st_mode):
+        return None, None
+    return asset_path, (st.st_mtime_ns, st.st_size)
+
+
 class AnatomyLibrary:
     """Loads anatomy part manifests from library/parts/**/part.json."""
 
@@ -187,16 +219,19 @@ class AnatomyLibrary:
         self.parts = dict(parts or {})
 
     @classmethod
-    def from_folder(
+    def _load_from_folder(
         cls,
-        folder: str | Path,
+        root: Path,
         *,
         require_mesh_files: bool = True,
-    ) -> AnatomyLibrary:
-        root = Path(folder)
+    ) -> tuple[
+        AnatomyLibrary,
+        tuple[tuple[Path, str, Path | None, tuple[int, int] | None], ...],
+    ]:
         if not root.is_dir():
             raise FileNotFoundError(f"anatomy parts folder not found: {root}")
         loaded: dict[str, dict[str, Any]] = {}
+        lod0_entries: list[tuple[Path, str, Path | None, tuple[int, int] | None]] = []
         for manifest_path in sorted(root.rglob("part.json")):
             try:
                 data = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -213,7 +248,75 @@ class AnatomyLibrary:
             if part_id in loaded:
                 raise ValueError(f"duplicate anatomy part id: {part_id!r}")
             loaded[part_id] = data
-        return cls(loaded)
+            part_root = manifest_path.parent.resolve()
+            raw_lod0 = data["meshes"]["lod0"]
+            resolved_asset, asset_sig = _stat_lod0_asset(part_root, raw_lod0)
+            lod0_entries.append((part_root, raw_lod0, resolved_asset, asset_sig))
+        return cls(loaded), tuple(lod0_entries)
+
+    @classmethod
+    def from_folder(
+        cls,
+        folder: str | Path,
+        *,
+        require_mesh_files: bool = True,
+    ) -> AnatomyLibrary:
+        lib, _ = cls._load_from_folder(Path(folder), require_mesh_files=require_mesh_files)
+        return lib
+
+    @classmethod
+    def from_folder_cached(
+        cls,
+        folder: str | Path,
+        *,
+        require_mesh_files: bool = True,
+    ) -> AnatomyLibrary:
+        """Load anatomy part manifests with mtime+size caching over part.json
+        and each part's lod0 mesh asset."""
+        root = Path(folder).resolve()
+        if not root.is_dir():
+            raise FileNotFoundError(f"anatomy parts folder not found: {root}")
+        cache_key = (str(root), bool(require_mesh_files))
+
+        with _ANATOMY_CACHE_LOCK:
+            manifest_sigs_list: list[tuple[str, int, int]] = []
+            for mp in sorted(root.rglob("part.json")):
+                try:
+                    st = os.stat(mp)
+                except OSError:
+                    continue
+                manifest_sigs_list.append((str(mp), st.st_mtime_ns, st.st_size))
+            manifest_sigs = tuple(manifest_sigs_list)
+
+            entry = _ANATOMY_CACHE.get(cache_key)
+            if entry is not None and entry.manifest_sigs == manifest_sigs:
+                lod0_match = True
+                for part_root, raw_lod0, cached_resolved, cached_sig in entry.lod0_entries:
+                    cur_resolved, cur_sig = _stat_lod0_asset(part_root, raw_lod0)
+                    if cur_resolved != cached_resolved or cur_sig != cached_sig:
+                        lod0_match = False
+                        break
+                    if require_mesh_files and (cur_sig is None or cur_sig[1] <= 0):
+                        lod0_match = False
+                        break
+                if lod0_match:
+                    return entry.library
+
+            lib, lod0_entries = cls._load_from_folder(
+                root, require_mesh_files=require_mesh_files
+            )
+            _ANATOMY_CACHE[cache_key] = _CachedAnatomyEntry(
+                manifest_sigs=manifest_sigs,
+                lod0_entries=lod0_entries,
+                library=lib,
+            )
+            return lib
+
+    @classmethod
+    def clear_cache(cls) -> None:
+        """Clear the shared AnatomyLibrary cache (primarily for tests)."""
+        with _ANATOMY_CACHE_LOCK:
+            _ANATOMY_CACHE.clear()
 
     def get(self, part_id: str) -> dict[str, Any] | None:
         return self.parts.get(part_id)

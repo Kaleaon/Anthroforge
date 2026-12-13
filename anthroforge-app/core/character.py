@@ -234,17 +234,19 @@ class Character:
         anatomy_library: AnatomyLibrary | None = None,
         body_plan: str | None = None,
         adult_content_enabled: bool | None = None,
+        materials: Any | None = None,
+        fur: Any | None = None,
     ) -> ValidationReport:
-        """Validate the slider vector and equipped anatomy parts.
+        """Validate the character against slider, anatomy, material, and fur registries.
 
-        Unknown slider ids become named errors on the report (the ids
-        are kept in the record — rejection means the report fails, not
-        that data vanishes). Known-but-out-of-range values produce
-        clamp warnings; the stored record is never rewritten —
-        validation is a read, not an edit. ``apply_clamps`` is kept
-        for signature compatibility and no longer writes anything
-        back; callers that need clamped values clamp a copy
-        (see :meth:`effective_sliders`).
+        Unknown slider ids, unknown material ids, malformed pattern layers,
+        and unknown fur profiles become named errors on the report (the data
+        is kept in the record — rejection means the report fails, not that
+        data vanishes). Known-but-out-of-range slider values produce clamp
+        warnings; the stored record is never rewritten — validation is a
+        read, not an edit. ``apply_clamps`` is kept for signature
+        compatibility and no longer writes anything back; callers that need
+        clamped values clamp a copy (see :meth:`effective_sliders`).
 
         Equipped ``parts`` are validated against ``anatomy_library``
         (defaulting to an empty :class:`AnatomyLibrary` when omitted)
@@ -262,7 +264,6 @@ class Character:
                     continue
                 _, warnings = rec.clamp(value)
                 report.warnings.extend(warnings)
-
         if self.parts or anatomy_library is not None:
             lib = anatomy_library if anatomy_library is not None else AnatomyLibrary()
             plan = (
@@ -282,6 +283,10 @@ class Character:
                 adult_content_enabled=adult,
             )
             report.errors.extend(anatomy_report.errors)
+        if materials is not None:
+            report.errors.extend(materials.validate_character_materials(self.materials))
+        if fur is not None:
+            report.errors.extend(fur.validate_character_fur(self.fur))
         return report
 
     def effective_sliders(

@@ -20,6 +20,7 @@ V2 = CHARS.parent
 if str(CHARS) not in sys.path:
     sys.path.insert(0, str(CHARS))
 
+from common.spatial import SpatialIndex  # noqa: E402
 from common.verify_head import (  # noqa: E402
     ear_base_len,
     glb_meshes,
@@ -64,12 +65,13 @@ def section_at(M, yc):
     return float(band[:, 0].max() - band[:, 0].min()) if len(band) else None
 
 
-def ear_tips(M, R):
+def ear_tips(M, R, tissue_index=None):
     res = {}
     tis = W(M, "TissueHead")
+    tis_idx = tissue_index if tissue_index is not None else SpatialIndex(tis)
     for s in ("L", "R"):
         E = W(M, f"Ear_{s}")
-        qb = ear_base_len(E, tis)[0]
+        qb = ear_base_len(E, tis, tissue_index=tis_idx)[0]
         d = np.linalg.norm(E - qb, axis=1)
         tip_tracked = E[int(np.argmax(d))]
         tip_maxz = E[int(np.argmax(E[:, 2]))]
@@ -89,7 +91,7 @@ def heights(M, R):
                                     / R["L"])}
 
 
-def ray_burial(M):
+def ray_burial(M, tissue_index=None):
     """For each ear: ray from the quartile base through the tracked
     tip; buried if the mane surface along the ray lies at or beyond
     the tip (- 0.005 tolerance). Vectorised Moller-Trumbore."""
@@ -115,10 +117,11 @@ def ray_burial(M):
         return float(t[hit].min()) if hit.any() else None
 
     tis = W(M, "TissueHead")
+    tis_idx = tissue_index if tissue_index is not None else SpatialIndex(tis)
     res = {}
     for s in ("L", "R"):
         E = W(M, f"Ear_{s}")
-        qb = ear_base_len(E, tis)[0]
+        qb = ear_base_len(E, tis, tissue_index=tis_idx)[0]
         d = np.linalg.norm(E - qb, axis=1)
         tip = E[int(np.argmax(d))]
         direction = tip - qb
@@ -147,10 +150,9 @@ def node_trans(path):
             for n in g["nodes"] if "mesh" in n}
 
 
-def symmetry(M, name):
-    from scipy.spatial import cKDTree
+def symmetry(M, name, index=None):
     V = W(M, name)
-    tree = cKDTree(V)
+    tree = index if index is not None else SpatialIndex(V)
     src = V[V[:, 0] > 0.002]
     mir = src * np.array([-1.0, 1.0, 1.0])
     d, _ = tree.query(mir)
@@ -190,12 +192,24 @@ def fold_gate(M, name, R):
 def verify_kaleaon(base=DEFAULT_BASE, built=DEFAULT_BUILT,
                    vector=DEFAULT_VECTOR, out=DEFAULT_OUT,
                    head_verify_out=DEFAULT_HEAD_VERIFY_OUT):
-    run_verify(base, built, vector, head_verify_out)
-
     Mb = glb_meshes(base)
     Mk = glb_meshes(built)
-    Rb = rulers(Mb)
-    Rk = rulers(Mk)
+    tis_index_b = SpatialIndex(W(Mb, "TissueHead"))
+    tis_index_k = SpatialIndex(W(Mk, "TissueHead"))
+
+    run_verify(
+        base,
+        built,
+        vector,
+        head_verify_out,
+        base_meshes=Mb,
+        built_meshes=Mk,
+        base_tissue_index=tis_index_b,
+        built_tissue_index=tis_index_k,
+    )
+
+    Rb = rulers(Mb, tissue_index=tis_index_b)
+    Rk = rulers(Mk, tissue_index=tis_index_k)
     res = {}
 
     Cb = {n: Mb[n][0] for n in ("Eyeball_L", "Eyeball_R")}
@@ -222,8 +236,10 @@ def verify_kaleaon(base=DEFAULT_BASE, built=DEFAULT_BUILT,
         "built": (Rk["nose"] - eck[1]) / Lk}
 
     # --- S10 ear tip height (above palate, built-L units) ----------------
-    res["S10_ear_tip_height"] = {"base": ear_tips(Mb, Rb),
-                                 "built": ear_tips(Mk, Rk)}
+    res["S10_ear_tip_height"] = {
+        "base": ear_tips(Mb, Rb, tissue_index=tis_index_b),
+        "built": ear_tips(Mk, Rk, tissue_index=tis_index_k),
+    }
 
     # --- S11 head height: palate->crown and total extent -----------------
     res["S11_head_height"] = {"base": heights(Mb, Rb),
@@ -241,7 +257,7 @@ def verify_kaleaon(base=DEFAULT_BASE, built=DEFAULT_BUILT,
     }
 
     # --- S14 growth-ray burial -------------------------------------------
-    res["S14_growth_ray"] = ray_burial(Mk)
+    res["S14_growth_ray"] = ray_burial(Mk, tissue_index=tis_index_k)
 
     # --- S15 brow projection ----------------------------------------------
     res["S15_brow_projection"] = {"base": brow_proj(Mb, Rb, ecb),
@@ -255,8 +271,10 @@ def verify_kaleaon(base=DEFAULT_BASE, built=DEFAULT_BUILT,
                               "built_Tongue": ntk["Tongue"]}
 
     # --- S18 symmetry (mirrored nearest-vertex) ---------------------------
-    res["S18_symmetry"] = {n: symmetry(Mk, n)
-                           for n in ("TissueHead", "Jaw", "ManeShell")}
+    res["S18_symmetry"] = {
+        n: symmetry(Mk, n, index=(tis_index_k if n == "TissueHead" else None))
+        for n in ("TissueHead", "Jaw", "ManeShell")
+    }
 
     # --- S19 quantised fold gate ------------------------------------------
     res["S19_fold_gate"] = {
