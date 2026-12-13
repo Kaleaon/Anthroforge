@@ -84,7 +84,7 @@ def _freeze_head_instance_field(hfld: "HeadInstanceField") -> "HeadInstanceField
     return hfld
 
 
-_HEAD_GLB_MESH_CACHE: dict[tuple[str, bytes, bytes], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
+_HEAD_GLB_MESH_CACHE: dict[tuple[str, bytes, bytes], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, tuple[list[float], list[float]], tuple[list[float], list[float]]]] = {}
 _UV_SEAM_SPLIT_CACHE: dict[tuple[int, bytes, bytes, bytes], tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
 
 
@@ -897,7 +897,9 @@ def signed_volume(positions: np.ndarray, triangles: np.ndarray) -> float:
         raise GeometryError("triangle index is outside the vertex array")
     if not np.isfinite(pos).all():
         raise GeometryError("positions contain non-finite values")
-    shifted = pos - pos.mean(axis=0)
+    used = np.zeros(len(pos), dtype=bool)
+    used[tris] = True
+    shifted = pos - pos[used].mean(axis=0)
     a, b, c = shifted[tris[:, 0]], shifted[tris[:, 1]], shifted[tris[:, 2]]
     cr = _cross3(b, c)
     return float((a[:, 0] * cr[:, 0] + a[:, 1] * cr[:, 1] + a[:, 2] * cr[:, 2]).sum() / 6.0)
@@ -2059,7 +2061,6 @@ def split_uv_seams(
             w_v = w_v[order]
             w_uv = w_uv[order]
             inverse = remap[inverse]
-
         wedge_uv = np.ascontiguousarray(uv_c[w_uv], dtype=np.float32)
         wedge_tris = np.ascontiguousarray(inverse.reshape(-1, 3), dtype=np.uint32)
         for _arr in (w_v, wedge_uv, wedge_tris):
@@ -2149,15 +2150,18 @@ def compute_tangents(
     t_ortho = tan1 - nrm * dot_nt[:, None]
     t_len = np.sqrt(t_ortho[:, 0] * t_ortho[:, 0] + t_ortho[:, 1] * t_ortho[:, 1] + t_ortho[:, 2] * t_ortho[:, 2])
 
-    ref_x = np.broadcast_to(np.array([1.0, 0.0, 0.0]), pos.shape)
-    ref_z = np.broadcast_to(np.array([0.0, 0.0, 1.0]), pos.shape)
-    fallback_axis = np.where(np.abs(nrm[:, 0:1]) < 0.9, ref_x, ref_z)
-    fallback = _cross3(nrm, fallback_axis)
-    fb_len = np.sqrt(fallback[:, 0] * fallback[:, 0] + fallback[:, 1] * fallback[:, 1] + fallback[:, 2] * fallback[:, 2])[:, None]
-    fallback /= np.maximum(fb_len, 1e-12)
-
     good = t_len > 1e-8
-    t_unit = np.where(good[:, None], t_ortho / np.maximum(t_len[:, None], 1e-12), fallback)
+    t_unit = np.empty_like(pos)
+    if good.all():
+        t_unit = t_ortho / t_len[:, None]
+    else:
+        ref_x = np.broadcast_to(np.array([1.0, 0.0, 0.0]), pos.shape)
+        ref_z = np.broadcast_to(np.array([0.0, 0.0, 1.0]), pos.shape)
+        fallback_axis = np.where(np.abs(nrm[:, 0:1]) < 0.9, ref_x, ref_z)
+        fallback = _cross3(nrm, fallback_axis)
+        fb_len = np.sqrt(np.einsum("ij,ij->i", fallback, fallback))[:, None]
+        fallback /= np.maximum(fb_len, 1e-12)
+        t_unit = np.where(good[:, None], t_ortho / np.maximum(t_len[:, None], 1e-12), fallback)
 
     cross_nt = _cross3(nrm, t_unit)
     dot_c = cross_nt[:, 0] * tan2[:, 0] + cross_nt[:, 1] * tan2[:, 1] + cross_nt[:, 2] * tan2[:, 2]
@@ -2758,25 +2762,28 @@ def write_glb(
     def pad4(b: bytes) -> bytes:
         return b + b"\x00" * (-len(b) % 4)
 
-    bin_parts: list[bytes] = []
+    bin_parts: list[bytes | memoryview] = []
     views: list[dict] = []
     accessors: list[dict] = []
     offset = 0
 
-    def _add_buffer_view(raw_bytes: bytes, target: int | None = None) -> int:
+    def _add_buffer_view(raw_bytes: bytes | memoryview, target: int | None = None) -> int:
         nonlocal offset
-        padded = pad4(raw_bytes)
+        n = len(raw_bytes)
+        rem = (-n) % 4
         entry: dict = {
             "buffer": 0,
             "byteOffset": offset,
-            "byteLength": len(raw_bytes),
+            "byteLength": n,
         }
         if target is not None:
             entry["target"] = target
         bv_idx = len(views)
         views.append(entry)
-        bin_parts.append(padded)
-        offset += len(padded)
+        bin_parts.append(raw_bytes)
+        if rem:
+            bin_parts.append(b"\x00" * rem)
+        offset += n + rem
         return bv_idx
 
     def _add_accessor(
@@ -2786,8 +2793,11 @@ def write_glb(
         target: int,
         *,
         with_minmax: bool = False,
+        minmax: tuple[list[float], list[float]] | None = None,
     ) -> int:
-        raw_bytes = arr.tobytes()
+        raw_bytes: bytes | memoryview = (
+            memoryview(arr).cast("B") if arr.flags.c_contiguous else arr.tobytes()
+        )
         bv_idx = _add_buffer_view(raw_bytes, target=target)
         acc: dict = {
             "bufferView": bv_idx,
@@ -2795,7 +2805,10 @@ def write_glb(
             "count": int(arr.size if acc_type == "SCALAR" else len(arr)),
             "type": acc_type,
         }
-        if with_minmax:
+        if minmax is not None:
+            acc["min"] = minmax[0]
+            acc["max"] = minmax[1]
+        elif with_minmax:
             acc["min"] = arr.min(axis=0).tolist()
             acc["max"] = arr.max(axis=0).tolist()
         acc_idx = len(accessors)
@@ -2991,7 +3004,7 @@ def write_glb(
             with _CACHE_LOCK:
                 cached_head = _HEAD_GLB_MESH_CACHE.get(h_key)
             if cached_head is not None:
-                h_pos, h_vn, h_uv, h_tan, h_idx = cached_head
+                h_pos, h_vn, h_uv, h_tan, h_idx, h_pos_mm, h_uv_mm = cached_head
             else:
                 h_pos, h_vn, h_idx = _validate_and_prepare_mesh(
                     mname, hpos_arr, htris_arr, coord_mode="blender_zup")
@@ -3015,15 +3028,17 @@ def write_glb(
                 )
                 for _arr in (h_pos, h_vn, h_uv, h_tan, h_idx):
                     _arr.setflags(write=False)
+                h_pos_mm = (h_pos.min(axis=0).tolist(), h_pos.max(axis=0).tolist())
+                h_uv_mm = (h_uv.min(axis=0).tolist(), h_uv.max(axis=0).tolist())
                 with _CACHE_LOCK:
                     if len(_HEAD_GLB_MESH_CACHE) >= 256:
                         _HEAD_GLB_MESH_CACHE.clear()
-                    _HEAD_GLB_MESH_CACHE[h_key] = (h_pos, h_vn, h_uv, h_tan, h_idx)
+                    _HEAD_GLB_MESH_CACHE[h_key] = (h_pos, h_vn, h_uv, h_tan, h_idx, h_pos_mm, h_uv_mm)
             h_prim = {
                 "attributes": {
-                    "POSITION": _add_accessor(h_pos, 5126, "VEC3", 34962, with_minmax=True),
+                    "POSITION": _add_accessor(h_pos, 5126, "VEC3", 34962, minmax=h_pos_mm),
                     "NORMAL": _add_accessor(h_vn, 5126, "VEC3", 34962),
-                    "TEXCOORD_0": _add_accessor(h_uv, 5126, "VEC2", 34962, with_minmax=True),
+                    "TEXCOORD_0": _add_accessor(h_uv, 5126, "VEC2", 34962, minmax=h_uv_mm),
                     "TANGENT": _add_accessor(h_tan, 5126, "VEC4", 34962),
                 },
                 "indices": _add_accessor(h_idx, 5125, "SCALAR", 34963),
