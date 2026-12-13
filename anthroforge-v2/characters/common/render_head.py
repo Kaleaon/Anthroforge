@@ -20,13 +20,10 @@ from pathlib import Path
 import bpy
 import numpy as np
 
-
-def clay(name, rgb, rough=0.85):
-    m = bpy.data.materials.new(name)
-    bsdf = m.node_tree.nodes["Principled BSDF"]
-    bsdf.inputs["Base Color"].default_value = (*rgb, 1.0)
-    bsdf.inputs["Roughness"].default_value = rough
-    return m
+_V2 = str(Path(__file__).resolve().parents[2])
+if _V2 not in sys.path:
+    sys.path.insert(0, _V2)
+from v2_common.blender_scene import clay  # noqa: E402
 
 
 def render_head(glb, outdir):

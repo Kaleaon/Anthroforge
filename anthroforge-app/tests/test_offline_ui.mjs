@@ -16,6 +16,7 @@ const AFVocabulary = require(path.join(APP_ROOT, 'telegram-miniapp', 'vocabulary
 const AFPresets = require(path.join(APP_ROOT, 'telegram-miniapp', 'presets.js'));
 const AFRecord = require(path.join(APP_ROOT, 'telegram-miniapp', 'record.js'));
 const AFSculpt = require(path.join(APP_ROOT, 'telegram-miniapp', 'sculpt.js'));
+const AFStudioPBR = require(path.join(APP_ROOT, 'telegram-miniapp', 'pbr-studio.js'));
 
 const V2_HTML_PATH = path.join(REPO_ROOT, 'anthroforge-v2', 'anthroforge_3d_pro_v2.html');
 const MINI_HTML_PATH = path.join(APP_ROOT, 'telegram-miniapp', 'index.html');
@@ -128,7 +129,7 @@ function runNoBabylonSmoke(htmlPath, html, { withDeferredTelegram = false } = {}
 
   const errors = [];
   const context = {
-    AFShareCode, AFVocabulary, AFPresets, AFRecord, AFSculpt,
+    AFShareCode, AFVocabulary, AFPresets, AFRecord, AFSculpt, AFStudioPBR,
     console: { log() {}, warn() {}, error: (...args) => errors.push(args.join(' ')) },
     Math, Date, Number, String, Boolean, Object, Array, Set, Map,
     Float32Array, Uint8Array, Uint16Array, Uint32Array, Int8Array, Int32Array, DataView, ArrayBuffer,

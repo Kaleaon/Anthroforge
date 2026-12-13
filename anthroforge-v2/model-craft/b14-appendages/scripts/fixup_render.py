@@ -2,8 +2,20 @@
 """B14 fixup renders: head stage with the skirted ear build, wolf tail
 stage (Hips-bone anchor -- the CVRxEarth rig has no tail bones), lineup,
 and the combined assembly.blend. Replaces assemble_render.py output."""
-import bpy, math, os, json
+import bpy, math, os, json, sys
+from functools import partial
+from pathlib import Path
 from mathutils import Vector, Matrix
+
+_V2 = str(Path(__file__).resolve().parents[3])
+if _V2 not in sys.path:
+    sys.path.insert(0, _V2)
+from v2_common.blender_scene import (  # noqa: E402
+    add_camera as _add_camera,
+    add_light,
+    import_part as _import_part,
+    world_stl,
+)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.join(HERE, "..")
@@ -30,45 +42,16 @@ scene.world = world
 world.node_tree.nodes["Background"].inputs[0].default_value = (0.16, 0.16, 0.17, 1)
 world.node_tree.nodes["Background"].inputs[1].default_value = 0.45
 
-def add_light(name, loc, energy, size=2.0):
-    ld = bpy.data.lights.new(name, 'AREA')
-    ld.energy = energy; ld.shape = 'DISK'; ld.size = size
-    lo = bpy.data.objects.new(name, ld)
-    bpy.context.collection.objects.link(lo)
-    lo.location = loc
-    return lo
-
 def aim(obj, target):
     obj.rotation_euler = (Vector(target) - obj.location).to_track_quat('-Z', 'Y').to_euler()
 
-def add_camera(name, loc, target, lens=55):
-    cd = bpy.data.cameras.new(name)
-    co = bpy.data.objects.new(name, cd)
-    bpy.context.collection.objects.link(co)
-    co.location = loc
-    aim(co, target)
-    cd.lens = lens
-    return co
+add_camera = partial(_add_camera, aim=aim)
 
 def render(cam, path):
     scene.camera = cam
     scene.render.filepath = path
     bpy.ops.render.render(write_still=True)
     print("RENDERED", path, flush=True)
-
-def world_stl(obj, path):
-    dg = bpy.context.evaluated_depsgraph_get()
-    ev = obj.evaluated_get(dg)
-    me = bpy.data.meshes.new_from_object(ev)
-    me.transform(obj.matrix_world)
-    tmp = bpy.data.objects.new("tmp_stl", me)
-    bpy.context.collection.objects.link(tmp)
-    bpy.ops.object.select_all(action='DESELECT')
-    tmp.select_set(True)
-    bpy.context.view_layer.objects.active = tmp
-    bpy.ops.wm.stl_export(filepath=path, export_selected_objects=True)
-    bpy.data.objects.remove(tmp, do_unlink=True)
-    bpy.data.meshes.remove(me)
 
 def bbox_of(objs):
     mn = Vector((1e9,) * 3); mx = Vector((-1e9,) * 3)
@@ -80,12 +63,7 @@ def bbox_of(objs):
             mn = Vector(map(min, mn, w)); mx = Vector(map(max, mx, w))
     return mn, mx
 
-def import_part(fname):
-    before = set(bpy.context.scene.objects)
-    bpy.ops.import_scene.gltf(filepath=os.path.join(PARTS, fname))
-    new = [o for o in bpy.context.scene.objects if o not in before]
-    roots = [o for o in new if o.parent is None]
-    return new, roots
+import_part = partial(_import_part, PARTS)
 
 # ================================================================ head stage
 bpy.ops.import_scene.gltf(filepath=HEAD_GLB)
