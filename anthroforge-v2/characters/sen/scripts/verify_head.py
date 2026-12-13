@@ -4,12 +4,17 @@
 with the corrected M1 (head ZB converted to body metres first)."""
 import json
 import struct
+import sys
 from pathlib import Path
 
 import numpy as np
 
 SEN = Path(__file__).resolve().parent.parent
-V2 = SEN.parent.parent
+CHARS = SEN.parent
+V2 = CHARS.parent
+if str(CHARS) not in sys.path:
+    sys.path.insert(0, str(CHARS))
+from common.spatial import SpatialIndex  # noqa: E402
 
 
 def glb_meshes(path):
@@ -50,9 +55,10 @@ def rulers(M):
     muz = tis[(tis[:, 1] > can_y - 0.03) & (tis[:, 1] < can_y + 0.03)
               & (tis[:, 2] < pal_z + 0.10)]
     earlens = []
+    tis_index = SpatialIndex(tis)
     for s in ("L", "R"):
         E = M[f"Ear_{s}"]
-        d = np.sqrt(((E[:, None, :] - tis[None, :, :]) ** 2).sum(-1)).min(1)
+        d, _ = tis_index.query(E)
         base = E[d < np.percentile(d, 25)].mean(axis=0)
         earlens.append(np.linalg.norm(E - base, axis=1).max())
     return {
