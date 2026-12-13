@@ -127,19 +127,19 @@ _LIBRARY_CACHE_LOCK = threading.RLock()
 _LIBRARY_CACHE: dict[str, _CachedLibraryEntry] = {}
 
 
-def _json_folder_signature(folder: Path) -> tuple[tuple[str, int, int], ...] | None:
+def _json_folder_signature(folder: str | Path) -> tuple[tuple[str, int, int], ...] | None:
     """Return sorted (name, st_mtime_ns, st_size) tuples for *.json files in folder."""
     try:
         with os.scandir(folder) as it:
-            entries = []
-            for entry in it:
-                if not entry.name.endswith(".json"):
-                    continue
-                st = entry.stat()
-                entries.append((entry.name, st.st_mtime_ns, st.st_size))
+            entries = [
+                (entry.name, st.st_mtime_ns, st.st_size)
+                for entry in it
+                if entry.name.endswith(".json")
+                for st in (entry.stat(),)
+            ]
     except OSError:
         return None
-    entries.sort(key=lambda item: item[0])
+    entries.sort()
     return tuple(entries)
 
 
@@ -175,13 +175,12 @@ class Library:
         """Load the library registries, reusing cached registries while the
         JSON file timestamps and byte sizes in sliders/, couplings/, bases/,
         materials/, and fur/ are unchanged."""
-        lib_path = Path(library).resolve()
-        cache_key = str(lib_path)
-        sliders_dir = lib_path / "sliders"
-        couplings_dir = lib_path / "couplings"
-        bases_dir = lib_path / "bases"
-        materials_dir = lib_path / "materials"
-        fur_dir = lib_path / "fur"
+        cache_key = os.path.realpath(os.fspath(library))
+        sliders_dir = os.path.join(cache_key, "sliders")
+        couplings_dir = os.path.join(cache_key, "couplings")
+        bases_dir = os.path.join(cache_key, "bases")
+        materials_dir = os.path.join(cache_key, "materials")
+        fur_dir = os.path.join(cache_key, "fur")
 
         with _LIBRARY_CACHE_LOCK:
             sliders_sig = _json_folder_signature(sliders_dir)
@@ -207,30 +206,32 @@ class Library:
             sliders = (
                 entry.sliders
                 if (entry is not None and sliders_sig is not None and entry.sliders_sig == sliders_sig)
-                else SliderRegistry.from_folder(sliders_dir)
+                else SliderRegistry.from_folder(Path(sliders_dir))
             )
             couplings = (
                 entry.couplings
                 if (entry is not None and couplings_sig is not None and entry.couplings_sig == couplings_sig)
-                else CouplingRegistry.from_folder(couplings_dir)
+                else CouplingRegistry.from_folder(Path(couplings_dir))
             )
             bases = (
                 entry.bases
                 if (entry is not None and bases_sig is not None and entry.bases_sig == bases_sig)
-                else BaseRegistry(bases_dir)
+                else BaseRegistry(Path(bases_dir))
             )
             if entry is not None and entry.materials_sig == materials_sig:
                 materials = entry.materials
             else:
+                materials_path = Path(materials_dir)
                 materials = (
-                    MaterialRegistry.from_folder(materials_dir)
-                    if materials_dir.is_dir()
+                    MaterialRegistry.from_folder(materials_path)
+                    if materials_path.is_dir()
                     else None
                 )
             if entry is not None and entry.fur_sig == fur_sig:
                 fur = entry.fur
             else:
-                fur = FurLibrary(fur_dir) if fur_dir.is_dir() else None
+                fur_path = Path(fur_dir)
+                fur = FurLibrary(fur_path) if fur_path.is_dir() else None
             # Re-stat after loading if any signature was None (impossible if load succeeded,
             # but keeps types crisp).
             sliders_sig = sliders_sig if sliders_sig is not None else (_json_folder_signature(sliders_dir) or ())
