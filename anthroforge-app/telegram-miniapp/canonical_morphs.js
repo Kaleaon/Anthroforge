@@ -347,6 +347,9 @@
         registry = await resp.json();
 
         var scene = getScene();
+        if (typeof opts.ensureLoaders === 'function') {
+          await opts.ensureLoaders();
+        }
         if (!scene || typeof BABYLON === 'undefined' || !BABYLON.SceneLoader) {
           throw new Error('Babylon.js SceneLoader not ready');
         }

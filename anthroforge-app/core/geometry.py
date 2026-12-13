@@ -330,7 +330,7 @@ def _validate_sparse_array(
         raise GeometryError(
             f"slider {slider_id!r}: sparse {name} indices must be a 1-D integer array, got {idx_arr.shape}/{idx_arr.dtype}"
         )
-    idx_arr = np.ascontiguousarray(idx_arr, dtype=np.int32 if n_verts > 65535 else np.uint16)
+    idx_arr = np.ascontiguousarray(idx_arr, dtype=np.intp)
     val_arr = np.ascontiguousarray(val, dtype=np.float64)
     if val_arr.ndim != 2 or val_arr.shape != (len(idx_arr), 3):
         raise GeometryError(
@@ -806,26 +806,26 @@ def _resolve_and_stat(
     workspace_root: Path, rel: str, slider_id: str
 ) -> tuple[Path, tuple[int, int]]:
     """Enforce workspace containment and stat the target file in one step."""
-    root = Path(workspace_root).resolve()
-    p = (root / rel).resolve()
-    if not p.is_relative_to(root):
+    root_str = os.path.realpath(os.fspath(workspace_root))
+    p_str = os.path.realpath(os.path.join(root_str, rel))
+    if p_str != root_str and not p_str.startswith(root_str + os.sep):
         raise GeometryError(
             f"slider {slider_id!r}: instance path escapes the workspace: {rel} "
-            f"(resolved to {p})"
+            f"(resolved to {p_str})"
         )
     try:
-        st = os.stat(p)
+        st = os.stat(p_str)
     except OSError:
         raise GeometryError(
             f"slider {slider_id!r}: instance file not found: {rel} "
-            f"(resolved to {p})"
+            f"(resolved to {p_str})"
         ) from None
     if not stat.S_ISREG(st.st_mode):
         raise GeometryError(
             f"slider {slider_id!r}: instance file not found: {rel} "
-            f"(resolved to {p})"
+            f"(resolved to {p_str})"
         )
-    return p, (st.st_mtime_ns, st.st_size)
+    return Path(p_str), (st.st_mtime_ns, st.st_size)
 
 
 def _resolve_variant(spec: dict, variant: str, slider_id: str):
