@@ -137,6 +137,21 @@ def test_all_preset_files_translate_and_validate():
         assert Character.from_dict(out).validate(registry).errors == []
 
 
+def test_pose_preserved_and_sparsified_in_translate_record():
+    rec = web_record(pose={
+        "stance": "combat",
+        "joints": {"Shoulder_L": [12, -5, 0], "Spine1": [0, 0, 0]},
+    })
+    out, warnings = translate_record(rec)
+    assert warnings == []
+    assert out["pose"] == {
+        "stance": "combat",
+        "joints": {"Shoulder_L": [12.0, -5.0, 0.0]},
+    }
+    char = Character.from_dict(out)
+    assert char.pose == out["pose"]
+
+
 def _load_js_table():
     """Extract the AF_VOCABULARY object literal from vocabulary.js."""
     text = (ROOT / "telegram-miniapp" / "vocabulary.js").read_text()

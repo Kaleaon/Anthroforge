@@ -395,7 +395,7 @@ for (const relPath of [
   const initialMeshes = __AF.getAvatarMeshes();
   const headCount = initialMeshes.filter((m) => m.metadata?.slot === 'head').length;
   const nonHeadBefore = initialMeshes.filter((m) => m.metadata?.slot !== 'head');
-  assert.ok(headCount > 0 && nonHeadBefore.length === 57, `${relPath}: expected 57 non-head meshes, got ${nonHeadBefore.length}`);
+  assert.ok(headCount > 0 && nonHeadBefore.length === 59, `${relPath}: expected 59 non-head meshes, got ${nonHeadBefore.length}`);
 
   // 1. 60-event col-glow and col-claws drag: coalesced to 1 rAF, 0 disposals, 0 ColorKind writes
   resetStats();
@@ -467,9 +467,9 @@ for (const relPath of [
   assert.equal(stats.disposed, headCount);
   assert.ok(nonHeadRefs.every((m) => !m.isDisposed()));
 
-  // 5. selectBoneInUI across all 36 bones with heatmap OFF: 0 ColorKind writes
+  // 5. selectBoneInUI across all 66 bones with heatmap OFF: 0 ColorKind writes
   resetStats();
-  assert.equal(__AF.BONE_HIERARCHY.length, 36);
+  assert.equal(__AF.BONE_HIERARCHY.length, 66);
   for (const b of __AF.BONE_HIERARCHY) {
     __AF.selectBoneInUI(b.name);
   }

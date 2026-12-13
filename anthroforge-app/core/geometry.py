@@ -1705,7 +1705,7 @@ def compose_head_fields(
 
     # Fast path when no head sliders are active: exact rest meshes (0.0 m parity)
     if not applied:
-        rest_meshes = {name: mp.positions.copy() for name, mp in head_base.meshes.items()}
+        rest_meshes = {name: mp.positions for name, mp in head_base.meshes.items()}
         rest_degen = sum(
             get_rest_mesh_metrics(mp.positions, mp.triangles)["degen_count"]
             for mp in head_base.meshes.values()
@@ -2085,6 +2085,7 @@ def split_uv_seams(
             w_v = w_v[order]
             w_uv = w_uv[order]
             inverse = remap[inverse]
+        wedge_uv = np.ascontiguousarray(uv[w_uv], dtype=np.float32)
         wedge_tris = np.ascontiguousarray(inverse.reshape(-1, 3), dtype=np.uint32)
         if can_cache_split:
             w_v.setflags(write=False)
@@ -3013,6 +3014,11 @@ def write_glb(
                     h_idx.reshape(-1, 3).astype(np.int64),
                 )
                 if can_cache_h:
+                    h_pos.setflags(write=False)
+                    h_vn.setflags(write=False)
+                    h_uv.setflags(write=False)
+                    h_tan.setflags(write=False)
+                    h_idx.setflags(write=False)
                     with _CACHE_LOCK:
                         if len(_HEAD_MESH_PREP_CACHE) > 128:
                             _HEAD_MESH_PREP_CACHE.clear()

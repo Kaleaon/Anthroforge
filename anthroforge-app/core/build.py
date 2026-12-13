@@ -370,6 +370,10 @@ class Library:
         """Clear the shared Library cache (primarily for tests)."""
         with _LIBRARY_CACHE_LOCK:
             _LIBRARY_CACHE.clear()
+            _SUBMESH_TOPO_CACHE.clear()
+            _SKIN_WEIGHTS_CACHE.clear()
+            _MORPH_DELTA_YUP_CACHE.clear()
+            _MORPH_SLICE_CACHE.clear()
 
 
 @dataclass

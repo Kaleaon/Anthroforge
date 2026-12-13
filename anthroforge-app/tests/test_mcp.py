@@ -12,9 +12,9 @@ APP = Path(__file__).resolve().parent.parent
 
 def test_catalogue_shape_unchanged():
     tools = server.describe_tools()
-    assert len(tools) == 32  # 28 blueprint rows, some rows name several tools
+    assert len(tools) == 33  # 29 blueprint rows, some rows name several tools
     live = {t["name"] for t in tools if t["status"] == "live"}
-    assert live == {"validate_character", "export_run"}
+    assert live == {"validate_character", "export_run", "pose_set"}
     assert set(server.MVP_TOOL_NAMES) <= set(server.TOOL_NAMES)
 
 
@@ -95,3 +95,36 @@ def test_stub_tools_still_raise_loudly():
         server.call_tool("parts_search", {})
     with pytest.raises(KeyError, match="unknown MCP tool"):
         server.call_tool("not_a_tool", {})
+
+
+def test_pose_set_live_and_all_15_presets_round_trip():
+    from core.character import Character
+    from core.sharecode import decode as decode_share_code
+
+    preset_files = sorted((APP / "library" / "presets").glob("*.afchar.json"))
+    assert len(preset_files) == 15
+    for pf in preset_files:
+        res = server.call_tool("pose_set", {
+            "path": str(pf),
+            "stance": "crouch",
+            "joints": {
+                "Shoulder_L": [20, -15, -10],
+                "Shoulder_R": [20, 15, 10],
+                "Chest": [0, 0, 0],  # should be sparsified away
+            },
+        })
+        assert res["ok"] is True
+        assert res["pose"] == {
+            "stance": "crouch",
+            "joints": {
+                "Shoulder_L": [20.0, -15.0, -10.0],
+                "Shoulder_R": [20.0, 15.0, 10.0],
+            },
+        }
+        code = res["share_code"]
+        assert code.startswith("AF1-")
+        assert len(code) <= 4096
+        decoded = decode_share_code(code)
+        assert decoded.pose == res["pose"]
+        assert Character.from_dict(res["character"]).pose == res["pose"]
+

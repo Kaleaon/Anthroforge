@@ -127,6 +127,38 @@
       identityOut.unmapped_sliders = mergedUnmapped;
     }
     out.identity = identityOut;
+
+    // Optional sparse pose section (preserved without mutating input).
+    var rawPose = record.pose;
+    if (rawPose && typeof rawPose === 'object' && !Array.isArray(rawPose)) {
+      var poseOut = {};
+      if (typeof rawPose.stance === 'string' && rawPose.stance) {
+        poseOut.stance = rawPose.stance;
+      }
+      if (rawPose.joints && typeof rawPose.joints === 'object' && !Array.isArray(rawPose.joints)) {
+        var jointsOut = {};
+        Object.keys(rawPose.joints).forEach(function (bname) {
+          var vec = rawPose.joints[bname];
+          if (Array.isArray(vec) && vec.length === 3) {
+            var rx = Number(vec[0]), ry = Number(vec[1]), rz = Number(vec[2]);
+            if (Math.abs(rx) > 1e-6 || Math.abs(ry) > 1e-6 || Math.abs(rz) > 1e-6) {
+              jointsOut[bname] = [rx, ry, rz];
+            }
+          }
+        });
+        if (Object.keys(jointsOut).length || poseOut.stance) {
+          poseOut.joints = jointsOut;
+        }
+      }
+      if (Object.keys(poseOut).length) {
+        out.pose = poseOut;
+      } else {
+        delete out.pose;
+      }
+    } else if ('pose' in out && !rawPose) {
+      delete out.pose;
+    }
+
     return { record: out, warnings: warnings };
   }
 

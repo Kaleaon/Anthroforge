@@ -173,4 +173,27 @@ def translate_record(record: dict) -> tuple[dict, list[str]]:
         merged_unmapped.update(unmapped)
         identity_out["unmapped_sliders"] = merged_unmapped
     out["identity"] = identity_out
+
+    # -- optional sparse pose section (preserved without mutating input) --
+    raw_pose = record.get("pose")
+    if isinstance(raw_pose, dict) and raw_pose:
+        pose_out: dict[str, Any] = {}
+        if isinstance(raw_pose.get("stance"), str) and raw_pose["stance"]:
+            pose_out["stance"] = raw_pose["stance"]
+        if isinstance(raw_pose.get("joints"), dict):
+            joints_out: dict[str, list[float]] = {}
+            for bname, vec in raw_pose["joints"].items():
+                if isinstance(vec, (list, tuple)) and len(vec) == 3:
+                    nums = [float(vec[0]), float(vec[1]), float(vec[2])]
+                    if any(abs(c) > 1e-6 for c in nums):
+                        joints_out[bname] = nums
+            if joints_out or "stance" in pose_out:
+                pose_out["joints"] = joints_out
+        if pose_out:
+            out["pose"] = pose_out
+        else:
+            out.pop("pose", None)
+    elif "pose" in out and not raw_pose:
+        out.pop("pose", None)
+
     return out, warnings

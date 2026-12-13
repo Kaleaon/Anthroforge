@@ -39,8 +39,10 @@ SUPPORTED_VERSIONS = frozenset({1})
 
 _TOP_LEVEL_FIELDS = frozenset({
     "format", "version", "id", "name", "base", "sliders",
-    "species_preset", "parts", "fur", "materials", "identity", "provenance",
+    "species_preset", "parts", "fur", "materials", "identity", "pose", "provenance",
 })
+
+_POSE_FIELDS = frozenset({"stance", "joints"})
 
 _DEFAULT_BASE = {"body": "af_body_neutral_v1", "head": "af_head_neutral_v2"}
 
@@ -87,6 +89,7 @@ class Character:
     fur: dict = field(default_factory=dict)
     materials: dict = field(default_factory=dict)
     identity: dict = field(default_factory=dict)
+    pose: dict = field(default_factory=dict)
     provenance: dict = field(default_factory=dict)
     id: str = field(default_factory=new_character_id)
     version: int = SCHEMA_VERSION
@@ -109,6 +112,12 @@ class Character:
             "materials": self.materials,
             "identity": self.identity,
         }
+        if self.pose:
+            d["pose"] = dict(self.pose)
+            if "joints" in self.pose and isinstance(self.pose["joints"], dict):
+                d["pose"]["joints"] = {
+                    k: list(v) for k, v in self.pose["joints"].items()
+                }
         if include_provenance:
             d["provenance"] = self.provenance
         return d
@@ -186,6 +195,48 @@ class Character:
                 raise SchemaError(f"field '{key}' must be an object")
             sections[key] = raw
 
+        pose: dict[str, Any] = {}
+        raw_pose = data.get("pose")
+        if raw_pose is not None:
+            if not isinstance(raw_pose, dict):
+                raise SchemaError("field 'pose' must be an object")
+            unknown_pose = sorted(set(raw_pose) - _POSE_FIELDS)
+            if unknown_pose:
+                raise SchemaError(
+                    f"field 'pose': unknown key(s): {', '.join(unknown_pose)}"
+                )
+            if "stance" in raw_pose and raw_pose["stance"] is not None:
+                stance = raw_pose["stance"]
+                if not isinstance(stance, str) or not stance:
+                    raise SchemaError("field 'pose.stance' must be a non-empty string")
+                pose["stance"] = stance
+            if "joints" in raw_pose and raw_pose["joints"] is not None:
+                raw_joints = raw_pose["joints"]
+                if not isinstance(raw_joints, dict):
+                    raise SchemaError(
+                        "field 'pose.joints' must be an object mapping bone name -> [rx, ry, rz]"
+                    )
+                joints: dict[str, list[float]] = {}
+                for bname, vec in raw_joints.items():
+                    if not isinstance(bname, str) or not bname:
+                        raise SchemaError("field 'pose.joints': bone names must be non-empty strings")
+                    if not isinstance(vec, (list, tuple)) or len(vec) != 3:
+                        raise SchemaError(
+                            f"field 'pose.joints.{bname}' must be a 3-element [rx, ry, rz] list"
+                        )
+                    nums: list[float] = []
+                    for comp in vec:
+                        if not isinstance(comp, (int, float)) or isinstance(comp, bool) \
+                                or not math.isfinite(comp):
+                            raise SchemaError(
+                                f"field 'pose.joints.{bname}': rotation angles must be finite numbers"
+                            )
+                        nums.append(float(comp))
+                    if any(abs(c) > 1e-6 for c in nums):
+                        joints[bname] = nums
+                if joints or "stance" in pose:
+                    pose["joints"] = joints
+
         return cls(
             name=name,
             base=base,
@@ -195,6 +246,7 @@ class Character:
             fur=sections["fur"],
             materials=sections["materials"],
             identity=sections["identity"],
+            pose=pose,
             provenance=sections["provenance"],
             id=cid if cid is not None else new_character_id(),
             version=version,
