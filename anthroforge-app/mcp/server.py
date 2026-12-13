@@ -15,6 +15,8 @@ Live since the Nov 12, 2026 integration pass (INTEGRATION.md):
 
 from __future__ import annotations
 
+import json
+import struct
 from pathlib import Path
 
 # (blueprint §4.3 row, tool name, in Phase-1 MVP scope?)
@@ -90,26 +92,62 @@ def _character_from_args(arguments: dict):
 
 
 def _validate_character(arguments: dict) -> dict:
-    """#27: validate a character + return its effective vector."""
-    from core.build import Library, _merge_warnings, evaluate_character
+    """#27: validate a character (sliders + anatomy parts) + return its effective vector."""
+    from core.anatomy import validate_character_anatomy
+    from core.build import Library, _character_body_plan, _merge_warnings, evaluate_character
 
     character = _character_from_args(arguments)
     library = Library.load_cached()
-    report, effective = evaluate_character(character, library)
+    adult_enabled = bool(arguments.get("adult_content_enabled", False))
+    body_plan = arguments.get("body_plan")
+    strict_parts = bool(arguments.get("strict_parts", False))
+    report, effective = evaluate_character(
+        character,
+        library,
+        adult_content_enabled=adult_enabled,
+        body_plan=body_plan,
+        strict_parts=strict_parts,
+    )
+    anat = validate_character_anatomy(
+        character.parts,
+        library.anatomy,
+        body_plan=_character_body_plan(character, body_plan),
+        adult_content_enabled=adult_enabled,
+        strict_unknown=strict_parts,
+    )
     return {
         "ok": report.ok,
         "errors": report.errors,
         "warnings": _merge_warnings(report, effective),
         "effective_sliders": effective.sliders,
         "derived": effective.derived,
+        "resolved_parts": anat.resolved_parts,
+        "unapplied_parts": anat.unapplied_parts,
     }
 
 
+def _glb_is_rigged(glb_path: Path) -> bool:
+    """Return True if *glb_path* is a GLB containing at least one glTF skin."""
+    try:
+        with glb_path.open("rb") as fh:
+            header = fh.read(20)
+            if len(header) < 20:
+                return False
+            magic, _ver, _total, chunk_len, chunk_type = struct.unpack("<4sIII4s", header)
+            if magic != b"glTF" or chunk_type != b"JSON":
+                return False
+            gltf = json.loads(fh.read(chunk_len).decode("utf-8"))
+    except (OSError, struct.error, ValueError):
+        return False
+    extras = (gltf.get("asset") or {}).get("extras") or {}
+    if "rigged" in extras:
+        return bool(extras["rigged"])
+    return bool(gltf.get("skins"))
+
+
 def _export_run(arguments: dict) -> dict:
-    """#20: evaluate a character onto its base, export a GLB, and run
-    the QA gauntlet. Arguments: 'character' (record) or 'path'
-    (.afchar.json), 'out' (GLB path), optional 'belly_variant'
-    ('contact'), 'strict' (fold gate raises), 'run_qa' (default true)."""
+    """#20: evaluate a character onto its base, assemble validated parts,
+    export a 36-bone skinned GLB, and run the QA gauntlet."""
     from core.build import Library, build_character
 
     character = _character_from_args(arguments)
@@ -123,24 +161,30 @@ def _export_run(arguments: dict) -> dict:
         belly_variant=arguments.get("belly_variant"),
         strict=bool(arguments.get("strict", False)),
         run_qa=bool(arguments.get("run_qa", True)),
+        adult_content_enabled=bool(arguments.get("adult_content_enabled", False)),
+        body_plan=arguments.get("body_plan"),
         include_anatomy_layers=bool(arguments.get("include_anatomy_layers", True)),
     )
+    is_rigged = _glb_is_rigged(Path(report.glb_path)) if report.glb_path else False
     warnings = list(report.warnings)
-    warnings.append(
-        "Core GLB export writes unskinned static geometry (asset.extras.rigged=false, 0 skins/joints). "
-        "It cannot be converted directly with tools/blender/export_unity_fbx.py for Unity/VRChat; "
-        "export a rigged 36-bone GLB from the web studio (anthroforge-v2/anthroforge_3d_pro_v2.html or "
-        "anthroforge-app/telegram-miniapp/index.html) or rig the mesh in Blender first."
-    )
+    if not is_rigged:
+        warnings.append(
+            "Core GLB export writes unskinned static geometry (asset.extras.rigged=false, 0 skins/joints). "
+            "It cannot be converted directly with tools/blender/export_unity_fbx.py for Unity/VRChat; "
+            "export a rigged 36-bone GLB from the web studio (anthroforge-v2/anthroforge_3d_pro_v2.html or "
+            "anthroforge-app/telegram-miniapp/index.html) or rig the mesh in Blender first."
+        )
     return {
         "ok": report.ok,
-        "rigged": False,
+        "rigged": is_rigged,
         "character_id": report.character_id,
         "base_id": report.base_id,
         "head_base_id": report.head_base_id,
         "glb_path": report.glb_path,
         "applied": report.applied,
         "unapplied": report.unapplied,
+        "assembled_parts": report.assembled_parts,
+        "unapplied_parts": report.unapplied_parts,
         "flips_body": report.flips_body,
         "flips_head": report.flips_head,
         "flips_all": report.flips_all,

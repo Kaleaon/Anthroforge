@@ -354,22 +354,71 @@ def test_unskinned_core_glb_marks_rigged_false_and_fails_fbx_with_recovery_guida
         export_mod.main()
 
 
-def test_mcp_export_run_warns_that_core_glb_is_unskinned(tmp_path):
+def test_mcp_export_run_reports_rigged_and_warns_if_unskinned(tmp_path, monkeypatch):
+    from core import build as core_build
+    from core.geometry import write_glb
     from mcp import server
 
-    out_path = tmp_path / "mcp_core.glb"
+    # Default Core export_run now emits a 36-bone skinned GLB.
+    skinned_out = tmp_path / "mcp_core_skinned.glb"
     res = server.call_tool("export_run", {
         "character": {
             "format": "anthroforge.character", "version": 1,
-            "name": "Unskinned warning check",
+            "name": "Skinned status check",
             "sliders": {"body.belly.protrusion": 0.5},
         },
-        "out": str(out_path),
+        "out": str(skinned_out),
         "run_qa": False,
     })
     assert res["ok"] is True
-    assert res["rigged"] is False
-    assert any("unskinned static geometry" in w and "rigged=false" in w for w in res["warnings"])
+    assert res["rigged"] is True
+    assert not any("unskinned static geometry" in w for w in res["warnings"])
+
+    # If a Core export ever writes an unskinned GLB, MCP still flags rigged=False and warns.
+    unskinned_out = tmp_path / "mcp_core_unskinned.glb"
+    pos = np.array([
+        [0.0, 0.0, 0.0],
+        [0.0, 0.0, 1.2],
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+    ], dtype=np.float64)
+    tris = np.array([[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]], dtype=np.int32)
+    write_glb(unskinned_out, pos, tris)
+
+    def _fake_unskinned_build(*args, **kwargs):
+        return SimpleNamespace(
+            ok=True,
+            character_id="unskinned_test",
+            base_id="test_base",
+            head_base_id="test_head",
+            glb_path=str(unskinned_out),
+            applied=[],
+            unapplied=[],
+            assembled_parts=[],
+            unapplied_parts=[],
+            flips_body=0,
+            flips_head=0,
+            flips_all=0,
+            material_ids=[],
+            marking_layers=[],
+            embedded_textures=0,
+            derived={},
+            warnings=[],
+            qa=None,
+        )
+
+    monkeypatch.setattr(core_build, "build_character", _fake_unskinned_build)
+    res_unskinned = server.call_tool("export_run", {
+        "character": {
+            "format": "anthroforge.character", "version": 1,
+            "name": "Unskinned warning check",
+        },
+        "out": str(unskinned_out),
+        "run_qa": False,
+    })
+    assert res_unskinned["ok"] is True
+    assert res_unskinned["rigged"] is False
+    assert any("unskinned static geometry" in w and "rigged=false" in w for w in res_unskinned["warnings"])
 
 
 def test_web_exporters_emit_canonical_transform_nodes_and_preserve_joint_markers():
