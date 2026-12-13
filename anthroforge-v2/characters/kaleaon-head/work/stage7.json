@@ -1,84 +1,84 @@
 {
- "L": 0.9614385962486267,
+ "L": 0.9623767137527466,
  "pal_z": -0.18624889850616455,
  "top_z": 0.328182190656662,
  "H_abs": 0.5144310891628265,
  "mane_before_fit": {
-  "width_L": 0.8380882862448717,
-  "z_at_max_frac_of_H": 0.5423777621309981,
-  "crown_width_L": 0.7969373650047715
+  "width_L": 0.8413125120623488,
+  "z_at_max_frac_of_H": 0.5428170568806023,
+  "crown_width_L": 0.7065103801467458
  },
  "mane": {
-  "width_L": 1.0199999528835952,
-  "z_at_max_frac_of_H": 0.6142354379063211,
-  "crown_width_L": 0.8038788022241175
+  "width_L": 1.0199999355877696,
+  "z_at_max_frac_of_H": 0.6145978931193643,
+  "crown_width_L": 0.7345069386217096
  },
- "rim_cliff_max_L": 0.013836070148767147,
+ "rim_cliff_max_L": 0.013680848814018593,
  "rim_cliff": {
-  "cut_rim_max_L": 1.7328204579644717e-08,
-  "ring1_cliff_max_L": 0.013836070148767147,
-  "max_L": 0.013836070148767147
+  "cut_rim_max_L": 1.7311313177557745e-08,
+  "ring1_cliff_max_L": 0.013680848814018593,
+  "max_L": 0.013680848814018593
  },
  "ear_burial": {
   "L": {
    "proud_verts": 0,
    "ray_proud_verts": 0,
-   "total_verts": 285,
+   "total_verts": 463,
    "max_protrusion_L": 0.0,
    "worst_at": null,
-   "ear_mane_intersections": 0,
+   "ear_mane_intersections": 106,
    "growth_ray_buried": true
   },
   "R": {
    "proud_verts": 0,
    "ray_proud_verts": 0,
-   "total_verts": 285,
+   "total_verts": 463,
    "max_protrusion_L": 0.0,
    "worst_at": null,
-   "ear_mane_intersections": 0,
+   "ear_mane_intersections": 103,
    "growth_ray_buried": true
   }
  },
- "temple_corridor_min_dist": 0.05793847143650055,
- "temple_corridor_min_dist_L": 0.060262269127291976,
+ "temple_corridor_min_dist": 0.0336863249540329,
+ "temple_corridor_min_dist_L": 0.0350032627272064,
  "cheek_tuft_L": {
-  "verts": 185,
-  "faces": 288
+  "verts": 125,
+  "faces": 193
  },
  "cheek_tuft_R": {
-  "verts": 185,
-  "faces": 288
+  "verts": 125,
+  "faces": 193
  },
  "chin_tuft": {
-  "verts": 668,
-  "faces": 1192
+  "verts": 696,
+  "faces": 1242
  },
  "inverted_edges": 0,
  "fold": {
   "ManeShell": {
-   "exterior_pairs": 48820,
-   "exterior_min_dot": 0.10113526593201179,
+   "exterior_pairs": 47506,
+   "exterior_min_dot": 0.1042482317401296,
    "exterior_below_0.01": 0,
    "inverted_below_0.0": 0,
    "non_manifold_edges": 0
   },
   "CheekTuft_L": {
-   "exterior_pairs": 393,
-   "exterior_min_dot": 0.10313608919807574,
+   "exterior_pairs": 262,
+   "exterior_min_dot": 0.12533908301396002,
    "exterior_below_0.01": 0,
    "inverted_below_0.0": 0,
    "non_manifold_edges": 0
   },
   "CheekTuft_R": {
-   "exterior_pairs": 393,
-   "exterior_min_dot": 0.10313608919807574,
+   "exterior_pairs": 262,
+   "exterior_min_dot": 0.12533908301396002,
    "exterior_below_0.01": 0,
    "inverted_below_0.0": 0,
    "non_manifold_edges": 0
   },
   "ChinTuft": {
-   "exterior_pairs": 1718,
-   "exterior_min_dot": 0.10035892184283404,
+   "exterior_pairs": 1790,
+   "exterior_min_dot": 0.10001269870076107,
    "exterior_below_0.01": 0,
    "inverted_below_0.0": 0,
    "non_manifold_edges": 0

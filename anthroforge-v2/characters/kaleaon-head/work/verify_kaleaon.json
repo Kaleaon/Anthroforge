@@ -1,59 +1,59 @@
 {
  "L": {
   "base": 1.0,
-  "built": 0.9614385962486267
+  "built": 0.9623767137527466
  },
  "S3_canine_slab": {
   "base": 0.32582612335681915,
   "built": 0.3870675414800644
  },
  "S2_canine_section": {
-  "base": 0.321984201669693,
-  "built": 0.4254387319087982
+  "base": 0.319655179977417,
+  "built": 0.43606337904930115
  },
  "S8_orbit_station_u": {
-  "base": 0.41977323477224604,
-  "built": 0.3771723914881326
+  "base": 0.41845464252789194,
+  "built": 0.376226692177019
  },
  "S10_ear_tip_height": {
   "base": {
    "L": {
     "tracked_tip": [
-     0.31603822112083435,
-     -0.08416572958230972,
-     0.44969937205314636
+     0.3195284605026245,
+     -0.08522633463144302,
+     0.4500817358493805
     ],
-    "tracked_height": 0.6295790523290634,
-    "maxz_height": 0.6295790523290634
+    "tracked_height": 0.6299614161252975,
+    "maxz_height": 0.6299614161252975
    },
    "R": {
     "tracked_tip": [
-     -0.3160381317138672,
-     -0.08416564762592316,
-     0.44969937205314636
+     -0.3195284605026245,
+     -0.08522633463144302,
+     0.4500817358493805
     ],
-    "tracked_height": 0.6295790523290634,
-    "maxz_height": 0.6295790523290634
+    "tracked_height": 0.6299614161252975,
+    "maxz_height": 0.6299614161252975
    }
   },
   "built": {
    "L": {
     "tracked_tip": [
-     0.3520413935184479,
-     -0.18880228698253632,
-     0.11812970787286758
+     0.373160183429718,
+     -0.21170295774936676,
+     0.11291948705911636
     ],
-    "tracked_height": 0.31658663129051273,
-    "maxz_height": 0.5274838048207894
+    "tracked_height": 0.31086411515370804,
+    "maxz_height": 0.4888830683905527
    },
    "R": {
     "tracked_tip": [
-     -0.3520413637161255,
-     -0.18880218267440796,
-     0.11812970042228699
+     -0.373160183429718,
+     -0.21170295774936676,
+     0.11291948705911636
     ],
-    "tracked_height": 0.31658662354110406,
-    "maxz_height": 0.5274838048207894
+    "tracked_height": 0.31086411515370804,
+    "maxz_height": 0.4888830683905527
    }
   }
  },
@@ -63,37 +63,37 @@
    "total_extent_L": 0.758618488907814
   },
   "built": {
-   "palate_to_crown_L": 0.5350639044137098,
-   "total_extent_L": 0.8143858999695169
+   "palate_to_crown_L": 0.534542328187498,
+   "total_extent_L": 0.8135920427855763
   }
  },
  "S12_S13_mane": {
-  "width_L": 1.0199999528835952,
-  "z_at_max_frac": 0.6142354379063211,
-  "crown_width_L": 0.8038788022241175
+  "width_L": 1.0199999355877696,
+  "z_at_max_frac": 0.6145978931193643,
+  "crown_width_L": 0.7345069386217096
  },
  "S14_growth_ray": {
   "L": {
-   "total_verts": 285,
+   "total_verts": 463,
    "proud_verts": 0,
    "silhouette_proud_verts": 0,
    "lateral_ray_proud_verts": 0,
    "max_peek": 0.0,
    "silhouette_contained": true,
-   "tip_dist": 0.1524738356886967,
-   "mane_surface_dist": 0.2597429601868611,
+   "tip_dist": 0.1318032963443697,
+   "mane_surface_dist": 0.1993053347631023,
    "growth_ray_buried": true,
    "buried": true
   },
   "R": {
-   "total_verts": 285,
+   "total_verts": 463,
    "proud_verts": 0,
    "silhouette_proud_verts": 0,
    "lateral_ray_proud_verts": 0,
    "max_peek": 0.0,
    "silhouette_contained": true,
-   "tip_dist": 0.1524738447135481,
-   "mane_surface_dist": 0.2614676442041118,
+   "tip_dist": 0.1318032963443697,
+   "mane_surface_dist": 0.19883998046500675,
    "growth_ray_buried": true,
    "buried": true
   }
@@ -126,97 +126,97 @@
  },
  "S18_symmetry": {
   "TissueHead": {
-   "n": 2013,
-   "max": 0.006397782036718859,
-   "mean": 1.1901333176432327e-05
+   "n": 1887,
+   "max": 0.012989222538390705,
+   "mean": 0.0003180809548451974
   },
   "Jaw": {
-   "n": 1145,
+   "n": 1155,
    "max": 0.0037406302837817524,
-   "mean": 3.1870542133446735e-05
+   "mean": 3.309408833120322e-05
   },
   "ManeShell": {
-   "n": 8278,
-   "max": 0.013104039234365605,
-   "mean": 0.00030428979878104853
+   "n": 8061,
+   "max": 0.015087118321300169,
+   "mean": 0.00031488273374725734
   }
  },
  "S19_fold_gate": {
   "base": {
    "TissueHead": {
-    "raw_vertices": 4099,
-    "welded_vertices": 4099,
-    "vertex_bloat_ratio": 1.0,
+    "raw_vertices": 20307,
+    "welded_vertices": 3840,
+    "vertex_bloat_ratio": 5.28828125,
     "non_manifold_edges": 0,
-    "exterior_pairs": 10876,
-    "exterior_min_dot": 0.14058488334151198,
-    "exterior_below_0.01": 0,
+    "exterior_pairs": 9989,
+    "exterior_min_dot": -0.9999999999999212,
+    "exterior_below_0.01": 88,
     "cage_pairs": 956,
-    "cage_below_0.01": 104,
-    "min_all": -0.9989318409890986,
-    "min_exterior": 0.14058488334151198,
-    "n_below_0.01_all": 104,
-    "n_below_0.01_exterior": 0
+    "cage_below_0.01": 154,
+    "min_all": -0.9999999999999212,
+    "min_exterior": -0.9999999999999212,
+    "n_below_0.01_all": 242,
+    "n_below_0.01_exterior": 88
    },
    "Jaw": {
-    "raw_vertices": 2348,
-    "welded_vertices": 2348,
-    "vertex_bloat_ratio": 1.0,
+    "raw_vertices": 12734,
+    "welded_vertices": 2370,
+    "vertex_bloat_ratio": 5.372995780590717,
     "non_manifold_edges": 0,
-    "exterior_pairs": 5520,
-    "exterior_min_dot": 0.1616782901489075,
-    "exterior_below_0.01": 0,
+    "exterior_pairs": 5598,
+    "exterior_min_dot": -0.9999999999998962,
+    "exterior_below_0.01": 88,
     "cage_pairs": 956,
-    "cage_below_0.01": 99,
-    "min_all": -0.9999892772553751,
-    "min_exterior": 0.1616782901489075,
-    "n_below_0.01_all": 99,
-    "n_below_0.01_exterior": 0
+    "cage_below_0.01": 155,
+    "min_all": -0.9999999999998962,
+    "min_exterior": -0.9999999999998962,
+    "n_below_0.01_all": 243,
+    "n_below_0.01_exterior": 88
    }
   },
   "built": {
    "TissueHead": {
-    "raw_vertices": 4099,
-    "welded_vertices": 4099,
+    "raw_vertices": 3840,
+    "welded_vertices": 3840,
     "vertex_bloat_ratio": 1.0,
     "non_manifold_edges": 0,
-    "exterior_pairs": 10876,
-    "exterior_min_dot": 0.07046863651312624,
+    "exterior_pairs": 9989,
+    "exterior_min_dot": 0.06371974172037673,
     "exterior_below_0.01": 0,
     "cage_pairs": 956,
-    "cage_below_0.01": 104,
-    "min_all": -0.9989937603107044,
-    "min_exterior": 0.07046863651312624,
-    "n_below_0.01_all": 104,
+    "cage_below_0.01": 125,
+    "min_all": -0.9999633038484409,
+    "min_exterior": 0.06371974172037673,
+    "n_below_0.01_all": 125,
     "n_below_0.01_exterior": 0
    },
    "Jaw": {
-    "raw_vertices": 2348,
-    "welded_vertices": 2348,
+    "raw_vertices": 2370,
+    "welded_vertices": 2370,
     "vertex_bloat_ratio": 1.0,
     "non_manifold_edges": 0,
-    "exterior_pairs": 5520,
-    "exterior_min_dot": 0.14865230634422344,
+    "exterior_pairs": 5598,
+    "exterior_min_dot": 0.06049426856259804,
     "exterior_below_0.01": 0,
     "cage_pairs": 956,
-    "cage_below_0.01": 103,
-    "min_all": -0.9999445411906047,
-    "min_exterior": 0.14865230634422344,
-    "n_below_0.01_all": 103,
+    "cage_below_0.01": 139,
+    "min_all": -0.9999642403761883,
+    "min_exterior": 0.06049426856259804,
+    "n_below_0.01_all": 139,
     "n_below_0.01_exterior": 0
    },
    "ManeShell": {
-    "raw_vertices": 16653,
-    "welded_vertices": 16653,
+    "raw_vertices": 16209,
+    "welded_vertices": 16209,
     "vertex_bloat_ratio": 1.0,
     "non_manifold_edges": 0,
-    "exterior_pairs": 48820,
-    "exterior_min_dot": 0.10113526593201179,
+    "exterior_pairs": 47506,
+    "exterior_min_dot": 0.1042482317401296,
     "exterior_below_0.01": 0,
     "cage_pairs": 0,
     "cage_below_0.01": 0,
-    "min_all": 0.10113526593201179,
-    "min_exterior": 0.10113526593201179,
+    "min_all": 0.1042482317401296,
+    "min_exterior": 0.1042482317401296,
     "n_below_0.01_all": 0,
     "n_below_0.01_exterior": 0
    }
@@ -224,14 +224,14 @@
  },
  "vertex_bloat": {
   "base": {
-   "raw_vertices": 12227,
-   "welded_vertices": 11575,
-   "vertex_bloat_ratio": 1.056328293736501
+   "raw_vertices": 53152,
+   "welded_vertices": 11119,
+   "vertex_bloat_ratio": 4.780285996942171
   },
   "built": {
-   "raw_vertices": 30008,
-   "welded_vertices": 29356,
-   "vertex_bloat_ratio": 1.02221011036926
+   "raw_vertices": 28495,
+   "welded_vertices": 28364,
+   "vertex_bloat_ratio": 1.00461853053166
   }
  }
 }

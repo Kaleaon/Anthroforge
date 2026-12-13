@@ -151,7 +151,10 @@
  "layers": {
   "skull": 3536,
   "muscles": 745,
-  "skullmandible": 2348
+  "skullmandible": 2348,
+  "skull_to_tissue_mean_mm": 10.921,
+  "muscles_to_tissue_mean_mm": 4.238,
+  "mandible_to_jaw_mean_mm": 8.0
  },
  "groups": {
   "TissueHead": {

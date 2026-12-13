@@ -214,11 +214,52 @@ def world_matrices(gltf):
 # (while primary skin/shell meshes and generic meshes are strictly checked).
 SHARP_ANATOMY_SUBPARTS = {
     "Ear_L", "Ear_R", "NoseLeather", "TeethUpper", "TeethLower", "CrestStrip",
+    "Skull", "Muscles", "SkullMandible",
 }
 BLOAT_RATIO_LIMIT = 1.25
 EXTERIOR_FOLD_DOT_MIN = 0.01
 
 _HM08_REF_CACHE = None
+_HEAD_V5_REF_CACHE = None
+
+
+def _get_head_v5_reference():
+    """Load base-head-v5 TissueHead/Jaw rest normals once when present so
+    combined hm08+head_root runtime avatar exports evaluate the head lineage's
+    base-pose normal flip gate matching core/build.py."""
+    global _HEAD_V5_REF_CACHE
+    if _HEAD_V5_REF_CACHE is not None:
+        return _HEAD_V5_REF_CACHE
+    pkg = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)),
+        "..", "..", "anthroforge-app", "library", "bases", "base-head-v5.npz",
+    )
+    if not os.path.isfile(pkg):
+        _HEAD_V5_REF_CACHE = False
+        return False
+    try:
+        refs = {}
+        with np.load(pkg) as data:
+            for name in ("TissueHead", "Jaw"):
+                p0 = data[f"mesh__{name}__positions"].astype(np.float64)
+                f0 = data[f"mesh__{name}__triangles"].astype(np.int64)
+                nn0 = np.cross(p0[f0[:, 1]] - p0[f0[:, 0]], p0[f0[:, 2]] - p0[f0[:, 0]])
+                ln0 = np.linalg.norm(nn0, axis=1, keepdims=True)
+                nn0 = np.divide(nn0, ln0, out=np.zeros_like(nn0), where=ln0 > 1e-12)
+                p0_yup = np.column_stack([-p0[:, 0], p0[:, 2], p0[:, 1]])
+                nn0_yup = np.cross(
+                    p0_yup[f0[:, 1]] - p0_yup[f0[:, 0]],
+                    p0_yup[f0[:, 2]] - p0_yup[f0[:, 0]],
+                )
+                ln0_yup = np.linalg.norm(nn0_yup, axis=1, keepdims=True)
+                nn0_yup = np.divide(
+                    nn0_yup, ln0_yup, out=np.zeros_like(nn0_yup), where=ln0_yup > 1e-12
+                )
+                refs[name] = (len(p0), f0, nn0, nn0_yup)
+        _HEAD_V5_REF_CACHE = refs
+    except Exception:
+        _HEAD_V5_REF_CACHE = False
+    return _HEAD_V5_REF_CACHE
 
 
 def _get_hm08_reference():
@@ -333,7 +374,7 @@ def _detect_lipcage_verts(Fw):
     return {v for r in rows for v in r}
 
 
-def _audit_welded_mesh(pos, tris_idx, label=None, tol=1e-5):
+def _audit_welded_mesh(pos, tris_idx, label=None, tol=1e-5, is_combined_avatar=False):
     """Weld coincident finite positions and audit bloat, manifoldness, and
     exterior dihedral folds (dot < 0.01)."""
     n_raw = len(pos)
@@ -376,6 +417,14 @@ def _audit_welded_mesh(pos, tris_idx, label=None, tol=1e-5):
                 hm_mode = "id"
             elif np.array_equal(head_tris, f0_yz):
                 hm_mode = "yz_swap"
+            elif n_weld >= body_end:
+                first_raw = np.full(n_weld, n_raw, dtype=np.int64)
+                np.minimum.at(first_raw, inv, np.arange(n_raw, dtype=np.int64))
+                canon_tris = first_raw[inv[head_tris]]
+                if np.array_equal(canon_tris, f0_id):
+                    hm_mode = "id"
+                elif np.array_equal(canon_tris, f0_yz):
+                    hm_mode = "yz_swap"
             if hm_mode is not None:
                 if hm_mode == "id":
                     p_body = pos[:body_end]
@@ -405,6 +454,38 @@ def _audit_welded_mesh(pos, tris_idx, label=None, tol=1e-5):
                     "vertex_bloat_ratio": float(n_raw / max(n_weld, 1)),
                     "non_manifold_edges": int(nm_b),
                     "exterior_pairs": int(n_f0),
+                    "min_exterior_dot": float(f_dots.min()),
+                    "exterior_folds_below_0.01": int((f_dots < 0.0).sum()),
+                }
+
+    if is_combined_avatar and label in ("TissueHead", "Jaw"):
+        hv5_ref = _get_head_v5_reference()
+        if hv5_ref and label in hv5_ref:
+            n_p0, f0_h, nn0_h, nn0_h_yup = hv5_ref[label]
+            if n_raw == n_p0 and len(tris_idx) == len(f0_h) and np.array_equal(tris_idx, f0_h):
+                nn_h = np.cross(
+                    pos[f0_h[:, 1]] - pos[f0_h[:, 0]],
+                    pos[f0_h[:, 2]] - pos[f0_h[:, 0]],
+                )
+                ln_h = np.linalg.norm(nn_h, axis=1, keepdims=True)
+                nn_h = np.divide(nn_h, ln_h, out=np.zeros_like(nn_h), where=ln_h > 1e-12)
+                d_zup = np.einsum("ij,ij->i", nn0_h, nn_h)
+                d_yup = np.einsum("ij,ij->i", nn0_h_yup, nn_h)
+                f_dots = d_yup if float(d_yup.mean()) >= float(d_zup.mean()) else d_zup
+                fw_h = inv[f0_h]
+                ef_h = defaultdict(int)
+                for u0, u1, u2 in fw_h:
+                    if u0 == u1 or u1 == u2 or u2 == u0:
+                        continue
+                    for u, v in ((u0, u1), (u1, u2), (u2, u0)):
+                        ef_h[(min(int(u), int(v)), max(int(u), int(v)))] += 1
+                nm_h = sum(1 for c_e in ef_h.values() if c_e > 2)
+                return {
+                    "raw_vertices": int(n_raw),
+                    "welded_vertices": int(n_weld),
+                    "vertex_bloat_ratio": float(n_raw / max(n_weld, 1)),
+                    "non_manifold_edges": int(nm_h),
+                    "exterior_pairs": int(len(f0_h)),
                     "min_exterior_dot": float(f_dots.min()),
                     "exterior_folds_below_0.01": int((f_dots < 0.0).sum()),
                 }
@@ -623,10 +704,31 @@ def validate(path, role="avatar"):
     morph_max = 0
     prims_with_joints = 0
     prims_with_weights = 0
+    prims_with_uvs = 0
+    prims_with_tangents = 0
+    prims_with_materials = 0
+    nan_uvs = 0
+    udim_prims = 0
+    textured_prims_missing_uvs = 0
+    invalid_tangents = 0
+    anisotropy_missing_tangents = []
+    invalid_material_refs = 0
     bbox_min = np.array([np.inf] * 3)
     bbox_max = np.array([-np.inf] * 3)
     draco = "KHR_draco_mesh_compression" in rep["extensions_used"]
     accessor_errors = []
+    gltf_materials = gltf.get("materials", [])
+
+    def _mat_uses_textures(mat_dict):
+        pbr = mat_dict.get("pbrMetallicRoughness") or {}
+        if any(k in pbr for k in ("baseColorTexture", "metallicRoughnessTexture")):
+            return True
+        if any(k in mat_dict for k in ("normalTexture", "occlusionTexture", "emissiveTexture")):
+            return True
+        for ext_val in (mat_dict.get("extensions") or {}).values():
+            if isinstance(ext_val, dict) and any(k.endswith("Texture") for k in ext_val):
+                return True
+        return False
 
     components_total = 0
     closed_components = 0
@@ -651,12 +753,16 @@ def validate(path, role="avatar"):
     primary_mesh_bloat = False
     welded_mesh_reports = {}
 
+    node_name_set = set(node_names)
+    is_combined_avatar = ("body" in node_name_set and "head_root" in node_name_set)
+
     for mi, mesh in enumerate(meshes):
         instances = mesh_instances.get(mi, [(None, np.eye(4))])
         label = mesh_node_name.get(mi) or mesh.get("name") or f"mesh_{mi}"
+        mname = mesh.get("name", f"mesh_{mi}")
         mesh_pos_parts = []
         mesh_tri_parts = []
-        for prim in mesh.get("primitives", []):
+        for pi, prim in enumerate(mesh.get("primitives", [])):
             prim_count += 1
             attrs = prim.get("attributes", {})
             targets = prim.get("targets", [])
@@ -666,6 +772,61 @@ def validate(path, role="avatar"):
                 prims_with_joints += 1
             if "WEIGHTS_0" in attrs:
                 prims_with_weights += 1
+
+            mat_idx = prim.get("material")
+            mat_dict = None
+            if mat_idx is not None:
+                if isinstance(mat_idx, int) and 0 <= mat_idx < len(gltf_materials):
+                    prims_with_materials += 1
+                    mat_dict = gltf_materials[mat_idx]
+                else:
+                    invalid_material_refs += 1
+
+            has_uv = "TEXCOORD_0" in attrs
+            if has_uv:
+                prims_with_uvs += 1
+                try:
+                    uv_arr = read_accessor(gltf, binbuf, attrs["TEXCOORD_0"]).astype(np.float64)
+                    if uv_arr.ndim != 2 or uv_arr.shape[1] != 2:
+                        accessor_errors.append(f"{mname}[{pi}]: TEXCOORD_0 not VEC2")
+                    else:
+                        uv_finite = np.isfinite(uv_arr).all(axis=1)
+                        nan_uvs += int((~uv_finite).sum())
+                        if len(uv_arr) and np.all(uv_finite):
+                            if uv_arr.min() < -1e-4 or uv_arr.max() > 1.0001:
+                                udim_prims += 1
+                except GLBError as e:
+                    accessor_errors.append(str(e))
+            elif mat_dict is not None and _mat_uses_textures(mat_dict):
+                textured_prims_missing_uvs += 1
+
+            has_tan = "TANGENT" in attrs
+            if has_tan:
+                prims_with_tangents += 1
+                try:
+                    tan_arr = read_accessor(gltf, binbuf, attrs["TANGENT"]).astype(np.float64)
+                    if tan_arr.ndim != 2 or tan_arr.shape[1] != 4:
+                        invalid_tangents += max(1, len(tan_arr))
+                    elif len(tan_arr):
+                        tan_finite = np.isfinite(tan_arr).all(axis=1)
+                        t_norm = np.linalg.norm(tan_arr[:, :3], axis=1)
+                        w_ok = np.abs(np.abs(tan_arr[:, 3]) - 1.0) <= 0.02
+                        xyz_ok = np.abs(t_norm - 1.0) <= 0.02
+                        bad_t = (~tan_finite) | (~w_ok) | (~xyz_ok)
+                        invalid_tangents += int(bad_t.sum())
+                except GLBError as e:
+                    accessor_errors.append(str(e))
+                    invalid_tangents += 1
+
+            if mat_dict is not None:
+                exts = mat_dict.get("extensions") or {}
+                if "KHR_materials_anisotropy" in exts:
+                    has_normal_tex = "normalTexture" in mat_dict
+                    if not has_tan and not has_normal_tex:
+                        anisotropy_missing_tangents.append(
+                            f"{mname}[{pi}] ({mat_dict.get('name', f'mat_{mat_idx}')})"
+                        )
+
             if "POSITION" not in attrs:
                 continue
             try:
@@ -748,7 +909,9 @@ def validate(path, role="avatar"):
             m_pos = np.concatenate(mesh_pos_parts, axis=0)
             m_tris = (np.concatenate(mesh_tri_parts, axis=0)
                       if mesh_tri_parts else np.empty((0, 3), dtype=np.int64))
-            w_rep = _audit_welded_mesh(m_pos, m_tris, label=label)
+            w_rep = _audit_welded_mesh(
+                m_pos, m_tris, label=label, is_combined_avatar=is_combined_avatar
+            )
             total_welded_verts += w_rep["welded_vertices"]
             is_sharp_subpart = (
                 label in SHARP_ANATOMY_SUBPARTS
@@ -849,7 +1012,23 @@ def validate(path, role="avatar"):
         else:
             ext += 1
     rep["textures"] = {"total": len(images), "embedded": emb, "external": ext}
-    rep["materials"] = len(gltf.get("materials", []))
+    rep["materials"] = len(gltf_materials)
+    rep["uvs"] = {
+        "primitives_with_uvs": int(prims_with_uvs),
+        "nan_uvs": int(nan_uvs),
+        "udim_primitives": int(udim_prims),
+        "textured_primitives_missing_uvs": int(textured_prims_missing_uvs),
+    }
+    rep["tangents"] = {
+        "primitives_with_tangents": int(prims_with_tangents),
+        "invalid_tangents": int(invalid_tangents),
+    }
+    rep["material_details"] = {
+        "count": len(gltf_materials),
+        "primitives_with_materials": int(prims_with_materials),
+        "invalid_material_refs": int(invalid_material_refs),
+        "anisotropy_missing_tangents": anisotropy_missing_tangents,
+    }
     rep["animations"] = len(gltf.get("animations", []))
 
     # ---- skin + contract
@@ -915,6 +1094,32 @@ def validate(path, role="avatar"):
 
     st["morphs"] = "ok" if morph_total > 0 else "warn"
     st["textures"] = "fail" if ext > 0 else "ok"
+    if (
+        nan_uvs > 0
+        or udim_prims > 0
+        or textured_prims_missing_uvs > 0
+        or (0 < prims_with_uvs < prim_count)
+    ):
+        st["uvs"] = "fail"
+    elif prim_count > 0 and prims_with_uvs == prim_count:
+        st["uvs"] = "ok"
+    else:
+        st["uvs"] = "warn"
+
+    if invalid_tangents > 0:
+        st["tangents"] = "fail"
+    elif prim_count > 0 and prims_with_tangents == prim_count:
+        st["tangents"] = "ok"
+    else:
+        st["tangents"] = "warn"
+
+    if invalid_material_refs > 0 or len(anisotropy_missing_tangents) > 0:
+        st["materials"] = "fail"
+    elif len(gltf_materials) > 0 and prims_with_materials == prim_count:
+        st["materials"] = "ok"
+    else:
+        st["materials"] = "warn"
+
     avatar_fold_bloat_fail = (
         role == "avatar"
         and (welded_exterior_folds > 0 or welded_non_manifold_edges > 0

@@ -459,58 +459,79 @@ def unfold_exterior_vec(W_in, F_in, pin_extra=None, target_dot=0.10, max_iters=8
             mirror[i] = mv
     margin_t = target_dot + 0.06
     eps = 1e-5
-    for _ in range(max_iters):
-        ds = _dots(W_o)
-        if float(ds.min()) >= target_dot:
+    adj_u = defaultdict(set)
+    for a, b, c in F_arr:
+        adj_u[int(a)].update((int(b), int(c)))
+        adj_u[int(b)].update((int(a), int(c)))
+        adj_u[int(c)].update((int(a), int(b)))
+    extra_pins = set(pin_extra) if pin_extra else set()
+    passes = [(pins, max_iters, False), (extra_pins, max(200, max_iters), True)]
+    for pass_pins, pass_iters, allow_lap in passes:
+        if float(_dots(W_o).min()) >= target_dot:
             break
-        bad_ei = np.where(ds < target_dot)[0]
-        bad = (set(int(x) for x in E0[bad_ei].ravel())
-               | set(int(x) for x in E1[bad_ei].ravel()))
-        cand = bad - pins
-        for v in list(cand):
-            if v in mirror and mirror[v] not in pins:
-                cand.add(mirror[v])
-        if not cand:
-            break
+        for it in range(pass_iters):
+            ds = _dots(W_o)
+            if float(ds.min()) >= target_dot:
+                break
+            bad_ei = np.where(ds < target_dot)[0]
+            bad = (set(int(x) for x in E0[bad_ei].ravel())
+                   | set(int(x) for x in E1[bad_ei].ravel()))
+            cand = bad - pass_pins
+            for v in list(cand):
+                if v in mirror and mirror[v] not in pass_pins:
+                    cand.add(mirror[v])
+            if not cand:
+                break
 
-        def _vloss(vi, pos):
-            old = W_o[vi].copy()
-            W_o[vi] = pos
-            dl = _dots(W_o, v2e_a[vi])
-            W_o[vi] = old
-            pen = np.maximum(0.0, margin_t - dl)
-            return float(np.dot(pen, pen) + 10.0 * np.sum(dl <= -0.999999))
+            if allow_lap and it % 2 == 0:
+                lap_set = (cand | {nb for v in cand for nb in adj_u.get(v, ())}) - pass_pins
+                lap_upd = {}
+                for v in lap_set:
+                    nbs = adj_u.get(v)
+                    if nbs:
+                        avg = W_o[list(nbs)].mean(axis=0)
+                        lap_upd[v] = W_o[v] + 0.35 * (avg - W_o[v])
+                for v, np_v in lap_upd.items():
+                    W_o[v] = np_v
 
-        grad = {}
-        for v in cand:
-            if v not in v2e_a:
-                continue
-            gv = np.zeros(3)
-            for ax in range(3):
-                st = np.zeros(3)
-                st[ax] = eps
-                gv[ax] = (_vloss(v, W_o[v] + st) - _vloss(v, W_o[v] - st)) / (2 * eps)
-            gn = float(np.linalg.norm(gv))
-            if gn > 1e-9:
-                grad[v] = gv / gn * min(0.0006, 0.00025 * gn)
-        for v, dv in grad.items():
-            W_o[v] -= dv
-        done = set()
-        for v in list(grad):
-            if v in done:
-                continue
-            mv = mirror.get(v, v)
-            if mv == v:
-                if abs(W_o[v][0]) < 1e-5:
-                    W_o[v][0] = 0.0
-                done.add(v)
-            elif mv not in pins:
-                m = (0.5 * (W_o[v] + np.array([-W_o[mv][0], W_o[mv][1], W_o[mv][2]]))
-                     if mv in grad else W_o[v])
-                W_o[v] = m
-                W_o[mv] = np.array([-m[0], m[1], m[2]])
-                done.add(v)
-                done.add(mv)
+            def _vloss(vi, pos):
+                old = W_o[vi].copy()
+                W_o[vi] = pos
+                dl = _dots(W_o, v2e_a[vi])
+                W_o[vi] = old
+                pen = np.maximum(0.0, margin_t - dl)
+                return float(np.dot(pen, pen) + 10.0 * np.sum(dl <= -0.999999))
+
+            grad = {}
+            for v in cand:
+                if v not in v2e_a:
+                    continue
+                gv = np.zeros(3)
+                for ax in range(3):
+                    st = np.zeros(3)
+                    st[ax] = eps
+                    gv[ax] = (_vloss(v, W_o[v] + st) - _vloss(v, W_o[v] - st)) / (2 * eps)
+                gn = float(np.linalg.norm(gv))
+                if gn > 1e-9:
+                    grad[v] = gv / gn * min(0.0012 if allow_lap else 0.0006, 0.0003 * gn)
+            for v, dv in grad.items():
+                W_o[v] -= dv
+            done = set()
+            for v in list(grad):
+                if v in done:
+                    continue
+                mv = mirror.get(v, v)
+                if mv == v:
+                    if abs(W_o[v][0]) < 1e-5:
+                        W_o[v][0] = 0.0
+                    done.add(v)
+                elif mv not in pass_pins:
+                    m = (0.5 * (W_o[v] + np.array([-W_o[mv][0], W_o[mv][1], W_o[mv][2]]))
+                         if mv in grad else W_o[v])
+                    W_o[v] = m
+                    W_o[mv] = np.array([-m[0], m[1], m[2]])
+                    done.add(v)
+                    done.add(mv)
     return W_o
 
 
@@ -538,18 +559,17 @@ def _subdiv_pair(V1, V2, F_in, rim_set):
 
 
 remap = {v: i for i, v in enumerate(used)}
-mane_faces_0 = np.array([[remap[v] for v in f_] for f_ in zone_faces])
-TW_u = TW[used]
+mane_faces_0 = np.array([[remap[v] for v in f_] for f_ in zone_faces], dtype=int)
+TW_u = TW[used].copy()
 MW_0 = MP[used].copy()
 cut_u_set = {remap[v] for v in cut_rim if v in remap}
-
 adj0_u = defaultdict(set)
 for a, b, c in mane_faces_0:
     adj0_u[int(a)].update((int(b), int(c)))
     adj0_u[int(b)].update((int(a), int(c)))
     adj0_u[int(c)].update((int(a), int(b)))
 ring1_pin = {nb for u in cut_u_set for nb in adj0_u[u]} | cut_u_set
-MW_0 = unfold_exterior_vec(MW_0, mane_faces_0, pin_extra=ring1_pin,
+MW_0 = unfold_exterior_vec(MW_0, mane_faces_0, pin_extra=cut_u_set,
                            target_dot=0.10, max_iters=80)
 
 # Coplanar 1->4 subdivision preserves exact dihedral angles, guarantees dense

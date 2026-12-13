@@ -5,7 +5,7 @@
    -0.2167,
    -0.1249
   ],
-  "world_sum_delta": 1.953449100255966e-06,
+  "world_sum_delta": 0.0,
   "bbox_same": true
  },
  "repivot_SkullMandible": {
@@ -14,7 +14,7 @@
    -0.2167,
    -0.1249
   ],
-  "world_sum_delta": 1.3671291526407003e-05,
+  "world_sum_delta": 1.9511207938194275e-07,
   "bbox_same": true
  },
  "origins": {
@@ -166,37 +166,37 @@
  },
  "cage_groups": {
   "TissueHead_LipCage": 405,
-  "TissueHead_Philtrum": 14,
+  "TissueHead_Philtrum": 29,
   "Jaw_LipCage": 405,
-  "Jaw_Philtrum": -1,
-  "CommissureL": 14,
-  "CommissureR": 14,
-  "Jaw_Chin": 851
+  "Jaw_Philtrum": 21,
+  "CommissureL": 20,
+  "CommissureR": 20,
+  "Jaw_Chin": 887
  },
  "object_counts": {
   "CheekTuft_L": [
-   185,
-   288
+   125,
+   193
   ],
   "CheekTuft_R": [
-   185,
-   288
+   125,
+   193
   ],
   "ChinTuft": [
-   668,
-   1192
+   696,
+   1242
   ],
   "CrestStrip": [
    90,
    88
   ],
   "Ear_L": [
-   285,
-   268
+   463,
+   448
   ],
   "Ear_R": [
-   285,
-   268
+   463,
+   448
   ],
   "Eyeball_L": [
    162,
@@ -207,12 +207,12 @@
    320
   ],
   "Eyelid_L": [
-   478,
-   504
+   192,
+   160
   ],
   "Eyelid_R": [
-   478,
-   504
+   192,
+   160
   ],
   "Iris_L": [
    162,
@@ -223,36 +223,36 @@
    320
   ],
   "Jaw": [
-   2348,
-   2274
+   2370,
+   4142
   ],
   "LidMargin_L": [
-   280,
-   280
+   160,
+   128
   ],
   "LidMargin_R": [
-   280,
-   280
+   160,
+   128
   ],
   "ManeShell": [
-   16653,
-   32736
+   16209,
+   31856
   ],
   "Muscles": [
-   745,
-   623
+   716,
+   1162
   ],
   "NeckSocket": [
    280,
-   280
+   560
   ],
   "NeckSocketDisc": [
    42,
    80
   ],
   "NoseLeather": [
-   162,
-   320
+   423,
+   348
   ],
   "Pupil_L": [
    162,
@@ -263,12 +263,12 @@
    320
   ],
   "Skull": [
-   3536,
-   3529
+   3276,
+   5320
   ],
   "SkullMandible": [
-   2348,
-   2274
+   2370,
+   4142
   ],
   "TeethLower": [
    614,
@@ -283,12 +283,12 @@
    80
   ],
   "TissueHead": [
-   4099,
-   4152
+   3840,
+   6482
   ],
   "Tongue": [
    457,
-   440
+   880
   ]
  }
 }

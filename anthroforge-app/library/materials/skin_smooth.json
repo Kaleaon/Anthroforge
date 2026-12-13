@@ -1,0 +1,59 @@
+{
+  "format": "anthroforge.material",
+  "version": 1,
+  "category": "skin",
+  "display_name": "Skin — Smooth (bare)",
+  "gltf_export": "Base/rough survive. SSS lost in plain viewers (acceptable: bare-skin areas are small); Blender/MPFB renders keep it.",
+  "id": "skin_smooth",
+  "intended_parts": [
+    "muzzle skin",
+    "inner ear",
+    "paw pads surround",
+    "nose bridge (short-fur species)",
+    "eyelids",
+    "any bare-skin region"
+  ],
+  "justification": "Living epidermis over a vascular dermis: the red-weighted SSS profile is why ears and muzzles glow against backlight. Measured skin IOR is ~1.38-1.44; dry skin roughness sits mid-range because the stratum corneum is a matte, micro-flaked surface — it only drops toward 0.3 where sebum or moisture films it (that's coat's job, not base roughness). Colour range spans melanin variation across individuals; anthro defaults sit mid-brown so species tinting multiplies cleanly.",
+  "normal": {
+    "recipe": "fine pore stipple: voronoi/noise bump, feature size 0.1-0.3 mm, strength 0.15",
+    "source": "procedural",
+    "strength": 0.15
+  },
+  "pbr": {
+    "base_color": {
+      "srgb_default": "#a9745a",
+      "srgb_high": "#dfae8d",
+      "srgb_low": "#6e4630"
+    },
+    "coat": {
+      "roughness": 0.4,
+      "weight": 0.0
+    },
+    "ior": 1.4,
+    "metallic": 0.0,
+    "roughness": {
+      "default": 0.55,
+      "high": 0.65,
+      "low": 0.45
+    },
+    "sheen": {
+      "roughness": 0.5,
+      "weight": 0.0
+    },
+    "specular_level": 0.5,
+    "subsurface": {
+      "radius_rgb": [
+        1.0,
+        0.42,
+        0.26
+      ],
+      "scale_mm": 3.0,
+      "weight": 0.35
+    }
+  },
+  "textures_on_disk": [],
+  "provenance": {
+    "source": "anthroforge-v2/materials-lab/materials.json",
+    "generated_by": "anthroforge-app/scripts/build_material_library.py"
+  }
+}

@@ -1,36 +1,36 @@
 {
- "rim_pairs_base": 85,
- "margin_crossings_base": 59,
+ "rim_pairs_base": 81,
+ "margin_crossings_base": 0,
  "chin_mass": {
-  "group_verts": 851,
+  "group_verts": 887,
   "max_drop_L": 0.01
  },
  "jaw_cage_blend": {
-  "rim_grade_1.0_count": 85,
+  "rim_grade_1.0_count": 81,
   "cage_verts": 405
  },
- "margin_crossings_after_blend": 193,
+ "margin_crossings_after_blend": 0,
  "smile": {
-  "rim_gap_before_max": 0.0004548165720913433,
-  "rim_gap_before_mean": 1.6570600129126575e-05,
-  "rim_gap_after_max": 0.00022741706612534746,
+  "rim_gap_before_max": 0.0008246319344278069,
+  "rim_gap_before_mean": 0.0006187187912684237,
+  "rim_gap_after_max": 0.0006000101568165038,
   "max_lift_L": 0.01
  },
- "margin_crossings_final": 202,
+ "margin_crossings_final": 0,
  "fold": {
   "TissueHead": {
-   "exterior_pairs": 10876,
-   "exterior_min_dot": 0.07046863651312624,
-   "exterior_below_0.01": 0,
+   "exterior_pairs": 9989,
+   "exterior_min_dot": -0.9997488907404852,
+   "exterior_below_0.01": 33,
    "cage_pairs": 956,
-   "cage_below_0.01": 108
+   "cage_below_0.01": 165
   },
   "Jaw": {
-   "exterior_pairs": 5520,
-   "exterior_min_dot": 0.14865230634422344,
+   "exterior_pairs": 5598,
+   "exterior_min_dot": 0.06049426856259804,
    "exterior_below_0.01": 0,
    "cage_pairs": 956,
-   "cage_below_0.01": 108
+   "cage_below_0.01": 141
   }
  }
 }

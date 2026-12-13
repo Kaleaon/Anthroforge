@@ -2,7 +2,8 @@
  {
   "file": "kaleaon_head.glb",
   "path": "/app/Anthroforge/anthroforge-v2/characters/kaleaon-head/kaleaon_head.glb",
-  "size_bytes": 1106220,
+  "role": "avatar",
+  "size_bytes": 1042048,
   "parses": true,
   "error": null,
   "generator": "Khronos glTF Blender I/O v5.2.41",
@@ -10,70 +11,36 @@
    "KHR_materials_specular"
   ],
   "meshes": 26,
+  "mesh_instances": 26,
   "primitives": 26,
-  "vertices": 30008,
-  "welded_vertices": 29356,
-  "vertex_bloat_ratio": 1.0222,
+  "vertices": 28495,
+  "welded_vertices": 28364,
+  "vertex_bloat_ratio": 1.0046,
   "vertex_bloat_flag": false,
-  "triangles": 56730,
+  "triangles": 54404,
   "degenerate_triangles": 0,
+  "degenerate_triangle_ratio": 0.0,
   "nan_vertices": 0,
   "welded_exterior_folds": 0,
   "welded_non_manifold_edges": 0,
-  "min_exterior_dot": 0.0705,
+  "min_exterior_dot": 0.0605,
   "welded_fold_audit": {
-   "Eyeball_L": {
-    "raw_vertices": 205,
-    "welded_vertices": 162,
-    "vertex_bloat_ratio": 1.2654,
-    "non_manifold_edges": 0,
-    "exterior_pairs": 480,
-    "min_exterior_dot": 0.9832,
-    "exterior_folds_below_0.01": 0
-   },
-   "Eyeball_R": {
-    "raw_vertices": 205,
-    "welded_vertices": 162,
-    "vertex_bloat_ratio": 1.2654,
-    "non_manifold_edges": 0,
-    "exterior_pairs": 480,
-    "min_exterior_dot": 0.9832,
-    "exterior_folds_below_0.01": 0
-   },
-   "Iris_L": {
-    "raw_vertices": 205,
-    "welded_vertices": 162,
-    "vertex_bloat_ratio": 1.2654,
-    "non_manifold_edges": 0,
-    "exterior_pairs": 480,
-    "min_exterior_dot": 0.9219,
-    "exterior_folds_below_0.01": 0
-   },
-   "Iris_R": {
-    "raw_vertices": 205,
-    "welded_vertices": 162,
-    "vertex_bloat_ratio": 1.2654,
-    "non_manifold_edges": 0,
-    "exterior_pairs": 480,
-    "min_exterior_dot": 0.9219,
-    "exterior_folds_below_0.01": 0
-   },
    "Jaw": {
-    "raw_vertices": 2348,
-    "welded_vertices": 2348,
+    "raw_vertices": 2370,
+    "welded_vertices": 2370,
     "vertex_bloat_ratio": 1.0,
     "non_manifold_edges": 0,
-    "exterior_pairs": 5520,
-    "min_exterior_dot": 0.1487,
+    "exterior_pairs": 5598,
+    "min_exterior_dot": 0.0605,
     "exterior_folds_below_0.01": 0
    },
    "ManeShell": {
-    "raw_vertices": 16653,
-    "welded_vertices": 16653,
+    "raw_vertices": 16209,
+    "welded_vertices": 16209,
     "vertex_bloat_ratio": 1.0,
     "non_manifold_edges": 0,
-    "exterior_pairs": 48820,
-    "min_exterior_dot": 0.1011,
+    "exterior_pairs": 47506,
+    "min_exterior_dot": 0.1042,
     "exterior_folds_below_0.01": 0
    },
    "NeckSocketDisc": {
@@ -83,24 +50,6 @@
     "non_manifold_edges": 0,
     "exterior_pairs": 120,
     "min_exterior_dot": 0.3974,
-    "exterior_folds_below_0.01": 0
-   },
-   "Pupil_L": {
-    "raw_vertices": 205,
-    "welded_vertices": 162,
-    "vertex_bloat_ratio": 1.2654,
-    "non_manifold_edges": 0,
-    "exterior_pairs": 480,
-    "min_exterior_dot": 0.954,
-    "exterior_folds_below_0.01": 0
-   },
-   "Pupil_R": {
-    "raw_vertices": 205,
-    "welded_vertices": 162,
-    "vertex_bloat_ratio": 1.2654,
-    "non_manifold_edges": 0,
-    "exterior_pairs": 480,
-    "min_exterior_dot": 0.954,
     "exterior_folds_below_0.01": 0
    },
    "Throat": {
@@ -113,33 +62,41 @@
     "exterior_folds_below_0.01": 0
    },
    "TissueHead": {
-    "raw_vertices": 4099,
-    "welded_vertices": 4099,
+    "raw_vertices": 3840,
+    "welded_vertices": 3840,
     "vertex_bloat_ratio": 1.0,
     "non_manifold_edges": 0,
-    "exterior_pairs": 10876,
-    "min_exterior_dot": 0.0705,
+    "exterior_pairs": 9989,
+    "min_exterior_dot": 0.0637,
     "exterior_folds_below_0.01": 0
    }
   },
+  "components": 38,
+  "closed_components": 10,
+  "negative_volume_components": 0,
+  "signed_volume_m3": 0.019606,
+  "winding_conflicts": 0,
+  "inverted_normal_fraction": 0.0005,
   "morph_targets_total": 0,
   "morph_targets_max_per_primitive": 0,
   "bbox_min": [
-   -0.4903,
+   -0.4908,
    -0.4775,
-   -0.4746
+   -0.4881
   ],
   "bbox_max": [
-   0.4903,
+   0.4908,
    0.4464,
    0.6189
   ],
   "bbox_dims_m": [
-   0.9807,
-   0.9238,
-   1.0935
+   0.9816,
+   0.9239,
+   1.107
   ],
-  "max_extent_m": 1.0935,
+  "max_extent_m": 1.107,
+  "up_axis": "Z",
+  "upright_y": false,
   "scale_flag": null,
   "textures": {
    "total": 0,
@@ -147,6 +104,22 @@
    "external": 0
   },
   "materials": 8,
+  "uvs": {
+   "primitives_with_uvs": 4,
+   "nan_uvs": 0,
+   "udim_primitives": 0,
+   "textured_primitives_missing_uvs": 0
+  },
+  "tangents": {
+   "primitives_with_tangents": 0,
+   "invalid_tangents": 0
+  },
+  "material_details": {
+   "count": 8,
+   "primitives_with_materials": 21,
+   "invalid_material_refs": 0,
+   "anisotropy_missing_tangents": []
+  },
   "animations": 0,
   "skin": {
    "present": false,
@@ -160,8 +133,12 @@
    "contract": "n/a",
    "morphs": "warn",
    "textures": "ok",
+   "uvs": "fail",
+   "tangents": "warn",
+   "materials": "warn",
    "geometry": "ok",
-   "scale": "ok"
+   "winding": "ok",
+   "scale": "warn"
   }
  }
 ]

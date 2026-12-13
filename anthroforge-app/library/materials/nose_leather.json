@@ -1,0 +1,66 @@
+{
+  "format": "anthroforge.material",
+  "version": 1,
+  "category": "keratin_surface",
+  "display_name": "Nose Leather",
+  "gltf_export": "Base/rough/normal survive fully; coat via KHR_materials_clearcoat. This is the most portable material in the set.",
+  "id": "nose_leather",
+  "intended_parts": [
+    "nose leather / rhinarium",
+    "lip line (scaled-down variant)"
+  ],
+  "justification": "The rhinarium is glabrous, heavily keratinised skin kept moist by lateral nasal glands — hence the low roughness and explicit moisture coat over a near-black base. Colour high end (#6b4443) covers the pinker noses of lighter-pigmented individuals and cats; the classic dog/cat nose is at the dark end. Slight SSS (pink-brown) because the tissue is vascular underneath despite the keratin cap.",
+  "normal": {
+    "note": "Stand-in grain. Real rhinarium has a polygonal crackle pattern unique per individual; the Poly Haven leather grain (CC0) is the closest on-disk analogue until a dedicated crackle normal is authored.",
+    "path": "bodies-3d/parts-library/polyhaven/brown-leather/brown_leather_nor_gl_2k.jpg",
+    "source": "texture",
+    "strength": 0.6
+  },
+  "pbr": {
+    "base_color": {
+      "srgb_default": "#3a2a26",
+      "srgb_high": "#6b4443",
+      "srgb_low": "#241c1a"
+    },
+    "coat": {
+      "note": "The wet-nose film. Set coat weight 0 for a dry/asleep nose; 0.25 is the healthy awake default.",
+      "roughness": 0.25,
+      "weight": 0.25
+    },
+    "ior": 1.42,
+    "metallic": 0.0,
+    "roughness": {
+      "default": 0.32,
+      "high": 0.42,
+      "low": 0.25
+    },
+    "sheen": {
+      "roughness": 0.5,
+      "weight": 0.0
+    },
+    "specular_level": 0.6,
+    "subsurface": {
+      "radius_rgb": [
+        1.0,
+        0.38,
+        0.3
+      ],
+      "scale_mm": 1.5,
+      "weight": 0.15
+    }
+  },
+  "roughness_map": {
+    "note": "Re-tinted/remapped to the 0.25-0.42 band on import; do not use raw values.",
+    "path": "bodies-3d/parts-library/polyhaven/brown-leather/brown_leather_Rough_2k.jpg",
+    "source": "texture"
+  },
+  "textures_on_disk": [
+    "bodies-3d/parts-library/polyhaven/brown-leather/brown_leather_nor_gl_2k.jpg",
+    "bodies-3d/parts-library/polyhaven/brown-leather/brown_leather_Rough_2k.jpg",
+    "bodies-3d/parts-library/polyhaven/brown-leather/brown_leather_Diffuse_2k.jpg"
+  ],
+  "provenance": {
+    "source": "anthroforge-v2/materials-lab/materials.json",
+    "generated_by": "anthroforge-app/scripts/build_material_library.py"
+  }
+}

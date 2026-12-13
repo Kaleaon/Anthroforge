@@ -1,1 +1,49 @@
-{"group":"head/ears","id":"head.ear.length","instances":{},"label":"Ear length","provenance":{"licence":"build (own derivation from published craniometry)","method":"procedural landmark (bone layer)","source":"species-head-spec.md section 3.1 #11 (anchor ratios sections 2/3.2, preset formula section 3.0); renamed in section 5.4"},"range":{"default":0.0,"endpoint_anchor":"ear length / L: 0.40 = 0 (neutral base); span 0.65 -> +100 = 1.05 (fennec pins the top by design, spec section 3.1 #11)","max":100.0,"min":-100.0,"safe_max":100.0,"safe_min":-100.0,"units":"index points"},"region":{"landmarks":["ear_base_l","ear_base_r","ear_tip_l","ear_tip_r"],"mask_rule":"ear part meshes L/R (separate meshes on the base), mirrored; bone layer of the layered head stack"},"semantics":"Pinna length as a fraction of L. Renamed from EarHeight (spec section 5.4): it always measured length; values, neutral and span are unchanged, and older documents' EarHeight reads as this slider. The range is sized so the fennec (ears >= skull length) pins +100 - the only preset that should ever pin a slider. A bone-layer slider in the layered head stack (blueprint section 7.4).","symmetry":"bilateral_x"}
+{
+  "group": "head/ears",
+  "id": "head.ear.length",
+  "instances": {
+    "base-head-v5": {
+      "layer": "bone",
+      "unit_scale": 100.0,
+      "arrays": {
+        "pack": "anthroforge-app/library/instances/head.ear.length__base-head-v5.npz",
+        "meshes": [
+          "Ear_L",
+          "Ear_R"
+        ]
+      },
+      "qa": {
+        "flips_at_+100": 0,
+        "flips_at_-100": 0,
+        "disp_max_m": 0.146505,
+        "disp_at_+25_m": 0.036626
+      }
+    }
+  },
+  "label": "Ear length",
+  "provenance": {
+    "licence": "build (own derivation from published craniometry)",
+    "method": "procedural landmark (bone layer)",
+    "source": "species-head-spec.md section 3.1 #11 (anchor ratios sections 2/3.2, preset formula section 3.0); renamed in section 5.4"
+  },
+  "range": {
+    "default": 0.0,
+    "endpoint_anchor": "ear length / L: 0.40 = 0 (neutral base); span 0.65 -> +100 = 1.05 (fennec pins the top by design, spec section 3.1 #11)",
+    "max": 100.0,
+    "min": -100.0,
+    "safe_max": 100.0,
+    "safe_min": -100.0,
+    "units": "index points"
+  },
+  "region": {
+    "landmarks": [
+      "ear_base_l",
+      "ear_base_r",
+      "ear_tip_l",
+      "ear_tip_r"
+    ],
+    "mask_rule": "ear part meshes L/R (separate meshes on the base), mirrored; bone layer of the layered head stack"
+  },
+  "semantics": "Pinna length as a fraction of L. Renamed from EarHeight (spec section 5.4): it always measured length; values, neutral and span are unchanged, and older documents' EarHeight reads as this slider. The range is sized so the fennec (ears >= skull length) pins +100 - the only preset that should ever pin a slider. A bone-layer slider in the layered head stack (blueprint section 7.4).",
+  "symmetry": "bilateral_x"
+}
