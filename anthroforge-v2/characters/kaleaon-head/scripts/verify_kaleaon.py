@@ -17,8 +17,9 @@ HERE = Path(__file__).resolve().parent
 CHAR = HERE.parent
 CHARS = CHAR.parent
 V2 = CHARS.parent
-if str(CHARS) not in sys.path:
-    sys.path.insert(0, str(CHARS))
+for _p in (str(CHARS), str(V2)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 from common.spatial import SpatialIndex  # noqa: E402
 from common.verify_head import (  # noqa: E402
@@ -27,6 +28,7 @@ from common.verify_head import (  # noqa: E402
     rulers,
     run_verify,
 )
+from v2_common.geom import detect_lipcage_verts  # noqa: E402
 
 DEFAULT_BASE = V2 / "base-head-v6" / "neutral_base_head_v6.glb"
 DEFAULT_BUILT = CHAR / "kaleaon_head.glb"
@@ -91,10 +93,16 @@ def heights(M, R):
                                     / R["L"])}
 
 
+# --- S14 growth-ray burial + all-285-vertex silhouette containment ----
 def ray_burial(M, tissue_index=None):
-    """For each ear: ray from the quartile base through the tracked
-    tip; buried if the mane surface along the ray lies at or beyond
-    the tip (- 0.005 tolerance). Vectorised Moller-Trumbore."""
+    """For each ear:
+    1. Cast the growth ray from the quartile base through the tracked tip;
+       buried if the mane surface along the ray lies at or beyond the tip
+       (- 0.005 tolerance).
+    2. Check silhouette containment across all 285 ear vertices via both
+       (y, z)-grid silhouette bins and lateral inward rays (+-x) within the
+       0.005 peek tolerance.
+    Vectorised Moller-Trumbore."""
     MWl, tris = M["ManeShell"][0], M["ManeShell"][1]
     A = MWl[tris[:, 0]]
     B = MWl[tris[:, 1]]
@@ -116,19 +124,57 @@ def ray_burial(M, tissue_index=None):
             & (t > 1e-6) & (t <= max_t)
         return float(t[hit].min()) if hit.any() else None
 
+    BIN = 0.02
+    grid = defaultdict(float)
+    for p in MWl:
+        key = (int(np.floor(p[1] / BIN)), int(np.floor(p[2] / BIN)))
+        grid[key] = max(grid[key], abs(float(p[0])))
+
     tis = W(M, "TissueHead")
     tis_idx = tissue_index if tissue_index is not None else SpatialIndex(tis)
     res = {}
     for s in ("L", "R"):
         E = W(M, f"Ear_{s}")
+        side = 1.0 if E[:, 0].mean() >= 0 else -1.0
         qb = ear_base_len(E, tis, tissue_index=tis_idx)[0]
         d = np.linalg.norm(E - qb, axis=1)
         tip = E[int(np.argmax(d))]
         direction = tip - qb
         dist_tip = float(np.linalg.norm(direction))
         surf = first_hit(qb, direction / dist_tip, dist_tip * 3)
-        res[s] = {"tip_dist": dist_tip, "mane_surface_dist": surf,
-                  "buried": bool(surf is not None and surf >= dist_tip - 0.005)}
+
+        proud_sil = 0
+        proud_lat_ray = 0
+        max_peek = 0.0
+        lat_dir = np.array([-side, 0.0, 0.0])
+        for p in E:
+            ky, kz = int(np.floor(p[1] / BIN)), int(np.floor(p[2] / BIN))
+            best = max(grid.get((ky + dy, kz + dz), 0.0)
+                       for dy in (-1, 0, 1) for dz in (-1, 0, 1))
+            peek = abs(float(p[0])) - best
+            if peek > max_peek:
+                max_peek = peek
+            if peek > 0.005:
+                proud_sil += 1
+            th = first_hit(np.array([side * 2.0, p[1], p[2]]), lat_dir, 10.0)
+            mane_x = (2.0 - th) if th is not None else 0.0
+            if abs(float(p[0])) > mane_x + 0.005:
+                proud_lat_ray += 1
+
+        ray_ok = bool(surf is not None and surf >= dist_tip - 0.005)
+        sil_ok = (proud_sil == 0 and proud_lat_ray == 0)
+        res[s] = {
+            "total_verts": int(len(E)),
+            "proud_verts": int(max(proud_sil, proud_lat_ray)),
+            "silhouette_proud_verts": int(proud_sil),
+            "lateral_ray_proud_verts": int(proud_lat_ray),
+            "max_peek": float(max(0.0, max_peek)),
+            "silhouette_contained": bool(sil_ok),
+            "tip_dist": dist_tip,
+            "mane_surface_dist": surf,
+            "growth_ray_buried": ray_ok,
+            "buried": bool(ray_ok and sil_ok),
+        }
     return res
 
 
@@ -159,34 +205,75 @@ def symmetry(M, name, index=None):
     return {"n": int(len(src)), "max": float(d.max()), "mean": float(d.mean())}
 
 
+# --- S19 welded fold & vertex bloat gate ------------------------------
+def _weld_mesh(V, tris, tol=1e-5):
+    q = np.round(V / tol).astype(np.int64)
+    uniq, inv = np.unique(q, axis=0, return_inverse=True)
+    Vw = np.zeros((len(uniq), 3), dtype=np.float64)
+    cnt = np.bincount(inv)
+    for ax in range(3):
+        Vw[:, ax] = np.bincount(inv, weights=V[:, ax]) / cnt
+    Fw = inv[tris]
+    keep = ((Fw[:, 0] != Fw[:, 1]) & (Fw[:, 1] != Fw[:, 2])
+            & (Fw[:, 2] != Fw[:, 0]))
+    return Vw, Fw[keep]
+
+
 def fold_gate(M, name, R):
     V, tris = M[name][0], M[name][1]
-    Vq = np.round(V, 4)
-    A, B, C = Vq[tris[:, 0]], Vq[tris[:, 1]], Vq[tris[:, 2]]
+    Vw, Fw = _weld_mesh(V, tris)
+    cset = (detect_lipcage_verts(Fw)
+            if name in ("TissueHead", "Jaw") else set())
+    cage_face = np.array([all(int(v) in cset for v in t) for t in Fw],
+                         dtype=bool)
+    A, B, C = Vw[Fw[:, 0]], Vw[Fw[:, 1]], Vw[Fw[:, 2]]
     n1 = np.cross(B - A, C - A)
-    cents = (A + B + C) / 3
-    dots = []
-    edge = defaultdict(list)
-    for fi, t in enumerate(tris):
-        for a, b in ((t[0], t[1]), (t[1], t[2]), (t[2], t[0])):
-            edge[(min(a, b), max(a, b))].append(fi)
     nrm = np.linalg.norm(n1, axis=1)
     n1 = n1 / np.maximum(nrm, 1e-12)[:, None]
+    edge = defaultdict(list)
+    for fi, t in enumerate(Fw):
+        for a, b in ((t[0], t[1]), (t[1], t[2]), (t[2], t[0])):
+            edge[(min(int(a), int(b)), max(int(a), int(b)))].append(fi)
+    non_manifold = sum(1 for fl in edge.values() if len(fl) > 2)
+    all_dots, ext_dots, cage_dots = [], [], []
     for fl in edge.values():
-        if len(fl) == 2:
-            dots.append(float(n1[fl[0]] @ n1[fl[1]]))
-    dots = np.array(dots)
-    mouth = np.array([np.abs(cents[f][0]) < 0.30 and cents[f][2] < R["pal_z"] + 0.06
-                      and cents[f][1] > R["eye_centre"][1] - 0.14 for f in range(len(tris))])
-    pair_mouth = []
-    for fl in edge.values():
-        if len(fl) == 2:
-            pair_mouth.append(bool(mouth[fl[0]] and mouth[fl[1]]))
-    pair_mouth = np.array(pair_mouth)
-    return {"min_all": float(dots.min()),
-            "min_exterior": float(dots[~pair_mouth].min()) if (~pair_mouth).any() else None,
-            "n_below_0.01_all": int((dots < 0.01).sum()),
-            "n_below_0.01_exterior": int(((dots < 0.01) & ~pair_mouth).sum())}
+        if len(fl) == 2 and nrm[fl[0]] > 1e-10 and nrm[fl[1]] > 1e-10:
+            d = float(n1[fl[0]] @ n1[fl[1]])
+            all_dots.append(d)
+            if cage_face[fl[0]] or cage_face[fl[1]]:
+                cage_dots.append(d)
+            else:
+                ext_dots.append(d)
+    all_a = np.array(all_dots) if all_dots else np.array([1.0])
+    ext_a = np.array(ext_dots) if ext_dots else np.array([1.0])
+    cage_a = np.array(cage_dots) if cage_dots else np.array([])
+    ext_min = float(ext_a.min()) if len(ext_dots) else None
+    ext_below = int((ext_a < 0.01).sum()) if len(ext_dots) else 0
+    return {
+        "raw_vertices": int(len(V)),
+        "welded_vertices": int(len(Vw)),
+        "vertex_bloat_ratio": float(len(V) / max(len(Vw), 1)),
+        "non_manifold_edges": int(non_manifold),
+        "exterior_pairs": int(len(ext_dots)),
+        "exterior_min_dot": ext_min,
+        "exterior_below_0.01": ext_below,
+        "cage_pairs": int(len(cage_dots)),
+        "cage_below_0.01": int((cage_a < 0.01).sum()) if len(cage_dots) else 0,
+        "min_all": float(all_a.min()),
+        "min_exterior": ext_min,
+        "n_below_0.01_all": int((all_a < 0.01).sum()),
+        "n_below_0.01_exterior": ext_below,
+    }
+
+
+def bloat_summary(M):
+    tot_raw = sum(len(v[0]) for v in M.values())
+    tot_weld = sum(len(_weld_mesh(v[0], v[1])[0]) for v in M.values())
+    return {
+        "raw_vertices": int(tot_raw),
+        "welded_vertices": int(tot_weld),
+        "vertex_bloat_ratio": float(tot_raw / max(tot_weld, 1)),
+    }
 
 
 def verify_kaleaon(base=DEFAULT_BASE, built=DEFAULT_BUILT,
@@ -276,11 +363,13 @@ def verify_kaleaon(base=DEFAULT_BASE, built=DEFAULT_BUILT,
         for n in ("TissueHead", "Jaw", "ManeShell")
     }
 
-    # --- S19 quantised fold gate ------------------------------------------
+    # --- S19 welded fold & vertex bloat gate ------------------------------
     res["S19_fold_gate"] = {
         "base": {n: fold_gate(Mb, n, Rb) for n in ("TissueHead", "Jaw")},
-        "built": {n: fold_gate(Mk, n, Rk) for n in ("TissueHead", "Jaw")},
+        "built": {n: fold_gate(Mk, n, Rk)
+                  for n in ("TissueHead", "Jaw", "ManeShell")},
     }
+    res["vertex_bloat"] = {"base": bloat_summary(Mb), "built": bloat_summary(Mk)}
 
     print(json.dumps(res, indent=1, default=str))
     if out is not None:
