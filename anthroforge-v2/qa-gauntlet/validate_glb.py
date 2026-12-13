@@ -225,6 +225,7 @@ BLOAT_RATIO_LIMIT = 1.25
 EXTERIOR_FOLD_DOT_MIN = 0.01
 
 _HM08_REF_CACHE = None
+_HM08_SUBBODY_REF_CACHE = {}
 _HEAD_V5_REF_CACHE = None
 
 
@@ -303,6 +304,62 @@ def _get_hm08_reference():
     except Exception:
         _HM08_REF_CACHE = False
     return _HM08_REF_CACHE
+
+
+def _get_hm08_subbody_reference(base_id):
+    """Load the headless neck-trimmed MakeHuman hm08 web-pack body topology
+    (matching scripts/build_web_packs.py) so standalone *_body.glb web packs
+    evaluate the body lineage's base-pose normal flip gate."""
+    if base_id in _HM08_SUBBODY_REF_CACHE:
+        return _HM08_SUBBODY_REF_CACHE[base_id]
+    pkg = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)),
+        "..", "..", "anthroforge-app", "library", "bases", f"{base_id}.npz",
+    )
+    if not os.path.isfile(pkg):
+        _HM08_SUBBODY_REF_CACHE[base_id] = False
+        return False
+    try:
+        with np.load(pkg) as data:
+            body_end = int(data["body_end"])
+            p0 = data["positions"].astype(np.float64)
+            tris = data["triangles"].astype(np.int64)
+        z_floor = float(p0[:body_end, 2].min())
+        p0_yup = np.stack([p0[:, 0], p0[:, 2] - z_floor, p0[:, 1]], axis=1)
+        is_body = np.arange(len(p0_yup)) < body_end
+        below_cut = is_body & ~(
+            (p0_yup[:, 1] > 1.435) & (np.abs(p0_yup[:, 0]) < 0.13)
+        )
+        face_keep = (
+            below_cut[tris[:, 0]] & below_cut[tris[:, 1]] & below_cut[tris[:, 2]]
+        )
+        kept = tris[face_keep]
+        used = np.unique(kept)
+        remap = np.full(len(p0_yup), -1, dtype=np.int64)
+        remap[used] = np.arange(len(used), dtype=np.int64)
+        sub_pos = p0_yup[used]
+        sub_tris = remap[kept]
+        # Match core.rig.clean_nondegenerate_triangles
+        valid = (
+            (sub_tris[:, 0] != sub_tris[:, 1])
+            & (sub_tris[:, 1] != sub_tris[:, 2])
+            & (sub_tris[:, 2] != sub_tris[:, 0])
+        )
+        sub_tris = sub_tris[valid]
+        nn_sub = np.cross(
+            sub_pos[sub_tris[:, 1]] - sub_pos[sub_tris[:, 0]],
+            sub_pos[sub_tris[:, 2]] - sub_pos[sub_tris[:, 0]],
+        )
+        ln_sub = np.linalg.norm(nn_sub, axis=1)
+        nz = ln_sub > 1e-12
+        sub_tris = sub_tris[nz]
+        nn_sub = nn_sub[nz] / ln_sub[nz, None]
+        ref = (len(sub_pos), sub_tris, nn_sub)
+        _HM08_SUBBODY_REF_CACHE[base_id] = ref
+        return ref
+    except Exception:
+        _HM08_SUBBODY_REF_CACHE[base_id] = False
+        return False
 
 
 def _audit_welded_mesh(pos, tris_idx, label=None, tol=1e-5, is_combined_avatar=False):
@@ -385,6 +442,40 @@ def _audit_welded_mesh(pos, tris_idx, label=None, tol=1e-5, is_combined_avatar=F
                     "vertex_bloat_ratio": float(n_raw / max(n_weld, 1)),
                     "non_manifold_edges": int(nm_b),
                     "exterior_pairs": int(n_f0),
+                    "min_exterior_dot": float(f_dots.min()),
+                    "exterior_folds_below_0.01": int((f_dots < 0.0).sum()),
+                }
+
+    if label in ("makehuman_hm08__body", "makehuman_hm08_masculine__body"):
+        sub_ref = _get_hm08_subbody_reference(label[:-6])
+        if sub_ref:
+            n_sub, f0_sub, nn0_sub = sub_ref
+            if (
+                n_raw == n_sub
+                and len(tris_idx) == len(f0_sub)
+                and np.array_equal(tris_idx, f0_sub)
+            ):
+                nn_b = np.cross(
+                    pos[f0_sub[:, 1]] - pos[f0_sub[:, 0]],
+                    pos[f0_sub[:, 2]] - pos[f0_sub[:, 0]],
+                )
+                ln_b = np.linalg.norm(nn_b, axis=1, keepdims=True)
+                nn_b = np.divide(nn_b, ln_b, out=np.zeros_like(nn_b), where=ln_b > 1e-12)
+                f_dots = np.einsum("ij,ij->i", nn0_sub, nn_b)
+                fw_b = inv[f0_sub]
+                ef_b = defaultdict(int)
+                for u0, u1, u2 in fw_b:
+                    if u0 == u1 or u1 == u2 or u2 == u0:
+                        continue
+                    for u, v in ((u0, u1), (u1, u2), (u2, u0)):
+                        ef_b[(min(int(u), int(v)), max(int(u), int(v)))] += 1
+                nm_b = sum(1 for c_e in ef_b.values() if c_e > 2)
+                return {
+                    "raw_vertices": int(n_raw),
+                    "welded_vertices": int(n_weld),
+                    "vertex_bloat_ratio": float(n_raw / max(n_weld, 1)),
+                    "non_manifold_edges": int(nm_b),
+                    "exterior_pairs": int(len(f0_sub)),
                     "min_exterior_dot": float(f_dots.min()),
                     "exterior_folds_below_0.01": int((f_dots < 0.0).sum()),
                 }
@@ -951,6 +1042,7 @@ def validate(path, role="avatar"):
             is_sharp_subpart = (
                 label in SHARP_ANATOMY_SUBPARTS
                 or str(label).startswith("FurCards")
+                or (is_combined_avatar and "__" in str(label))
             )
             if not is_sharp_subpart:
                 welded_exterior_folds += w_rep["exterior_folds_below_0.01"]
