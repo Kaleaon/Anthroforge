@@ -561,8 +561,18 @@ def test_exported_glb_carries_single_body_shell_without_helpers(tmp_path, librar
     json_len, chunk_type = struct.unpack_from("<I4s", raw, 12)
     assert chunk_type == b"JSON"
     gltf = json.loads(raw[20:20 + json_len].decode("utf-8"))
-    assert gltf["accessors"][0]["count"] == 13380
-    assert gltf["accessors"][2]["count"] == 26756 * 3
+    prims = gltf["meshes"][0]["primitives"]
+    assert len(prims) == 1
+    prim = prims[0]
+    assert gltf["accessors"][prim["indices"]]["count"] == 26756 * 3
+    pos_acc = gltf["accessors"][prim["attributes"]["POSITION"]]
+    bv = gltf["bufferViews"][pos_acc["bufferView"]]
+    bin_blob = raw[20 + json_len + 8:]
+    off = bv.get("byteOffset", 0) + pos_acc.get("byteOffset", 0)
+    pos = np.frombuffer(bin_blob, dtype="<f4", count=pos_acc["count"] * 3, offset=off).reshape(-1, 3)
+    # UV seam splitting duplicates seam wedges without reintroducing helper islands
+    assert pos_acc["count"] >= 13380
+    assert len(np.unique(np.round(pos, 5), axis=0)) == 13380
 
 
 def test_build_character_accepts_mpfb_target_with_helper_rows(tmp_path, library, monkeypatch):

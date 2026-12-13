@@ -94,7 +94,7 @@ def _validate_character(arguments: dict) -> dict:
     from core.build import Library, _merge_warnings, evaluate_character
 
     character = _character_from_args(arguments)
-    library = Library.load()
+    library = Library.load_cached()
     report, effective = evaluate_character(character, library)
     return {
         "ok": report.ok,
@@ -135,7 +135,7 @@ def _export_run(arguments: dict) -> dict:
             f"unsupported export format {raw_format!r}; supported formats: {supported}"
         )
 
-    library = Library.load()
+    library = Library.load_cached()
     if fmt == "stl":
         report = export_character_stl(
             character,
@@ -180,6 +180,9 @@ def _export_run(arguments: dict) -> dict:
         "flips_body": report.flips_body,
         "flips_head": report.flips_head,
         "flips_all": report.flips_all,
+        "material_ids": report.material_ids,
+        "marking_layers": report.marking_layers,
+        "embedded_textures": report.embedded_textures,
         "derived": report.derived,
         "warnings": report.warnings,
         "qa": report.qa,
