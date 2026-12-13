@@ -86,12 +86,18 @@ def _freeze_head_instance_field(hfld: "HeadInstanceField") -> "HeadInstanceField
     return hfld
 
 
+_HEAD_MESH_PREP_CACHE: dict[tuple[str, tuple[int, ...], tuple[int, ...], bytes], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
+_UV_SEAM_SPLIT_CACHE: dict[tuple[int, int, tuple[int, ...], bytes], tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+
+
 def clear_geometry_caches() -> None:
     """Clear all geometry caches (primarily for tests)."""
     with _CACHE_LOCK:
         _INSTANCE_CACHE.clear()
         _HEAD_INSTANCE_CACHE.clear()
         _HEAD_BINDING_CACHE.clear()
+        _HEAD_MESH_PREP_CACHE.clear()
+        _UV_SEAM_SPLIT_CACHE.clear()
         _REST_METRICS_CACHE.clear()
         _REPAIR_TOPO_CACHE.clear()
         _UV_SPLIT_CACHE.clear()
@@ -896,11 +902,10 @@ def signed_volume(positions: np.ndarray, triangles: np.ndarray) -> float:
     if not np.isfinite(pos).all():
         raise GeometryError("positions contain non-finite values")
     used = np.zeros(len(pos), dtype=bool)
-    used[tris.ravel()] = True
+    used[tris] = True
     shifted = pos - pos[used].mean(axis=0)
     a, b, c = shifted[tris[:, 0]], shifted[tris[:, 1]], shifted[tris[:, 2]]
-    bc = _cross3(b, c)
-    return float((a[:, 0] * bc[:, 0] + a[:, 1] * bc[:, 1] + a[:, 2] * bc[:, 2]).sum() / 6.0)
+    return float(np.einsum("ij,ij->i", a, _cross3(b, c)).sum() / 6.0)
 
 def _get_repair_topo(
     base_positions: np.ndarray,
@@ -2051,7 +2056,6 @@ def split_uv_seams(
         pair_keys = unique_keys // 2
         w_v = pair_keys // n_uv
         w_uv = pair_keys % n_uv
-
         # Keep the first wedge of each canonical vertex in original 0..N-1 order
         # (appending seam-split duplicates after N-1) so canonical indices like
         # base.navel remain valid in exported POSITION/NORMAL buffers.
@@ -2065,7 +2069,6 @@ def split_uv_seams(
             w_v = w_v[order]
             w_uv = w_uv[order]
             inverse = remap[inverse]
-
         wedge_uv = np.ascontiguousarray(uv[w_uv], dtype=np.float32)
         wedge_tris = np.ascontiguousarray(inverse.reshape(-1, 3), dtype=np.uint32)
         if uv_cache_key is not None:
@@ -2113,17 +2116,17 @@ def compute_tangents(
     if not (np.isfinite(pos).all() and np.isfinite(nrm).all() and np.isfinite(uv).all()):
         raise GeometryError("compute_tangents: inputs contain non-finite values")
 
-    nrm_len = np.sqrt(nrm[:, 0] ** 2 + nrm[:, 1] ** 2 + nrm[:, 2] ** 2)[:, None]
+    nrm_len = np.sqrt(np.einsum("ij,ij->i", nrm, nrm))[:, None]
     nrm = np.where(nrm_len > 1e-12, nrm / np.maximum(nrm_len, 1e-12), np.array([0.0, 1.0, 0.0]))
 
     tris_i64 = tris.astype(np.int64, copy=False)
     i0, i1, i2 = tris_i64[:, 0], tris_i64[:, 1], tris_i64[:, 2]
     p0 = pos[i0]
-    u0 = uv[i0]
     e1 = pos[i1] - p0
     e2 = pos[i2] - p0
-    duv1 = uv[i1] - u0
-    duv2 = uv[i2] - u0
+    uv0 = uv[i0]
+    duv1 = uv[i1] - uv0
+    duv2 = uv[i2] - uv0
 
     det = duv1[:, 0] * duv2[:, 1] - duv2[:, 0] * duv1[:, 1]
     valid = np.abs(det) > 1e-12
@@ -2132,42 +2135,46 @@ def compute_tangents(
     sdir = (duv2[:, 1:2] * e1 - duv1[:, 1:2] * e2) * inv_det[:, None]
     tdir = (duv1[:, 0:1] * e2 - duv2[:, 0:1] * e1) * inv_det[:, None]
 
-    n_v = len(pos)
-    tan1 = np.empty((n_v, 3), dtype=np.float64)
-    tan2 = np.empty((n_v, 3), dtype=np.float64)
-    for c in range(3):
-        sc = sdir[:, c]
-        tc = tdir[:, c]
-        tan1[:, c] = (
-            np.bincount(i0, weights=sc, minlength=n_v)
-            + np.bincount(i1, weights=sc, minlength=n_v)
-            + np.bincount(i2, weights=sc, minlength=n_v)
+    n_verts = len(pos)
+    tan1 = np.empty_like(pos)
+    tan2 = np.empty_like(pos)
+    for axis in range(3):
+        sc = sdir[:, axis]
+        tc = tdir[:, axis]
+        tan1[:, axis] = (
+            np.bincount(i0, weights=sc, minlength=n_verts)
+            + np.bincount(i1, weights=sc, minlength=n_verts)
+            + np.bincount(i2, weights=sc, minlength=n_verts)
         )
-        tan2[:, c] = (
-            np.bincount(i0, weights=tc, minlength=n_v)
-            + np.bincount(i1, weights=tc, minlength=n_v)
-            + np.bincount(i2, weights=tc, minlength=n_v)
+        tan2[:, axis] = (
+            np.bincount(i0, weights=tc, minlength=n_verts)
+            + np.bincount(i1, weights=tc, minlength=n_verts)
+            + np.bincount(i2, weights=tc, minlength=n_verts)
         )
 
-    dot_nt1 = nrm[:, 0] * tan1[:, 0] + nrm[:, 1] * tan1[:, 1] + nrm[:, 2] * tan1[:, 2]
-    t_ortho = tan1 - nrm * dot_nt1[:, None]
-    t_len = np.sqrt(t_ortho[:, 0] ** 2 + t_ortho[:, 1] ** 2 + t_ortho[:, 2] ** 2)
-
-    ref_x = np.broadcast_to(np.array([1.0, 0.0, 0.0]), pos.shape)
-    ref_z = np.broadcast_to(np.array([0.0, 0.0, 1.0]), pos.shape)
-    fallback_axis = np.where(np.abs(nrm[:, 0:1]) < 0.9, ref_x, ref_z)
-    fallback = _cross3(nrm, fallback_axis)
-    fb_len = np.sqrt(fallback[:, 0] ** 2 + fallback[:, 1] ** 2 + fallback[:, 2] ** 2)[:, None]
-    fallback /= np.maximum(fb_len, 1e-12)
+    t_ortho = tan1 - nrm * np.einsum("ij,ij->i", nrm, tan1)[:, None]
+    t_len = np.sqrt(np.einsum("ij,ij->i", t_ortho, t_ortho))
 
     good = t_len > 1e-8
-    t_unit = np.where(good[:, None], t_ortho / np.maximum(t_len[:, None], 1e-12), fallback)
+    t_unit = np.empty_like(pos)
+    if good.all():
+        t_unit = t_ortho / t_len[:, None]
+    else:
+        ref_x = np.broadcast_to(np.array([1.0, 0.0, 0.0]), pos.shape)
+        ref_z = np.broadcast_to(np.array([0.0, 0.0, 1.0]), pos.shape)
+        fallback_axis = np.where(np.abs(nrm[:, 0:1]) < 0.9, ref_x, ref_z)
+        fallback = _cross3(nrm, fallback_axis)
+        fb_len = np.sqrt(np.einsum("ij,ij->i", fallback, fallback))[:, None]
+        fallback /= np.maximum(fb_len, 1e-12)
+        t_unit = np.where(good[:, None], t_ortho / np.maximum(t_len[:, None], 1e-12), fallback)
 
     cross_nt = _cross3(nrm, t_unit)
-    dot_ct2 = cross_nt[:, 0] * tan2[:, 0] + cross_nt[:, 1] * tan2[:, 1] + cross_nt[:, 2] * tan2[:, 2]
-    handed = np.where(dot_ct2 < 0.0, -1.0, 1.0)
+    handed = np.where(np.einsum("ij,ij->i", cross_nt, tan2) < 0.0, -1.0, 1.0)
     handed = np.where(good, handed, 1.0)
-    return np.ascontiguousarray(np.concatenate([t_unit, handed[:, None]], axis=1), dtype=np.float32)
+    out = np.empty((n_verts, 4), dtype=np.float32)
+    out[:, :3] = t_unit
+    out[:, 3] = handed
+    return out
 
 def build_gltf_material_spec(
     record: "object",
