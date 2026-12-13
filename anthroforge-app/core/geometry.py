@@ -20,7 +20,9 @@ from __future__ import annotations
 
 import json as _json
 import os
+import stat
 import struct
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -55,13 +57,41 @@ DEFAULT_TISSUE_PROFILE: dict[str, float] = {
     "upper_arm": 0.55,
 }
 
-# Module-level caches to keep full 37-slider + body evaluation well under 100 ms.
-_INSTANCE_CACHE: dict[tuple, "InstanceField"] = {}
-_HEAD_INSTANCE_CACHE: dict[tuple, "HeadInstanceField"] = {}
-_HEAD_BINDING_CACHE: dict[str, dict[str, Any]] = {}
-_REST_METRICS_CACHE: dict[int, dict[str, Any]] = {}
+# Module-level caches guarded by _CACHE_LOCK to keep builds fast and thread-safe.
+_CACHE_LOCK = threading.RLock()
+_INSTANCE_CACHE: dict[tuple, tuple[tuple, "InstanceField"]] = {}
+_HEAD_INSTANCE_CACHE: dict[tuple, tuple[tuple[int, int], "HeadInstanceField"]] = {}
+_HEAD_BINDING_CACHE: dict[str, tuple["BasePackage", dict[str, Any]]] = {}
+_REST_METRICS_CACHE: dict[tuple[int, int], dict[str, Any]] = {}
 _REPAIR_TOPO_CACHE: dict[tuple[int, int, int, int], dict[str, Any]] = {}
-_RESOLVED_PATH_CACHE: dict[tuple[str, str], Path] = {}
+_MAX_DERIVED_CACHE_ENTRIES = 64
+
+
+def _freeze_instance_field(fld: "InstanceField") -> "InstanceField":
+    fld.linear.setflags(write=False)
+    if fld.sag is not None:
+        fld.sag.setflags(write=False)
+    for _, _, seg_arr in fld.segments:
+        seg_arr.setflags(write=False)
+    for _, key_arr in fld.contact_keys:
+        key_arr.setflags(write=False)
+    return fld
+
+
+def _freeze_head_instance_field(hfld: "HeadInstanceField") -> "HeadInstanceField":
+    for arr in hfld.mesh_deltas.values():
+        arr.setflags(write=False)
+    return hfld
+
+
+def clear_geometry_caches() -> None:
+    """Clear all geometry caches (primarily for tests)."""
+    with _CACHE_LOCK:
+        _INSTANCE_CACHE.clear()
+        _HEAD_INSTANCE_CACHE.clear()
+        _HEAD_BINDING_CACHE.clear()
+        _REST_METRICS_CACHE.clear()
+        _REPAIR_TOPO_CACHE.clear()
 
 
 def _cross3(a: np.ndarray, b: np.ndarray) -> np.ndarray:
@@ -106,10 +136,15 @@ def _tri_cross_dot_soa(
 def get_rest_mesh_metrics(positions: np.ndarray, triangles: np.ndarray) -> dict[str, Any]:
     """Cache rest face normals, degenerate mask/count, and unique edges for an
     immutable base mesh array."""
-    key = id(positions) ^ (id(triangles) << 1)
-    cached = _REST_METRICS_CACHE.get(key)
-    if cached is not None and cached["n_verts"] == len(positions) and cached["n_tris"] == len(triangles):
-        return cached
+    key = (id(positions), id(triangles))
+    with _CACHE_LOCK:
+        cached = _REST_METRICS_CACHE.get(key)
+        if (
+            cached is not None
+            and cached["positions"] is positions
+            and cached["triangles"] is triangles
+        ):
+            return cached
     norms = face_normals(positions, triangles)
     dmask = degenerate_face_mask(positions, triangles)
     u0 = np.minimum(triangles[:, [0, 1, 2]], triangles[:, [1, 2, 0]]).ravel()
@@ -120,7 +155,12 @@ def get_rest_mesh_metrics(positions: np.ndarray, triangles: np.ndarray) -> dict[
     uniq = np.unique(packed)
     nv = max(len(positions), 1)
     edges = np.stack([uniq // nv, uniq % nv], axis=1).astype(np.int32)
+    norms.setflags(write=False)
+    dmask.setflags(write=False)
+    edges.setflags(write=False)
     entry = {
+        "positions": positions,
+        "triangles": triangles,
         "n_verts": len(positions),
         "n_tris": len(triangles),
         "normals": norms,
@@ -128,7 +168,10 @@ def get_rest_mesh_metrics(positions: np.ndarray, triangles: np.ndarray) -> dict[
         "degen_count": int(dmask.sum()),
         "edges": edges,
     }
-    _REST_METRICS_CACHE[key] = entry
+    with _CACHE_LOCK:
+        if len(_REST_METRICS_CACHE) >= _MAX_DERIVED_CACHE_ENTRIES:
+            _REST_METRICS_CACHE.pop(next(iter(_REST_METRICS_CACHE)))
+        _REST_METRICS_CACHE[key] = entry
     return entry
 
 
@@ -401,11 +444,10 @@ class HeadInstanceField:
         return w / self.unit_scale
 
 
-def _resolve(workspace_root: Path, rel: str, slider_id: str) -> Path:
-    rkey = (str(workspace_root), str(rel))
-    cached_p = _RESOLVED_PATH_CACHE.get(rkey)
-    if cached_p is not None:
-        return cached_p
+def _resolve_and_stat(
+    workspace_root: Path, rel: str, slider_id: str
+) -> tuple[Path, tuple[int, int]]:
+    """Enforce workspace containment and stat the target file in one step."""
     root = Path(workspace_root).resolve()
     p = (root / rel).resolve()
     if not p.is_relative_to(root):
@@ -413,24 +455,19 @@ def _resolve(workspace_root: Path, rel: str, slider_id: str) -> Path:
             f"slider {slider_id!r}: instance path escapes the workspace: {rel} "
             f"(resolved to {p})"
         )
-    if not p.is_file():
+    try:
+        st = os.stat(p)
+    except OSError:
+        raise GeometryError(
+            f"slider {slider_id!r}: instance file not found: {rel} "
+            f"(resolved to {p})"
+        ) from None
+    if not stat.S_ISREG(st.st_mode):
         raise GeometryError(
             f"slider {slider_id!r}: instance file not found: {rel} "
             f"(resolved to {p})"
         )
-    _RESOLVED_PATH_CACHE[rkey] = p
-    return p
-
-
-def _stat_mtime_ns(path: Path, workspace_root: Path, rel: str, slider_id: str) -> int:
-    try:
-        return os.stat(path).st_mtime_ns
-    except FileNotFoundError:
-        _RESOLVED_PATH_CACHE.pop((str(workspace_root), str(rel)), None)
-        raise GeometryError(
-            f"slider {slider_id!r}: instance file not found: {rel} "
-            f"(resolved to {path})"
-        ) from None
+    return p, (st.st_mtime_ns, st.st_size)
 
 
 def _resolve_variant(spec: dict, variant: str, slider_id: str):
@@ -463,39 +500,57 @@ def load_instance(
         )
     arrays = instance.get("arrays")
     if arrays is not None and "linear" in arrays:
-        pack_path = _resolve(root, arrays["pack"], slider_id)
-        mtime = _stat_mtime_ns(pack_path, root, arrays["pack"], slider_id)
-        ckey = ("npz", str(pack_path), mtime, slider_id, base_id, n_verts, variant)
-        cached = _INSTANCE_CACHE.get(ckey)
-        if cached is not None:
-            return cached
+        pack_path, pack_sig = _resolve_and_stat(root, arrays["pack"], slider_id)
+        linear_key = arrays["linear"]
+        contact_specs: tuple[tuple[float, str], ...] = ()
+        if variant is not None:
+            vspec = _resolve_variant(arrays, variant, slider_id)
+            if vspec.get("contact_keys"):
+                contact_specs = tuple(
+                    (float(kspec["key_at"]), str(kspec["key"]))
+                    for kspec in vspec["contact_keys"]
+                )
+            else:
+                linear_key = vspec["linear"]
+        seg_specs_key = tuple(
+            (float(sspec["from"]), float(sspec["to"]), str(sspec["key"]))
+            for sspec in (arrays.get("segments") or ())
+        )
+        sag_key = arrays.get("sag")
+        gamma = float(arrays.get("gamma", 2.0))
+        ckey = (
+            "npz",
+            str(pack_path),
+            slider_id,
+            base_id,
+            n_verts,
+            variant,
+            linear_key,
+            sag_key,
+            gamma,
+            seg_specs_key,
+            contact_specs,
+        )
+        with _CACHE_LOCK:
+            cached = _INSTANCE_CACHE.get(ckey)
+            if cached is not None and cached[0] == pack_sig:
+                return cached[1]
         try:
             with np.load(pack_path) as data:
-                linear_key = arrays["linear"]
-                contact_keys: list[tuple[float, np.ndarray]] = []
-                if variant is not None:
-                    vspec = _resolve_variant(arrays, variant, slider_id)
-                    if vspec.get("contact_keys"):
-                        for kspec in vspec["contact_keys"]:
-                            contact_keys.append((
-                                float(kspec["key_at"]),
-                                data[kspec["key"]].astype(np.float64),
-                            ))
-                    else:
-                        linear_key = vspec["linear"]
+                contact_keys: list[tuple[float, np.ndarray]] = [
+                    (key_at, data[arr_key].astype(np.float64))
+                    for key_at, arr_key in contact_specs
+                ]
                 linear = data[linear_key].astype(np.float64)
                 sag = (
-                    data[arrays["sag"]].astype(np.float64)
-                    if arrays.get("sag")
+                    data[sag_key].astype(np.float64)
+                    if sag_key
                     else None
                 )
-                segments: list[tuple[float, float, np.ndarray]] = []
-                for sspec in arrays.get("segments") or ():
-                    segments.append((
-                        float(sspec["from"]),
-                        float(sspec["to"]),
-                        data[sspec["key"]].astype(np.float64),
-                    ))
+                segments: list[tuple[float, float, np.ndarray]] = [
+                    (s_from, s_to, data[arr_key].astype(np.float64))
+                    for s_from, s_to, arr_key in seg_specs_key
+                ]
         except GeometryError:
             raise
         except (OSError, KeyError, ValueError) as exc:
@@ -507,72 +562,93 @@ def load_instance(
                 f"slider {slider_id!r}: instance pack field shape {linear.shape} "
                 f"does not match base vertex count {n_verts}"
             )
-        fld = InstanceField(
-            slider_id=slider_id,
-            base_id=base_id,
-            linear=linear,
-            sag=sag,
-            gamma=float(arrays.get("gamma", 2.0)),
-            segments=tuple(segments),
-            contact_keys=tuple(contact_keys),
+        fld = _freeze_instance_field(
+            InstanceField(
+                slider_id=slider_id,
+                base_id=base_id,
+                linear=linear,
+                sag=sag,
+                gamma=gamma,
+                segments=tuple(segments),
+                contact_keys=tuple(contact_keys),
+            )
         )
-        _INSTANCE_CACHE[ckey] = fld
+        with _CACHE_LOCK:
+            _INSTANCE_CACHE[ckey] = (pack_sig, fld)
         return fld
 
     comps = instance.get("components")
     if comps is not None:
         combined_rel = comps.get("combined")
-        contact_keys = []
+        ck_resolved: list[tuple[float, Path, tuple[int, int]]] = []
         if variant is not None:
             vrel = _resolve_variant(comps, variant, slider_id)
             if variant == "contact" and comps.get("contact_keys"):
                 for kspec in comps["contact_keys"]:
-                    contact_keys.append((
-                        float(kspec["key_at"]),
-                        parse_target(_resolve(root, kspec["target"], slider_id), n_verts,
-                                     source_verts=source_verts),
-                    ))
+                    kpath, ksig = _resolve_and_stat(root, kspec["target"], slider_id)
+                    ck_resolved.append((float(kspec["key_at"]), kpath, ksig))
             else:
                 combined_rel = vrel
         if not combined_rel or "sag" not in comps:
             raise GeometryError(
                 f"slider {slider_id!r}: components instance needs 'combined' and 'sag'"
             )
-        cpath = _resolve(root, combined_rel, slider_id)
-        spath = _resolve(root, comps["sag"], slider_id)
+        cpath, csig = _resolve_and_stat(root, combined_rel, slider_id)
+        spath, ssig = _resolve_and_stat(root, comps["sag"], slider_id)
         seg_specs = comps.get("segments") or ()
-        seg_key = tuple(
-            (float(s["from"]), float(s["to"]), str(_resolve(root, s["target"], slider_id)))
-            for s in seg_specs
+        seg_resolved: list[tuple[float, float, Path, tuple[int, int]]] = []
+        for sspec in seg_specs:
+            seg_path, seg_sig = _resolve_and_stat(root, sspec["target"], slider_id)
+            seg_resolved.append((float(sspec["from"]), float(sspec["to"]), seg_path, seg_sig))
+        gamma = float(comps.get("gamma", 2.0))
+        seg_paths_key = tuple((s0, s1, str(p)) for s0, s1, p, _ in seg_resolved)
+        ck_paths_key = tuple((k, str(p)) for k, p, _ in ck_resolved)
+        comp_sig = (
+            csig,
+            ssig,
+            tuple(sig for _, _, _, sig in seg_resolved),
+            tuple(sig for _, _, sig in ck_resolved),
         )
         ckey = (
-            "comp", str(cpath), cpath.stat().st_mtime_ns,
-            str(spath), spath.stat().st_mtime_ns,
-            n_verts, source_verts, variant, seg_key,
+            "comp",
+            slider_id,
+            base_id,
+            str(cpath),
+            str(spath),
+            n_verts,
+            source_verts,
+            variant,
+            gamma,
+            seg_paths_key,
+            ck_paths_key,
         )
-        cached = _INSTANCE_CACHE.get(ckey)
-        if cached is not None:
-            return cached
+        with _CACHE_LOCK:
+            cached = _INSTANCE_CACHE.get(ckey)
+            if cached is not None and cached[0] == comp_sig:
+                return cached[1]
         combined = parse_target(cpath, n_verts, source_verts=source_verts)
         sag = parse_target(spath, n_verts, source_verts=source_verts)
-        segments = []
-        for sspec in seg_specs:
-            segments.append((
-                float(sspec["from"]),
-                float(sspec["to"]),
-                parse_target(_resolve(root, sspec["target"], slider_id), n_verts,
-                             source_verts=source_verts),
-            ))
-        fld = InstanceField(
-            slider_id=slider_id,
-            base_id=base_id,
-            linear=combined - sag,
-            sag=sag,
-            gamma=float(comps.get("gamma", 2.0)),
-            segments=tuple(segments),
-            contact_keys=tuple(contact_keys),
+        segments = [
+            (s0, s1, parse_target(p, n_verts, source_verts=source_verts))
+            for s0, s1, p, _ in seg_resolved
+        ]
+        contact_keys = [
+            (key_at, parse_target(p, n_verts, source_verts=source_verts))
+            for key_at, p, _ in ck_resolved
+        ]
+        fld = _freeze_instance_field(
+            InstanceField(
+                slider_id=slider_id,
+                base_id=base_id,
+                linear=combined - sag,
+                sag=sag,
+                gamma=gamma,
+                segments=tuple(segments),
+                contact_keys=tuple(contact_keys),
+            )
         )
-        _INSTANCE_CACHE[ckey] = fld
+        with _CACHE_LOCK:
+            _INSTANCE_CACHE[ckey] = (comp_sig, fld)
         return fld
 
     rel = instance.get("file")
@@ -581,17 +657,21 @@ def load_instance(
             f"slider {slider_id!r}: instance for base {base_id!r} declares "
             "neither 'file' nor 'components'"
         )
-    fpath = _resolve(root, rel, slider_id)
-    ckey = ("file", str(fpath), fpath.stat().st_mtime_ns, n_verts, source_verts)
-    cached = _INSTANCE_CACHE.get(ckey)
-    if cached is not None:
-        return cached
-    fld = InstanceField(
-        slider_id=slider_id,
-        base_id=base_id,
-        linear=parse_target(fpath, n_verts, source_verts=source_verts),
+    fpath, fsig = _resolve_and_stat(root, rel, slider_id)
+    ckey = ("file", str(fpath), slider_id, base_id, n_verts, source_verts)
+    with _CACHE_LOCK:
+        cached = _INSTANCE_CACHE.get(ckey)
+        if cached is not None and cached[0] == fsig:
+            return cached[1]
+    fld = _freeze_instance_field(
+        InstanceField(
+            slider_id=slider_id,
+            base_id=base_id,
+            linear=parse_target(fpath, n_verts, source_verts=source_verts),
+        )
     )
-    _INSTANCE_CACHE[ckey] = fld
+    with _CACHE_LOCK:
+        _INSTANCE_CACHE[ckey] = (fsig, fld)
     return fld
 
 
@@ -608,21 +688,22 @@ def load_head_instance(
             f"slider {slider_id!r}: head instance on {head_base.id!r} requires 'arrays'"
         )
     arrays = instance["arrays"]
-    pack_path = _resolve(root, arrays["pack"], slider_id)
-    mtime = _stat_mtime_ns(pack_path, root, arrays["pack"], slider_id)
-    ckey = (str(pack_path), mtime, slider_id, head_base.id)
-    cached = _HEAD_INSTANCE_CACHE.get(ckey)
-    if cached is not None:
-        return cached
-
+    pack_path, pack_sig = _resolve_and_stat(root, arrays["pack"], slider_id)
     layer = str(instance.get("layer", "bone"))
     if layer not in ("bone", "muscle", "tissue"):
         raise GeometryError(f"slider {slider_id!r}: invalid head layer {layer!r}")
+    mesh_names = tuple(arrays.get("meshes", ()))
+    ckey = ("head", str(pack_path), slider_id, head_base.id, layer, mesh_names)
+    with _CACHE_LOCK:
+        cached = _HEAD_INSTANCE_CACHE.get(ckey)
+        if cached is not None and cached[0] == pack_sig:
+            return cached[1]
+
     try:
         with np.load(pack_path) as data:
             unit_scale = float(data["unit_scale"]) if "unit_scale" in data.files else float(instance.get("unit_scale", 100.0))
             mesh_deltas: dict[str, np.ndarray] = {}
-            for mname in arrays.get("meshes", ()):
+            for mname in mesh_names:
                 key = f"delta__{mname}"
                 arr = data[key].astype(np.float64)
                 expected_n = head_base.meshes[mname].n_verts
@@ -641,14 +722,17 @@ def load_head_instance(
             f"slider {slider_id!r}: unreadable head instance pack {pack_path} ({exc})"
         ) from exc
 
-    hfld = HeadInstanceField(
-        slider_id=slider_id,
-        base_id=head_base.id,
-        layer=layer,
-        unit_scale=unit_scale,
-        mesh_deltas=mesh_deltas,
+    hfld = _freeze_head_instance_field(
+        HeadInstanceField(
+            slider_id=slider_id,
+            base_id=head_base.id,
+            layer=layer,
+            unit_scale=unit_scale,
+            mesh_deltas=mesh_deltas,
+        )
     )
-    _HEAD_INSTANCE_CACHE[ckey] = hfld
+    with _CACHE_LOCK:
+        _HEAD_INSTANCE_CACHE[ckey] = (pack_sig, hfld)
     return hfld
 
 
@@ -824,9 +908,16 @@ def _get_repair_topo(
         id(face_mask) if face_mask is not None else 0,
         id(edges) if edges is not None else 0,
     )
-    cached = _REPAIR_TOPO_CACHE.get(key)
-    if cached is not None and cached["n_verts"] == len(base_positions):
-        return cached
+    with _CACHE_LOCK:
+        cached = _REPAIR_TOPO_CACHE.get(key)
+        if (
+            cached is not None
+            and cached["_base_positions"] is base_positions
+            and cached["_triangles"] is triangles
+            and cached["_face_mask"] is face_mask
+            and cached["_edges_in"] is edges
+        ):
+            return cached
 
     rest_m = get_rest_mesh_metrics(base_positions, triangles)
     if face_mask is not None:
@@ -902,12 +993,19 @@ def _get_repair_topo(
         "e1": e1,
         "rest_dist": rest_dist,
         "rest_dist_sq_thresh": rest_dist_sq_thresh,
+        "_base_positions": base_positions,
+        "_triangles": triangles,
+        "_face_mask": face_mask,
+        "_edges_in": edges,
         "v_nbr_off": v_nbr_off,
         "v_nbr_idx": v_nbr_idx,
         "v_tri_off": v_tri_off,
         "v_tri_idx": v_tri_idx,
     }
-    _REPAIR_TOPO_CACHE[key] = topo
+    with _CACHE_LOCK:
+        if len(_REPAIR_TOPO_CACHE) >= _MAX_DERIVED_CACHE_ENTRIES:
+            _REPAIR_TOPO_CACHE.pop(next(iter(_REPAIR_TOPO_CACHE)))
+        _REPAIR_TOPO_CACHE[key] = topo
     return topo
 
 
@@ -1418,9 +1516,10 @@ def compose_body_fields(
 # ---------------------------------------------------------------------------
 
 def _get_head_bindings(head_base: BasePackage) -> dict[str, Any]:
-    cached = _HEAD_BINDING_CACHE.get(head_base.id)
-    if cached is not None:
-        return cached
+    with _CACHE_LOCK:
+        cached = _HEAD_BINDING_CACHE.get(head_base.id)
+        if cached is not None and cached[0] is head_base:
+            return cached[1]
 
     th_pos = head_base.meshes["TissueHead"].positions
     jw_pos = head_base.meshes["Jaw"].positions
@@ -1475,7 +1574,8 @@ def _get_head_bindings(head_base: BasePackage) -> dict[str, Any]:
         "tl_center": tl_pos.mean(axis=0),
         "throat_anc": throat_anc,
     }
-    _HEAD_BINDING_CACHE[head_base.id] = bindings
+    with _CACHE_LOCK:
+        _HEAD_BINDING_CACHE[head_base.id] = (head_base, bindings)
     return bindings
 
 
