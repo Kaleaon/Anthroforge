@@ -85,6 +85,7 @@ for _p in (str(V2), str(APP), str(LEARNED / "tools")):
 from body_machinery.axes import sstep, torso_params  # noqa: E402
 from body_machinery.labels import label_mesh  # noqa: E402
 from body_machinery.loops import (  # noqa: E402
+    _rough,
     best_loop,
     girths,
     grade,
@@ -326,15 +327,6 @@ def load_coupling_validation_context():
         "G_BASE": G_BASE, "ZONE_MASKS": ZONE_MASKS,
         "factor_map": factor_map, "grade_kw": grade_kw,
     }
-
-
-def _rough(prof, used):
-    p = prof[used]
-    if len(p) < 6:
-        return float("nan")
-    k = np.ones(5) / 5
-    sm = np.convolve(np.pad(p, 2, mode="edge"), k, "valid")
-    return float(np.std(p - sm) * 1000.0)
 
 
 def main():
