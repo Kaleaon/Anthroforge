@@ -242,6 +242,7 @@ function createHarness(htmlRelPath) {
     vm.runInContext(code, context);
   }
   domListeners.forEach((fn) => fn());
+  flushRaf();
 
   return { context, __AF: context.__TEST_AF, getEl, stats, resetStats, flushRaf, rafQueue };
 }

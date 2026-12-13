@@ -54,8 +54,11 @@ def _freeze_base_package(pkg: "BasePackage") -> "BasePackage":
         "tissue_lin",
         "tissue_sag",
         "posture_tilt",
+        "uvs",
+        "uv_triangles",
+        "material_group_ids",
     ):
-        _freeze_array(getattr(pkg, attr))
+        _freeze_array(getattr(pkg, attr, None))
     for mp in pkg.meshes.values():
         _freeze_array(mp.positions)
         _freeze_array(mp.triangles)

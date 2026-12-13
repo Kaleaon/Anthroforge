@@ -124,6 +124,8 @@ class _CachedLibraryEntry:
 
 _LIBRARY_CACHE_LOCK = threading.RLock()
 _LIBRARY_CACHE: dict[str, _CachedLibraryEntry] = {}
+_SUBMESH_TOPO_CACHE: dict[tuple[int, int, bytes], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
+_MAX_SUBMESH_TOPO_CACHE = 64
 
 
 def _json_folder_signature(folder: Path) -> tuple[tuple[str, int, int], ...] | None:
@@ -265,6 +267,7 @@ class Library:
         """Clear the shared Library cache (primarily for tests)."""
         with _LIBRARY_CACHE_LOCK:
             _LIBRARY_CACHE.clear()
+            _SUBMESH_TOPO_CACHE.clear()
 
 
 @dataclass
@@ -401,12 +404,38 @@ def _extract_group_submesh(
     face_mask: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Extract a compact (positions, normals, local_tris, uv_tris) submesh for a face mask."""
+    can_cache = (
+        isinstance(triangles, np.ndarray)
+        and isinstance(uv_triangles, np.ndarray)
+        and not triangles.flags.writeable
+        and not uv_triangles.flags.writeable
+    )
+    if can_cache:
+        cache_key = (id(triangles), id(uv_triangles), face_mask.tobytes())
+        with _LIBRARY_CACHE_LOCK:
+            entry = _SUBMESH_TOPO_CACHE.get(cache_key)
+            if entry is not None and entry[0] is triangles and entry[1] is uv_triangles:
+                _, _, used_verts, sub_tris, sub_uv_tris = entry
+                return positions[used_verts], normals[used_verts], sub_tris, sub_uv_tris
+
     sub_tris_global = triangles[face_mask]
     sub_uv_tris = uv_triangles[face_mask]
     used_verts, inv = np.unique(sub_tris_global.ravel(), return_inverse=True)
+    sub_tris = inv.reshape(-1, 3)
+
+    if can_cache:
+        used_verts.setflags(write=False)
+        sub_tris.setflags(write=False)
+        sub_uv_tris.setflags(write=False)
+        with _LIBRARY_CACHE_LOCK:
+            if len(_SUBMESH_TOPO_CACHE) >= _MAX_SUBMESH_TOPO_CACHE:
+                _SUBMESH_TOPO_CACHE.clear()
+            _SUBMESH_TOPO_CACHE[cache_key] = (
+                triangles, uv_triangles, used_verts, sub_tris, sub_uv_tris,
+            )
+
     sub_pos = positions[used_verts]
     sub_nrm = normals[used_verts]
-    sub_tris = inv.reshape(-1, 3)
     return sub_pos, sub_nrm, sub_tris, sub_uv_tris
 
 
