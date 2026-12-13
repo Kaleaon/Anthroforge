@@ -4667,7 +4667,7 @@
       if (restored) {
         showToast(`💾 Restored local draft: ${restored.name || 'Unnamed'}`);
       }
-      if (window.__afScheduleResize) window.__afScheduleResize();
+      if (window.__afScheduleResize) window.__afScheduleResize(true);
     });
   </script>
 </body>
