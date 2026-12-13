@@ -109,13 +109,18 @@
       }
       Object.keys(state.drivers || {}).forEach(function (k) { sliders['driver.' + k] = state.drivers[k]; });
 
-      var parts = Object.keys(state.equipped || {}).map(function (slot) {
-        var partId = state.equipped[slot];
-        if (!adultEnabled && slot === 'pelvis' && isAdultPelvisPart(partId)) {
-          partId = SFW_PELVIS_PART;
-        }
-        return { slot: slot, part: partId };
-      });
+      var studioLoader = global.AFStudioLoader || null;
+      var parts = (studioLoader && typeof studioLoader.serializeEquippedParts === 'function')
+        ? studioLoader.serializeEquippedParts().filter(function (entry) {
+            return adultEnabled || !isAdultPartEntry(entry);
+          })
+        : Object.keys(state.equipped || {}).map(function (slot) {
+            var partId = state.equipped[slot];
+            if (!adultEnabled && slot === 'pelvis' && isAdultPelvisPart(partId)) {
+              partId = SFW_PELVIS_PART;
+            }
+            return { slot: slot, part: partId };
+          });
 
       var rawName = typeof opts.getName === 'function' ? opts.getName() : storedName;
       var name = (typeof rawName === 'string' && rawName.trim())
@@ -155,6 +160,15 @@
         head_shape: cloneJson(state.headShape || {}),
         head_sculpt: headSculptPayload
       };
+      if (typeof state.adultContentEnabled === 'boolean' || studioLoader) {
+        identity.adult_content_enabled = !!state.adultContentEnabled;
+      }
+      if (studioLoader && state.equipped && typeof state.equipped === 'object') {
+        identity.web_equipped = cloneJson(state.equipped);
+      }
+      if (state.accessories && typeof state.accessories === 'object') {
+        identity.accessories = cloneJson(state.accessories);
+      }
       if (storedUnmappedSliders && Object.keys(storedUnmappedSliders).length) {
         identity.unmapped_sliders = cloneJson(storedUnmappedSliders);
       }
@@ -273,19 +287,33 @@
         });
       }
 
-      (record.parts || []).forEach(function (entry) {
-        if (!entry || !entry.slot || !entry.part) return;
-        if (!adultEnabled && isAdultPartEntry(entry)) {
-          blockedAdultParts.push(entry.part);
-          if (state.equipped && 'pelvis' in state.equipped) {
-            state.equipped.pelvis = SFW_PELVIS_PART;
+      var studioLoader = global.AFStudioLoader || null;
+      if (studioLoader && typeof studioLoader.restoreEquippedParts === 'function') {
+        (record.parts || []).forEach(function (entry) {
+          if (!entry || !entry.slot || !entry.part) return;
+          if (!adultEnabled && (isAdultPartEntry(entry) || (typeof studioLoader.isPartAdultOnly === 'function' && studioLoader.isPartAdultOnly(entry.part)))) {
+            blockedAdultParts.push(entry.part);
           }
-          return;
+        });
+        studioLoader.restoreEquippedParts(record);
+        if (!adultEnabled) {
+          state.adultContentEnabled = false;
         }
-        if (state.equipped && entry.slot in state.equipped) {
-          state.equipped[entry.slot] = entry.part;
-        }
-      });
+      } else {
+        (record.parts || []).forEach(function (entry) {
+          if (!entry || !entry.slot || !entry.part) return;
+          if (!adultEnabled && (isAdultPartEntry(entry) || (studioLoader && typeof studioLoader.isPartAdultOnly === 'function' && studioLoader.isPartAdultOnly(entry.part)))) {
+            blockedAdultParts.push(entry.part);
+            if (state.equipped && 'pelvis' in state.equipped) {
+              state.equipped.pelvis = SFW_PELVIS_PART;
+            }
+            return;
+          }
+          if (state.equipped && entry.slot in state.equipped) {
+            state.equipped[entry.slot] = entry.part;
+          }
+        });
+      }
       if (!adultEnabled && state.equipped && 'pelvis' in state.equipped && isAdultPelvisPart(state.equipped.pelvis)) {
         state.equipped.pelvis = SFW_PELVIS_PART;
       }
