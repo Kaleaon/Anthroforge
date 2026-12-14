@@ -93,6 +93,7 @@ _UV_SEAM_SPLIT_CACHE: dict[
 _MORPH_TARGET_CACHE: dict[
     tuple[int, int], tuple[np.ndarray, bytes, list[float], list[float]]
 ] = {}
+_HEAD_SKIN_BUF_CACHE: dict[tuple[int, int], tuple[np.ndarray, np.ndarray]] = {}
 
 
 def clear_geometry_caches() -> None:
@@ -106,6 +107,8 @@ def clear_geometry_caches() -> None:
         _REST_METRICS_CACHE.clear()
         _REPAIR_TOPO_CACHE.clear()
         _MORPH_TARGET_CACHE.clear()
+        _HEAD_SKIN_BUF_CACHE.clear()
+        _RESOLVED_PATH_CACHE.clear()
 
 
 def _cross3(a: np.ndarray, b: np.ndarray) -> np.ndarray:
@@ -458,17 +461,25 @@ class HeadInstanceField:
         return w / self.unit_scale
 
 
+_RESOLVED_PATH_CACHE: dict[tuple[str, str], Path] = {}
+
+
 def _resolve_and_stat(
     workspace_root: Path, rel: str, slider_id: str
 ) -> tuple[Path, tuple[int, int]]:
     """Enforce workspace containment and stat the target file in one step."""
-    root = Path(workspace_root).resolve()
-    p = (root / rel).resolve()
-    if not p.is_relative_to(root):
-        raise GeometryError(
-            f"slider {slider_id!r}: instance path escapes the workspace: {rel} "
-            f"(resolved to {p})"
-        )
+    cache_key = (str(workspace_root), rel)
+    p = _RESOLVED_PATH_CACHE.get(cache_key)
+    if p is None:
+        root = Path(workspace_root).resolve()
+        p = (root / rel).resolve()
+        if not p.is_relative_to(root):
+            raise GeometryError(
+                f"slider {slider_id!r}: instance path escapes the workspace: {rel} "
+                f"(resolved to {p})"
+            )
+        if len(_RESOLVED_PATH_CACHE) < 4096:
+            _RESOLVED_PATH_CACHE[cache_key] = p
     try:
         st = os.stat(p)
     except OSError:
@@ -903,7 +914,12 @@ def export_head_positions(positions: np.ndarray) -> np.ndarray:
     return np.stack([-arr[:, 0], arr[:, 2], arr[:, 1]], axis=1)
 
 
-def signed_volume(positions: np.ndarray, triangles: np.ndarray) -> float:
+def signed_volume(
+    positions: np.ndarray,
+    triangles: np.ndarray,
+    *,
+    _face_cross_yup: np.ndarray | None = None,
+) -> float:
     """Signed volume (m^3) of a closed triangle shell via centroid-shifted divergence."""
     pos = np.asarray(positions, dtype=np.float64)
     tris = np.asarray(triangles, dtype=np.int64)
@@ -913,6 +929,10 @@ def signed_volume(positions: np.ndarray, triangles: np.ndarray) -> float:
         raise GeometryError(f"triangles must have shape (M, 3), got {tris.shape}")
     if not len(pos) or not len(tris):
         return 0.0
+    if _face_cross_yup is not None and len(_face_cross_yup) == len(tris):
+        v0 = pos[tris[:, 0]]
+        c = v0.mean(axis=0)
+        return float(np.einsum("ij,ij->i", v0 - c, _face_cross_yup).sum() / 6.0)
     if tris.min() < 0 or tris.max() >= len(pos):
         raise GeometryError("triangle index is outside the vertex array")
     if not np.isfinite(pos).all():
@@ -2651,6 +2671,7 @@ def write_glb(
         target: int | None = None,
         *,
         with_minmax: bool = False,
+        minmax: tuple[list[float], list[float]] | None = None,
     ) -> int:
         contig = np.ascontiguousarray(arr)
         raw_bytes = memoryview(contig).cast("B")
@@ -2661,7 +2682,10 @@ def write_glb(
             "count": int(contig.size if acc_type == "SCALAR" else len(contig)),
             "type": acc_type,
         }
-        if with_minmax:
+        if minmax is not None:
+            acc["min"] = minmax[0]
+            acc["max"] = minmax[1]
+        elif with_minmax:
             acc["min"] = contig.min(axis=0).tolist()
             acc["max"] = contig.max(axis=0).tolist()
         acc_idx = len(accessors)
@@ -2990,7 +3014,7 @@ def write_glb(
                 with _CACHE_LOCK:
                     cached_h = _HEAD_MESH_PREP_CACHE.get(h_key)
             if cached_h is not None:
-                h_pos, h_vn, h_uv, h_tan, h_idx = cached_h
+                h_pos, h_vn, h_uv, h_tan, h_idx, h_pos_mm, h_uv_mm = cached_h
             else:
                 h_pos, h_vn, h_idx = _validate_and_prepare_mesh(
                     mname, hpos, htris, coord_mode="blender_zup")
@@ -3012,16 +3036,20 @@ def write_glb(
                     h_uv.astype(np.float64),
                     h_idx.reshape(-1, 3).astype(np.int64),
                 )
+                h_pos_mm = (h_pos.min(axis=0).tolist(), h_pos.max(axis=0).tolist())
+                h_uv_mm = (h_uv.min(axis=0).tolist(), h_uv.max(axis=0).tolist())
                 if can_cache_h:
                     with _CACHE_LOCK:
                         if len(_HEAD_MESH_PREP_CACHE) > 128:
                             _HEAD_MESH_PREP_CACHE.clear()
-                        _HEAD_MESH_PREP_CACHE[h_key] = (h_pos, h_vn, h_uv, h_tan, h_idx)
+                        _HEAD_MESH_PREP_CACHE[h_key] = (
+                            h_pos, h_vn, h_uv, h_tan, h_idx, h_pos_mm, h_uv_mm
+                        )
 
             h_attrs: dict[str, int] = {
-                "POSITION": _add_accessor(h_pos, 5126, "VEC3", 34962, with_minmax=True),
+                "POSITION": _add_accessor(h_pos, 5126, "VEC3", 34962, minmax=h_pos_mm),
                 "NORMAL": _add_accessor(h_vn, 5126, "VEC3", 34962),
-                "TEXCOORD_0": _add_accessor(h_uv, 5126, "VEC2", 34962, with_minmax=True),
+                "TEXCOORD_0": _add_accessor(h_uv, 5126, "VEC2", 34962, minmax=h_uv_mm),
                 "TANGENT": _add_accessor(h_tan, 5126, "VEC4", 34962),
             }
             if skin is not None:
@@ -3033,10 +3061,19 @@ def write_glb(
                     b_i = bone_idx_by_name["Ear_R"]
                 else:
                     b_i = bone_idx_by_name.get("Head", 0)
-                hj = np.zeros((len(h_pos), 4), dtype=np.uint16)
-                hj[:, 0] = b_i
-                hw = np.zeros((len(h_pos), 4), dtype=np.float32)
-                hw[:, 0] = 1.0
+                _sk_key = (len(h_pos), b_i)
+                _sk_cached = _HEAD_SKIN_BUF_CACHE.get(_sk_key)
+                if _sk_cached is None:
+                    hj = np.zeros((len(h_pos), 4), dtype=np.uint16)
+                    hj[:, 0] = b_i
+                    hw = np.zeros((len(h_pos), 4), dtype=np.float32)
+                    hw[:, 0] = 1.0
+                    hj.setflags(write=False)
+                    hw.setflags(write=False)
+                    if len(_HEAD_SKIN_BUF_CACHE) < 256:
+                        _HEAD_SKIN_BUF_CACHE[_sk_key] = (hj, hw)
+                else:
+                    hj, hw = _sk_cached
                 h_attrs["JOINTS_0"] = _add_accessor(hj, 5123, "VEC4", 34962)
                 h_attrs["WEIGHTS_0"] = _add_accessor(hw, 5126, "VEC4", 34962)
             h_prim = {
@@ -3086,11 +3123,20 @@ def write_glb(
     json_blob = raw_json + b" " * (-len(raw_json) % 4)
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("wb") as fh:
-        fh.write(struct.pack("<4sII", b"glTF", 2, 12 + 8 + len(json_blob) + 8 + bin_byte_length))
-        fh.write(struct.pack("<I4s", len(json_blob), b"JSON"))
-        fh.write(json_blob)
-        fh.write(struct.pack("<I4s", bin_byte_length, b"BIN\x00"))
-        for chunk in bin_parts:
-            fh.write(chunk)
+    total_len = 12 + 8 + len(json_blob) + 8 + bin_byte_length
+    out_buf = bytearray(total_len)
+    pos_out = 0
+    out_buf[pos_out:pos_out + 12] = struct.pack("<4sII", b"glTF", 2, total_len)
+    pos_out += 12
+    out_buf[pos_out:pos_out + 8] = struct.pack("<I4s", len(json_blob), b"JSON")
+    pos_out += 8
+    out_buf[pos_out:pos_out + len(json_blob)] = json_blob
+    pos_out += len(json_blob)
+    out_buf[pos_out:pos_out + 8] = struct.pack("<I4s", bin_byte_length, b"BIN\x00")
+    pos_out += 8
+    for chunk in bin_parts:
+        clen = len(chunk)
+        out_buf[pos_out:pos_out + clen] = chunk
+        pos_out += clen
+    path.write_bytes(out_buf)
     return path

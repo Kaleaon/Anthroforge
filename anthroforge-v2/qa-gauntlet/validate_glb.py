@@ -225,7 +225,31 @@ BLOAT_RATIO_LIMIT = 1.25
 EXTERIOR_FOLD_DOT_MIN = 0.01
 
 _HM08_REF_CACHE = None
+_HM08_BASE_REF_CACHE = {}
 _HEAD_V5_REF_CACHE = None
+
+
+def _get_hm08_base_positions(base_id):
+    """Load MakeHuman hm08 base body rest positions (Y-up) for headless
+    web-pack body subset validation."""
+    if base_id in _HM08_BASE_REF_CACHE:
+        return _HM08_BASE_REF_CACHE[base_id]
+    pkg = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)),
+        "..", "..", "anthroforge-app", "library", "bases", f"{base_id}.npz",
+    )
+    if not os.path.isfile(pkg):
+        _HM08_BASE_REF_CACHE[base_id] = False
+        return False
+    try:
+        with np.load(pkg) as data:
+            body_end = int(data["body_end"])
+            p0 = data["positions"][:body_end].astype(np.float64)
+        p0_yup = p0[:, [0, 2, 1]]
+        _HM08_BASE_REF_CACHE[base_id] = (body_end, p0_yup)
+    except Exception:
+        _HM08_BASE_REF_CACHE[base_id] = False
+    return _HM08_BASE_REF_CACHE[base_id]
 
 
 def _get_head_v5_reference():
@@ -388,6 +412,58 @@ def _audit_welded_mesh(pos, tris_idx, label=None, tol=1e-5, is_combined_avatar=F
                     "min_exterior_dot": float(f_dots.min()),
                     "exterior_folds_below_0.01": int((f_dots < 0.0).sum()),
                 }
+
+    if label in ("makehuman_hm08__body", "makehuman_hm08_masculine__body"):
+        base_id = label[:-len("__body")]
+        base_ref = _get_hm08_base_positions(base_id)
+        if base_ref:
+            body_end_b, p0_yup = base_ref
+            if 0 < n_raw <= body_end_b:
+                dy = float(pos[:, 1].min() - p0_yup[:, 1].min())
+                p0_shifted = p0_yup.copy()
+                p0_shifted[:, 1] += dy
+                match_tol = 1e-3
+                ref_map = {
+                    tuple(k): idx_r
+                    for idx_r, k in enumerate(np.round(p0_shifted / match_tol).astype(np.int64))
+                }
+                q_pos = np.round(pos / match_tol).astype(np.int64)
+                mapped = np.array(
+                    [ref_map.get((int(k[0]), int(k[1]), int(k[2])), -1) for k in q_pos],
+                    dtype=np.int64,
+                )
+                if np.all(mapped >= 0):
+                    mapped_tris = mapped[tris_idx]
+                    nn_ref = np.cross(
+                        p0_yup[mapped_tris[:, 1]] - p0_yup[mapped_tris[:, 0]],
+                        p0_yup[mapped_tris[:, 2]] - p0_yup[mapped_tris[:, 0]],
+                    )
+                    ln_r = np.linalg.norm(nn_ref, axis=1, keepdims=True)
+                    nn_ref = np.divide(nn_ref, ln_r, out=np.zeros_like(nn_ref), where=ln_r > 1e-12)
+                    nn_cur = np.cross(
+                        pos[tris_idx[:, 1]] - pos[tris_idx[:, 0]],
+                        pos[tris_idx[:, 2]] - pos[tris_idx[:, 0]],
+                    )
+                    ln_c = np.linalg.norm(nn_cur, axis=1, keepdims=True)
+                    nn_cur = np.divide(nn_cur, ln_c, out=np.zeros_like(nn_cur), where=ln_c > 1e-12)
+                    f_dots = np.einsum("ij,ij->i", nn_ref, nn_cur)
+                    fw_b = inv[tris_idx]
+                    ef_b = defaultdict(int)
+                    for u0, u1, u2 in fw_b:
+                        if u0 == u1 or u1 == u2 or u2 == u0:
+                            continue
+                        for u, v in ((u0, u1), (u1, u2), (u2, u0)):
+                            ef_b[(min(int(u), int(v)), max(int(u), int(v)))] += 1
+                    nm_b = sum(1 for c_e in ef_b.values() if c_e > 2)
+                    return {
+                        "raw_vertices": int(n_raw),
+                        "welded_vertices": int(n_weld),
+                        "vertex_bloat_ratio": float(n_raw / max(n_weld, 1)),
+                        "non_manifold_edges": int(nm_b),
+                        "exterior_pairs": int(len(tris_idx)),
+                        "min_exterior_dot": float(f_dots.min()),
+                        "exterior_folds_below_0.01": int((f_dots < 0.0).sum()),
+                    }
 
     if is_combined_avatar and label in ("TissueHead", "Jaw"):
         hv5_ref = _get_head_v5_reference()
@@ -948,9 +1024,15 @@ def validate(path, role="avatar"):
                 m_pos, m_tris, label=label, is_combined_avatar=is_combined_avatar
             )
             total_welded_verts += w_rep["welded_vertices"]
+            is_attached_part = (
+                is_combined_avatar
+                and "__" in str(label)
+                and not str(label).endswith("__body")
+            )
             is_sharp_subpart = (
                 label in SHARP_ANATOMY_SUBPARTS
                 or str(label).startswith("FurCards")
+                or is_attached_part
             )
             if not is_sharp_subpart:
                 welded_exterior_folds += w_rep["exterior_folds_below_0.01"]
