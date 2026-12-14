@@ -155,6 +155,36 @@ class ValidateGlbFoldAndBloatTests(unittest.TestCase):
             self.assertTrue(rep["vertex_bloat_flag"])
             self.assertEqual(rep["status"]["geometry"], "fail")
 
+    def test_trimmed_hm08_body_packs_pass_and_catch_normal_flips(self):
+        packs_dir = V2_DIR.parent / "anthroforge-app" / "telegram-miniapp" / "packs"
+        for fname in ("makehuman_hm08_body.glb", "makehuman_hm08_masculine_body.glb"):
+            glb_path = packs_dir / fname
+            with self.subTest(glb=fname):
+                self.assertTrue(glb_path.exists(), f"Missing {glb_path}")
+                rep = validate_glb.validate(str(glb_path), role="avatar")
+                self.assertTrue(rep["parses"])
+                self.assertEqual(rep["status"]["geometry"], "ok", rep)
+                self.assertEqual(rep["welded_exterior_folds"], 0)
+                self.assertEqual(rep["welded_non_manifold_edges"], 0)
+
+        # Verify a deliberately flipped face on trimmed makehuman_hm08__body still fails geometry
+        ref = validate_glb._get_hm08_trimmed_reference("makehuman_hm08")
+        self.assertTrue(ref)
+        n_p0, f0_t, _nn_t = ref
+        # Read positions from makehuman_hm08_body.glb and mirror Z to invert every face normal
+        gltf, bin_chunk = validate_glb.parse_glb(str(packs_dir / "makehuman_hm08_body.glb"))
+        prim = gltf["meshes"][0]["primitives"][0]
+        pos = validate_glb.read_accessor(gltf, bin_chunk, prim["attributes"]["POSITION"]).astype(np.float64)
+        self.assertEqual(len(pos), n_p0)
+        flipped_pos = pos.copy()
+        flipped_pos[:, 2] *= -1.0
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "flipped_hm08_body.glb"
+            _write_minimal_glb(p, flipped_pos, f0_t.astype(np.uint32), mesh_name="makehuman_hm08__body")
+            rep = validate_glb.validate(str(p), role="avatar")
+            self.assertGreater(rep["welded_exterior_folds"], 0)
+            self.assertEqual(rep["status"]["geometry"], "fail")
+
 
 if __name__ == "__main__":
     unittest.main()
