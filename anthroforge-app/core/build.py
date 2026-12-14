@@ -46,6 +46,7 @@ from .character import Character
 from .errors import GeometryError
 from .fur import FurLibrary
 from .geometry import (
+    _triangle_cross,
     build_gltf_material_spec,
     compute_vertex_normals,
     DEFAULT_FIELD_ORDER,
@@ -1018,17 +1019,24 @@ def build_character(
     unapplied = sorted(set(body_res.unapplied) | set(head_res.unapplied if head_res else ()))
 
     # 3. Finite, Fold, & Degenerate-Face Gates (body + head)
-    nonfinite_vertices = int((~np.isfinite(positions).all(axis=1)).sum())
-    if head_res is not None:
+    nonfinite_vertices = (
+        0
+        if np.isfinite(positions).all()
+        else int((~np.isfinite(positions).all(axis=1)).sum())
+    )
+    if head_res is not None and head_res.applied:
         for hpos in head_res.meshes.values():
-            nonfinite_vertices += int((~np.isfinite(hpos).all(axis=1)).sum())
+            if not np.isfinite(hpos).all():
+                nonfinite_vertices += int((~np.isfinite(hpos).all(axis=1)).sum())
     if nonfinite_vertices:
         raise GeometryError(
             f"build of character {character.id!r} on base {base.id!r}: "
             f"{nonfinite_vertices} vertices contain NaN or infinity"
         )
     body_rest_m = get_rest_mesh_metrics(base.positions, base.triangles)
-    body_def_dmask = degenerate_face_mask(positions, base.triangles)
+    body_cross_f1 = _triangle_cross(positions, base.triangles)
+    body_cross_mag = np.sqrt(np.einsum("ij,ij->i", body_cross_f1, body_cross_f1))
+    body_def_dmask = ~np.isfinite(body_cross_mag) | (body_cross_mag <= 1e-12)
     base_degenerate_faces = body_rest_m["degen_count"]
     degenerate_faces = int(body_def_dmask.sum())
     new_degenerate_faces = int((body_def_dmask & ~body_rest_m["degen_mask"]).sum())
@@ -1037,10 +1045,16 @@ def build_character(
         degenerate_faces += head_res.degenerate_faces
         new_degenerate_faces += head_res.new_degenerate_faces
 
+    body_unit_fn = np.divide(
+        body_cross_f1,
+        body_cross_mag[:, None],
+        out=np.zeros_like(body_cross_f1),
+        where=body_cross_mag[:, None] > 0,
+    )
     dots = np.einsum(
         "ij,ij->i",
         body_rest_m["normals"],
-        face_normals(positions, base.triangles),
+        body_unit_fn,
     )
     body_dots = dots[base.body_face_mask]
     flips_body = int((body_dots < 0).sum())
@@ -1114,7 +1128,23 @@ def build_character(
     marking_layers: list[str] = []
     embedded_textures = 0
     if base.has_uvs and base.uv_triangles is not None:
-        canonical_normals = compute_vertex_normals(pos_yup, base.triangles)
+        # pos_yup = positions[:, [0, 2, 1]] (reflection), so cross_yup == -body_cross_f1[:, [0, 2, 1]]
+        t_i64 = base.triangles.astype(np.int64, copy=False)
+        i0_b, i1_b, i2_b = t_i64[:, 0], t_i64[:, 1], t_i64[:, 2]
+        n_vb = len(pos_yup)
+        vn_b = np.empty((n_vb, 3), dtype=np.float64)
+        for dst_c, src_c in ((0, 0), (1, 2), (2, 1)):
+            nc = -body_cross_f1[:, src_c]
+            vn_b[:, dst_c] = (
+                np.bincount(i0_b, weights=nc, minlength=n_vb)
+                + np.bincount(i1_b, weights=nc, minlength=n_vb)
+                + np.bincount(i2_b, weights=nc, minlength=n_vb)
+            )
+        ln_b = np.linalg.norm(vn_b, axis=1, keepdims=True)
+        canonical_normals = np.ascontiguousarray(
+            np.where(ln_b > 1e-12, vn_b / np.maximum(ln_b, 1e-12), np.array([0.0, 1.0, 0.0])),
+            dtype=np.float32,
+        )
         if library.materials is not None:
             prims, gltf_mats, material_ids, marking_layers, embedded_textures = (
                 _build_pbr_primitives_and_materials(
