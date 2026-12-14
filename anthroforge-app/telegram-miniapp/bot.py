@@ -226,8 +226,15 @@ def summarise(code, chat_id):
         lines.append(
             f"Note: {len(report.warnings)} slider value(s) outside their "
             "declared range — clamped when the character is built.")
-    lines.append(f"Stored as {os.path.basename(path)} — send the AF1- code any time to re-open it.")
-    send(chat_id, "\n".join(lines))
+    lines.append(f"Stored as {os.path.basename(path)} — copy the AF1- code below any time to re-open it.")
+    canonical_code = code.strip()
+    code_block = f"Share code:\n`{canonical_code}`"
+    reply = "\n".join(lines)
+    if len(reply) + 2 + len(code_block) <= 4096:
+        send(chat_id, reply + "\n\n" + code_block)
+    else:
+        send(chat_id, reply)
+        send(chat_id, f"`{canonical_code}`" if len(canonical_code) + 2 <= 4096 else canonical_code)
 
 
 def handle_update(upd):

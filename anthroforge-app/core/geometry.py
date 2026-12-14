@@ -85,8 +85,34 @@ def _freeze_head_instance_field(hfld: "HeadInstanceField") -> "HeadInstanceField
 
 
 _HEAD_MESH_PREP_CACHE: dict[
-    tuple[int, int], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]
+    tuple[int, int],
+    tuple[
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        list[float],
+        list[float],
+        list[float],
+        list[float],
+    ],
 ] = {}
+_HEAD_RIGID_SKIN_CACHE: dict[tuple[int, int], tuple[np.ndarray, np.ndarray]] = {}
+_TANGENT_UV_CACHE: dict[
+    tuple[int, int],
+    tuple[
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        int,
+    ],
+] = {}
+_RESOLVED_ROOT_CACHE: dict[str, Path] = {}
 _UV_SEAM_SPLIT_CACHE: dict[
     tuple[int, int, int, int], tuple[np.ndarray, np.ndarray, np.ndarray]
 ] = {}
@@ -102,6 +128,9 @@ def clear_geometry_caches() -> None:
         _HEAD_INSTANCE_CACHE.clear()
         _HEAD_BINDING_CACHE.clear()
         _HEAD_MESH_PREP_CACHE.clear()
+        _HEAD_RIGID_SKIN_CACHE.clear()
+        _TANGENT_UV_CACHE.clear()
+        _RESOLVED_ROOT_CACHE.clear()
         _UV_SEAM_SPLIT_CACHE.clear()
         _REST_METRICS_CACHE.clear()
         _REPAIR_TOPO_CACHE.clear()
@@ -462,7 +491,15 @@ def _resolve_and_stat(
     workspace_root: Path, rel: str, slider_id: str
 ) -> tuple[Path, tuple[int, int]]:
     """Enforce workspace containment and stat the target file in one step."""
-    root = Path(workspace_root).resolve()
+    root_key = str(workspace_root)
+    with _CACHE_LOCK:
+        root = _RESOLVED_ROOT_CACHE.get(root_key)
+    if root is None:
+        root = Path(workspace_root).resolve()
+        with _CACHE_LOCK:
+            if len(_RESOLVED_ROOT_CACHE) > 64:
+                _RESOLVED_ROOT_CACHE.clear()
+            _RESOLVED_ROOT_CACHE[root_key] = root
     p = (root / rel).resolve()
     if not p.is_relative_to(root):
         raise GeometryError(
@@ -832,6 +869,26 @@ def degenerate_face_mask(
     cross = _triangle_cross(pos, tris)
     magnitude = np.sqrt(np.einsum("ij,ij->i", cross, cross))
     return ~np.isfinite(magnitude) | (magnitude <= area_epsilon)
+
+
+def face_normals_and_degenerate_mask(
+    positions: np.ndarray,
+    triangles: np.ndarray,
+    *,
+    area_epsilon: float = 1e-12,
+    return_cross: bool = False,
+) -> tuple[np.ndarray, ...]:
+    """Compute unit face normals and degenerate-face mask in a single cross pass."""
+    pos, tris = _validate_mesh_arrays(positions, triangles)
+    cross = _triangle_cross(pos, tris)
+    magnitude = np.sqrt(np.einsum("ij,ij->i", cross, cross))
+    dmask = ~np.isfinite(magnitude) | (magnitude <= area_epsilon)
+    out = np.zeros_like(cross)
+    nonzero = magnitude > 0.0
+    out[nonzero] = cross[nonzero] / magnitude[nonzero, None]
+    if return_cross:
+        return out, dmask, cross
+    return out, dmask
 
 
 def count_degenerate_faces(
@@ -1945,6 +2002,25 @@ def compose_head_fields(
 # Single-Node & Multi-Node GLB Export (Requirement 8)
 # ---------------------------------------------------------------------------
 
+def vertex_normals_from_face_cross(
+    face_cross: np.ndarray, triangles: np.ndarray, n_verts: int
+) -> np.ndarray:
+    """Compute unit per-vertex normals (float32) from precomputed triangle cross products."""
+    tris = np.asarray(triangles, dtype=np.int64)
+    i0, i1, i2 = tris[:, 0], tris[:, 1], tris[:, 2]
+    vn = np.empty((n_verts, 3), dtype=np.float64)
+    for c in range(3):
+        nc = face_cross[:, c]
+        vn[:, c] = (
+            np.bincount(i0, weights=nc, minlength=n_verts)
+            + np.bincount(i1, weights=nc, minlength=n_verts)
+            + np.bincount(i2, weights=nc, minlength=n_verts)
+        )
+    ln = np.linalg.norm(vn, axis=1, keepdims=True)
+    unit = np.where(ln > 1e-12, vn / np.maximum(ln, 1e-12), np.array([0.0, 1.0, 0.0]))
+    return np.ascontiguousarray(unit, dtype=np.float32)
+
+
 def compute_vertex_normals(positions: np.ndarray, triangles: np.ndarray) -> np.ndarray:
     """Compute unit per-vertex normals (float32) on welded canonical topology."""
     pos = np.asarray(positions, dtype=np.float64)
@@ -1961,18 +2037,7 @@ def compute_vertex_normals(positions: np.ndarray, triangles: np.ndarray) -> np.n
     i0, i1, i2 = tris[:, 0], tris[:, 1], tris[:, 2]
     v0 = pos[i0]
     fn = _cross3(pos[i1] - v0, pos[i2] - v0)
-    n_v = len(pos)
-    vn = np.empty((n_v, 3), dtype=np.float64)
-    for c in range(3):
-        nc = fn[:, c]
-        vn[:, c] = (
-            np.bincount(i0, weights=nc, minlength=n_v)
-            + np.bincount(i1, weights=nc, minlength=n_v)
-            + np.bincount(i2, weights=nc, minlength=n_v)
-        )
-    ln = np.linalg.norm(vn, axis=1, keepdims=True)
-    unit = np.where(ln > 1e-12, vn / np.maximum(ln, 1e-12), np.array([0.0, 1.0, 0.0]))
-    return np.ascontiguousarray(unit, dtype=np.float32)
+    return vertex_normals_from_face_cross(fn, tris, len(pos))
 
 def split_uv_seams(
     positions: np.ndarray,
@@ -2050,7 +2115,7 @@ def split_uv_seams(
             cached_split = _UV_SEAM_SPLIT_CACHE.get(split_key)
 
     if cached_split is not None:
-        w_v, w_uv, wedge_tris = cached_split
+        w_v, wedge_uv, wedge_tris = cached_split
     else:
         tris_i64 = tris.astype(np.int64, copy=False)
         uv_tris_i64 = uv_tris.astype(np.int64, copy=False)
@@ -2085,19 +2150,19 @@ def split_uv_seams(
             w_v = w_v[order]
             w_uv = w_uv[order]
             inverse = remap[inverse]
+        wedge_uv = np.ascontiguousarray(uv[w_uv], dtype=np.float32)
         wedge_tris = np.ascontiguousarray(inverse.reshape(-1, 3), dtype=np.uint32)
         if can_cache_split:
             w_v.setflags(write=False)
-            w_uv.setflags(write=False)
+            wedge_uv.setflags(write=False)
             wedge_tris.setflags(write=False)
             with _CACHE_LOCK:
                 if len(_UV_SEAM_SPLIT_CACHE) > 32:
                     _UV_SEAM_SPLIT_CACHE.clear()
-                _UV_SEAM_SPLIT_CACHE[split_key] = (w_v, w_uv, wedge_tris)
+                _UV_SEAM_SPLIT_CACHE[split_key] = (w_v, wedge_uv, wedge_tris)
 
     wedge_pos = np.ascontiguousarray(pos[w_v], dtype=np.float32)
     wedge_nrm = np.ascontiguousarray(nrm[w_v], dtype=np.float32)
-    wedge_uv = np.ascontiguousarray(uv[w_uv], dtype=np.float32)
     if return_vertex_map:
         return wedge_pos, wedge_nrm, wedge_uv, wedge_tris, w_v
     return wedge_pos, wedge_nrm, wedge_uv, wedge_tris
@@ -2114,48 +2179,73 @@ def compute_tangents(
     ``normals`` and ``w`` in ``{-1.0, +1.0}`` encodes bitangent handedness
     (``B = w * cross(N, T)``).
     """
+    can_cache_uv = (
+        isinstance(uvs, np.ndarray)
+        and isinstance(triangles, np.ndarray)
+        and not uvs.flags.writeable
+        and not triangles.flags.writeable
+    )
+    uv_cache_key = (id(uvs), id(triangles))
+    cached_uv = None
+    if can_cache_uv:
+        with _CACHE_LOCK:
+            cached_uv = _TANGENT_UV_CACHE.get(uv_cache_key)
+
     pos = np.asarray(positions, dtype=np.float64)
     nrm = np.asarray(normals, dtype=np.float64)
-    uv = np.asarray(uvs, dtype=np.float64)
-    tris = np.asarray(triangles)
-
     if pos.ndim != 2 or pos.shape[1:] != (3,) or not len(pos):
         raise GeometryError(f"compute_tangents: positions must have shape (N, 3), got {pos.shape}")
     if nrm.shape != pos.shape:
         raise GeometryError(f"compute_tangents: normals shape {nrm.shape} != positions {pos.shape}")
-    if uv.shape != (len(pos), 2):
-        raise GeometryError(f"compute_tangents: uvs shape {uv.shape} != ({len(pos)}, 2)")
-    if tris.ndim != 2 or tris.shape[1:] != (3,) or not len(tris):
-        raise GeometryError(f"compute_tangents: triangles must have shape (M, 3), got {tris.shape}")
-    if not np.issubdtype(tris.dtype, np.integer):
-        raise GeometryError("compute_tangents: triangle indices must be integers")
-    if tris.min() < 0 or tris.max() >= len(pos):
-        raise GeometryError("compute_tangents: triangle index is outside the vertex array")
-    if not (np.isfinite(pos).all() and np.isfinite(nrm).all() and np.isfinite(uv).all()):
-        raise GeometryError("compute_tangents: inputs contain non-finite values")
+
+    if cached_uv is not None and cached_uv[7] == len(pos):
+        i0, i1, i2, a1, b1, a2, b2, _ = cached_uv
+        if not (np.isfinite(pos).all() and np.isfinite(nrm).all()):
+            raise GeometryError("compute_tangents: inputs contain non-finite values")
+    else:
+        uv = np.asarray(uvs, dtype=np.float64)
+        tris = np.asarray(triangles)
+        if uv.shape != (len(pos), 2):
+            raise GeometryError(f"compute_tangents: uvs shape {uv.shape} != ({len(pos)}, 2)")
+        if tris.ndim != 2 or tris.shape[1:] != (3,) or not len(tris):
+            raise GeometryError(f"compute_tangents: triangles must have shape (M, 3), got {tris.shape}")
+        if not np.issubdtype(tris.dtype, np.integer):
+            raise GeometryError("compute_tangents: triangle indices must be integers")
+        if tris.min() < 0 or tris.max() >= len(pos):
+            raise GeometryError("compute_tangents: triangle index is outside the vertex array")
+        if not (np.isfinite(pos).all() and np.isfinite(nrm).all() and np.isfinite(uv).all()):
+            raise GeometryError("compute_tangents: inputs contain non-finite values")
+
+        tris_i64 = tris.astype(np.int64, copy=False)
+        i0, i1, i2 = tris_i64[:, 0], tris_i64[:, 1], tris_i64[:, 2]
+        uv0 = uv[i0]
+        duv1_0 = uv[i1, 0] - uv0[:, 0]
+        duv1_1 = uv[i1, 1] - uv0[:, 1]
+        duv2_0 = uv[i2, 0] - uv0[:, 0]
+        duv2_1 = uv[i2, 1] - uv0[:, 1]
+
+        det = duv1_0 * duv2_1 - duv2_0 * duv1_1
+        valid = np.abs(det) > 1e-12
+        inv_det = np.where(valid, 1.0 / np.where(valid, det, 1.0), 0.0)
+        a1 = duv2_1 * inv_det
+        b1 = duv1_1 * inv_det
+        a2 = duv1_0 * inv_det
+        b2 = duv2_0 * inv_det
+        if can_cache_uv:
+            for arr in (i0, i1, i2, a1, b1, a2, b2):
+                arr.setflags(write=False)
+            with _CACHE_LOCK:
+                if len(_TANGENT_UV_CACHE) > 64:
+                    _TANGENT_UV_CACHE.clear()
+                _TANGENT_UV_CACHE[uv_cache_key] = (i0, i1, i2, a1, b1, a2, b2, len(pos))
 
     nrm_len = np.sqrt(nrm[:, 0] ** 2 + nrm[:, 1] ** 2 + nrm[:, 2] ** 2)
     valid_n = nrm_len > 1e-12
     nrm = np.where(valid_n[:, None], nrm / np.where(valid_n, nrm_len, 1.0)[:, None], np.array([0.0, 1.0, 0.0]))
 
-    tris_i64 = tris.astype(np.int64, copy=False)
-    i0, i1, i2 = tris_i64[:, 0], tris_i64[:, 1], tris_i64[:, 2]
     p0 = pos[i0]
     e1 = pos[i1] - p0
     e2 = pos[i2] - p0
-    uv0 = uv[i0]
-    duv1_0 = uv[i1, 0] - uv0[:, 0]
-    duv1_1 = uv[i1, 1] - uv0[:, 1]
-    duv2_0 = uv[i2, 0] - uv0[:, 0]
-    duv2_1 = uv[i2, 1] - uv0[:, 1]
-
-    det = duv1_0 * duv2_1 - duv2_0 * duv1_1
-    valid = np.abs(det) > 1e-12
-    inv_det = np.where(valid, 1.0 / np.where(valid, det, 1.0), 0.0)
-    a1 = duv2_1 * inv_det
-    b1 = duv1_1 * inv_det
-    a2 = duv1_0 * inv_det
-    b2 = duv2_0 * inv_det
 
     n_v = len(pos)
     tan1 = np.empty((n_v, 3), dtype=np.float64)
@@ -2651,6 +2741,7 @@ def write_glb(
         target: int | None = None,
         *,
         with_minmax: bool = False,
+        minmax: tuple[list[float], list[float]] | None = None,
     ) -> int:
         contig = np.ascontiguousarray(arr)
         raw_bytes = memoryview(contig).cast("B")
@@ -2661,7 +2752,10 @@ def write_glb(
             "count": int(contig.size if acc_type == "SCALAR" else len(contig)),
             "type": acc_type,
         }
-        if with_minmax:
+        if minmax is not None:
+            acc["min"] = minmax[0]
+            acc["max"] = minmax[1]
+        elif with_minmax:
             acc["min"] = contig.min(axis=0).tolist()
             acc["max"] = contig.max(axis=0).tolist()
         acc_idx = len(accessors)
@@ -2990,7 +3084,7 @@ def write_glb(
                 with _CACHE_LOCK:
                     cached_h = _HEAD_MESH_PREP_CACHE.get(h_key)
             if cached_h is not None:
-                h_pos, h_vn, h_uv, h_tan, h_idx = cached_h
+                h_pos, h_vn, h_uv, h_tan, h_idx, h_pos_min, h_pos_max, h_uv_min, h_uv_max = cached_h
             else:
                 h_pos, h_vn, h_idx = _validate_and_prepare_mesh(
                     mname, hpos, htris, coord_mode="blender_zup")
@@ -3012,16 +3106,27 @@ def write_glb(
                     h_uv.astype(np.float64),
                     h_idx.reshape(-1, 3).astype(np.int64),
                 )
+                h_pos_min = h_pos.min(axis=0).tolist()
+                h_pos_max = h_pos.max(axis=0).tolist()
+                h_uv_min = h_uv.min(axis=0).tolist()
+                h_uv_max = h_uv.max(axis=0).tolist()
                 if can_cache_h:
                     with _CACHE_LOCK:
                         if len(_HEAD_MESH_PREP_CACHE) > 128:
                             _HEAD_MESH_PREP_CACHE.clear()
-                        _HEAD_MESH_PREP_CACHE[h_key] = (h_pos, h_vn, h_uv, h_tan, h_idx)
+                        _HEAD_MESH_PREP_CACHE[h_key] = (
+                            h_pos, h_vn, h_uv, h_tan, h_idx,
+                            h_pos_min, h_pos_max, h_uv_min, h_uv_max,
+                        )
 
             h_attrs: dict[str, int] = {
-                "POSITION": _add_accessor(h_pos, 5126, "VEC3", 34962, with_minmax=True),
+                "POSITION": _add_accessor(
+                    h_pos, 5126, "VEC3", 34962, minmax=(h_pos_min, h_pos_max)
+                ),
                 "NORMAL": _add_accessor(h_vn, 5126, "VEC3", 34962),
-                "TEXCOORD_0": _add_accessor(h_uv, 5126, "VEC2", 34962, with_minmax=True),
+                "TEXCOORD_0": _add_accessor(
+                    h_uv, 5126, "VEC2", 34962, minmax=(h_uv_min, h_uv_max)
+                ),
                 "TANGENT": _add_accessor(h_tan, 5126, "VEC4", 34962),
             }
             if skin is not None:
@@ -3033,10 +3138,22 @@ def write_glb(
                     b_i = bone_idx_by_name["Ear_R"]
                 else:
                     b_i = bone_idx_by_name.get("Head", 0)
-                hj = np.zeros((len(h_pos), 4), dtype=np.uint16)
-                hj[:, 0] = b_i
-                hw = np.zeros((len(h_pos), 4), dtype=np.float32)
-                hw[:, 0] = 1.0
+                skin_key = (len(h_pos), b_i)
+                with _CACHE_LOCK:
+                    cached_skin = _HEAD_RIGID_SKIN_CACHE.get(skin_key)
+                if cached_skin is not None:
+                    hj, hw = cached_skin
+                else:
+                    hj = np.zeros((len(h_pos), 4), dtype=np.uint16)
+                    hj[:, 0] = b_i
+                    hj.setflags(write=False)
+                    hw = np.zeros((len(h_pos), 4), dtype=np.float32)
+                    hw[:, 0] = 1.0
+                    hw.setflags(write=False)
+                    with _CACHE_LOCK:
+                        if len(_HEAD_RIGID_SKIN_CACHE) > 256:
+                            _HEAD_RIGID_SKIN_CACHE.clear()
+                        _HEAD_RIGID_SKIN_CACHE[skin_key] = (hj, hw)
                 h_attrs["JOINTS_0"] = _add_accessor(hj, 5123, "VEC4", 34962)
                 h_attrs["WEIGHTS_0"] = _add_accessor(hw, 5126, "VEC4", 34962)
             h_prim = {
@@ -3086,8 +3203,9 @@ def write_glb(
     json_blob = raw_json + b" " * (-len(raw_json) % 4)
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("wb") as fh:
-        fh.write(struct.pack("<4sII", b"glTF", 2, 12 + 8 + len(json_blob) + 8 + bin_byte_length))
+    total_glb_bytes = 12 + 8 + len(json_blob) + 8 + bin_byte_length
+    with path.open("wb", buffering=256 * 1024) as fh:
+        fh.write(struct.pack("<4sII", b"glTF", 2, total_glb_bytes))
         fh.write(struct.pack("<I4s", len(json_blob), b"JSON"))
         fh.write(json_blob)
         fh.write(struct.pack("<I4s", bin_byte_length, b"BIN\x00"))

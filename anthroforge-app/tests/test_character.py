@@ -71,3 +71,57 @@ def test_part_entry_missing_slot_rejected():
     with pytest.raises(SchemaError, match=r"parts\[0\]\.slot"):
         Character.from_dict({"format": "anthroforge.character", "version": 1,
                              "parts": [{"part": "teeth_arcade_universal"}]})
+
+
+def test_merge_sections_per_layer_and_weighted():
+    from core.character import blend_body_composition, blend_species_poles
+
+    base = sample_character()
+    base.identity["pose"] = {"manualBoneOffsets": {"Chest": {"rx": 10.0, "ry": 0.0, "rz": 0.0}}}
+    donor = Character(
+        name="Donor",
+        sliders={"body.belly.protrusion": 0.0, "body.muscle": 0.8, "head.brow.projection": -20.0},
+        species_preset={"preset_id": "sen", "head_sliders": {"EarTipPoint": -80.0}},
+        parts=[{"slot": "tail", "part": "tail_bear"}],
+        fur={"profile": "species.bear.coat"},
+        materials={"colors": {"primary": "#443322"}},
+        identity={"pose": {"manualBoneOffsets": {"Chest": {"rx": 30.0, "ry": 10.0, "rz": 0.0}}}},
+    )
+
+    # Merge only pose + colors at weight 0.5 -> leaves body, head, parts, fur untouched.
+    diff = base.merge_sections(donor, sections=["pose", "colors"], weight=0.5)
+    assert diff["sections"] == ["pose", "materials"]
+    assert base.sliders["body.belly.protrusion"] == pytest.approx(0.62)
+    assert base.sliders["head.brow.projection"] == pytest.approx(135.0)
+    assert base.parts == [{"slot": "teeth.arcade", "part": "teeth_arcade_universal",
+                           "params": {"canine": 80, "tusk_lower": 80}}]
+    assert base.materials == {"colors": {"primary": "#443322"}}
+    assert base.identity["pose"]["manualBoneOffsets"]["Chest"]["rx"] == pytest.approx(20.0)
+    assert base.identity["pose"]["manualBoneOffsets"]["Chest"]["ry"] == pytest.approx(5.0)
+
+    # Weighted body merge interpolates body sliders without touching head sliders.
+    body_diff = base.merge_sections(donor, sections=["body"], weight=0.5)
+    assert "body" in body_diff["changed_sections"]
+    assert base.sliders["body.belly.protrusion"] == pytest.approx(0.31)
+    assert base.sliders["body.muscle"] == pytest.approx(0.4)
+    assert base.sliders["head.brow.projection"] == pytest.approx(135.0)
+
+    with pytest.raises(ValueError, match="weight"):
+        base.merge_sections(donor, weight=1.5)
+    with pytest.raises(ValueError, match="unknown section"):
+        base.merge_sections(donor, sections=["invalid_section"])
+
+    # Body composition triangle blend
+    comp = blend_body_composition(base, point=[0.5, 0.25])
+    assert comp["weights"] == {"mass": 0.25, "muscle": 0.5, "lean": 0.25}
+    assert base.sliders["body.muscle"] == pytest.approx(0.5)
+    assert base.sliders["body.chubby"] == pytest.approx(0.25)
+    assert base.sliders["body.himbo.lean"] == pytest.approx(0.0)
+
+    # Species poles blend
+    pole_a = Character(sliders={"body.muscle": 0.2}, species_preset={"head_sliders": {"MuzzleLength": 20.0}})
+    pole_b = Character(sliders={"body.muscle": 0.8}, species_preset={"head_sliders": {"MuzzleLength": 80.0}})
+    blended = blend_species_poles(base, weights={"a": 1.0, "b": 3.0}, poles={"a": pole_a, "b": pole_b})
+    assert blended["sliders"]["body.muscle"] == pytest.approx(0.65)
+    assert blended["head_sliders"]["MuzzleLength"] == pytest.approx(65.0)
+

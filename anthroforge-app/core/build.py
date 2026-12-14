@@ -56,9 +56,11 @@ from .geometry import (
     degenerate_face_mask,
     export_positions,
     face_normals,
+    face_normals_and_degenerate_mask,
     get_rest_mesh_metrics,
     load_instance,
     signed_volume,
+    vertex_normals_from_face_cross,
     write_glb,
 )
 from .markings import bake_character_surface_maps, generate_eye_texture_png
@@ -1028,7 +1030,9 @@ def build_character(
             f"{nonfinite_vertices} vertices contain NaN or infinity"
         )
     body_rest_m = get_rest_mesh_metrics(base.positions, base.triangles)
-    body_def_dmask = degenerate_face_mask(positions, base.triangles)
+    body_def_normals, body_def_dmask, body_def_cross = face_normals_and_degenerate_mask(
+        positions, base.triangles, return_cross=True
+    )
     base_degenerate_faces = body_rest_m["degen_count"]
     degenerate_faces = int(body_def_dmask.sum())
     new_degenerate_faces = int((body_def_dmask & ~body_rest_m["degen_mask"]).sum())
@@ -1040,7 +1044,7 @@ def build_character(
     dots = np.einsum(
         "ij,ij->i",
         body_rest_m["normals"],
-        face_normals(positions, base.triangles),
+        body_def_normals,
     )
     body_dots = dots[base.body_face_mask]
     flips_body = int((body_dots < 0).sum())
@@ -1051,9 +1055,10 @@ def build_character(
     min_all_dot = float(dots.min()) if len(dots) else None
     if head_res is not None and min_all_dot is not None:
         min_all_dot = min(min_all_dot, head_res.min_surface_dot)
+    pos_yup = export_positions(positions)
     body_tris = base.triangles[base.body_face_mask]
     body_volume_m3 = (
-        signed_volume(export_positions(positions), body_tris)
+        signed_volume(pos_yup, body_tris)
         if len(body_tris) else None
     )
     if strict and (
@@ -1074,7 +1079,6 @@ def build_character(
     # skeleton, and attached parts share one aligned coordinate frame.
     z_slice = base.positions[:base.body_end, 2] if base.body_end > 0 else base.positions[:, 2]
     z_floor = float(z_slice.min()) if len(z_slice) else 0.0
-    pos_yup = export_positions(positions)
 
     rig, skin_dict, joints_0, weights_0 = _cached_rig_and_weights(base.positions, z_floor)
 
@@ -1114,7 +1118,11 @@ def build_character(
     marking_layers: list[str] = []
     embedded_textures = 0
     if base.has_uvs and base.uv_triangles is not None:
-        canonical_normals = compute_vertex_normals(pos_yup, base.triangles)
+        # Swapping columns [1, 2] (export_positions) has det=-1, so
+        # cross(export_positions(u), export_positions(v)) == -cross(u, v)[:, [0, 2, 1]].
+        canonical_normals = vertex_normals_from_face_cross(
+            -body_def_cross[:, [0, 2, 1]], base.triangles, len(pos_yup)
+        )
         if library.materials is not None:
             prims, gltf_mats, material_ids, marking_layers, embedded_textures = (
                 _build_pbr_primitives_and_materials(
