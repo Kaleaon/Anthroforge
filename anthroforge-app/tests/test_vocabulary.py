@@ -71,12 +71,23 @@ def test_bodyslide_scales_to_canonical():
     assert out["sliders"]["head.brow.projection"] == pytest.approx(30.0)
 
 
-def test_morph_sos_driver_carried_not_mapped():
+def test_morph_driver_carried_and_sos_omitted_by_default():
     out, _ = translate_record(web_record())
     assert out["identity"]["morphs"] == {"height": 0.95, "ears": 1.42}
-    assert out["identity"]["sos"] == {"length": 1.0, "knot": 25}
+    assert "sos" not in out["identity"]
     assert out["identity"]["drivers"] == {"jawOpen": 12}
     assert not any(k.startswith(("morph.", "sos.", "driver.")) for k in out["sliders"])
+
+
+def test_sos_carried_only_when_adult_content_enabled():
+    adult_out, warnings = translate_record(web_record(), adult_content_enabled=True)
+    assert adult_out["identity"]["sos"] == {"length": 1.0, "knot": 25}
+    assert warnings == []
+
+    # Pre-existing identity.sos is also stripped when adult_content_enabled=False.
+    sfw_out, sfw_warnings = translate_record(adult_out, adult_content_enabled=False)
+    assert "sos" not in sfw_out["identity"]
+    assert sfw_warnings == []
 
 
 def test_unknown_slider_preserved_and_warned():
