@@ -85,8 +85,20 @@ def _freeze_head_instance_field(hfld: "HeadInstanceField") -> "HeadInstanceField
 
 
 _HEAD_MESH_PREP_CACHE: dict[
-    tuple[int, int], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]
+    tuple[int, int],
+    tuple[
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        list[float],
+        list[float],
+        list[float],
+        list[float],
+    ],
 ] = {}
+_RIGID_SKIN_CACHE: dict[tuple[int, int], tuple[bytes, bytes]] = {}
 _UV_SEAM_SPLIT_CACHE: dict[
     tuple[int, int, int, int], tuple[np.ndarray, np.ndarray, np.ndarray]
 ] = {}
@@ -102,6 +114,7 @@ def clear_geometry_caches() -> None:
         _HEAD_INSTANCE_CACHE.clear()
         _HEAD_BINDING_CACHE.clear()
         _HEAD_MESH_PREP_CACHE.clear()
+        _RIGID_SKIN_CACHE.clear()
         _UV_SEAM_SPLIT_CACHE.clear()
         _REST_METRICS_CACHE.clear()
         _REPAIR_TOPO_CACHE.clear()
@@ -2879,6 +2892,7 @@ def write_glb(
         )
         ep_prim = _emit_prepared_prim(ep_prep)
         ep_name = str(ep.get("name", f"part_{len(meshes)}"))
+        ep_extras: dict[str, Any] = {"anthroforge_role": "part"}
         ep_mesh: dict[str, Any] = {"name": ep_name, "primitives": [ep_prim]}
         if ep_prep["targets"]:
             ep_t_names = [
@@ -2886,7 +2900,8 @@ def write_glb(
             ]
             ep_w = [float(t.get("weight", 0.0)) for t in ep_prep["targets"]]
             ep_mesh["weights"] = ep_w
-            ep_mesh["extras"] = {"targetNames": ep_t_names}
+            ep_extras["targetNames"] = ep_t_names
+        ep_mesh["extras"] = ep_extras
         meshes.append(ep_mesh)
         extra_mesh_indices.append((ep_name, len(meshes) - 1, ep_skinned))
 
@@ -2990,7 +3005,7 @@ def write_glb(
                 with _CACHE_LOCK:
                     cached_h = _HEAD_MESH_PREP_CACHE.get(h_key)
             if cached_h is not None:
-                h_pos, h_vn, h_uv, h_tan, h_idx = cached_h
+                h_pos, h_vn, h_uv, h_tan, h_idx, h_pos_min, h_pos_max, h_uv_min, h_uv_max = cached_h
             else:
                 h_pos, h_vn, h_idx = _validate_and_prepare_mesh(
                     mname, hpos, htris, coord_mode="blender_zup")
@@ -3012,17 +3027,51 @@ def write_glb(
                     h_uv.astype(np.float64),
                     h_idx.reshape(-1, 3).astype(np.int64),
                 )
+                h_pos = np.ascontiguousarray(h_pos)
+                h_vn = np.ascontiguousarray(h_vn)
+                h_uv = np.ascontiguousarray(h_uv)
+                h_tan = np.ascontiguousarray(h_tan)
+                h_idx = np.ascontiguousarray(h_idx)
+                h_pos_min = h_pos.min(axis=0).tolist()
+                h_pos_max = h_pos.max(axis=0).tolist()
+                h_uv_min = h_uv.min(axis=0).tolist()
+                h_uv_max = h_uv.max(axis=0).tolist()
                 if can_cache_h:
                     with _CACHE_LOCK:
                         if len(_HEAD_MESH_PREP_CACHE) > 128:
                             _HEAD_MESH_PREP_CACHE.clear()
-                        _HEAD_MESH_PREP_CACHE[h_key] = (h_pos, h_vn, h_uv, h_tan, h_idx)
+                        _HEAD_MESH_PREP_CACHE[h_key] = (
+                            h_pos, h_vn, h_uv, h_tan, h_idx,
+                            h_pos_min, h_pos_max, h_uv_min, h_uv_max,
+                        )
 
+            pos_bv = _add_buffer_view(memoryview(h_pos).cast("B"), target=34962)
+            pos_acc = len(accessors)
+            accessors.append({
+                "bufferView": pos_bv,
+                "componentType": 5126,
+                "count": int(len(h_pos)),
+                "type": "VEC3",
+                "min": h_pos_min,
+                "max": h_pos_max,
+            })
+            nrm_acc = _add_accessor(h_vn, 5126, "VEC3", 34962)
+            uv_bv = _add_buffer_view(memoryview(h_uv).cast("B"), target=34962)
+            uv_acc = len(accessors)
+            accessors.append({
+                "bufferView": uv_bv,
+                "componentType": 5126,
+                "count": int(len(h_uv)),
+                "type": "VEC2",
+                "min": h_uv_min,
+                "max": h_uv_max,
+            })
+            tan_acc = _add_accessor(h_tan, 5126, "VEC4", 34962)
             h_attrs: dict[str, int] = {
-                "POSITION": _add_accessor(h_pos, 5126, "VEC3", 34962, with_minmax=True),
-                "NORMAL": _add_accessor(h_vn, 5126, "VEC3", 34962),
-                "TEXCOORD_0": _add_accessor(h_uv, 5126, "VEC2", 34962, with_minmax=True),
-                "TANGENT": _add_accessor(h_tan, 5126, "VEC4", 34962),
+                "POSITION": pos_acc,
+                "NORMAL": nrm_acc,
+                "TEXCOORD_0": uv_acc,
+                "TANGENT": tan_acc,
             }
             if skin is not None:
                 if mname in ("Jaw", "TeethLower", "Tongue", "SkullMandible") and "Jaw" in bone_idx_by_name:
@@ -3033,12 +3082,38 @@ def write_glb(
                     b_i = bone_idx_by_name["Ear_R"]
                 else:
                     b_i = bone_idx_by_name.get("Head", 0)
-                hj = np.zeros((len(h_pos), 4), dtype=np.uint16)
-                hj[:, 0] = b_i
-                hw = np.zeros((len(h_pos), 4), dtype=np.float32)
-                hw[:, 0] = 1.0
-                h_attrs["JOINTS_0"] = _add_accessor(hj, 5123, "VEC4", 34962)
-                h_attrs["WEIGHTS_0"] = _add_accessor(hw, 5126, "VEC4", 34962)
+                r_key = (int(len(h_pos)), int(b_i))
+                with _CACHE_LOCK:
+                    r_cached = _RIGID_SKIN_CACHE.get(r_key)
+                if r_cached is None:
+                    hj = np.zeros((len(h_pos), 4), dtype=np.uint16)
+                    hj[:, 0] = b_i
+                    hw = np.zeros((len(h_pos), 4), dtype=np.float32)
+                    hw[:, 0] = 1.0
+                    r_cached = (hj.tobytes(), hw.tobytes())
+                    with _CACHE_LOCK:
+                        if len(_RIGID_SKIN_CACHE) > 256:
+                            _RIGID_SKIN_CACHE.clear()
+                        _RIGID_SKIN_CACHE[r_key] = r_cached
+                hj_bytes, hw_bytes = r_cached
+                hj_bv = _add_buffer_view(hj_bytes, target=34962)
+                hj_acc = len(accessors)
+                accessors.append({
+                    "bufferView": hj_bv,
+                    "componentType": 5123,
+                    "count": int(len(h_pos)),
+                    "type": "VEC4",
+                })
+                hw_bv = _add_buffer_view(hw_bytes, target=34962)
+                hw_acc = len(accessors)
+                accessors.append({
+                    "bufferView": hw_bv,
+                    "componentType": 5126,
+                    "count": int(len(h_pos)),
+                    "type": "VEC4",
+                })
+                h_attrs["JOINTS_0"] = hj_acc
+                h_attrs["WEIGHTS_0"] = hw_acc
             h_prim = {
                 "attributes": h_attrs,
                 "indices": _add_accessor(h_idx.ravel(), 5125, "SCALAR", 34963),
