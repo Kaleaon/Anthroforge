@@ -56,6 +56,7 @@ from .geometry import (
     degenerate_face_mask,
     export_positions,
     face_normals,
+    face_normals_and_degenerate_mask,
     get_rest_mesh_metrics,
     load_instance,
     signed_volume,
@@ -1028,7 +1029,9 @@ def build_character(
             f"{nonfinite_vertices} vertices contain NaN or infinity"
         )
     body_rest_m = get_rest_mesh_metrics(base.positions, base.triangles)
-    body_def_dmask = degenerate_face_mask(positions, base.triangles)
+    body_def_normals, body_def_dmask, body_def_cross = face_normals_and_degenerate_mask(
+        positions, base.triangles, return_cross=True
+    )
     base_degenerate_faces = body_rest_m["degen_count"]
     degenerate_faces = int(body_def_dmask.sum())
     new_degenerate_faces = int((body_def_dmask & ~body_rest_m["degen_mask"]).sum())
@@ -1040,7 +1043,7 @@ def build_character(
     dots = np.einsum(
         "ij,ij->i",
         body_rest_m["normals"],
-        face_normals(positions, base.triangles),
+        body_def_normals,
     )
     body_dots = dots[base.body_face_mask]
     flips_body = int((body_dots < 0).sum())
@@ -1053,7 +1056,12 @@ def build_character(
         min_all_dot = min(min_all_dot, head_res.min_surface_dot)
     body_tris = base.triangles[base.body_face_mask]
     body_volume_m3 = (
-        signed_volume(export_positions(positions), body_tris)
+        signed_volume(
+            positions,
+            body_tris,
+            precomputed_cross=body_def_cross[base.body_face_mask],
+            invert_sign=True,
+        )
         if len(body_tris) else None
     )
     if strict and (
@@ -1114,7 +1122,11 @@ def build_character(
     marking_layers: list[str] = []
     embedded_textures = 0
     if base.has_uvs and base.uv_triangles is not None:
-        canonical_normals = compute_vertex_normals(pos_yup, base.triangles)
+        canonical_normals = compute_vertex_normals(
+            pos_yup,
+            base.triangles,
+            precomputed_cross=-body_def_cross[:, [0, 2, 1]],
+        )
         if library.materials is not None:
             prims, gltf_mats, material_ids, marking_layers, embedded_textures = (
                 _build_pbr_primitives_and_materials(
