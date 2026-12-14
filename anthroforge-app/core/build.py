@@ -46,6 +46,7 @@ from .character import Character
 from .errors import GeometryError
 from .fur import FurLibrary
 from .geometry import (
+    _triangle_cross,
     build_gltf_material_spec,
     compute_vertex_normals,
     DEFAULT_FIELD_ORDER,
@@ -1028,7 +1029,9 @@ def build_character(
             f"{nonfinite_vertices} vertices contain NaN or infinity"
         )
     body_rest_m = get_rest_mesh_metrics(base.positions, base.triangles)
-    body_def_dmask = degenerate_face_mask(positions, base.triangles)
+    body_cross = _triangle_cross(positions, base.triangles)
+    body_area2 = np.einsum("ij,ij->i", body_cross, body_cross)
+    body_def_dmask = ~np.isfinite(body_area2) | (body_area2 <= (2.0 * 1e-12) ** 2)
     base_degenerate_faces = body_rest_m["degen_count"]
     degenerate_faces = int(body_def_dmask.sum())
     new_degenerate_faces = int((body_def_dmask & ~body_rest_m["degen_mask"]).sum())
@@ -1037,10 +1040,16 @@ def build_character(
         degenerate_faces += head_res.degenerate_faces
         new_degenerate_faces += head_res.new_degenerate_faces
 
+    body_cross_len = np.sqrt(body_area2)
+    body_def_norms = np.zeros_like(body_cross)
+    body_valid_n = body_cross_len > 1e-12
+    body_def_norms[body_valid_n] = (
+        body_cross[body_valid_n] / body_cross_len[body_valid_n, None]
+    )
     dots = np.einsum(
         "ij,ij->i",
         body_rest_m["normals"],
-        face_normals(positions, base.triangles),
+        body_def_norms,
     )
     body_dots = dots[base.body_face_mask]
     flips_body = int((body_dots < 0).sum())

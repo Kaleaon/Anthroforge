@@ -85,8 +85,21 @@ def _freeze_head_instance_field(hfld: "HeadInstanceField") -> "HeadInstanceField
 
 
 _HEAD_MESH_PREP_CACHE: dict[
-    tuple[int, int], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]
+    tuple[int, int],
+    tuple[
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        list[float],
+        list[float],
+        list[float],
+        list[float],
+    ],
 ] = {}
+_RESOLVED_PATH_CACHE: dict[tuple[str, str], Path] = {}
+_RIGID_SKIN_CACHE: dict[tuple[int, int], tuple[np.ndarray, np.ndarray]] = {}
 _UV_SEAM_SPLIT_CACHE: dict[
     tuple[int, int, int, int], tuple[np.ndarray, np.ndarray, np.ndarray]
 ] = {}
@@ -102,6 +115,8 @@ def clear_geometry_caches() -> None:
         _HEAD_INSTANCE_CACHE.clear()
         _HEAD_BINDING_CACHE.clear()
         _HEAD_MESH_PREP_CACHE.clear()
+        _RESOLVED_PATH_CACHE.clear()
+        _RIGID_SKIN_CACHE.clear()
         _UV_SEAM_SPLIT_CACHE.clear()
         _REST_METRICS_CACHE.clear()
         _REPAIR_TOPO_CACHE.clear()
@@ -462,13 +477,21 @@ def _resolve_and_stat(
     workspace_root: Path, rel: str, slider_id: str
 ) -> tuple[Path, tuple[int, int]]:
     """Enforce workspace containment and stat the target file in one step."""
-    root = Path(workspace_root).resolve()
-    p = (root / rel).resolve()
-    if not p.is_relative_to(root):
-        raise GeometryError(
-            f"slider {slider_id!r}: instance path escapes the workspace: {rel} "
-            f"(resolved to {p})"
-        )
+    cache_key = (str(workspace_root), rel)
+    with _CACHE_LOCK:
+        p = _RESOLVED_PATH_CACHE.get(cache_key)
+    if p is None:
+        root = Path(workspace_root).resolve()
+        p = (root / rel).resolve()
+        if not p.is_relative_to(root):
+            raise GeometryError(
+                f"slider {slider_id!r}: instance path escapes the workspace: {rel} "
+                f"(resolved to {p})"
+            )
+        with _CACHE_LOCK:
+            if len(_RESOLVED_PATH_CACHE) > 512:
+                _RESOLVED_PATH_CACHE.clear()
+            _RESOLVED_PATH_CACHE[cache_key] = p
     try:
         st = os.stat(p)
     except OSError:
@@ -2114,9 +2137,9 @@ def compute_tangents(
     ``normals`` and ``w`` in ``{-1.0, +1.0}`` encodes bitangent handedness
     (``B = w * cross(N, T)``).
     """
-    pos = np.asarray(positions, dtype=np.float64)
-    nrm = np.asarray(normals, dtype=np.float64)
-    uv = np.asarray(uvs, dtype=np.float64)
+    pos = np.asarray(positions, dtype=np.float32)
+    nrm = np.asarray(normals, dtype=np.float32)
+    uv = np.asarray(uvs, dtype=np.float32)
     tris = np.asarray(triangles)
 
     if pos.ndim != 2 or pos.shape[1:] != (3,) or not len(pos):
@@ -2136,10 +2159,16 @@ def compute_tangents(
 
     nrm_len = np.sqrt(nrm[:, 0] ** 2 + nrm[:, 1] ** 2 + nrm[:, 2] ** 2)
     valid_n = nrm_len > 1e-12
-    nrm = np.where(valid_n[:, None], nrm / np.where(valid_n, nrm_len, 1.0)[:, None], np.array([0.0, 1.0, 0.0]))
+    if np.all(valid_n):
+        nrm = nrm / nrm_len[:, None]
+    else:
+        nrm = np.where(
+            valid_n[:, None],
+            nrm / np.where(valid_n, nrm_len, 1.0)[:, None],
+            np.array([0.0, 1.0, 0.0], dtype=np.float32),
+        )
 
-    tris_i64 = tris.astype(np.int64, copy=False)
-    i0, i1, i2 = tris_i64[:, 0], tris_i64[:, 1], tris_i64[:, 2]
+    i0, i1, i2 = tris[:, 0], tris[:, 1], tris[:, 2]
     p0 = pos[i0]
     e1 = pos[i1] - p0
     e2 = pos[i2] - p0
@@ -2151,15 +2180,16 @@ def compute_tangents(
 
     det = duv1_0 * duv2_1 - duv2_0 * duv1_1
     valid = np.abs(det) > 1e-12
-    inv_det = np.where(valid, 1.0 / np.where(valid, det, 1.0), 0.0)
+    inv_det = np.zeros_like(det)
+    inv_det[valid] = np.float32(1.0) / det[valid]
     a1 = duv2_1 * inv_det
     b1 = duv1_1 * inv_det
     a2 = duv1_0 * inv_det
     b2 = duv2_0 * inv_det
 
     n_v = len(pos)
-    tan1 = np.empty((n_v, 3), dtype=np.float64)
-    tan2 = np.empty((n_v, 3), dtype=np.float64)
+    tan1 = np.empty((n_v, 3), dtype=np.float32)
+    tan2 = np.empty((n_v, 3), dtype=np.float32)
     for c in range(3):
         e1c = e1[:, c]
         e2c = e2[:, c]
@@ -2180,22 +2210,25 @@ def compute_tangents(
     t_ortho = tan1 - nrm * dot_nt[:, None]
     t_len = np.sqrt(t_ortho[:, 0] ** 2 + t_ortho[:, 1] ** 2 + t_ortho[:, 2] ** 2)
 
-    good = t_len > 1e-8
-    t_unit = t_ortho / np.where(good, t_len, 1.0)[:, None]
+    good = t_len > 1e-6
+    t_unit = t_ortho / np.where(good, t_len, np.float32(1.0))[:, None]
     if not np.all(good):
         bad = ~good
         nb = nrm[bad]
-        ref = np.where(np.abs(nb[:, 0:1]) < 0.9, np.array([1.0, 0.0, 0.0]), np.array([0.0, 0.0, 1.0]))
+        ref = np.where(
+            np.abs(nb[:, 0:1]) < 0.9,
+            np.array([1.0, 0.0, 0.0], dtype=np.float32),
+            np.array([0.0, 0.0, 1.0], dtype=np.float32),
+        )
         fb = _cross3(nb, ref)
-        fb /= np.maximum(np.linalg.norm(fb, axis=1, keepdims=True), 1e-12)
+        fb /= np.maximum(np.linalg.norm(fb, axis=1, keepdims=True), np.float32(1e-12))
         t_unit[bad] = fb
 
     cross_nt = _cross3(nrm, t_unit)
     dot_ct = cross_nt[:, 0] * tan2[:, 0] + cross_nt[:, 1] * tan2[:, 1] + cross_nt[:, 2] * tan2[:, 2]
-    handed = np.where(good & (dot_ct < 0.0), -1.0, 1.0)
     out = np.empty((n_v, 4), dtype=np.float32)
     out[:, :3] = t_unit
-    out[:, 3] = handed
+    out[:, 3] = np.where(good & (dot_ct < 0.0), np.float32(-1.0), np.float32(1.0))
     return out
 
 def build_gltf_material_spec(
@@ -2651,6 +2684,7 @@ def write_glb(
         target: int | None = None,
         *,
         with_minmax: bool = False,
+        cached_minmax: tuple[list[float], list[float]] | None = None,
     ) -> int:
         contig = np.ascontiguousarray(arr)
         raw_bytes = memoryview(contig).cast("B")
@@ -2661,7 +2695,10 @@ def write_glb(
             "count": int(contig.size if acc_type == "SCALAR" else len(contig)),
             "type": acc_type,
         }
-        if with_minmax:
+        if cached_minmax is not None:
+            acc["min"] = cached_minmax[0]
+            acc["max"] = cached_minmax[1]
+        elif with_minmax:
             acc["min"] = contig.min(axis=0).tolist()
             acc["max"] = contig.max(axis=0).tolist()
         acc_idx = len(accessors)
@@ -2990,7 +3027,17 @@ def write_glb(
                 with _CACHE_LOCK:
                     cached_h = _HEAD_MESH_PREP_CACHE.get(h_key)
             if cached_h is not None:
-                h_pos, h_vn, h_uv, h_tan, h_idx = cached_h
+                (
+                    h_pos,
+                    h_vn,
+                    h_uv,
+                    h_tan,
+                    h_idx,
+                    h_pos_min,
+                    h_pos_max,
+                    h_uv_min,
+                    h_uv_max,
+                ) = cached_h
             else:
                 h_pos, h_vn, h_idx = _validate_and_prepare_mesh(
                     mname, hpos, htris, coord_mode="blender_zup")
@@ -3012,16 +3059,34 @@ def write_glb(
                     h_uv.astype(np.float64),
                     h_idx.reshape(-1, 3).astype(np.int64),
                 )
+                h_pos_min = h_pos.min(axis=0).tolist()
+                h_pos_max = h_pos.max(axis=0).tolist()
+                h_uv_min = h_uv.min(axis=0).tolist()
+                h_uv_max = h_uv.max(axis=0).tolist()
                 if can_cache_h:
                     with _CACHE_LOCK:
                         if len(_HEAD_MESH_PREP_CACHE) > 128:
                             _HEAD_MESH_PREP_CACHE.clear()
-                        _HEAD_MESH_PREP_CACHE[h_key] = (h_pos, h_vn, h_uv, h_tan, h_idx)
+                        _HEAD_MESH_PREP_CACHE[h_key] = (
+                            h_pos,
+                            h_vn,
+                            h_uv,
+                            h_tan,
+                            h_idx,
+                            h_pos_min,
+                            h_pos_max,
+                            h_uv_min,
+                            h_uv_max,
+                        )
 
             h_attrs: dict[str, int] = {
-                "POSITION": _add_accessor(h_pos, 5126, "VEC3", 34962, with_minmax=True),
+                "POSITION": _add_accessor(
+                    h_pos, 5126, "VEC3", 34962, cached_minmax=(h_pos_min, h_pos_max)
+                ),
                 "NORMAL": _add_accessor(h_vn, 5126, "VEC3", 34962),
-                "TEXCOORD_0": _add_accessor(h_uv, 5126, "VEC2", 34962, with_minmax=True),
+                "TEXCOORD_0": _add_accessor(
+                    h_uv, 5126, "VEC2", 34962, cached_minmax=(h_uv_min, h_uv_max)
+                ),
                 "TANGENT": _add_accessor(h_tan, 5126, "VEC4", 34962),
             }
             if skin is not None:
@@ -3033,10 +3098,22 @@ def write_glb(
                     b_i = bone_idx_by_name["Ear_R"]
                 else:
                     b_i = bone_idx_by_name.get("Head", 0)
-                hj = np.zeros((len(h_pos), 4), dtype=np.uint16)
-                hj[:, 0] = b_i
-                hw = np.zeros((len(h_pos), 4), dtype=np.float32)
-                hw[:, 0] = 1.0
+                rs_key = (len(h_pos), b_i)
+                with _CACHE_LOCK:
+                    rs_cached = _RIGID_SKIN_CACHE.get(rs_key)
+                if rs_cached is not None:
+                    hj, hw = rs_cached
+                else:
+                    hj = np.zeros((len(h_pos), 4), dtype=np.uint16)
+                    hj[:, 0] = b_i
+                    hj.setflags(write=False)
+                    hw = np.zeros((len(h_pos), 4), dtype=np.float32)
+                    hw[:, 0] = 1.0
+                    hw.setflags(write=False)
+                    with _CACHE_LOCK:
+                        if len(_RIGID_SKIN_CACHE) > 256:
+                            _RIGID_SKIN_CACHE.clear()
+                        _RIGID_SKIN_CACHE[rs_key] = (hj, hw)
                 h_attrs["JOINTS_0"] = _add_accessor(hj, 5123, "VEC4", 34962)
                 h_attrs["WEIGHTS_0"] = _add_accessor(hw, 5126, "VEC4", 34962)
             h_prim = {
@@ -3091,6 +3168,5 @@ def write_glb(
         fh.write(struct.pack("<I4s", len(json_blob), b"JSON"))
         fh.write(json_blob)
         fh.write(struct.pack("<I4s", bin_byte_length, b"BIN\x00"))
-        for chunk in bin_parts:
-            fh.write(chunk)
+        fh.writelines(bin_parts)
     return path
