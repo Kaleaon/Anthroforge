@@ -41,6 +41,11 @@ from typing import Any
 import numpy as np
 
 from .anatomy import AnatomyLibrary, validate_character_anatomy
+from .avatar_pipeline import (
+    VALID_EXPORT_PROFILES,
+    evaluate_export_package,
+    export_avatar_package,
+)
 from .bases import BasePackage, BaseRegistry
 from .character import Character
 from .errors import GeometryError
@@ -56,6 +61,7 @@ from .geometry import (
     degenerate_face_mask,
     export_positions,
     face_normals,
+    face_normals_and_degenerate_mask,
     get_rest_mesh_metrics,
     load_instance,
     signed_volume,
@@ -314,22 +320,19 @@ class Library:
                 if (entry is not None and bases_sig is not None and entry.bases_sig == bases_sig)
                 else BaseRegistry(bases_dir)
             )
-            if materials_dir.is_dir():
-                materials = (
-                    entry.materials
-                    if (entry is not None and materials_sig is not None and entry.materials_sig == materials_sig)
-                    else MaterialRegistry.from_folder(materials_dir)
-                )
-            else:
+            if materials_sig is None:
                 materials = None
-            if fur_dir.is_dir():
-                fur = (
-                    entry.fur
-                    if (entry is not None and fur_sig is not None and entry.fur_sig == fur_sig)
-                    else FurLibrary(fur_dir)
-                )
+            elif entry is not None and entry.materials_sig == materials_sig:
+                materials = entry.materials
             else:
+                materials = MaterialRegistry.from_folder(materials_dir)
+
+            if fur_sig is None:
                 fur = None
+            elif entry is not None and entry.fur_sig == fur_sig:
+                fur = entry.fur
+            else:
+                fur = FurLibrary(fur_dir)
             # Re-stat after loading if any signature was None (impossible if load succeeded,
             # but keeps types crisp).
             sliders_sig = sliders_sig if sliders_sig is not None else (_json_folder_signature(sliders_dir) or ())
@@ -402,6 +405,8 @@ class BuildReport:
     embedded_textures: int = 0
     glb_path: str | None = None
     qa: dict | None = None                              # qa-gauntlet verdicts
+    export_profile: str = "glb"
+    export_report: dict | None = None                   # rank & export gate verdict
 
     @property
     def ok(self) -> bool:
@@ -413,6 +418,7 @@ class BuildReport:
             and self.nonfinite_vertices == 0
             and (self.body_volume_m3 is None or self.body_volume_m3 > 0.0)
             and not (self.qa and self.qa.get("blocked"))
+            and not (self.export_report and self.export_report.get("blocked"))
         )
 
 
@@ -860,15 +866,20 @@ def build_character(
     body_plan: str | None = None,
     texture_size: int | None = None,
     include_anatomy_layers: bool = True,
+    profile: str = "glb",
 ) -> BuildReport:
     """Evaluate a character onto its base, assemble parts, and export a
-    self-contained 36-bone skinned & PBR GLB.
+    self-contained 36-bone skinned & PBR GLB (or Social-VR/VRM package).
 
     Raises ValidationError (via the report) when the character names
     sliders, materials, fur profiles, or anatomy parts that fail validation;
     GeometryError when an instance is malformed or (with ``strict``)
     when the fold gate fails.
     """
+    if profile not in VALID_EXPORT_PROFILES:
+        raise ValueError(
+            f"Unknown export profile {profile!r}; expected one of {VALID_EXPORT_PROFILES}"
+        )
     resolved_plan = _character_body_plan(character, body_plan)
     report, effective = evaluate_character(
         character,
@@ -1028,7 +1039,9 @@ def build_character(
             f"{nonfinite_vertices} vertices contain NaN or infinity"
         )
     body_rest_m = get_rest_mesh_metrics(base.positions, base.triangles)
-    body_def_dmask = degenerate_face_mask(positions, base.triangles)
+    body_def_normals, body_def_dmask, body_def_cross = face_normals_and_degenerate_mask(
+        positions, base.triangles, return_cross=True
+    )
     base_degenerate_faces = body_rest_m["degen_count"]
     degenerate_faces = int(body_def_dmask.sum())
     new_degenerate_faces = int((body_def_dmask & ~body_rest_m["degen_mask"]).sum())
@@ -1040,7 +1053,7 @@ def build_character(
     dots = np.einsum(
         "ij,ij->i",
         body_rest_m["normals"],
-        face_normals(positions, base.triangles),
+        body_def_normals,
     )
     body_dots = dots[base.body_face_mask]
     flips_body = int((body_dots < 0).sum())
@@ -1051,9 +1064,15 @@ def build_character(
     min_all_dot = float(dots.min()) if len(dots) else None
     if head_res is not None and min_all_dot is not None:
         min_all_dot = min(min_all_dot, head_res.min_surface_dot)
+    pos_yup = export_positions(positions)
+    body_def_cross_yup = -body_def_cross[:, [0, 2, 1]]
     body_tris = base.triangles[base.body_face_mask]
     body_volume_m3 = (
-        signed_volume(export_positions(positions), body_tris)
+        signed_volume(
+            pos_yup,
+            body_tris,
+            face_cross=body_def_cross_yup[base.body_face_mask],
+        )
         if len(body_tris) else None
     )
     if strict and (
@@ -1074,7 +1093,6 @@ def build_character(
     # skeleton, and attached parts share one aligned coordinate frame.
     z_slice = base.positions[:base.body_end, 2] if base.body_end > 0 else base.positions[:, 2]
     z_floor = float(z_slice.min()) if len(z_slice) else 0.0
-    pos_yup = export_positions(positions)
 
     rig, skin_dict, joints_0, weights_0 = _cached_rig_and_weights(base.positions, z_floor)
 
@@ -1110,50 +1128,70 @@ def build_character(
             head_glb_meshes[mname] = (h_arr, mp.triangles)
         head_mount = head_base.neck_mount
 
+    export_report: dict | None = None
     material_ids: list[str] = []
     marking_layers: list[str] = []
     embedded_textures = 0
-    if base.has_uvs and base.uv_triangles is not None:
-        canonical_normals = compute_vertex_normals(pos_yup, base.triangles)
-        if library.materials is not None:
-            prims, gltf_mats, material_ids, marking_layers, embedded_textures = (
-                _build_pbr_primitives_and_materials(
-                    character,
-                    base,
-                    positions,
-                    canonical_normals,
-                    base.triangles,
-                    base.uv_triangles,
-                    library,
-                    texture_size=texture_size,
-                    pos_yup=pos_yup,
-                    joints_0=joints_0,
-                    weights_0=weights_0,
-                    morph_targets=morph_targets,
+    if profile == "glb":
+        if base.has_uvs and base.uv_triangles is not None:
+            canonical_normals = compute_vertex_normals(
+                pos_yup,
+                base.triangles,
+                face_cross=body_def_cross_yup,
+            )
+            if library.materials is not None:
+                prims, gltf_mats, material_ids, marking_layers, embedded_textures = (
+                    _build_pbr_primitives_and_materials(
+                        character,
+                        base,
+                        positions,
+                        canonical_normals,
+                        base.triangles,
+                        base.uv_triangles,
+                        library,
+                        texture_size=texture_size,
+                        pos_yup=pos_yup,
+                        joints_0=joints_0,
+                        weights_0=weights_0,
+                        morph_targets=morph_targets,
+                    )
                 )
-            )
-            glb = write_glb(
-                out_path,
-                pos_yup,
-                base.triangles,
-                primitives=prims,
-                materials=gltf_mats,
-                skin=skin_dict,
-                morph_targets=morph_targets,
-                morph_weights=morph_weights,
-                extra_primitives=extra_primitives,
-                head_meshes=head_glb_meshes,
-                head_mount=head_mount,
-                convert_frame1=False,
-            )
+                glb = write_glb(
+                    out_path,
+                    pos_yup,
+                    base.triangles,
+                    primitives=prims,
+                    materials=gltf_mats,
+                    skin=skin_dict,
+                    morph_targets=morph_targets,
+                    morph_weights=morph_weights,
+                    extra_primitives=extra_primitives,
+                    head_meshes=head_glb_meshes,
+                    head_mount=head_mount,
+                    convert_frame1=False,
+                )
+            else:
+                glb = write_glb(
+                    out_path,
+                    pos_yup,
+                    base.triangles,
+                    normals=canonical_normals,
+                    uvs=base.uvs,
+                    uv_triangles=base.uv_triangles,
+                    skin=skin_dict,
+                    morph_targets=morph_targets,
+                    morph_weights=morph_weights,
+                    extra_primitives=extra_primitives,
+                    head_meshes=head_glb_meshes,
+                    head_mount=head_mount,
+                    convert_frame1=False,
+                )
         else:
+            export_tris = clean_nondegenerate_triangles(pos_yup, base.triangles)
             glb = write_glb(
                 out_path,
                 pos_yup,
-                base.triangles,
-                normals=canonical_normals,
-                uvs=base.uvs,
-                uv_triangles=base.uv_triangles,
+                export_tris,
                 skin=skin_dict,
                 morph_targets=morph_targets,
                 morph_weights=morph_weights,
@@ -1163,20 +1201,18 @@ def build_character(
                 convert_frame1=False,
             )
     else:
-        export_tris = clean_nondegenerate_triangles(pos_yup, base.triangles)
-        glb = write_glb(
+        glb, export_report = export_avatar_package(
             out_path,
-            pos_yup,
-            export_tris,
-            skin=skin_dict,
-            morph_targets=morph_targets,
-            morph_weights=morph_weights,
-            extra_primitives=extra_primitives,
-            head_meshes=head_glb_meshes,
+            positions,
+            base.triangles,
+            profile=profile,
+            head_meshes_zup=head_glb_meshes,
             head_mount=head_mount,
-            convert_frame1=False,
+            character_name=character.name or character.id,
+            block_on_failure=True,
         )
-    qa = run_qa_gauntlet(glb) if run_qa else None
+
+    qa = run_qa_gauntlet(glb) if (run_qa and profile == "glb") else None
     warnings = _merge_warnings(report, effective) + instance_warnings + preset_head_warnings
     if unapplied:
         warnings.append(
@@ -1219,4 +1255,6 @@ def build_character(
         embedded_textures=embedded_textures,
         glb_path=str(glb),
         qa=qa,
+        export_profile=profile,
+        export_report=export_report,
     )
