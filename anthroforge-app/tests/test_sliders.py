@@ -279,3 +279,26 @@ def test_registry_loaders_reject_non_object_json_with_domain_errors(tmp_path, pa
     with pytest.raises(BaseRecordError, match="base record must be a JSON object"):
         BaseRegistry(tmp_path)
 
+
+def test_belly_record_declares_safe_min_zero(registry):
+    rec = registry.get("body.belly.protrusion")
+    assert rec.safe_min == 0.0
+    assert rec.safe_max == 2.0
+
+
+def test_negative_canonical_preset_and_safe_min_warning(registry):
+    sen_path = SLIDERS_DIR.parent / "presets" / "sen.afchar.json"
+    sen = Character.load(sen_path)
+    assert sen.sliders["body.himbo.lean"] == -1.0
+    assert sen.sliders["head.brow.projection"] == -20.0
+    report = sen.validate(registry)
+    assert report.ok and report.warnings == []
+
+    # head.brow.projection has min=-50.0, safe_min=-45.0; -48.0 keeps the value with a safe warning.
+    applied, warnings = registry.clamp_value("head.brow.projection", -48.0)
+    assert applied == -48.0
+    assert len(warnings) == 1
+    assert warnings[0].kind == "safe"
+    assert "[-45.0, 150.0]" in warnings[0].message
+
+

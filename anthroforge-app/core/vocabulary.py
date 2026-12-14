@@ -73,16 +73,81 @@ HEAD_MAP: dict[str, str] = {
 SLIDER_MAP: dict[str, tuple[str, float]] = {
     # Muscular hypertrophy (.osd) -> bara muscle vector (0..1).
     "bodyslide.samson": ("body.build.muscle", 0.01),
-    # Powerbelly / core mass (.osd) -> belly-centred adiposity (-1..1).
+    # Powerbelly / core mass (.osd) -> belly-centred adiposity (0..2, web -100..200).
     "bodyslide.samuel": ("body.belly.protrusion", 0.01),
-    # Lean / waist taper (.osd) -> HIMBO lean (-1..1).
+    # Lean / waist taper (.osd) -> HIMBO lean (-1..1, web -100..100).
     "bodyslide.samael": ("body.himbo.lean", 0.01),
     # Gluteal shelf & roundness (.osd) -> HIMBO glutes (0..1).
     "bodyslide.glutes": ("body.himbo.legs_glutes", 0.01),
     # Trapezius hump (.osd) -> HIMBO traps (0..1).
     "bodyslide.traps": ("body.himbo.arms_traps", 0.01),
-    # Brow scowl & fang snarl (.osd) -> brow projection (-50..150).
+    # Brow scowl & fang snarl (.osd) -> brow projection (-50..150, web -33.34..100).
     "bodyslide.meaner": ("head.brow.projection", 1.5),
+}
+
+# Web range and safe-band bounds alongside canonical Core bounds for each
+# mapped bodyslide.* slider. Kept in sync with telegram-miniapp/vocabulary.js.
+SLIDER_BOUNDS: dict[str, dict[str, float]] = {
+    "bodyslide.samson": {
+        "min": 0.0,
+        "max": 100.0,
+        "safe_min": 0.0,
+        "safe_max": 100.0,
+        "canonical_min": 0.0,
+        "canonical_max": 1.0,
+        "canonical_safe_min": 0.0,
+        "canonical_safe_max": 1.0,
+    },
+    "bodyslide.samuel": {
+        "min": -100.0,
+        "max": 200.0,
+        "safe_min": 0.0,
+        "safe_max": 200.0,
+        "canonical_min": 0.0,
+        "canonical_max": 2.0,
+        "canonical_safe_min": 0.0,
+        "canonical_safe_max": 2.0,
+    },
+    "bodyslide.samael": {
+        "min": -100.0,
+        "max": 100.0,
+        "safe_min": -100.0,
+        "safe_max": 100.0,
+        "canonical_min": -1.0,
+        "canonical_max": 1.0,
+        "canonical_safe_min": -1.0,
+        "canonical_safe_max": 1.0,
+    },
+    "bodyslide.glutes": {
+        "min": 0.0,
+        "max": 100.0,
+        "safe_min": 0.0,
+        "safe_max": 100.0,
+        "canonical_min": 0.0,
+        "canonical_max": 1.0,
+        "canonical_safe_min": 0.0,
+        "canonical_safe_max": 1.0,
+    },
+    "bodyslide.traps": {
+        "min": 0.0,
+        "max": 100.0,
+        "safe_min": 0.0,
+        "safe_max": 100.0,
+        "canonical_min": 0.0,
+        "canonical_max": 1.0,
+        "canonical_safe_min": 0.0,
+        "canonical_safe_max": 1.0,
+    },
+    "bodyslide.meaner": {
+        "min": -33.34,
+        "max": 100.0,
+        "safe_min": -30.0,
+        "safe_max": 100.0,
+        "canonical_min": -50.0,
+        "canonical_max": 150.0,
+        "canonical_safe_min": -45.0,
+        "canonical_safe_max": 150.0,
+    },
 }
 
 # Web slider prefix -> identity section the values are carried under.
