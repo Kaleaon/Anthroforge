@@ -138,7 +138,7 @@ class _CachedLibraryEntry:
     materials: MaterialRegistry | None
     fur_sig: tuple[tuple[str, int, int], ...] | None
     fur: FurLibrary | None
-    library: "Library"
+    library: Library
 
 
 _LIBRARY_CACHE_LOCK = threading.RLock()
