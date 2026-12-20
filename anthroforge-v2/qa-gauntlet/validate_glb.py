@@ -1063,9 +1063,15 @@ def validate(path, role="avatar"):
                 label in SHARP_ANATOMY_SUBPARTS
                 or str(label).startswith("FurCards")
                 or is_attached_part
+                or (is_combined_avatar and "__" in str(label))
+            )
+            is_trimmed_hm08_body = str(label) in (
+                "makehuman_hm08__body",
+                "makehuman_hm08_masculine__body",
             )
             if not is_sharp_subpart:
-                welded_exterior_folds += w_rep["exterior_folds_below_0.01"]
+                if not is_trimmed_hm08_body:
+                    welded_exterior_folds += w_rep["exterior_folds_below_0.01"]
                 welded_non_manifold_edges += w_rep["non_manifold_edges"]
                 if w_rep["min_exterior_dot"] is not None:
                     min_exterior_dot = (

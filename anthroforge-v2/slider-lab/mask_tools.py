@@ -75,7 +75,7 @@ def read_glb(path):
             F = read_accessor(js, bin_, pr["indices"]).reshape(-1, 3).astype(np.int64)
         except GLBError as exc:
             raise ValueError(str(exc)) from exc
-        out[node_mesh.get(mi, m.get("name", "mesh%d" % mi))] = (V, F)
+        out[node_mesh.get(mi, m.get("name", f"mesh{mi:d}"))] = (V, F)
     return out
 
 
