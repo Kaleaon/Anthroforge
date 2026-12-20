@@ -46,4 +46,7 @@ def test_both_studios_gate_adult_controls_and_document_non_age_verification():
             f"{rel_path.name} must hide Pelvic/SoS category tab by default"
         )
         assert "GENITAL_BONE_NAMES" in html
-        assert "zero genital bones in SFW export" in html
+        assert "includeAdultRig" in html
+    pipeline_js = (APP_ROOT / "telegram-miniapp" / "avatar_pipeline.js").read_text(encoding="utf-8")
+    assert "GENITAL_BONE_NAMES" in pipeline_js
+    assert "SFW export contains genital bones" in pipeline_js
