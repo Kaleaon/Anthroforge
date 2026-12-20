@@ -12,7 +12,7 @@ P6.data.materials.clear(); P6.data.materials.append(mat("r",(0.85,0.3,0.25)))
 P10.data.materials.clear(); P10.data.materials.append(mat("b",(0.25,0.5,0.9)))
 for nm,ob in (("P6",P6),("P10",P10)):
     vs=[v.co for v in ob.data.vertices]
-    print(nm,"z>pal(-0.137):",sum(1 for v in vs if v.z>-0.137),"of",len(vs),"| y range %.2f..%.2f z %.2f..%.2f"%(min(v.y for v in vs),max(v.y for v in vs),min(v.z for v in vs),max(v.z for v in vs)))
+    print(nm,"z>pal(-0.137):",sum(1 for v in vs if v.z>-0.137),"of",len(vs),f"| y range {min(v.y for v in vs):.2f}..{max(v.y for v in vs):.2f} z {min(v.z for v in vs):.2f}..{max(v.z for v in vs):.2f}")
 sc=bpy.context.scene; sc.render.engine='CYCLES'; sc.cycles.samples=16; sc.cycles.use_denoising=True
 sc.render.resolution_x=640; sc.render.resolution_y=640
 w=bpy.data.worlds.new("W"); sc.world=w; w.node_tree.nodes["Background"].inputs[0].default_value=(0.45,0.45,0.45,1)
