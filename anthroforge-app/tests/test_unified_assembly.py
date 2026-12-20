@@ -41,7 +41,7 @@ def test_all_15_presets_both_bases_zero_flips_and_36_bone_skin(tmp_path, library
             raw["base"] = {"body": base_id, "head": "base-head-v5"}
             char = Character.from_dict(raw)
             out = tmp_path / f"{pf.stem}_{base_id}.glb"
-            rep = build_character(char, library, out_path=out, run_qa=True)
+            rep = build_character(char, library, out_path=out, allow_study_tier=True, run_qa=True)
             assert rep.flips_body == 0, f"{pf.stem} on {base_id} had {rep.flips_body} flips"
             assert rep.skinned is True
             assert rep.qa is not None
@@ -80,7 +80,7 @@ def test_composite_belly_fallback_deforms_when_protrusion_absent(tmp_path, libra
         out_n = tmp_path / f"neutral_{base_id}.glb"
         out_p = tmp_path / f"pot_{base_id}.glb"
         rep_n = build_character(neutral, library, out_path=out_n)
-        rep_p = build_character(pot, library, out_path=out_p)
+        rep_p = build_character(pot, library, out_path=out_p, allow_study_tier=True)
         assert rep_n.flips_body == 0
         assert rep_p.flips_body == 0
         assert "body.belly.pot" in rep_p.applied
@@ -117,7 +117,7 @@ def test_assembled_parts_fur_and_materials_change_glb(tmp_path, library):
         },
     })
     out = tmp_path / "assembled.glb"
-    rep = build_character(base_char, library, out_path=out, run_qa=True)
+    rep = build_character(base_char, library, out_path=out, allow_study_tier=True, run_qa=True)
     assert rep.flips_body == 0
     assert rep.skinned is True
     assert rep.export_scale == pytest.approx(1.25)
@@ -175,8 +175,10 @@ def test_clean_export_blocks_study_only_fields(tmp_path, library):
     with pytest.raises(ProvenanceError):
         build_character(char, library, out_path=tmp_path / "blocked.glb", clean_export=True)
 
-    # Non-clean (internal) export succeeds cleanly.
-    rep = build_character(char, library, out_path=tmp_path / "internal.glb", clean_export=False)
+    # Non-clean (internal) export succeeds cleanly when study-tier is explicitly allowed.
+    rep = build_character(
+        char, library, out_path=tmp_path / "internal.glb", clean_export=False, allow_study_tier=True
+    )
     assert rep.flips_body == 0
 
 
