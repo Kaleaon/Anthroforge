@@ -188,6 +188,7 @@
     "max": 2.0,
     "max_basis": "fold_onset_measured",
     "min": 0.0,
+    "safe_min": 0.0,
     "safe_max": 2.0,
     "segments": [
       {

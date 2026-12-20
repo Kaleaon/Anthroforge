@@ -1,5 +1,6 @@
-"""MCP surface: live-only tool discovery, stdio JSON-RPC 2.0 transport,
-structured §4.6 error envelopes, web-vocabulary translation, and format guards."""
+"""MCP surface: live-only tool discovery (validate_character, export_run, sliders_set),
+stdio JSON-RPC 2.0 transport, structured §4.6 error envelopes, web-vocabulary
+translation, stateful CharacterSession updates, and format guards."""
 
 import io
 import json
@@ -43,20 +44,21 @@ def _web_character_dict(**overrides) -> dict:
 
 
 def test_tool_discovery_exposes_only_live_tools():
+    expected_live = {"validate_character", "export_run", "sliders_set"}
     live_tools = server.list_tools()
     names = {t["name"] for t in live_tools}
-    assert names == {"validate_character", "export_run"}
+    assert names == expected_live
     for tool in live_tools:
         assert isinstance(tool["description"], str) and tool["description"]
         assert tool["inputSchema"]["type"] == "object"
 
     described = server.describe_tools()
-    assert {t["name"] for t in described} == {"validate_character", "export_run"}
+    assert {t["name"] for t in described} == expected_live
     assert all(t["status"] == "live" for t in described)
 
     full = server.describe_tools(include_stubs=True)
     assert len(full) == 32
-    assert {t["name"] for t in full if t["status"] == "live"} == {"validate_character", "export_run"}
+    assert {t["name"] for t in full if t["status"] == "live"} == expected_live
     assert set(server.MVP_TOOL_NAMES) <= set(server.TOOL_NAMES)
 
 
@@ -89,6 +91,7 @@ def test_validate_character_merges_validation_and_coupling_warnings(tmp_path):
     exported = server.call_tool("export_run", {
         "character": char_dict,
         "out": str(tmp_path / "warn.glb"),
+        "allow_study_tier": True,
         "run_qa": False,
     })
     assert exported["warnings"][:len(validated["warnings"])] == validated["warnings"]
@@ -103,6 +106,7 @@ def test_export_run_live(tmp_path):
             "sliders": {"body.belly.protrusion": 1.0},
         },
         "out": str(out_path),
+        "allow_study_tier": True,
     })
     assert result["ok"] is True
     assert result["format"] == "glb"
@@ -119,6 +123,7 @@ def test_export_run_live(tmp_path):
             "sliders": {"body.build.bara_strongman": 1.0},
         },
         "out": str(bara_out),
+        "allow_study_tier": True,
     })
     assert bara_res["ok"] is True
     assert bara_res["flips_body"] == 0
@@ -128,10 +133,61 @@ def test_export_run_live(tmp_path):
     brand_res = server.call_tool("export_run", {
         "path": str(APP / "library" / "presets" / "brand.afchar.json"),
         "out": str(brand_out),
+        "allow_study_tier": True,
     })
     assert brand_res["ok"] is True
     assert brand_res["flips_body"] == 0
     assert brand_res["flips_all"] == 0
+
+
+def test_sliders_set_live_stateful():
+    sid = "mcp-test-session-1"
+    res1 = server.call_tool("sliders_set", {
+        "session_id": sid,
+        "character": {
+            "format": "anthroforge.character",
+            "version": 1,
+            "name": "Stateful check",
+            "sliders": {"body.build.muscle": 0.4},
+        },
+        "sliders": {"body.belly.protrusion": 0.5},
+    })
+    assert res1["ok"] is True
+    assert res1["session_id"] == sid
+    assert res1["flips_body"] == 0
+    assert res1["flips_all"] == 0
+    assert "body.belly.protrusion" in res1["applied"]
+    assert res1["provenance"]["clean_stamp_eligible"] is False
+
+    # Second call reuses the cached CharacterSession incrementally
+    res2 = server.call_tool("sliders_set", {
+        "session_id": sid,
+        "sliders": {"body.definition.flat_abs": 0.7},
+    })
+    assert res2["ok"] is True
+    assert res2["incremental"] is True
+    assert res2["flips_body"] == 0
+    assert "body.definition.flat_abs" in res2["applied"]
+    assert "body.belly.protrusion" in res2["applied"]
+
+
+def test_export_run_include_morphs(tmp_path):
+    out_path = tmp_path / "morphs.glb"
+    res = server.call_tool("export_run", {
+        "character": {
+            "format": "anthroforge.character",
+            "version": 1,
+            "name": "Morph export check",
+            "sliders": {"body.belly.protrusion": 0.6},
+        },
+        "out": str(out_path),
+        "include_morphs": True,
+        "allow_study_tier": True,
+        "run_qa": True,
+    })
+    assert res["ok"] is True
+    assert res["qa"]["parses"] is True
+    assert res["qa"]["status"]["morphs"] == "ok"
 
 
 def test_export_run_rejects_fbx_without_writing_file(tmp_path):
@@ -185,6 +241,7 @@ def test_export_run_accepts_consistent_destination_parameters(tmp_path, dest_key
             "sliders": {"body.belly.protrusion": 0.25},
         },
         dest_key: str(target),
+        "allow_study_tier": True,
         "run_qa": False,
     })
     assert "error" not in res
@@ -244,7 +301,7 @@ def test_web_saved_character_validates_and_exports_preserving_identity(tmp_path)
 
     # Direct core.build.build_character
     glb_path = tmp_path / "web_bara.glb"
-    build_rep = build_character(char, lib, out_path=glb_path, run_qa=False)
+    build_rep = build_character(char, lib, out_path=glb_path, allow_study_tier=True, run_qa=False)
     assert build_rep.ok is True
     assert build_rep.base_id == "makehuman_hm08"
     assert build_rep.head_base_id == "base-head-v5"
@@ -263,6 +320,7 @@ def test_web_saved_character_validates_and_exports_preserving_identity(tmp_path)
     mcp_exp = server.call_tool("export_run", {
         "character": web_rec,
         "out": str(mcp_glb),
+        "allow_study_tier": True,
         "run_qa": False,
     })
     assert mcp_exp["ok"] is True
@@ -291,7 +349,12 @@ def test_stdio_transport_lists_and_calls_every_live_tool(tmp_path):
             "method": "tools/call",
             "params": {
                 "name": "export_run",
-                "arguments": {"character": web_rec, "out": str(out_glb), "run_qa": False},
+                "arguments": {
+                    "character": web_rec,
+                    "out": str(out_glb),
+                    "allow_study_tier": True,
+                    "run_qa": False,
+                },
             },
         },
         {
@@ -330,7 +393,7 @@ def test_stdio_transport_lists_and_calls_every_live_tool(tmp_path):
 
     # 2. tools/list — only live tools advertised
     listed = responses[1]["result"]["tools"]
-    assert {t["name"] for t in listed} == {"validate_character", "export_run"}
+    assert {t["name"] for t in listed} == {"validate_character", "export_run", "sliders_set"}
 
     # 3. validate_character over stdio
     val_res = responses[2]["result"]

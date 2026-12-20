@@ -19,6 +19,8 @@ from core.errors import (
     AnthroForgeError,
     BaseRecordError,
     GeometryError,
+    LICENCE_TIER,
+    LicenceError,
     SchemaError,
     ValidationError,
 )
@@ -72,10 +74,56 @@ _TOOLS: list[tuple[int, str, bool]] = [
 TOOL_NAMES: list[str] = [name for _, name, _ in _TOOLS]
 MVP_TOOL_NAMES: list[str] = [name for _, name, mvp in _TOOLS if mvp]
 
-_LIVE_TOOLS = frozenset({"validate_character", "export_run"})
+_LIVE_TOOLS = frozenset({"validate_character", "export_run", "sliders_set"})
 LIVE_TOOL_NAMES: list[str] = [name for _, name, _ in _TOOLS if name in _LIVE_TOOLS]
+_SESSIONS: dict[str, object] = {}
 
 _TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
+    "sliders_set": {
+        "description": (
+            "Incrementally update sliders in a stateful CharacterSession and "
+            "return updated effective sliders, warnings, regional fold counts, "
+            "and provenance summary."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "session_id": {
+                    "type": "string",
+                    "description": "Session identifier to create or reuse.",
+                },
+                "character": {
+                    "type": "object",
+                    "description": "Inline anthroforge.character JSON object (used when starting a session).",
+                },
+                "path": {
+                    "type": "string",
+                    "description": "Path to a saved .afchar.json character file (used when starting a session).",
+                },
+                "sliders": {
+                    "type": "object",
+                    "description": "Mapping of slider_id to float values to update.",
+                    "additionalProperties": {"type": "number"},
+                },
+                "belly_variant": {
+                    "type": ["string", "null"],
+                    "description": "Optional belly variant (e.g. 'contact').",
+                },
+                "include_anatomy_layers": {
+                    "type": "boolean",
+                    "default": True,
+                    "description": "Include head internal anatomy layers.",
+                },
+                "check_folds": {
+                    "type": "boolean",
+                    "default": True,
+                    "description": "Run regional fold checks after applying updates.",
+                },
+            },
+            "required": ["sliders"],
+            "additionalProperties": False,
+        },
+    },
     "validate_character": {
         "description": (
             "Validate a character record (.afchar.json or inline object), "
@@ -94,6 +142,20 @@ _TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                     "type": "string",
                     "description": "Path to a saved .afchar.json character file.",
                 },
+                "adult_content_enabled": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Opt-in to adult-only anatomy parts.",
+                },
+                "body_plan": {
+                    "type": ["string", "null"],
+                    "description": "Optional body plan override (e.g. 'plan.biped').",
+                },
+                "strict_parts": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Treat unknown anatomy parts as validation errors.",
+                },
             },
             "additionalProperties": False,
         },
@@ -101,7 +163,7 @@ _TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
     "export_run": {
         "description": (
             "Evaluate a character onto its body and head bases, export a "
-            "verified GLB file, and optionally run the QA gauntlet. "
+            "verified GLB or Social-VR/VRM file, and optionally run the QA gauntlet. "
             "Unsupported export formats are rejected before any file is written."
         ),
         "inputSchema": {
@@ -121,25 +183,31 @@ _TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                 },
                 "out": {
                     "type": "string",
-                    "description": "Destination .glb file path.",
+                    "description": "Destination .glb (or .vrm for profile='vrm') file path.",
                 },
                 "out_path": {
                     "type": "string",
-                    "description": "Alias for 'out' destination .glb file path.",
+                    "description": "Alias for 'out' destination file path.",
                 },
                 "output_path": {
                     "type": "string",
-                    "description": "Alias for 'out' destination .glb file path.",
+                    "description": "Alias for 'out' destination file path.",
                 },
                 "destination": {
                     "type": "string",
-                    "description": "Alias for 'out' destination .glb file path.",
+                    "description": "Alias for 'out' destination file path.",
                 },
                 "format": {
                     "type": "string",
-                    "enum": ["glb"],
+                    "enum": ["glb", "vrm"],
                     "default": "glb",
-                    "description": "Export format (currently only 'glb' is supported).",
+                    "description": "Export format ('glb', or 'vrm' when profile='vrm').",
+                },
+                "profile": {
+                    "type": "string",
+                    "enum": ["glb", "vrchat-pc", "vrchat-mobile", "vrm"],
+                    "default": "glb",
+                    "description": "Target export profile.",
                 },
                 "belly_variant": {
                     "type": ["string", "null"],
@@ -147,18 +215,41 @@ _TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                 },
                 "strict": {
                     "type": "boolean",
-                    "default": False,
+                    "default": True,
                     "description": "Fail the export if geometry fold/winding gates trigger.",
+                },
+                "allow_broken": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Diagnostic override allowing broken exports with conformance='broken'.",
+                },
+                "allow_study_tier": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Opt-in to export study-only morphs with conformance='study' and CREDITS.txt.",
                 },
                 "run_qa": {
                     "type": "boolean",
                     "default": True,
                     "description": "Run the GLB QA gauntlet after export.",
                 },
+                "adult_content_enabled": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Opt-in to adult-only anatomy parts.",
+                },
+                "body_plan": {
+                    "type": ["string", "null"],
+                    "description": "Optional body plan override.",
+                },
                 "include_anatomy_layers": {
                     "type": "boolean",
                     "default": True,
                     "description": "Include head internal anatomy layers in the exported GLB.",
+                },
+                "include_morphs": {
+                    "type": ["boolean", "null"],
+                    "description": "Include glTF morph targets in the exported GLB.",
                 },
             },
             "additionalProperties": False,
@@ -329,6 +420,7 @@ def _validate_character(arguments: dict[str, Any]) -> dict[str, Any]:
         body_plan=body_plan,
         strict_parts=strict_parts,
     )
+    prov = report.provenance_summary
     anat = validate_character_anatomy(
         character.parts,
         library.anatomy,
@@ -343,6 +435,8 @@ def _validate_character(arguments: dict[str, Any]) -> dict[str, Any]:
         "effective_sliders": effective.sliders,
         "derived": effective.derived,
         "identity": dict(report.identity),
+        "licence_tier": prov.tier if prov is not None else "build",
+        "study_sliders": list(prov.study_sliders) if prov is not None else [],
         "resolved_parts": anat.resolved_parts,
         "unapplied_parts": anat.unapplied_parts,
     }
@@ -350,8 +444,13 @@ def _validate_character(arguments: dict[str, Any]) -> dict[str, Any]:
 
 def _export_run(arguments: dict[str, Any]) -> dict[str, Any]:
     """#20: evaluate a character onto its base, assemble validated parts,
-    export a 36-bone skinned GLB, and run the QA gauntlet. Rejects unsupported
-    formats before writing any file."""
+    export a 36-bone skinned GLB (or Social-VR/VRM package), and run the QA
+    gauntlet. Rejects unsupported formats before writing any file. Arguments:
+    'character' (record) or 'path' (.afchar.json), 'out' (or alias) destination
+    path, optional 'belly_variant' ('contact'), 'strict' (default true; fold gate
+    raises), 'allow_broken' (default false; diagnostic override),
+    'allow_study_tier' (default false; opt-in for study-only morphs),
+    'run_qa' (default true), 'profile' ('glb'|'vrchat-pc'|'vrchat-mobile'|'vrm')."""
     from core.build import (
         Library,
         SUPPORTED_EXPORT_FORMATS,
@@ -360,20 +459,22 @@ def _export_run(arguments: dict[str, Any]) -> dict[str, Any]:
     )
 
     out = _resolve_export_destination(arguments)
+    profile = str(arguments.get("profile", "glb"))
     raw_format = arguments.get("format", "glb")
     try:
-        export_format = validate_export_format(raw_format, out)
+        export_format = validate_export_format(raw_format, out, profile=profile)
     except ValueError as exc:
+        supported = sorted(SUPPORTED_EXPORT_FORMATS | ({"vrm"} if profile == "vrm" else set()))
         raise _ToolInputError(
             str(exc),
             code="BAD_INPUT",
             details={
                 "format": raw_format,
                 "out": out,
-                "supported_formats": sorted(SUPPORTED_EXPORT_FORMATS),
+                "supported_formats": supported,
                 "reason": "unsupported_format",
             },
-            suggestion="Use format='glb' with a '.glb' output path.",
+            suggestion="Use format='glb' with a '.glb' output path (or profile='vrm' for '.vrm').",
         ) from exc
 
     character = _character_from_args(arguments)
@@ -384,11 +485,19 @@ def _export_run(arguments: dict[str, Any]) -> dict[str, Any]:
         out_path=Path(out),
         export_format=export_format,
         belly_variant=arguments.get("belly_variant"),
-        strict=bool(arguments.get("strict", False)),
+        strict=bool(arguments.get("strict", True)),
+        allow_broken=bool(arguments.get("allow_broken", False)),
+        allow_study_tier=bool(arguments.get("allow_study_tier", False)),
         run_qa=bool(arguments.get("run_qa", True)),
         adult_content_enabled=bool(arguments.get("adult_content_enabled", False)),
         body_plan=arguments.get("body_plan"),
         include_anatomy_layers=bool(arguments.get("include_anatomy_layers", True)),
+        include_morphs=(
+            bool(arguments["include_morphs"])
+            if "include_morphs" in arguments and arguments["include_morphs"] is not None
+            else None
+        ),
+        profile=str(arguments.get("profile", "glb")),
     )
     return {
         "ok": report.ok,
@@ -397,6 +506,11 @@ def _export_run(arguments: dict[str, Any]) -> dict[str, Any]:
         "head_base_id": report.head_base_id,
         "format": export_format,
         "glb_path": report.glb_path,
+        "conformance": report.conformance,
+        "licence_tier": report.licence_tier,
+        "credits_path": report.credits_path,
+        "export_profile": report.export_profile,
+        "export_report": report.export_report,
         "applied": report.applied,
         "unapplied": report.unapplied,
         "assembled_parts": report.assembled_parts,
@@ -414,9 +528,56 @@ def _export_run(arguments: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _sliders_set(arguments: dict) -> dict:
+    """#8: incrementally update sliders in a stateful CharacterSession and
+    return updated effective sliders, warnings, and regional fold counts."""
+    from core.build import CharacterSession, Library
+
+    updates = arguments.get("sliders")
+    if not isinstance(updates, dict):
+        raise ValueError("sliders_set needs a 'sliders' mapping of slider_id -> float")
+
+    session_id = arguments.get("session_id")
+    session = _SESSIONS.get(session_id) if session_id else None
+    if session is None:
+        character = _character_from_args(arguments)
+        session = CharacterSession(
+            character,
+            Library.load_cached(),
+            belly_variant=arguments.get("belly_variant"),
+            include_anatomy_layers=bool(arguments.get("include_anatomy_layers", True)),
+        )
+        session_id = session_id or character.id
+        _SESSIONS[session_id] = session
+
+    res = session.set_sliders(
+        updates,
+        check_folds=bool(arguments.get("check_folds", True)),
+    )
+    return {
+        "ok": res.ok,
+        "session_id": session_id,
+        "character_id": res.character_id,
+        "base_id": res.base_id,
+        "effective_sliders": res.effective_sliders,
+        "derived": res.derived,
+        "applied": res.applied,
+        "unapplied": res.unapplied,
+        "warnings": res.warnings,
+        "flips_body": res.flips_body,
+        "flips_all": res.flips_all,
+        "min_body_dot": res.min_body_dot,
+        "elapsed_ms": res.elapsed_ms,
+        "incremental": res.incremental,
+        "affected_faces": res.affected_faces,
+        "provenance": res.provenance,
+    }
+
+
 _HANDLERS = {
     "validate_character": _validate_character,
     "export_run": _export_run,
+    "sliders_set": _sliders_set,
 }
 
 
@@ -464,6 +625,17 @@ def call_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[str, A
             details={"tool": name, "errors": list(exc.report.errors)},
             retryable=False,
             suggestion="Fix the reported character validation errors and retry.",
+        )
+    except LicenceError as exc:
+        return error_envelope(
+            getattr(exc, "code", None) or LICENCE_TIER,
+            str(exc),
+            details={"tool": name},
+            retryable=False,
+            suggestion=(
+                getattr(exc, "recovery", None)
+                or "Pass allow_study_tier=True for internal study exports or remove restricted sliders."
+            ),
         )
     except GeometryError as exc:
         return error_envelope(

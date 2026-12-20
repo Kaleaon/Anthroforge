@@ -196,7 +196,7 @@ def test_core_build_writes_36_bone_skinned_glb_with_morphs_and_parts(tmp_path):
     rec = Character.from_dict(rec_data)
     out_glb = tmp_path / "sen_skinned_parts.glb"
 
-    result = build_character(rec, lib, out_path=out_glb)
+    result = build_character(rec, lib, out_path=out_glb, allow_study_tier=True)
     assert result.ok is True
     assert result.flips_body == 0
     assert result.flips_all == 0
@@ -300,6 +300,7 @@ def test_core_and_mcp_enforce_adult_content_gate_for_pelvis_genital(tmp_path):
         lib,
         out_path=tmp_path / "allowed.glb",
         adult_content_enabled=True,
+        allow_study_tier=True,
     )
     assert res.ok is True
     assert Path(res.glb_path).is_file()
@@ -333,6 +334,7 @@ def test_core_and_mcp_enforce_adult_content_gate_for_pelvis_genital(tmp_path):
                 "parts": [{"slot": "tail.base", "part": "tail_canine_bushy"}],
             },
             "out": str(mcp_out),
+            "allow_study_tier": True,
         },
     )
     assert mcp_exp["ok"] is True
@@ -353,7 +355,7 @@ def test_blender_export_unity_fbx_converts_core_skinned_glb(tmp_path):
     rec = Character.from_dict(rec_data)
     glb_path = tmp_path / "sen_for_fbx.glb"
     fbx_path = tmp_path / "sen_vrchat.fbx"
-    build_character(rec, lib, out_path=glb_path)
+    build_character(rec, lib, out_path=glb_path, allow_study_tier=True)
 
     env = dict(os.environ, HOME=str(tmp_path / "blender_home"))
     env.pop("PYENV_VERSION", None)
