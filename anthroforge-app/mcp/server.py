@@ -63,7 +63,8 @@ _TOOLS: list[tuple[int, str, bool]] = [
 TOOL_NAMES: list[str] = [name for _, name, _ in _TOOLS]
 MVP_TOOL_NAMES: list[str] = [name for _, name, mvp in _TOOLS if mvp]
 
-_LIVE_TOOLS = frozenset({"validate_character", "export_run"})
+_LIVE_TOOLS = frozenset({"validate_character", "export_run", "sliders_set"})
+_SESSIONS: dict[str, object] = {}
 
 
 def describe_tools() -> list[dict]:
@@ -106,6 +107,7 @@ def _validate_character(arguments: dict) -> dict:
         body_plan=body_plan,
         strict_parts=strict_parts,
     )
+    prov = report.provenance_summary
     anat = validate_character_anatomy(
         character.parts,
         library.anatomy,
@@ -119,6 +121,8 @@ def _validate_character(arguments: dict) -> dict:
         "warnings": _merge_warnings(report, effective),
         "effective_sliders": effective.sliders,
         "derived": effective.derived,
+        "licence_tier": prov.tier if prov is not None else "build",
+        "study_sliders": list(prov.study_sliders) if prov is not None else [],
         "resolved_parts": anat.resolved_parts,
         "unapplied_parts": anat.unapplied_parts,
     }
@@ -126,7 +130,12 @@ def _validate_character(arguments: dict) -> dict:
 
 def _export_run(arguments: dict) -> dict:
     """#20: evaluate a character onto its base, assemble validated parts,
-    export a 36-bone skinned GLB, and run the QA gauntlet."""
+    export a 36-bone skinned GLB, and run the QA gauntlet. Arguments:
+    'character' (record) or 'path' (.afchar.json), 'out' (GLB path),
+    optional 'belly_variant' ('contact'), 'strict' (default true; fold gate
+    raises), 'allow_broken' (default false; diagnostic override),
+    'allow_study_tier' (default false; opt-in for study-only morphs),
+    'run_qa' (default true)."""
     from core.build import Library, build_character
 
     character = _character_from_args(arguments)
@@ -138,11 +147,18 @@ def _export_run(arguments: dict) -> dict:
         character, library,
         out_path=Path(out),
         belly_variant=arguments.get("belly_variant"),
-        strict=bool(arguments.get("strict", False)),
+        strict=bool(arguments.get("strict", True)),
+        allow_broken=bool(arguments.get("allow_broken", False)),
+        allow_study_tier=bool(arguments.get("allow_study_tier", False)),
         run_qa=bool(arguments.get("run_qa", True)),
         adult_content_enabled=bool(arguments.get("adult_content_enabled", False)),
         body_plan=arguments.get("body_plan"),
         include_anatomy_layers=bool(arguments.get("include_anatomy_layers", True)),
+        include_morphs=(
+            bool(arguments["include_morphs"])
+            if "include_morphs" in arguments and arguments["include_morphs"] is not None
+            else None
+        ),
         profile=str(arguments.get("profile", "glb")),
     )
     return {
@@ -151,6 +167,9 @@ def _export_run(arguments: dict) -> dict:
         "base_id": report.base_id,
         "head_base_id": report.head_base_id,
         "glb_path": report.glb_path,
+        "conformance": report.conformance,
+        "licence_tier": report.licence_tier,
+        "credits_path": report.credits_path,
         "export_profile": report.export_profile,
         "export_report": report.export_report,
         "applied": report.applied,
@@ -169,9 +188,56 @@ def _export_run(arguments: dict) -> dict:
     }
 
 
+def _sliders_set(arguments: dict) -> dict:
+    """#8: incrementally update sliders in a stateful CharacterSession and
+    return updated effective sliders, warnings, and regional fold counts."""
+    from core.build import CharacterSession, Library
+
+    updates = arguments.get("sliders")
+    if not isinstance(updates, dict):
+        raise ValueError("sliders_set needs a 'sliders' mapping of slider_id -> float")
+
+    session_id = arguments.get("session_id")
+    session = _SESSIONS.get(session_id) if session_id else None
+    if session is None:
+        character = _character_from_args(arguments)
+        session = CharacterSession(
+            character,
+            Library.load_cached(),
+            belly_variant=arguments.get("belly_variant"),
+            include_anatomy_layers=bool(arguments.get("include_anatomy_layers", True)),
+        )
+        session_id = session_id or character.id
+        _SESSIONS[session_id] = session
+
+    res = session.set_sliders(
+        updates,
+        check_folds=bool(arguments.get("check_folds", True)),
+    )
+    return {
+        "ok": res.ok,
+        "session_id": session_id,
+        "character_id": res.character_id,
+        "base_id": res.base_id,
+        "effective_sliders": res.effective_sliders,
+        "derived": res.derived,
+        "applied": res.applied,
+        "unapplied": res.unapplied,
+        "warnings": res.warnings,
+        "flips_body": res.flips_body,
+        "flips_all": res.flips_all,
+        "min_body_dot": res.min_body_dot,
+        "elapsed_ms": res.elapsed_ms,
+        "incremental": res.incremental,
+        "affected_faces": res.affected_faces,
+        "provenance": res.provenance,
+    }
+
+
 _HANDLERS = {
     "validate_character": _validate_character,
     "export_run": _export_run,
+    "sliders_set": _sliders_set,
 }
 
 

@@ -18,10 +18,11 @@
   <script src="https://cdn.jsdelivr.net/npm/babylonjs@7.31.2/babylon.js" onerror="(function(){var d=document;['babylon.js','babylonjs.loaders.min.js','babylonjs.serializers.min.js'].forEach(function(f){var s=d.createElement('script');s.async=false;s.src='../../anthroforge-v2/lib/'+f;d.head.appendChild(s);});})()"></script>
   <script src="https://cdn.jsdelivr.net/npm/babylonjs-loaders@7.31.2/babylonjs.loaders.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/babylonjs-serializers@7.31.2/babylonjs.serializers.min.js"></script>
-  <script src="pbr-studio.js"></script>
   <script src="sculpt.js"></script>
   <script src="apply_sliders.js"></script>
   <script src="head_expressions.js"></script>
+  <script src="shellfur.js"></script>
+  <script src="pbr_studio.js"></script>
   <script src="avatar_pipeline.js"></script>
   <script src="packs/library_bundle.js"></script>
   <script src="couplings.js"></script>
@@ -573,13 +574,15 @@
 
     <!-- Action Toolbar (Inline on wide desktop, compact menu below 1280px) -->
     <div class="af-menu-wrap" id="menu-actions">
-      <input type="file" id="file-import-glb" accept=".glb,.gltf,.obj" class="hidden" />
+      <input type="file" id="file-import-glb" accept=".glb,.gltf,.obj,.json,.afchar.json" class="hidden" />
       <button type="button" data-menu-toggle="menu-actions" class="af-menu-trigger px-2.5 py-1 rounded-md text-xs font-medium bg-slate-800 text-slate-200 border border-slate-700 hover:border-amber-400/50 transition">
         <span>⚙️ Actions</span><span>▾</span>
       </button>
       <div class="af-menu-popover af-menu-right">
-        <button id="btn-import-glb" class="px-2.5 py-1 rounded-md text-xs font-medium bg-emerald-500/15 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-500/25 transition flex items-center gap-1" title="Import external .GLB/.GLTF mesh (e.g. true_furry_rig_version.glb or furry.glb)">
-          <span>📂 Load .GLB</span>
+        <button id="btn-undo" disabled class="px-2 py-1 rounded-md text-xs font-medium bg-slate-800/80 text-slate-200 border border-slate-700 hover:border-amber-400/50 disabled:opacity-40 disabled:cursor-not-allowed transition" title="Undo (Ctrl/Cmd+Z)">↩ Undo</button>
+        <button id="btn-redo" disabled class="px-2 py-1 rounded-md text-xs font-medium bg-slate-800/80 text-slate-200 border border-slate-700 hover:border-amber-400/50 disabled:opacity-40 disabled:cursor-not-allowed transition" title="Redo (Ctrl/Cmd+Shift+Z)">↪ Redo</button>
+        <button id="btn-import-glb" class="px-2.5 py-1 rounded-md text-xs font-medium bg-emerald-500/15 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-500/25 transition flex items-center gap-1" title="Open saved .afchar.json character or external .GLB/.GLTF 3D model">
+          <span>📂 Open File</span>
         </button>
         <button id="btn-randomize" class="px-2.5 py-1 rounded-md text-xs font-medium bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 hover:bg-cyan-500/25 transition flex items-center gap-1" title="Randomize Hybrid Species">
           <span>🎲 Hybridize</span>
@@ -702,7 +705,7 @@
                 ✨ SubD Loft: HIGH
               </button>
               <button id="btn-toggle-skeleton" class="px-2 py-1 rounded text-xs font-medium bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 hover:bg-cyan-500/30 transition" title="Show/Hide 3D Bento Bone Octahedrons">
-                🦴 Skeleton: ON
+                🦴 Skeleton Overlay: OFF
               </button>
               <button id="btn-toggle-wireframe" class="px-2 py-1 rounded text-xs font-medium bg-slate-800 text-slate-300 border border-slate-700 hover:border-amber-400/40 transition">
                 🕸️ Wireframe
@@ -714,6 +717,17 @@
           </button>
           <button id="btn-toggle-inspector-drawer" type="button" class="af-tablet-up-only px-2.5 py-1 rounded-md text-xs font-semibold bg-slate-800/90 text-slate-200 border border-slate-700 hover:border-amber-400/50 transition shrink-0" aria-expanded="false" aria-controls="af-controls-panel">
             🎛️ Inspector
+          </button>
+        </div>
+
+        <!-- External 3D Model Staging Controls (Shown when an external .GLB/.GLTF is loaded) -->
+        <div id="external-model-bar" class="hidden glass-panel px-2.5 py-1.5 rounded-lg flex items-center gap-1.5 pointer-events-auto shadow-lg border border-emerald-500/40">
+          <span id="lbl-external-model" class="text-[11px] font-mono-code text-emerald-300">External 3D Model</span>
+          <button id="btn-toggle-external-overlay" type="button" class="px-2 py-1 rounded text-xs font-medium bg-slate-800 text-slate-200 border border-slate-700 hover:border-cyan-400/50 transition">
+            👁️ Overlay Avatar: OFF
+          </button>
+          <button id="btn-clear-external-glb" type="button" class="px-2 py-1 rounded text-xs font-medium bg-rose-500/20 text-rose-200 border border-rose-500/40 hover:bg-rose-500/30 transition">
+            ✕ Clear Model
           </button>
         </div>
       </div>
@@ -738,7 +752,7 @@
           <!-- Drag-and-Drop 3D Canvas Target Indicator (Transient drag-only overlay) -->
           <div id="canvas-drop-banner" class="hidden absolute inset-4 border-2 border-dashed border-cyan-400 rounded-2xl bg-cyan-500/10 pointer-events-none z-20 flex items-center justify-center">
             <div class="glass-panel px-5 py-3 rounded-xl border border-cyan-400/60 text-center shadow-2xl">
-              <p id="canvas-drop-label" class="text-sm font-bold text-cyan-300">Drop Part or .GLB File to Snap &amp; Bind to Skeleton Rig</p>
+              <p id="canvas-drop-label" class="text-sm font-bold text-cyan-300">Drop Part, .afchar.json, or .GLB File onto Studio</p>
               <p class="text-xs text-slate-300 mt-0.5">Auto-computes 4-Bone Linear Blend Skinning weights (MatricesIndices &amp; MatricesWeights)</p>
             </div>
           </div>
@@ -786,13 +800,16 @@
         <div id="af-import-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
           <div class="w-full max-w-md bg-slate-900 border border-slate-700 rounded-lg p-4 space-y-3">
             <h3 class="text-sm font-bold text-amber-400">Import character</h3>
+            <label class="block text-xs text-slate-300">Open saved .afchar.json file
+              <input id="af-import-file" type="file" accept=".afchar.json,.json" class="mt-1 block w-full text-xs text-slate-300 file:mr-2 file:py-1 file:px-2.5 file:rounded file:border-0 file:text-xs file:font-semibold file:bg-slate-800 file:text-cyan-300 hover:file:bg-slate-700" />
+            </label>
             <label class="block text-xs text-slate-300">Canonical preset
               <select id="af-import-preset" class="mt-1 w-full bg-slate-950 border border-slate-700 rounded-md px-2 py-1.5 text-xs text-slate-100 outline-none">
                 <option value="">— pick a preset —</option>
               </select>
             </label>
-            <label class="block text-xs text-slate-300">…or paste an AF1- share code
-              <textarea id="af-import-code" rows="3" placeholder="AF1-…" class="mt-1 w-full bg-slate-950 border border-slate-700 rounded-md px-2 py-1.5 text-xs font-mono-code text-slate-100 outline-none"></textarea>
+            <label class="block text-xs text-slate-300">…or paste an AF1- share code or .afchar.json text
+              <textarea id="af-import-code" rows="3" placeholder="AF1-… or { &quot;format&quot;: &quot;anthroforge.character&quot;, … }" class="mt-1 w-full bg-slate-950 border border-slate-700 rounded-md px-2 py-1.5 text-xs font-mono-code text-slate-100 outline-none"></textarea>
             </label>
             <p id="af-import-status" class="text-[11px] text-slate-400"></p>
             <div class="flex gap-2">
@@ -865,9 +882,9 @@
           <div>
             <div class="flex justify-between text-xs mb-0.5">
               <span class="text-slate-300">Jaw Articulation (Speak / Roar)</span>
-              <span id="val-jaw-open" class="font-mono-code text-cyan-300">12%</span>
+              <span id="val-jaw-open" class="font-mono-code text-cyan-300">0%</span>
             </div>
-            <input id="rng-jaw-open" type="range" min="0" max="100" step="1" value="12" class="w-full" />
+            <input id="rng-jaw-open" type="range" min="0" max="100" step="1" value="0" class="w-full" />
           </div>
           <div>
             <div class="flex justify-between text-xs mb-0.5">
@@ -1175,16 +1192,16 @@
             <label class="block bg-slate-950/90 p-2 rounded border border-slate-800">
               <span class="text-[11px] text-slate-300 block mb-1">Iris &amp; Bioluminescence</span>
               <div class="flex items-center gap-2">
-                <input type="color" id="col-glow" value="#d9a441" class="w-7 h-7 rounded cursor-pointer bg-transparent border-0" />
-                <span id="hex-glow" class="text-xs font-mono-code text-slate-400">#D9A441</span>
+                <input type="color" id="col-glow" value="#06b6d4" class="w-7 h-7 rounded cursor-pointer bg-transparent border-0" />
+                <span id="hex-glow" class="text-xs font-mono-code text-slate-400">#06B6D4</span>
               </div>
             </label>
 
             <label class="block bg-slate-950/90 p-2 rounded border border-slate-800 col-span-2">
               <span class="text-[11px] text-slate-300 block mb-1">Keratin Claws, Horns &amp; Alloy</span>
               <div class="flex items-center gap-2">
-                <input type="color" id="col-claws" value="#4a3f33" class="w-7 h-7 rounded cursor-pointer bg-transparent border-0" />
-                <span id="hex-claws" class="text-xs font-mono-code text-slate-400">#4A3F33</span>
+                <input type="color" id="col-claws" value="#d4af37" class="w-7 h-7 rounded cursor-pointer bg-transparent border-0" />
+                <span id="hex-claws" class="text-xs font-mono-code text-slate-400">#D4AF37</span>
               </div>
             </label>
           </div>
@@ -1193,9 +1210,9 @@
           <div>
             <label for="sel-finish" class="text-xs text-slate-300 block mb-1">Surface Shader Profile</label>
             <select id="sel-finish" class="w-full bg-slate-950 border border-slate-700 rounded-md px-2.5 py-1.5 text-xs text-slate-100 outline-none">
-              <option value="fur">Anisotropic Pelt &amp; Charlie Sheen Fur</option>
+              <option value="fur">Anisotropic Shell Fur (Charlie Sheen)</option>
               <option value="sleek">Sleek Satin Coat (Balanced Sheen)</option>
-              <option value="scales">Iridescent Draconic Scales (High Specular)</option>
+              <option value="scales">Iridescent Draconic Scales (Clearcoat)</option>
               <option value="cyber">Anodized Cyber Alloy &amp; Black Glass</option>
             </select>
           </div>
@@ -1204,10 +1221,10 @@
           <div>
             <label for="sel-lighting" class="text-xs text-slate-300 block mb-1">3D Studio Atmosphere</label>
             <select id="sel-lighting" class="w-full bg-slate-950 border border-slate-700 rounded-md px-2.5 py-1.5 text-xs text-slate-100 outline-none">
+              <option value="daylight" selected>Clean Neutral Inspection Rig</option>
               <option value="cyber">Midnight Navy &amp; Gold Rimlight</option>
               <option value="solar">Warm Desert Sunset Keylight</option>
               <option value="nebula">Deep Cyan &amp; Violet Synthwave</option>
-              <option value="daylight">Clean Neutral Inspection Rig</option>
             </select>
           </div>
         </div>
@@ -1216,8 +1233,9 @@
   </div>
 
   <!-- Toast Notification Banner -->
-  <div id="toast-box" class="fixed bottom-14 left-1/2 -translate-x-1/2 glass-panel border border-amber-400/60 px-4 py-2 rounded-full text-xs font-medium text-amber-200 shadow-2xl opacity-0 pointer-events-none transition-opacity duration-300 z-50">
-    Equipped part!
+  <div id="toast-box" class="fixed bottom-14 left-1/2 -translate-x-1/2 glass-panel border border-amber-400/60 px-4 py-2 rounded-full text-xs font-medium text-amber-200 shadow-2xl opacity-0 pointer-events-none transition-opacity duration-300 z-50 flex items-center gap-2.5">
+    <span id="toast-message">Equipped part!</span>
+    <button id="toast-action" type="button" class="hidden px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-500 text-slate-950 hover:bg-amber-400 transition">Undo</button>
   </div>
 
   <!-- Unified Social-VR & VRM Export Modal -->
@@ -1365,7 +1383,7 @@
           armL: 'arm_paw', armR: 'arm_paw', legL: 'leg_digitigrade', legR: 'leg_digitigrade',
           wings: 'wing_none', tail: 'tail_fennec', pelvis: 'pelvis_smooth'
         },
-        colors: { primary: '#e09f5a', secondary: '#fff3e0', accent: '#3b2314', glow: '#d9a441', claws: '#4a3f33', finish: 'fur' },
+        colors: { primary: '#e09f5a', secondary: '#fff3e0', accent: '#3b2314', glow: '#06b6d4', claws: '#d4af37', finish: 'fur' },
         morphs: { height: 0.95, torso: 0.94, shoulders: 0.95, muzzle: 0.95, ears: 1.42, limbs: 0.95, tail: 1.32, wings: 1.0 }
       },
       wolf: {
@@ -1477,7 +1495,7 @@
         scrot: 1.00   // GenScrot scale
       },
       drivers: {
-        jawOpen: 12,
+        jawOpen: 0,
         earPerk: 65,
         wingSpread: 70,
         tailCurl: 50
@@ -1487,14 +1505,17 @@
       // merged into currentRecord(); the web sliders above are the
       // only ones this UI edits directly. (Pass 2 vocabulary fix.)
       coreSliders: {},
+      lighting: 'daylight',
       animMode: 'idle',
       animSpeed: 1.0,
-      showSkeleton: true,
+      showSkeleton: false,
       wireframe: false,
       selectedBone: 'Chest',
       manualBoneOffsets: {},
       draggedPartId: null,
-      importedGlbMeshes: []
+      importedGlbMeshes: [],
+      importedGlbName: '',
+      externalOverlayMode: false
     };
 
     // ============================================================================
@@ -1502,8 +1523,8 @@
     // ============================================================================
     let engine, scene, camera, glowLayer;
     let keyLight, rimLight, fillLight, hemiLight;
-    let studioRig = null, shadowGenerator = null;
-    let activeRuffMeshes = [], activeTailMeshes = [], lastFurStats = null;
+    let stageRingMaterials = null;
+    const shellFurManager = AFPBRStudio.createShellFurManager({ isMobile: true });
     const rigNodes = {};
     let avatarSkeleton = null;
     const avatarBones = {};
@@ -1537,27 +1558,29 @@
       const canvas = document.getElementById('renderCanvas');
       engine = new BABYLON.Engine(canvas, true, { preserveDrawingBuffer: true, stencil: true });
       scene = new BABYLON.Scene(engine);
-      scene.clearColor = new BABYLON.Color4(0.03, 0.05, 0.10, 1.0);
+      scene.environmentTexture = AFPBRStudio.createStudioEnvironmentTexture(BABYLON, scene);
+      scene.environmentIntensity = 0.68;
 
       camera = new BABYLON.ArcRotateCamera('cam', Math.PI / 2.22, Math.PI / 2.25, 3.65, new BABYLON.Vector3(0, 1.15, 0), scene);
       camera.attachControl(canvas, true);
-      camera.minZ = 0.04;
-      camera.maxZ = 40.0;
+      camera.minZ = 0.05;
       camera.lowerRadiusLimit = 0.45;
       camera.upperRadiusLimit = 8.5;
       camera.wheelPrecision = 42;
       camera.panningSensibility = 900;
 
-      studioRig = AFStudioPBR.configureStudioLightingAndPost(BABYLON, scene);
-      hemiLight = studioRig.hemiLight;
-      keyLight = studioRig.keyLight;
-      rimLight = studioRig.rimLight;
-      fillLight = studioRig.fillLight;
-      glowLayer = studioRig.glowLayer;
-      shadowGenerator = studioRig.shadowGenerator;
+      hemiLight = new BABYLON.HemisphericLight('hemi', new BABYLON.Vector3(0, 1, 0), scene);
+      keyLight = new BABYLON.DirectionalLight('key', new BABYLON.Vector3(-0.55, -0.75, -0.45), scene);
+      keyLight.position = new BABYLON.Vector3(4, 6, 4);
+      rimLight = new BABYLON.PointLight('rim', new BABYLON.Vector3(-2.6, 2.7, -2.6), scene);
+      fillLight = new BABYLON.PointLight('fill', new BABYLON.Vector3(2.6, 1.3, 2.3), scene);
 
-      initMaterials();
+      glowLayer = new BABYLON.GlowLayer('glow', scene, { blurKernelSize: 32 });
+
       createStudioPlatform();
+      initMaterials();
+      AFPBRStudio.configureGlowLayer(glowLayer, materials, stageRingMaterials);
+      applyLightingPreset(state.lighting || 'daylight');
       buildSkeletonHierarchy();
       createSocketHighlightRings();
       rebuildAvatarGeometry();
@@ -1611,69 +1634,78 @@
         : null;
 
       // v2 verification handle (console / automated checks)
-      window.__AF = { state, rigNodes, BONE_HIERARCHY, materials, AFStudioPBR, sculpt: sculptController, AFSculpt,
+      window.__AF = { state, rigNodes, BONE_HIERARCHY, AFStudioPBR, sculpt: sculptController, AFSculpt,
         headExpr: headExprController,
         AFHeadExpressions: typeof AFHeadExpressions !== 'undefined' ? AFHeadExpressions : null,
         sculptHeadAt, pushSculptUndo, undoSculptStroke, rebuildAvatarGeometry, applySpeciesPreset,
+        materials, shellFur: shellFurManager, applyLightingPreset,
+        get glowLayer() { return glowLayer; },
         get skeleton() { return avatarSkeleton; },
         get bones() { return avatarBones; },
         get meshes() { return avatarMeshGroup; },
-        get furStats() { return lastFurStats; },
         get camera() { return camera; },
         get scene() { return scene; } };
     }
 
+    function applyLightingPreset(mode) {
+      state.lighting = mode || 'daylight';
+      AFPBRStudio.applyLightingPreset(
+        BABYLON,
+        scene,
+        { hemi: hemiLight, key: keyLight, rim: rimLight, fill: fillLight },
+        glowLayer,
+        stageRingMaterials,
+        state.lighting
+      );
+    }
+
     function createStudioPlatform() {
+      const platformMat = new BABYLON.PBRMaterial('platMat', scene);
+      platformMat.albedoColor = new BABYLON.Color3(0.11, 0.13, 0.16);
+      platformMat.metallic = 0.08;
+      platformMat.roughness = 0.72;
+
       const disc = BABYLON.MeshBuilder.CreateCylinder('pedestal', { diameterTop: 2.3, diameterBottom: 2.5, height: 0.08, tessellation: 8 }, scene);
       disc.position.y = -0.04;
-      disc.material = materials.pedestal;
-      disc.receiveShadows = true;
+      disc.material = platformMat;
       disc.isPickable = false;
 
-      const ringMat = new BABYLON.PBRMaterial('mat_gizmo_ring_outer', scene);
-      ringMat.albedoColor = new BABYLON.Color3(0.96, 0.62, 0.04);
-      ringMat.emissiveColor = new BABYLON.Color3(0.96, 0.62, 0.04);
-      ringMat.unlit = true;
-      ringMat.metadata = { isGizmo: true, isOrganic: false, allowCyberBloom: false };
+      const ringMat = new BABYLON.PBRMaterial('ringMat', scene);
+      ringMat.albedoColor = new BABYLON.Color3(0.28, 0.30, 0.34);
+      ringMat.emissiveColor = BABYLON.Color3.Black();
+      ringMat.metallic = 0.2;
+      ringMat.roughness = 0.55;
 
       const outerRing = BABYLON.MeshBuilder.CreateTorus('pedestalRing', { diameter: 2.32, thickness: 0.022, tessellation: 64 }, scene);
       outerRing.position.y = 0.005;
       outerRing.material = ringMat;
       outerRing.isPickable = false;
 
-      const innerRingMat = new BABYLON.PBRMaterial('mat_gizmo_ring_inner', scene);
-      innerRingMat.albedoColor = new BABYLON.Color3(0.02, 0.71, 0.83);
-      innerRingMat.emissiveColor = new BABYLON.Color3(0.02, 0.71, 0.83);
-      innerRingMat.unlit = true;
-      innerRingMat.metadata = { isGizmo: true, isOrganic: false, allowCyberBloom: false };
+      const innerRingMat = new BABYLON.PBRMaterial('innerRingMat', scene);
+      innerRingMat.albedoColor = new BABYLON.Color3(0.24, 0.26, 0.30);
+      innerRingMat.emissiveColor = BABYLON.Color3.Black();
+      innerRingMat.metallic = 0.2;
+      innerRingMat.roughness = 0.55;
 
       const innerRing = BABYLON.MeshBuilder.CreateTorus('innerRing', { diameter: 1.55, thickness: 0.015, tessellation: 48 }, scene);
       innerRing.position.y = 0.006;
       innerRing.material = innerRingMat;
       innerRing.isPickable = false;
+
+      stageRingMaterials = { outerRing: ringMat, innerRing: innerRingMat };
     }
 
     function initMaterials() {
-      Object.assign(materials, AFStudioPBR.createAvatarMaterials(BABYLON, scene, {
-        primaryHex: state.colors.primary,
-        secondaryHex: state.colors.secondary,
-        accentHex: state.colors.accent,
-        glowHex: state.colors.glow,
-        clawHex: state.colors.claws
-      }));
-      materials.visorGlass = materials.visor;
+      AFPBRStudio.initPBRMaterials(BABYLON, scene, materials);
       updateMaterialsFromState();
     }
 
     function updateMaterialsFromState() {
-      AFStudioPBR.syncAvatarMaterials(BABYLON, scene, materials, state);
-      avatarMeshGroup.forEach(mesh => {
-        if (!mesh || !mesh.metadata) return;
-        if (mesh.metadata.defaultMaterial === materials.skinFurredBase || mesh.metadata.defaultMaterial === materials.skinSmooth) {
-          mesh.metadata.defaultMaterial = materials.organicSkin;
-          if (!state.showWeightHeatmap) mesh.material = materials.organicSkin;
-        }
-      });
+      AFPBRStudio.updatePBRMaterialsFromState(BABYLON, materials, state);
+    }
+
+    function rebuildShellFur() {
+      shellFurManager.sync(BABYLON, scene, avatarMeshGroup, state, materials, keyLight);
     }
 
     function buildSkeletonHierarchy() {
@@ -1724,11 +1756,10 @@
         tail: 'Tail_1',
         pelvis: 'GenBase'
       };
-      const ringMat = new BABYLON.PBRMaterial('mat_gizmo_drop_ring', scene);
+      const ringMat = new BABYLON.PBRMaterial('dropRingMat', scene);
       ringMat.albedoColor = new BABYLON.Color3(0.02, 0.88, 1.0);
       ringMat.emissiveColor = new BABYLON.Color3(0.02, 0.88, 1.0);
       ringMat.unlit = true;
-      ringMat.metadata = { isGizmo: true, isOrganic: false, allowCyberBloom: false };
 
       Object.keys(socketMap).forEach(slot => {
         const ring = BABYLON.MeshBuilder.CreateTorus('dropRing_' + slot, { diameter: 0.42, thickness: 0.02, tessellation: 32 }, scene);
@@ -1874,11 +1905,11 @@
       let influencedVerts = 0;
       let maxWeightSeen = 0;
 
+      if (state.showWeightHeatmap) {
+        shellFurManager.disposeAll();
+      }
+
       targetMeshes.forEach(mesh => {
-        if (mesh.metadata && mesh.metadata.isFurShell) {
-          mesh.isVisible = !state.showWeightHeatmap;
-          return;
-        }
         if (!mesh.metadata || !mesh.metadata.coatColors) return;
         if (!state.showWeightHeatmap) {
           if (!mesh.metadata.heatmapActive) return;
@@ -1944,12 +1975,7 @@
         if (!mesh.metadata) return;
         if (mesh.metadata.coatBlendWeights) {
           AFSculpt.updateLoftCoatColors(BABYLON, mesh, state.colors, {
-            skipVertexUpload: true
-          });
-          AFStudioPBR.linearizeLoftVertexColors(BABYLON, mesh, mesh.metadata.defaultMaterial || mesh.material, {
-            sourceColors: mesh.metadata.coatColors,
-            skipVertexUpload: state.showWeightHeatmap,
-            preferUpdate: true
+            skipVertexUpload: state.showWeightHeatmap
           });
           if (!state.showWeightHeatmap && mesh.metadata.sculptCache && mesh.metadata.sculptCache.sculptMask) {
             const mask = mesh.metadata.sculptCache.sculptMask;
@@ -2009,12 +2035,7 @@
       mesh.computeWorldMatrix(true);
       const bindWorld = mesh.getWorldMatrix().clone();
       const preBakeInfo = (mesh.metadata && mesh.metadata.eyeSpec)
-        ? {
-            ...mesh.metadata.eyeSpec,
-            worldCenter: mesh.metadata.eyeSpec.localCenter
-              ? BABYLON.Vector3.TransformCoordinates(mesh.metadata.eyeSpec.localCenter, bindWorld)
-              : bindWorld.getTranslation().clone()
-          }
+        ? { ...mesh.metadata.eyeSpec, worldCenter: bindWorld.getTranslation().clone() }
         : null;
       mesh.parent = null;
       mesh.bakeTransformIntoVertices(bindWorld);
@@ -2027,22 +2048,20 @@
       mesh.metadata.boneName = boneName;
       mesh.metadata.slot = slot || currentBuildSlot || inferSlotFromBoneName(boneName);
       mesh.metadata.defaultMaterial = chosenMat;
-      mesh.metadata.allowCyberBloom = !!(chosenMat && chosenMat.metadata && chosenMat.metadata.allowCyberBloom);
-      AFStudioPBR.ensureMeshTangents(BABYLON, mesh);
       mesh.metadata.heatmapActive = false;
       sculptController.registerPartOnAttach(mesh, boneName, preBakeInfo);
 
-      // Ensure every non-loft mesh has a neutral [1,1,1,1] Coat Color buffer so albedoColor stays exact
-      // while Bone Weight Heatmap Mode & Mask Preview can still toggle cleanly
+      // Ensure every mesh has a Coat Color buffer so Heatmap Mode & Mask Preview toggle cleanly
       if (!mesh.metadata.coatColors) {
         const pos = mesh.getVerticesData(BABYLON.VertexBuffer.PositionKind);
         if (pos) {
           const count = pos.length / 3;
           const fallbackCols = new Float32Array(count * 4);
+          const baseCol = chosenMat.albedoColor || chosenMat.diffuseColor || new BABYLON.Color3(0.9, 0.7, 0.5);
           for (let i = 0; i < count; i++) {
-            fallbackCols[i * 4] = 1.0;
-            fallbackCols[i * 4 + 1] = 1.0;
-            fallbackCols[i * 4 + 2] = 1.0;
+            fallbackCols[i * 4] = baseCol.r;
+            fallbackCols[i * 4 + 1] = baseCol.g;
+            fallbackCols[i * 4 + 2] = baseCol.b;
             fallbackCols[i * 4 + 3] = 1.0;
           }
           mesh.metadata.coatColors = fallbackCols;
@@ -2054,9 +2073,6 @@
         mesh.skeleton = avatarSkeleton;
         mesh.numBoneInfluencers = 4;
       }
-      if (studioRig && chosenMat !== materials.eyeCornea) {
-        studioRig.registerShadowCaster(mesh, true);
-      }
       avatarMeshGroup.push(mesh);
       return mesh;
     }
@@ -2065,14 +2081,12 @@
     // 5. SHARED STATIC WEB-PACK LOADER BRIDGE (studio-loader.js + couplings.js + AFSculpt)
     // ============================================================================
     function createOrganicLoftMesh(name, rings, boneName, options = {}) {
-      const chosenMat = options.material || materials.organicSkin;
       const smoothPasses = state.highSubD ? (options.smoothPasses ?? 2) : 0;
       const mesh = AFSculpt.createWeldedLoftMesh(BABYLON, scene, name, rings, state.colors, {
         ...options,
         smoothPasses
       });
-      AFStudioPBR.linearizeLoftVertexColors(BABYLON, mesh, chosenMat, options);
-      return attachPartMesh(mesh, boneName, chosenMat);
+      return attachPartMesh(mesh, boneName, options.material || materials.organicSkin);
     }
 
     function makeAnatomicalRing(center, rx, rz, steps, modFn) {
@@ -2333,15 +2347,6 @@
       const updateRigPose = !!options.updateRigPose;
       if (slotSet.size === 0 && !updateRigPose) return;
 
-      const rebuildFur = slotSet.has('torso') || slotSet.has('tail');
-      if (rebuildFur) {
-        slotSet.add('torso');
-        slotSet.add('tail');
-        slotSet.add('fur');
-        activeRuffMeshes = [];
-        activeTailMeshes = [];
-      }
-
       const savedRotations = {};
       BONE_HIERARCHY.forEach(def => {
         const n = rigNodes[def.name];
@@ -2359,6 +2364,7 @@
       }
 
       if (slotSet.size > 0) {
+        shellFurManager.disposeAll();
         const kept = [];
         for (let i = 0; i < avatarMeshGroup.length; i++) {
           const m = avatarMeshGroup[i];
@@ -2382,28 +2388,12 @@
           buildSingleSlotGeometry(slot, params);
         }
       });
+      const newlyBuilt = avatarMeshGroup.slice(prevCount);
 
       if (updateRigPose) {
         applyMorphScalers();
         refreshSkeletonBindPose();
       }
-
-      if (rebuildFur) {
-        lastFurStats = AFStudioPBR.buildBudgetedFurSystem(BABYLON, scene, {
-          ruffMeshes: activeRuffMeshes,
-          tailMeshes: activeTailMeshes,
-          skeleton: avatarSkeleton,
-          materials,
-          avatarMeshGroup,
-          registerShadowCaster: studioRig ? studioRig.registerShadowCaster : null,
-          finish: state.colors.finish,
-          tipHex: state.colors.secondary,
-          ruffAmount: 0.55,
-          tailSize: state.morphs.tail,
-          heatmapMode: state.showWeightHeatmap
-        });
-      }
-      const newlyBuilt = avatarMeshGroup.slice(prevCount);
 
       BONE_HIERARCHY.forEach(def => {
         const n = rigNodes[def.name];
@@ -2414,11 +2404,21 @@
       if (state.showWeightHeatmap && newlyBuilt.length > 0) {
         refreshSkinWeightHeatmapView(newlyBuilt);
       }
+      if (slotSet.has('head')) {
+        updateFangVisibility();
+      }
+      if (slotSet.has('wings')) {
+        updateBoneOverlayVisibility();
+      }
+      if (slotSet.size > 0 && !options.skipShells) {
+        shellFurManager.scheduleSync(rebuildShellFur, 200);
+      }
       updatePolyCounter();
     }
 
-    function rebuildAvatarGeometry() {
+    function rebuildAvatarGeometry(opts = {}) {
       clearPendingAvatarUpdates();
+      shellFurManager.disposeAll();
       if (window.AFStudioLoader) {
         if (!studioLoaderReady) {
           ensureStudioLoaderInit();
@@ -2429,9 +2429,6 @@
       }
       avatarMeshGroup.forEach(m => m.dispose());
       avatarMeshGroup = [];
-      activeRuffMeshes = [];
-      activeTailMeshes = [];
-      // A rebuild changes mesh instances/topology; stale vertex snapshots must not be undoable.
       sculptController.beginHeadRebuild();
 
       // === v2: geometry is baked in TRUE bind pose. Zero every rig rotation and
@@ -2450,27 +2447,28 @@
       const params = computeBodyBuildParams();
       syncRigBindPoseNodes(params);
 
-      updateMaterialsFromState();
       ALL_AVATAR_SLOTS.forEach(slot => buildSingleSlotGeometry(slot, params));
 
       applyMorphScalers();
       refreshSkeletonBindPose();
-      lastFurStats = AFStudioPBR.buildBudgetedFurSystem(BABYLON, scene, {
-        ruffMeshes: activeRuffMeshes,
-        tailMeshes: activeTailMeshes,
-        skeleton: avatarSkeleton,
-        materials,
-        avatarMeshGroup,
-        registerShadowCaster: studioRig ? studioRig.registerShadowCaster : null,
-        finish: state.colors.finish,
-        tipHex: state.colors.secondary,
-        ruffAmount: 0.55,
-        tailSize: state.morphs.tail,
-        heatmapMode: state.showWeightHeatmap
-      });
+      updateMaterialsFromState();
       refreshSkinWeightHeatmapView();
+      updateFangVisibility();
       updateBoneOverlayVisibility();
+      if (!opts.skipShells) {
+        rebuildShellFur();
+      }
+      updateExternalModelVisibility();
       updatePolyCounter();
+    }
+
+    function updateFangVisibility() {
+      const showFangs = (state.drivers && state.drivers.jawOpen > 5);
+      avatarMeshGroup.forEach(m => {
+        if (m && m.name && m.name.startsWith('lowerFang_')) {
+          m.isVisible = showFangs;
+        }
+      });
     }
 
     // === v2: re-derive every Bone's bind + rest matrix from the rig nodes'
@@ -2595,7 +2593,7 @@
           { y: 0.26, r: 0.16 * sScale, z: 0.12 * tScale },
           { y: 0.31, r: 0.11, z: 0.06 }
         ];
-        const ruffRings = ruffSlices.map((s) => makeAnatomicalRing(
+        const ruffRings = ruffSlices.map((s, rIdx) => makeAnatomicalRing(
           new BABYLON.Vector3(0, s.y, s.z * 0.35),
           s.r,
           s.z * 0.68,
@@ -2605,12 +2603,9 @@
             return { addX: cosT * sternumPuff * 0.35, addZ: sinT * sternumPuff };
           }
         ));
-        const ruffMesh = createOrganicLoftMesh('chestRuffLoft', ruffRings, 'Chest', {
-          baseHex: state.colors.secondary,
-          material: materials.organicSkin,
-          smoothPasses: 1
+        createOrganicLoftMesh('chestRuffLoft', ruffRings, 'Chest', {
+          material: materials.secondary, smoothPasses: 1
         });
-        activeRuffMeshes.push(ruffMesh);
       } else if (torsoId === 'torso_protogen') {
         const coreRing = BABYLON.MeshBuilder.CreateTorus('cyberCoreRing', { diameter: 0.17, thickness: 0.026, tessellation: 32 }, scene);
         coreRing.rotation.x = Math.PI / 2;
@@ -2916,7 +2911,7 @@
           diameterZ: 0.048 * (hs.muzzleWidth || 1.0), segments: 20
         }, scene);
         nose.position.set(0, 0.055, 0.315 * snoutLenMul);
-        attachPartMesh(nose, 'Head', materials.noseLeather);
+        attachPartMesh(nose, 'Head', isDragon ? materials.claws : materials.noseLeather);
       } else {
         const beakTip = BABYLON.MeshBuilder.CreateCylinder('beakHook', {
           diameterTop: 0.004, diameterBottom: 0.065, height: 0.09, tessellation: 14
@@ -2926,16 +2921,44 @@
         attachPartMesh(beakTip, 'Head', materials.claws);
       }
 
-      AFStudioPBR.buildCompositeEyePair(BABYLON, scene, {
-        eyeX: 0.078 * ((state.headShape && state.headShape.width) || 1.0),
-        eyeY: 0.092 * ((state.headShape && state.headShape.height) || 1.0),
-        eyeZ: 0.105,
-        diameterX: 0.064,
-        diameterY: 0.068,
-        diameterZ: 0.054,
-        yaw: 0.22,
-        materials,
-        attachPartMesh
+      [-1, 1].forEach(side => {
+        const eyeX = side * 0.078 * ((state.headShape && state.headShape.width) || 1.0);
+        const eyeY = 0.092 * ((state.headShape && state.headShape.height) || 1.0);
+        const eyeZ = 0.105;
+        const eyeDiameter = 0.064;
+        const eyeRotY = side * 0.22;
+
+        // Layer 1: Textured amber iris + sclera ball (recessed pupil baked in iris_amber.png)
+        const eyeBall = BABYLON.MeshBuilder.CreateSphere('eyeIris_' + side, {
+          diameter: eyeDiameter, segments: 24
+        }, scene);
+        eyeBall.position.set(eyeX, eyeY, eyeZ);
+        eyeBall.rotation.set(-Math.PI / 2, eyeRotY, 0);
+        eyeBall.metadata = { eyeSpec: { rx: eyeDiameter * 0.5, ry: eyeDiameter * 0.5, rz: eyeDiameter * 0.5, rotY: eyeRotY } };
+        attachPartMesh(eyeBall, 'Head', materials.eyeIris);
+
+        // Layer 2: 1.045x Refractive Cornea Shell (IOR 1.376 per MATERIALS.md)
+        const cornea = BABYLON.MeshBuilder.CreateSphere('eyeCornea_' + side, {
+          diameter: eyeDiameter * 1.045, segments: 24
+        }, scene);
+        cornea.position.set(eyeX, eyeY, eyeZ);
+        cornea.rotation.set(-Math.PI / 2, eyeRotY, 0);
+        attachPartMesh(cornea, 'Head', materials.eyeCornea);
+
+        // Upper & lower eyelids framing the eye socket
+        const upperLid = BABYLON.MeshBuilder.CreateSphere('eyeLidUpper_' + side, {
+          diameter: eyeDiameter * 1.13, slice: 0.36, segments: 20
+        }, scene);
+        upperLid.position.set(eyeX, eyeY + 0.003, eyeZ - 0.003);
+        upperLid.rotation.set(-0.28, eyeRotY, -side * 0.10);
+        attachPartMesh(upperLid, 'Head', materials.eyelid);
+
+        const lowerLid = BABYLON.MeshBuilder.CreateSphere('eyeLidLower_' + side, {
+          diameter: eyeDiameter * 1.11, slice: 0.22, segments: 20
+        }, scene);
+        lowerLid.position.set(eyeX, eyeY - 0.003, eyeZ - 0.003);
+        lowerLid.rotation.set(Math.PI + 0.36, eyeRotY, side * 0.06);
+        attachPartMesh(lowerLid, 'Head', materials.eyelid);
       });
 
       const jawWidth = (state.headShape && state.headShape.jawWidth) || 1.0;
@@ -2957,27 +2980,17 @@
         return ring;
       });
       createOrganicLoftMesh('mandibleLoft', jawRings, 'Jaw', {
-        baseHex: state.colors.secondary,
-        material: isGryphon ? materials.claws : materials.organicSkin,
-        smoothPasses: 1
+        material: isGryphon ? materials.claws : materials.secondary, smoothPasses: 1
       });
-
-      const tongue = BABYLON.MeshBuilder.CreateSphere('mouthTongue', {
-        diameterX: 0.048 * snoutWidthMul * jawWidth,
-        diameterY: 0.014,
-        diameterZ: 0.12 * snoutLenMul,
-        segments: 12
-      }, scene);
-      tongue.position.set(0, 0.009, 0.105 * snoutLenMul);
-      attachPartMesh(tongue, 'Jaw', materials.tongueMouth);
 
       if (!isGryphon) {
         [-1, 1].forEach(side => {
-          const fang = BABYLON.MeshBuilder.CreateCylinder('lowerFang_' + (side > 0 ? 'L' : 'R'), {
+          const fang = BABYLON.MeshBuilder.CreateCylinder('lowerFang_' + side, {
             diameterTop: 0.002, diameterBottom: 0.014, height: 0.032, tessellation: 10
           }, scene);
-          fang.position.set(side * 0.032 * snoutWidthMul * jawWidth, 0.016, 0.16 * snoutLenMul);
-          attachPartMesh(fang, 'Jaw', materials.teethEnamel);
+          fang.position.set(side * 0.032 * snoutWidthMul, 0.016, 0.16 * snoutLenMul);
+          fang.isVisible = (state.drivers && state.drivers.jawOpen > 5);
+          attachPartMesh(fang, 'Jaw', materials.teeth);
         });
       }
       sculptController.finalizeHeadGeometry();
@@ -3060,19 +3073,22 @@
 
       const upperArmRings = [];
       const uStations = [
-        { t: 0.00, r: 0.082 * lScale, bicep: 0.2 },
-        { t: 0.22, r: 0.088 * lScale, bicep: 0.8 },
-        { t: 0.52, r: 0.076 * lScale, bicep: 1.0 },
-        { t: 0.82, r: 0.062 * lScale, bicep: 0.4 },
-        { t: 1.00, r: 0.056 * lScale, bicep: 0.1 }
+        { t: -0.26, cxOff: -0.068, cyOff: 0.016, r: 0.014 * lScale, bicep: 0.0 },
+        { t: -0.10, cxOff: -0.026, cyOff: 0.012, r: 0.106 * lScale, bicep: 0.1 },
+        { t: 0.00,  cxOff: 0.0,    cyOff: 0.0,   r: 0.092 * lScale, bicep: 0.25 },
+        { t: 0.22,  cxOff: 0.0,    cyOff: 0.0,   r: 0.088 * lScale, bicep: 0.8 },
+        { t: 0.52,  cxOff: 0.0,    cyOff: 0.0,   r: 0.076 * lScale, bicep: 1.0 },
+        { t: 0.82,  cxOff: 0.0,    cyOff: 0.0,   r: 0.062 * lScale, bicep: 0.4 },
+        { t: 1.00,  cxOff: 0.0,    cyOff: 0.0,   r: 0.056 * lScale, bicep: 0.1 }
       ];
       uStations.forEach(st => {
-        const cx = s * st.t * 0.24;
-        const cy = -st.t * 0.23;
+        const tPos = Math.max(0, st.t);
+        const cx = s * (tPos * 0.24 + st.cxOff);
+        const cy = -tPos * 0.23 + st.cyOff;
         upperArmRings.push(makeAnatomicalRing(
           new BABYLON.Vector3(cx, cy, 0),
           st.r,
-          st.r * 1.06,
+          st.r * 1.08,
           steps,
           (theta, cosT, sinT) => {
             const bicepPeak = sinT > 0.2 ? sinT * 0.020 * lScale * st.bicep : 0;
@@ -3176,16 +3192,19 @@
 
       const thighRings = [];
       const tStations = [
-        { t: 0.00, rx: 0.115 * lScale, rz: 0.125 * lScale, quad: 0.3 },
-        { t: 0.25, rx: 0.122 * lScale, rz: 0.132 * lScale, quad: 0.9 },
-        { t: 0.55, rx: 0.104 * lScale, rz: 0.112 * lScale, quad: 1.0 },
-        { t: 0.85, rx: 0.076 * lScale, rz: 0.080 * lScale, quad: 0.4 },
-        { t: 1.00, rx: 0.068 * lScale, rz: 0.072 * lScale, quad: 0.1 }
+        { t: -0.22, cxOff: -0.034, cyOff: 0.082, rx: 0.018 * lScale, rz: 0.020 * lScale, quad: 0.0 },
+        { t: -0.08, cxOff: -0.012, cyOff: 0.036, rx: 0.132 * lScale, rz: 0.140 * lScale, quad: 0.15 },
+        { t: 0.00,  cxOff: 0.0,    cyOff: 0.0,   rx: 0.122 * lScale, rz: 0.132 * lScale, quad: 0.3 },
+        { t: 0.25,  cxOff: 0.0,    cyOff: 0.0,   rx: 0.122 * lScale, rz: 0.132 * lScale, quad: 0.9 },
+        { t: 0.55,  cxOff: 0.0,    cyOff: 0.0,   rx: 0.104 * lScale, rz: 0.112 * lScale, quad: 1.0 },
+        { t: 0.85,  cxOff: 0.0,    cyOff: 0.0,   rx: 0.076 * lScale, rz: 0.080 * lScale, quad: 0.4 },
+        { t: 1.00,  cxOff: 0.0,    cyOff: 0.0,   rx: 0.068 * lScale, rz: 0.072 * lScale, quad: 0.1 }
       ];
       tStations.forEach(st => {
-        const cx = s * st.t * 0.01;
-        const cy = -st.t * 0.36;
-        const cz = st.t * (isDigi ? 0.10 : 0.02);
+        const tPos = Math.max(0, st.t);
+        const cx = s * (tPos * 0.01 + st.cxOff);
+        const cy = -tPos * 0.36 + st.cyOff;
+        const cz = tPos * (isDigi ? 0.10 : 0.02);
         thighRings.push(makeAnatomicalRing(
           new BABYLON.Vector3(cx, cy, cz),
           st.rx,
@@ -3421,16 +3440,13 @@
           ));
         }
 
-        const tailSegMesh = createOrganicLoftMesh('tailSegLoft_' + segIdx, rings, boneName, {
+        createOrganicLoftMesh('tailSegLoft_' + segIdx, rings, boneName, {
           undersideCountershade: !isCyber,
           tipAccentStart: segIdx === 2 ? 0.15 : 1.1,
           tipUseSecondary: isFennec,
           material: isCyber ? (segIdx === 2 ? materials.glow : materials.accent) : materials.organicSkin,
           smoothPasses: 1
         });
-        if (!isCyber && !isDragon) {
-          activeTailMeshes.push(tailSegMesh);
-        }
       });
     }
 
@@ -3456,8 +3472,11 @@
     }
 
     function updateBoneOverlayVisibility() {
+      const hasWings = state.equipped.wings && state.equipped.wings !== 'wing_none';
+      const showProcedural = state.importedGlbMeshes.length === 0 || state.externalOverlayMode;
       boneVisuals.forEach(v => {
-        v.isVisible = state.showSkeleton;
+        const isWingJoint = v.name && v.name.startsWith('joint_Wing_');
+        v.isVisible = state.showSkeleton && showProcedural && (!isWingJoint || hasWings);
         if (v.metadata && v.metadata.boneName === state.selectedBone) {
           v.scaling.setAll(1.65);
         } else {
@@ -3466,18 +3485,57 @@
       });
     }
 
+    function updateExternalModelVisibility() {
+      const hasExternal = state.importedGlbMeshes.length > 0;
+      const showProcedural = !hasExternal || state.externalOverlayMode;
+      avatarMeshGroup.forEach(m => {
+        m.isVisible = showProcedural;
+        m.isPickable = showProcedural;
+      });
+      updateBoneOverlayVisibility();
+      const bar = document.getElementById('external-model-bar');
+      if (bar) bar.classList.toggle('hidden', !hasExternal);
+      const lbl = document.getElementById('lbl-external-model');
+      if (lbl && hasExternal) lbl.textContent = `3D: ${(state.importedGlbName || 'External').slice(0, 18)}`;
+      const ovBtn = document.getElementById('btn-toggle-external-overlay');
+      if (ovBtn) ovBtn.textContent = `👁️ Overlay Avatar: ${state.externalOverlayMode ? 'ON' : 'OFF'}`;
+    }
+
+    function clearExternalGlbModel() {
+      state.importedGlbMeshes.forEach(m => {
+        try { m.dispose(); } catch (e) {}
+      });
+      state.importedGlbMeshes = [];
+      state.importedGlbName = '';
+      state.externalOverlayMode = false;
+      updateExternalModelVisibility();
+      const meshMode = document.getElementById('lbl-mesh-mode');
+      if (meshMode) meshMode.textContent = 'Real Skeleton • 4-Bone LBS';
+      const preset = SPECIES_PRESETS[state.activeSpecies];
+      const statusEl = document.getElementById('status-text');
+      if (statusEl) statusEl.textContent = `32-Bone LBS Rig Ready — ${(preset && preset.label) || state.activeSpecies}`;
+      updatePolyCounter();
+      showToast('🧹 Cleared external 3D model — restored procedural avatar');
+    }
+
     // ============================================================================
     // 7. EXTERNAL .GLB / .GLTF CUSTOM MODEL IMPORTER
     // ============================================================================
     function importExternalGlbFile(file) {
       if (!file) return;
+      if (typeof AFRecord !== 'undefined' && AFRecord.isCharacterFile(file) && typeof window.__AFImportCharacterFile === 'function') {
+        window.__AFImportCharacterFile(file);
+        return;
+      }
       showToast(`📂 Loading ${file.name} into Babylon.js Studio...`);
       const url = URL.createObjectURL(file);
-      const ext = file.name.toLowerCase().endsWith('.gltf') ? '.gltf' : '.glb';
+      const ext = file.name.toLowerCase().endsWith('.gltf') ? '.gltf' : (file.name.toLowerCase().endsWith('.obj') ? '.obj' : '.glb');
 
       BABYLON.SceneLoader.ImportMeshAsync('', '', url, scene, null, ext).then((result) => {
         state.importedGlbMeshes.forEach(m => m.dispose());
         state.importedGlbMeshes = result.meshes;
+        state.importedGlbName = file.name;
+        state.externalOverlayMode = false;
 
         let min = new BABYLON.Vector3(Infinity, Infinity, Infinity);
         let max = new BABYLON.Vector3(-Infinity, -Infinity, -Infinity);
@@ -3498,10 +3556,11 @@
           rootMesh.position.y = -min.y * targetScale;
         }
 
+        updateExternalModelVisibility();
         document.getElementById('lbl-mesh-mode').textContent = `Imported: ${file.name.slice(0, 14)}`;
-        document.getElementById('status-text').textContent = `Loaded External GLB: ${file.name} (${result.meshes.length} meshes)`;
+        document.getElementById('status-text').textContent = `Loaded External GLB: ${file.name} (${result.meshes.length} meshes — procedural avatar hidden)`;
         updatePolyCounter();
-        showToast(`✅ Imported ${file.name} onto Studio Stage!`);
+        showToast(`✅ Imported ${file.name} (procedural avatar hidden)`);
         URL.revokeObjectURL(url);
       }).catch((err) => {
         showToast(`⚠️ Could not parse ${file.name}: ${err.message || 'Check format'}`);
@@ -3613,14 +3672,11 @@
       BONE_HIERARCHY.forEach(def => {
         const node = rigNodes[def.name];
         const manual = state.manualBoneOffsets[def.name] || { rx: 0, ry: 0, rz: 0 };
-        const mrx = manual.rx ?? manual.x ?? 0;
-        const mry = manual.ry ?? manual.y ?? 0;
-        const mrz = manual.rz ?? manual.z ?? 0;
         const p = proc[def.name];
         node.rotation.set(
-          p.x + mrx * deg2rad,
-          p.y + mry * deg2rad,
-          p.z + mrz * deg2rad
+          p.x + manual.rx * deg2rad,
+          p.y + manual.ry * deg2rad,
+          p.z + manual.rz * deg2rad
         );
       });
     }
@@ -3628,14 +3684,40 @@
     // ============================================================================
     // 9. UI RENDERING, DRAG-AND-DROP & EVENT HANDLERS
     // ============================================================================
-    function showToast(msg) {
+    function showToast(msg, options) {
       const box = document.getElementById('toast-box');
-      box.textContent = msg;
-      box.classList.remove('opacity-0');
+      if (!box) return;
+      const msgEl = document.getElementById('toast-message');
+      const actBtn = document.getElementById('toast-action');
+      if (msgEl) {
+        msgEl.textContent = msg;
+      } else {
+        box.textContent = msg;
+      }
+      if (actBtn) {
+        if (options && options.actionLabel && typeof options.onAction === 'function') {
+          actBtn.textContent = options.actionLabel;
+          actBtn.classList.remove('hidden');
+          actBtn.onclick = () => {
+            options.onAction();
+            box.classList.add('opacity-0', 'pointer-events-none');
+            box.classList.remove('pointer-events-auto');
+          };
+        } else {
+          actBtn.classList.add('hidden');
+          actBtn.onclick = null;
+        }
+      }
+      box.classList.remove('opacity-0', 'pointer-events-none');
+      box.classList.add('pointer-events-auto');
       clearTimeout(window.__toastTimer);
+      const duration = (options && typeof options.duration === 'number')
+        ? options.duration
+        : (options && options.actionLabel ? 5500 : 2400);
       window.__toastTimer = setTimeout(() => {
-        box.classList.add('opacity-0');
-      }, 2200);
+        box.classList.add('opacity-0', 'pointer-events-none');
+        box.classList.remove('pointer-events-auto');
+      }, duration);
     }
 
     function isPartEquipped(part) {
@@ -3654,6 +3736,7 @@
     function _applyEquipPartCore(partId, targetSlotKey = null) {
       const part = PART_CATALOG.find(p => p.id === partId);
       if (!part) return;
+      if (window.__AFHistory) window.__AFHistory.record(`Equip ${part.name}`);
 
       let changedSlots = [];
       if (part.slot === 'arm') {
@@ -3699,6 +3782,7 @@
       }
       renderPartsGrid();
       renderSocketDropzones();
+      if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
       document.getElementById('status-text').textContent = `Equipped ${part.name} (${part.badge})`;
       showToast(`✨ Equipped: ${part.name}`);
     }
@@ -3908,9 +3992,19 @@
       });
     }
 
+    function updateSpeciesButtons() {
+      document.querySelectorAll('.species-btn').forEach(btn => {
+        const isCurrent = btn.dataset.species === state.activeSpecies;
+        btn.className = isCurrent
+          ? 'species-btn px-2.5 py-1 rounded-md text-xs font-medium bg-amber-500/20 text-amber-300 border border-amber-400/50 hover:bg-amber-500/30 transition'
+          : 'species-btn px-2.5 py-1 rounded-md text-xs font-medium bg-slate-800/80 text-slate-300 border border-slate-700 hover:border-amber-400/40 transition';
+      });
+    }
+
     function applySpeciesPreset(speciesKey) {
       const preset = SPECIES_PRESETS[speciesKey];
       if (!preset) return;
+      if (window.__AFHistory) window.__AFHistory.record(`Preset: ${preset.label}`);
       state.activeSpecies = speciesKey;
       state.baseBody = preset.baseBody || 'max';
       state.equipped = { ...preset.equipped, pelvis: (!state.adultContentEnabled && window.AFStudioLoader && AFStudioLoader.isPartAdultOnly(state.equipped.pelvis)) ? 'pelvis_smooth' : (state.equipped.pelvis || 'pelvis_smooth') };
@@ -3923,26 +4017,28 @@
       rebuildAvatarGeometry();
       renderPartsGrid();
       renderSocketDropzones();
-
-      document.querySelectorAll('.species-btn').forEach(btn => {
-        const isCurrent = btn.dataset.species === speciesKey;
-        btn.className = isCurrent
-          ? 'species-btn px-2.5 py-1 rounded-md text-xs font-medium bg-amber-500/20 text-amber-300 border border-amber-400/50 hover:bg-amber-500/30 transition'
-          : 'species-btn px-2.5 py-1 rounded-md text-xs font-medium bg-slate-800/80 text-slate-300 border border-slate-700 hover:border-amber-400/40 transition';
-      });
+      if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
 
       document.getElementById('status-text').textContent = `32-Bone LBS Rig Ready — ${preset.label}`;
-      showToast(`🧬 Loaded ${preset.label} (${BASE_BODY_PROFILES[state.baseBody].name.split(' ')[0]})`);
+      showToast(`🧬 Loaded ${preset.label} (${BASE_BODY_PROFILES[state.baseBody].name.split(' ')[0]})`, {
+        actionLabel: 'Undo',
+        onAction: () => { if (window.__AFHistory) window.__AFHistory.undo(); }
+      });
     }
 
     function syncControlsFromState() {
+      updateSpeciesButtons();
+
       ['primary', 'secondary', 'accent', 'glow', 'claws'].forEach(k => {
         const el = document.getElementById('col-' + k);
         const hex = document.getElementById('hex-' + k);
         if (el) el.value = state.colors[k];
         if (hex) hex.textContent = state.colors[k].toUpperCase();
       });
-      document.getElementById('sel-finish').value = state.colors.finish;
+      const selFinish = document.getElementById('sel-finish');
+      if (selFinish) selFinish.value = state.colors.finish;
+      const selLight = document.getElementById('sel-lighting');
+      if (selLight) selLight.value = state.lighting || 'daylight';
 
       ['height', 'torso', 'shoulders', 'muzzle', 'ears', 'limbs', 'tail', 'wings'].forEach(m => {
         const rng = document.getElementById('rng-morph-' + m);
@@ -3967,6 +4063,19 @@
         if (val) val.textContent = `${state.bodyslide[k]}%`;
       });
 
+      // Sync Procedural Pose Drivers
+      [
+        { id: 'jaw-open', key: 'jawOpen' },
+        { id: 'ear-perk', key: 'earPerk' },
+        { id: 'wing-spread', key: 'wingSpread' },
+        { id: 'tail-curl', key: 'tailCurl' }
+      ].forEach(d => {
+        const rng = document.getElementById('rng-' + d.id);
+        const val = document.getElementById('val-' + d.id);
+        if (rng) rng.value = state.drivers[d.key];
+        if (val) val.textContent = `${state.drivers[d.key]}%`;
+      });
+
       // Sync SoS Sliders
       document.getElementById('sel-pelvis-addon').value = state.equipped.pelvis || 'pelvis_smooth';
       document.getElementById('rng-sos-length').value = state.sos.length;
@@ -3981,6 +4090,10 @@
       document.getElementById('val-sos-curve').textContent = `${state.sos.curve}°`;
       document.getElementById('rng-sos-scrot').value = state.sos.scrot;
       document.getElementById('val-sos-scrot').textContent = state.sos.scrot.toFixed(2) + 'x';
+      if (state.selectedBone && document.getElementById('sel-bone')) {
+        selectBoneInUI(state.selectedBone);
+      }
+      if (materials.organicSkin) updateMaterialsFromState();
       if (window.AFStudioLoader) window.AFStudioLoader.syncCanonicalControlsFromState();
       sculptController.syncToolbarUI();
     }
@@ -3992,14 +4105,34 @@
 
       document.querySelectorAll('.base-body-btn').forEach(btn => {
         btn.addEventListener('click', () => {
+          if (window.__AFHistory) window.__AFHistory.record(`Base body: ${btn.dataset.base}`);
           state.baseBody = btn.dataset.base;
           updateBaseBodyButtons();
           rebuildAvatarGeometry();
+          if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
           const profile = BASE_BODY_PROFILES[state.baseBody];
           document.getElementById('status-text').textContent = `Base Topology: ${profile.name}`;
           showToast(`📐 Applied ${profile.name}`);
         });
       });
+
+      const undoBtn = document.getElementById('btn-undo');
+      const redoBtn = document.getElementById('btn-redo');
+      if (undoBtn) undoBtn.addEventListener('click', () => { if (window.__AFHistory) window.__AFHistory.undo(); });
+      if (redoBtn) redoBtn.addEventListener('click', () => { if (window.__AFHistory) window.__AFHistory.redo(); });
+
+      const toggleOverlayBtn = document.getElementById('btn-toggle-external-overlay');
+      if (toggleOverlayBtn) {
+        toggleOverlayBtn.addEventListener('click', () => {
+          state.externalOverlayMode = !state.externalOverlayMode;
+          updateExternalModelVisibility();
+          showToast(state.externalOverlayMode ? '👁️ Procedural avatar overlay ON' : '👁️ Procedural avatar hidden');
+        });
+      }
+      const clearExternalBtn = document.getElementById('btn-clear-external-glb');
+      if (clearExternalBtn) {
+        clearExternalBtn.addEventListener('click', clearExternalGlbModel);
+      }
 
       const fileInput = document.getElementById('file-import-glb');
       document.getElementById('btn-import-glb').addEventListener('click', () => {
@@ -4008,6 +4141,7 @@
       fileInput.addEventListener('change', (e) => {
         if (e.target.files && e.target.files[0]) {
           importExternalGlbFile(e.target.files[0]);
+          e.target.value = '';
         }
       });
 
@@ -4133,23 +4267,36 @@
 
       ['rx', 'ry', 'rz'].forEach(axis => {
         document.getElementById('rng-bone-' + axis).addEventListener('input', (e) => {
+          if (window.__AFHistory) window.__AFHistory.scheduleGesture(`Rotate ${state.selectedBone}`);
           const val = parseFloat(e.target.value);
           state.manualBoneOffsets[state.selectedBone][axis] = val;
           document.getElementById('val-bone-' + axis).textContent = `${val}°`;
+          if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
         });
       });
 
       document.getElementById('btn-reset-single-bone').addEventListener('click', () => {
+        if (window.__AFHistory) window.__AFHistory.record(`Zero ${state.selectedBone}`);
         state.manualBoneOffsets[state.selectedBone] = { rx: 0, ry: 0, rz: 0 };
         selectBoneInUI(state.selectedBone);
+        if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
+        showToast(`🦴 Zeroed ${state.selectedBone}`, {
+          actionLabel: 'Undo',
+          onAction: () => { if (window.__AFHistory) window.__AFHistory.undo(); }
+        });
       });
 
       document.getElementById('btn-reset-pose').addEventListener('click', () => {
+        if (window.__AFHistory) window.__AFHistory.record('Reset All Bones');
         Object.keys(state.manualBoneOffsets).forEach(k => {
           state.manualBoneOffsets[k] = { rx: 0, ry: 0, rz: 0 };
         });
         selectBoneInUI(state.selectedBone);
-        showToast('🦴 Reset all 32 bones to rest pose');
+        if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
+        showToast('🦴 Reset all 32 bones to rest pose', {
+          actionLabel: 'Undo',
+          onAction: () => { if (window.__AFHistory) window.__AFHistory.undo(); }
+        });
       });
 
       const driverBindings = [
@@ -4160,22 +4307,30 @@
       ];
       driverBindings.forEach(d => {
         document.getElementById('rng-' + d.id).addEventListener('input', (e) => {
+          if (window.__AFHistory) window.__AFHistory.scheduleGesture(`Driver ${d.key}`);
           state.drivers[d.key] = parseFloat(e.target.value);
           document.getElementById('val-' + d.id).textContent = `${state.drivers[d.key]}%`;
+          if (d.key === 'jawOpen') updateFangVisibility();
+          if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
         });
       });
 
       ['width', 'height', 'muzzle-width', 'muzzle-height', 'jaw-width', 'cheek', 'brow'].forEach(k => {
         const key = k === 'muzzle-width' ? 'muzzleWidth' : k === 'muzzle-height' ? 'muzzleHeight' : k === 'jaw-width' ? 'jawWidth' : k;
-        document.getElementById('rng-head-' + k).addEventListener('input', (e) => {
+        const el = document.getElementById('rng-head-' + k);
+        el.addEventListener('input', (e) => {
+          if (window.__AFHistory) window.__AFHistory.scheduleGesture(`Head ${key}`);
           state.headShape[key] = parseFloat(e.target.value);
           document.getElementById('val-head-' + k).textContent = state.headShape[key].toFixed(2) + 'x';
           if (window.AFStudioLoader) window.AFStudioLoader.applyLiveSliders();
           else scheduleAvatarUpdate({ slots: ['head'] });
+          if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
         });
+        el.addEventListener('change', () => { flushPendingAvatarUpdates(); rebuildShellFur(); });
       });
 
       document.getElementById('btn-reset-head-shape').addEventListener('click', () => {
+        if (window.__AFHistory) window.__AFHistory.record('Reset Head Shape');
         state.headShape = { width: 1.0, height: 1.0, muzzleWidth: 1.0, muzzleHeight: 1.0, jawWidth: 1.0, cheek: 1.0, brow: 1.0 };
         syncControlsFromState();
         if (window.AFStudioLoader) window.AFStudioLoader.applyLiveSliders();
@@ -4183,6 +4338,11 @@
           flushPendingAvatarUpdates();
           rebuildAvatarSlots(['head']);
         }
+        if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
+        showToast('🦊 Reset head proportions', {
+          actionLabel: 'Undo',
+          onAction: () => { if (window.__AFHistory) window.__AFHistory.undo(); }
+        });
       });
 
       const MORPH_DIRTY_MAP = {
@@ -4196,12 +4356,16 @@
         wings: { slots: ['wings'] }
       };
       ['height', 'torso', 'shoulders', 'muzzle', 'ears', 'limbs', 'tail', 'wings'].forEach(m => {
-        document.getElementById('rng-morph-' + m).addEventListener('input', (e) => {
+        const el = document.getElementById('rng-morph-' + m);
+        el.addEventListener('input', (e) => {
+          if (window.__AFHistory) window.__AFHistory.scheduleGesture(`Morph ${m}`);
           state.morphs[m] = parseFloat(e.target.value);
           document.getElementById('val-morph-' + m).textContent = state.morphs[m].toFixed(2) + 'x';
           if (window.AFStudioLoader) window.AFStudioLoader.applyLiveSliders();
           else scheduleAvatarUpdate(MORPH_DIRTY_MAP[m]);
+          if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
         });
+        el.addEventListener('change', () => { flushPendingAvatarUpdates(); rebuildShellFur(); });
       });
 
       // BodySlide .OSD Sliders — live coupled morph target influences (zero mesh rebuilds)
@@ -4214,12 +4378,16 @@
         meaner: { slots: ['head'] }
       };
       ['samson', 'samuel', 'samael', 'glutes', 'traps', 'meaner'].forEach(k => {
-        document.getElementById('rng-bsd-' + k).addEventListener('input', (e) => {
+        const el = document.getElementById('rng-bsd-' + k);
+        el.addEventListener('input', (e) => {
+          if (window.__AFHistory) window.__AFHistory.scheduleGesture(`BodySlide ${k}`);
           state.bodyslide[k] = parseFloat(e.target.value);
           document.getElementById('val-bsd-' + k).textContent = `${state.bodyslide[k]}%`;
           if (window.AFStudioLoader) window.AFStudioLoader.applyLiveSliders();
           else scheduleAvatarUpdate(BODYSLIDE_DIRTY_MAP[k]);
+          if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
         });
+        el.addEventListener('change', () => { flushPendingAvatarUpdates(); rebuildShellFur(); });
       });
 
       // SoS / XPMSE Pelvic Chain Controls
@@ -4228,44 +4396,57 @@
       });
 
       document.getElementById('rng-sos-length').addEventListener('input', (e) => {
+        if (window.__AFHistory) window.__AFHistory.scheduleGesture('SoS Length');
         state.sos.length = parseFloat(e.target.value);
         document.getElementById('val-sos-length').textContent = state.sos.length.toFixed(2) + 'x';
         scheduleAvatarUpdate({ rigPose: true, slots: ['pelvis'] });
+        if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
       });
 
       document.getElementById('rng-sos-girth').addEventListener('input', (e) => {
+        if (window.__AFHistory) window.__AFHistory.scheduleGesture('SoS Girth');
         state.sos.girth = parseFloat(e.target.value);
         document.getElementById('val-sos-girth').textContent = state.sos.girth.toFixed(2) + 'x';
         if (state.equipped.pelvis && state.equipped.pelvis !== 'pelvis_smooth') {
           scheduleAvatarUpdate({ slots: ['pelvis'] });
         }
+        if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
       });
 
       document.getElementById('rng-sos-knot').addEventListener('input', (e) => {
+        if (window.__AFHistory) window.__AFHistory.scheduleGesture('SoS Knot');
         state.sos.knot = parseFloat(e.target.value);
         document.getElementById('val-sos-knot').textContent = `${state.sos.knot}%`;
         if (state.equipped.pelvis && state.equipped.pelvis !== 'pelvis_smooth') {
           scheduleAvatarUpdate({ slots: ['pelvis'] });
         }
+        if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
       });
 
       document.getElementById('rng-sos-lift').addEventListener('input', (e) => {
+        if (window.__AFHistory) window.__AFHistory.scheduleGesture('SoS Lift');
         state.sos.lift = parseFloat(e.target.value);
         document.getElementById('val-sos-lift').textContent = `${state.sos.lift}°`;
+        if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
       });
 
       document.getElementById('rng-sos-curve').addEventListener('input', (e) => {
+        if (window.__AFHistory) window.__AFHistory.scheduleGesture('SoS Curve');
         state.sos.curve = parseFloat(e.target.value);
         document.getElementById('val-sos-curve').textContent = `${state.sos.curve}°`;
+        if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
       });
 
       document.getElementById('rng-sos-scrot').addEventListener('input', (e) => {
+        if (window.__AFHistory) window.__AFHistory.scheduleGesture('SoS Scrot');
         state.sos.scrot = parseFloat(e.target.value);
         document.getElementById('val-sos-scrot').textContent = state.sos.scrot.toFixed(2) + 'x';
         scheduleAvatarUpdate({ rigPose: true, slots: ['pelvis'] });
+        if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
       });
 
       document.getElementById('btn-reset-morphs').addEventListener('click', () => {
+        if (window.__AFHistory) window.__AFHistory.record('Reset Proportions');
         ['height', 'torso', 'shoulders', 'muzzle', 'ears', 'limbs', 'tail', 'wings'].forEach(m => {
           state.morphs[m] = 1.0;
         });
@@ -4275,10 +4456,16 @@
         syncControlsFromState();
         if (window.AFStudioLoader) window.AFStudioLoader.applyLiveSliders();
         else rebuildAvatarGeometry();
+        if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
+        showToast('📐 Reset proportions to defaults', {
+          actionLabel: 'Undo',
+          onAction: () => { if (window.__AFHistory) window.__AFHistory.undo(); }
+        });
       });
 
       ['primary', 'secondary', 'accent', 'glow', 'claws'].forEach(k => {
         document.getElementById('col-' + k).addEventListener('input', (e) => {
+          if (window.__AFHistory) window.__AFHistory.scheduleGesture(`Color ${k}`);
           state.colors[k] = e.target.value;
           document.getElementById('hex-' + k).textContent = e.target.value.toUpperCase();
           if (window.AFStudioLoader) {
@@ -4288,36 +4475,24 @@
           } else {
             scheduleAvatarUpdate({ materials: true, coatColors: true });
           }
+          if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
         });
       });
 
       document.getElementById('sel-finish').addEventListener('change', (e) => {
+        if (window.__AFHistory) window.__AFHistory.record(`Finish: ${e.target.value}`);
         state.colors.finish = e.target.value;
-        rebuildAvatarGeometry();
+        updateMaterialsFromState();
+        rebuildShellFur();
+        if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
       });
 
       document.getElementById('sel-lighting').addEventListener('change', (e) => {
-        const mode = e.target.value;
-        if (mode === 'cyber') {
-          scene.clearColor = new BABYLON.Color4(0.03, 0.05, 0.10, 1.0);
-          rimLight.diffuse = new BABYLON.Color3(0.02, 0.75, 0.90);
-          fillLight.diffuse = new BABYLON.Color3(0.96, 0.62, 0.08);
-        } else if (mode === 'solar') {
-          scene.clearColor = new BABYLON.Color4(0.12, 0.05, 0.04, 1.0);
-          rimLight.diffuse = new BABYLON.Color3(1.0, 0.45, 0.15);
-          fillLight.diffuse = new BABYLON.Color3(0.98, 0.82, 0.35);
-        } else if (mode === 'nebula') {
-          scene.clearColor = new BABYLON.Color4(0.06, 0.02, 0.12, 1.0);
-          rimLight.diffuse = new BABYLON.Color3(0.85, 0.15, 0.95);
-          fillLight.diffuse = new BABYLON.Color3(0.0, 0.95, 0.95);
-        } else {
-          scene.clearColor = new BABYLON.Color4(0.15, 0.18, 0.22, 1.0);
-          rimLight.diffuse = new BABYLON.Color3(0.9, 0.9, 0.95);
-          fillLight.diffuse = new BABYLON.Color3(0.85, 0.85, 0.85);
-        }
+        applyLightingPreset(e.target.value);
       });
 
       document.getElementById('btn-randomize').addEventListener('click', () => {
+        if (window.__AFHistory) window.__AFHistory.record('Hybridize Species');
         const pickRandom = (slot) => {
           const list = PART_CATALOG.filter(p => p.slot === slot && !p.isToggleAccessory && (!p.adultOnly || state.adultContentEnabled));
           return list[Math.floor(Math.random() * list.length)].id;
@@ -4346,7 +4521,11 @@
         rebuildAvatarGeometry();
         renderPartsGrid();
         renderSocketDropzones();
-        showToast('🎲 Generated Custom Hybrid Species!');
+        if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
+        showToast('🎲 Generated Custom Hybrid Species!', {
+          actionLabel: 'Undo',
+          onAction: () => { if (window.__AFHistory) window.__AFHistory.undo(); }
+        });
       });
 
       // Unified Social-VR (VRChat PC / Mobile) & VRM Export Modal + Automated Rank Gate
@@ -4483,12 +4662,11 @@
 
       document.getElementById('btn-export-json').addEventListener('click', () => {
         flushPendingAvatarUpdates();
-        // Pass 2: the bespoke "Rig JSON" had no loader anywhere — it
-        // could never be re-opened. Save the canonical Core record
-        // (.afchar.json), built by the Mini App bridge (window.AFBuildRecord)
-        // with the vocabulary translation applied, so the file validates
-        // and builds in the Core.
-        const record = window.AFBuildRecord();
+        if (typeof window.__AFDownloadJson === 'function') {
+          window.__AFDownloadJson();
+          return;
+        }
+        const record = window.AFBuildRecord({ step: 1e-4, maxChars: 1000000 });
         const blob = new Blob([JSON.stringify(record, null, 2)], { type: 'application/json' });
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
@@ -4653,6 +4831,7 @@
   <script src="sharecode.js"></script>
   <script src="vocabulary.js"></script>
   <script src="presets.js"></script>
+  <script src="canonical_morphs.js"></script>
   <script src="record.js"></script>
   <script>
     /* AnthroForge Mini App bridge: Telegram WebApp integration, character
@@ -4674,11 +4853,77 @@
       var canSendData = !!(tg && typeof tg.sendData === 'function' && !tg.initData);
       var inTelegram = !!(tg && (tg.initData || canSendData));
 
-      function toast(msg) {
-        if (typeof showToast === 'function') { showToast(msg); return; }
+      function toast(msg, opts) {
+        if (typeof showToast === 'function') { showToast(msg, opts); return; }
         var box = document.getElementById('toast-box');
         if (box) { box.textContent = msg; box.style.opacity = '1'; setTimeout(function () { box.style.opacity = '0'; }, 2600); }
       }
+
+      var canonicalMorphs = (window.AFCanonicalMorphs && typeof AFCanonicalMorphs.createCanonicalMorphController === 'function')
+        ? AFCanonicalMorphs.createCanonicalMorphController({
+            bundleBasePath: 'web-bundles',
+            baseId: 'makehuman_hm08',
+            getScene: function () { return typeof scene !== 'undefined' ? scene : null; },
+            getState: function () { return state; },
+            getProceduralRoot: function () { return typeof avatarRoot !== 'undefined' ? avatarRoot : null; },
+            toast: toast
+          })
+        : null;
+      window.AFCanonicalMorphController = canonicalMorphs;
+
+      function refreshAllStudioUI(record) {
+        if (typeof updateBaseBodyButtons === 'function') updateBaseBodyButtons();
+        if (typeof renderPartsGrid === 'function') renderPartsGrid();
+        if (typeof renderSocketDropzones === 'function') renderSocketDropzones();
+        if (typeof syncControlsFromState === 'function') syncControlsFromState();
+        if (typeof rebuildAvatarGeometry === 'function') rebuildAvatarGeometry();
+        if (canonicalMorphs) canonicalMorphs.syncSlidersFromState();
+        var statusEl = document.getElementById('status-text');
+        if (statusEl) {
+          var nameEl = document.getElementById('af-char-name');
+          var label = (record && record.name) || (nameEl && nameEl.value.trim()) || (SPECIES_PRESETS[state.activeSpecies] && SPECIES_PRESETS[state.activeSpecies].label) || state.activeSpecies;
+          statusEl.textContent = '32-Bone LBS Rig Ready — ' + label;
+        }
+      }
+
+      function downloadAfcharJson() {
+        if (typeof window.flushPendingAvatarUpdates === 'function') window.flushPendingAvatarUpdates();
+        var record = recordHelper.buildRecord({ step: 1e-4, maxChars: 1000000 });
+        var blob = new Blob([JSON.stringify(record, null, 2)], { type: 'application/json' });
+        var url = URL.createObjectURL(blob);
+        var a = document.createElement('a');
+        a.href = url;
+        a.download = 'anthroforge_' + (record.name || 'character').replace(/[^a-z0-9_-]/gi, '_') + '.afchar.json';
+        a.click();
+        URL.revokeObjectURL(url);
+        toast('💾 Downloaded canonical .afchar.json (Core format)!');
+      }
+
+      var historyController = AFRecord.createHistoryController({
+        state: state,
+        getName: function () {
+          var nameEl = document.getElementById('af-char-name');
+          return (nameEl && nameEl.value) || '';
+        },
+        setName: function (name) {
+          var nameEl = document.getElementById('af-char-name');
+          if (nameEl) nameEl.value = typeof name === 'string' ? name : '';
+        },
+        getCharacterId: function () { return recordHelper.getCharacterId(); },
+        setCharacterId: function (id) { recordHelper.setCharacterId(id); },
+        onRestore: function () {
+          refreshAllStudioUI();
+          autosaveController.scheduleSave();
+        },
+        onChange: function (info) {
+          var u = document.getElementById('btn-undo');
+          var r = document.getElementById('btn-redo');
+          if (u) u.disabled = !info.canUndo;
+          if (r) r.disabled = !info.canRedo;
+        },
+        onUndoToast: function (label) { toast('↩ Undid ' + (label || 'last edit')); },
+        onRedoToast: function (label) { toast('↪ Redid ' + (label || 'edit')); }
+      });
 
       var recordHelper = AFRecord.createRecordHelper({
         state: state,
@@ -4693,28 +4938,49 @@
           if (nameEl) nameEl.value = typeof name === 'string' ? name : '';
         },
         toast: toast,
-        onAfterApply: function () {
-          if (typeof updateBaseBodyButtons === 'function') updateBaseBodyButtons();
-          if (typeof renderPartsGrid === 'function') renderPartsGrid();
-          if (typeof renderSocketDropzones === 'function') renderSocketDropzones();
-          if (typeof syncControlsFromState === 'function') syncControlsFromState();
-          if (typeof rebuildAvatarGeometry === 'function') rebuildAvatarGeometry();
+        onBeforeApply: function (record) {
+          historyController.record('Import ' + ((record && record.name) || 'character'));
+        },
+        onAfterApply: function (record) {
+          refreshAllStudioUI(record);
+          autosaveController.scheduleSave();
         }
       });
 
-      async function buildCode() {
+      var autosaveController = AFRecord.createAutosaveController({
+        storageKey: 'anthroforge_autosave_miniapp_v1',
+        buildRecord: function (opts) { return recordHelper.buildRecord(opts); }
+      });
+
+      async function buildCode(options) {
         if (typeof window.flushPendingAvatarUpdates === 'function') window.flushPendingAvatarUpdates();
+        var opts = options || {};
+        var enforceTelegramLimit = opts.enforceTelegramLimit !== false;
+        if (!enforceTelegramLimit) {
+          return await AFShareCode.encodeShareCode(recordHelper.buildRecord({ step: 1e-4, maxChars: 1000000 }));
+        }
         var coarseSteps = [2e-4, 5e-4, 1e-3, 2e-3, 5e-3, 1e-2, 2e-2, 5e-2, 1e-1];
         var code = await AFShareCode.encodeShareCode(recordHelper.buildRecord());
         for (var i = 0; code.length > 4096 && i < coarseSteps.length; i++) {
           code = await AFShareCode.encodeShareCode(recordHelper.buildRecord({ step: coarseSteps[i] }));
         }
-        if (code.length > 4096) throw new Error('share code exceeds Telegram sendData limit');
+        if (code.length > 4096) throw new Error('share code exceeds Telegram sendData limit — use Copy share code or Save .afchar.json');
         return code;
       }
 
       window.AFApplyRecord = recordHelper.applyRecord;
       window.AFBuildCode = buildCode;
+      window.__AFHistory = historyController;
+      window.__AFAutosave = autosaveController;
+      window.__AFDownloadJson = downloadAfcharJson;
+      window.__AFImportCharacterFile = async function (file) {
+        try {
+          var rec = await recordHelper.importFile(file);
+          toast('✅ Opened ' + (rec.name || file.name));
+        } catch (err) {
+          toast('⛔ Could not open ' + (file && file.name ? file.name : 'file') + ': ' + (err && err.message ? err.message : String(err)));
+        }
+      };
 
       function applyTheme() {
         if (!tg) return;
@@ -4739,11 +5005,17 @@
             if (panel) panel.classList.toggle('af-collapsed');
           });
         });
-        // Copy share code fallback (works everywhere)
+        var nameInputEl = document.getElementById('af-char-name');
+        if (nameInputEl) {
+          nameInputEl.addEventListener('input', function () {
+            autosaveController.scheduleSave();
+          });
+        }
+        // Copy share code fallback (bypasses Telegram 4,096-char limit for dense sculpts)
         var copyBtn = document.getElementById('btn-copy-sharecode');
         if (copyBtn) copyBtn.addEventListener('click', async function () {
           try {
-            var code = await buildCode();
+            var code = await buildCode({ enforceTelegramLimit: false });
             if (navigator.clipboard && navigator.clipboard.writeText) {
               await navigator.clipboard.writeText(code);
             } else {
@@ -4751,7 +5023,15 @@
               ta.value = code; document.body.appendChild(ta); ta.select();
               document.execCommand('copy'); ta.remove();
             }
-            toast('📋 Share code copied (' + code.length + ' chars)');
+            if (code.length > 4096) {
+              toast('📋 Copied dense share code (' + code.length + ' chars — over Telegram limit)', {
+                actionLabel: 'Download .afchar.json',
+                onAction: downloadAfcharJson,
+                duration: 6000
+              });
+            } else {
+              toast('📋 Share code copied (' + code.length + ' chars)');
+            }
           } catch (err) { toast('⛔ Copy failed: ' + err.message); }
         });
 
@@ -4769,12 +5049,16 @@
             tg.MainButton.onClick(async function () {
               try {
                 tg.MainButton.showProgress(false);
-                var code = await buildCode();
+                var code = await buildCode({ enforceTelegramLimit: true });
                 tg.MainButton.hideProgress();
                 tg.sendData(code); /* bot receives web_app_data, saves, replies */
               } catch (err) {
                 tg.MainButton.hideProgress();
-                toast('⛔ Save failed: ' + err.message);
+                toast('⛔ Save failed: ' + err.message, {
+                  actionLabel: 'Download .afchar.json',
+                  onAction: downloadAfcharJson,
+                  duration: 6500
+                });
               }
             });
           } else {
@@ -4792,8 +5076,21 @@
           });
         }
 
-        // Import AF1- / preset (shared via AFRecord + AFShareCode.decodeShareCode).
+        // Import AF1- / .afchar.json / preset (shared via AFRecord + AFShareCode.decodeShareCode).
         recordHelper.bindImportModal();
+        if (canonicalMorphs) canonicalMorphs.mountPanel();
+        historyController.bindShortcuts(window);
+        if (window.__AF) {
+          window.__AF.history = historyController;
+          window.__AF.autosave = autosaveController;
+          window.__AF.recordHelper = recordHelper;
+          window.__AF.clearExternalGlbModel = clearExternalGlbModel;
+          window.__AF.updateExternalModelVisibility = updateExternalModelVisibility;
+        }
+        var restored = autosaveController.restoreDraft(function (rec, opts) { return recordHelper.applyRecord(rec, opts); });
+        if (restored) {
+          toast('💾 Restored local draft: ' + (restored.name || 'Unnamed'));
+        }
 
         // Cap effective devicePixelRatio at 2 for mobile GPU perf.
         var tries = 0;

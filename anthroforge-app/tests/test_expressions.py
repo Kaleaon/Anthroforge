@@ -174,7 +174,9 @@ def test_all_15_presets_have_expression_gains_and_pass_glb_gauntlet(tmp_path, li
             "brow", "lids", "snarl", "lips", "jaw", "ears", "whisker"
         }
 
-        rep = build_character(ch, library, out_path=tmp_path / f"{p.stem}.glb", run_qa=True)
+        rep = build_character(
+            ch, library, out_path=tmp_path / f"{p.stem}.glb", run_qa=True, allow_study_tier=True
+        )
         assert rep.ok is True, f"{p.name} build failed: {rep.warnings}"
         assert rep.flips_body == 0 and rep.flips_head == 0 and rep.flips_all == 0
         assert [s for s in rep.unapplied if s.startswith(("head.", "expr."))] == []
