@@ -16,7 +16,8 @@ const AFVocabulary = require(path.join(APP_ROOT, 'telegram-miniapp', 'vocabulary
 const AFPresets = require(path.join(APP_ROOT, 'telegram-miniapp', 'presets.js'));
 const AFRecord = require(path.join(APP_ROOT, 'telegram-miniapp', 'record.js'));
 const AFSculpt = require(path.join(APP_ROOT, 'telegram-miniapp', 'sculpt.js'));
-const AFStudioPBR = require(path.join(APP_ROOT, 'telegram-miniapp', 'pbr-studio.js'));
+const AFPBRStudio = require(path.join(APP_ROOT, 'telegram-miniapp', 'pbr_studio.js'));
+const AFAvatarPipeline = require(path.join(APP_ROOT, 'telegram-miniapp', 'avatar_pipeline.js'));
 
 const V2_HTML_PATH = path.join(REPO_ROOT, 'anthroforge-v2', 'anthroforge_3d_pro_v2.html');
 const MINI_HTML_PATH = path.join(APP_ROOT, 'telegram-miniapp', 'index.html');
@@ -129,7 +130,7 @@ function runNoBabylonSmoke(htmlPath, html, { withDeferredTelegram = false } = {}
 
   const errors = [];
   const context = {
-    AFShareCode, AFVocabulary, AFPresets, AFRecord, AFSculpt, AFStudioPBR,
+    AFShareCode, AFVocabulary, AFPresets, AFRecord, AFSculpt, AFPBRStudio, AFAvatarPipeline,
     console: { log() {}, warn() {}, error: (...args) => errors.push(args.join(' ')) },
     Math, Date, Number, String, Boolean, Object, Array, Set, Map,
     Float32Array, Uint8Array, Uint16Array, Uint32Array, Int8Array, Int32Array, DataView, ArrayBuffer,
@@ -206,7 +207,7 @@ function runNoBabylonSmoke(htmlPath, html, { withDeferredTelegram = false } = {}
 
   // Clicking Export .GLB must not throw and must show a clear toast
   getEl('btn-export-glb').click();
-  assert.match(getEl('toast-box').textContent, /3D viewport is unavailable/i);
+  assert.match(getEl('toast-message').textContent || getEl('toast-box').textContent, /3D viewport is unavailable/i);
 
   // Canonical .afchar.json record builder works offline without WebGL
   const rec = context.window.AFBuildRecord();
