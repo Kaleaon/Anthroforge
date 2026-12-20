@@ -19,6 +19,7 @@ const AFVocabulary = require(path.join(ROOT, 'telegram-miniapp', 'vocabulary.js'
 const AFPresets = require(path.join(ROOT, 'telegram-miniapp', 'presets.js'));
 const AFRecord = require(path.join(ROOT, 'telegram-miniapp', 'record.js'));
 const AFSculpt = require(path.join(ROOT, 'telegram-miniapp', 'sculpt.js'));
+const AFPBRStudio = require(path.join(ROOT, 'telegram-miniapp', 'pbr_studio.js'));
 const AFAvatarPipeline = require(path.join(ROOT, 'telegram-miniapp', 'avatar_pipeline.js'));
 const AFStudioPBR = require(path.join(ROOT, 'telegram-miniapp', 'pbr-studio.js'));
 
@@ -252,18 +253,13 @@ function createMiniAppHarness() {
     }
     static Minimize(a, b) { return new Vector3(Math.min(a.x, b.x), Math.min(a.y, b.y), Math.min(a.z, b.z)); }
     static Maximize(a, b) { return new Vector3(Math.max(a.x, b.x), Math.max(a.y, b.y), Math.max(a.z, b.z)); }
-    normalize() {
-      const len = Math.hypot(this.x, this.y, this.z) || 1;
-      return new Vector3(this.x / len, this.y / len, this.z / len);
-    }
-    add(o) { return new Vector3(this.x + o.x, this.y + o.y, this.z + o.z); }
-    subtract(o) { return new Vector3(this.x - o.x, this.y - o.y, this.z - o.z); }
   }
   class Color3 {
     constructor(r = 0, g = 0, b = 0) { this.r = r; this.g = g; this.b = b; }
-    set(r, g, b) { this.r = r; this.g = g; this.b = b; return this; }
     clone() { return new Color3(this.r, this.g, this.b); }
     scale(s) { return new Color3(this.r * s, this.g * s, this.b * s); }
+    toLinearSpace() { return new Color3(this.r, this.g, this.b); }
+    static Black() { return new Color3(0, 0, 0); }
     static FromHexString() { return new Color3(0.8, 0.6, 0.4); }
     static Lerp(a, b, t) { return new Color3(a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t); }
   }
@@ -314,8 +310,6 @@ function createMiniAppHarness() {
       this._indices = Uint32Array.from(indices);
       this.metadata = null;
       this.disposed = false;
-      this.isVisible = true;
-      this.receiveShadows = false;
     }
     getVerticesData(kind) { return this._buffers[kind] ? Float32Array.from(this._buffers[kind]) : null; }
     setVerticesData(kind, data) { this._buffers[kind] = Float32Array.from(data); }
@@ -323,20 +317,6 @@ function createMiniAppHarness() {
     getIndices() { return this._indices; }
     setIndices(indices) { this._indices = Uint32Array.from(indices); }
     getTotalVertices() { return this._buffers.position.length / 3; }
-    getTotalIndices() { return this._indices.length; }
-    isVerticesDataPresent(kind) { return !!this._buffers[kind]; }
-    setBoundingInfo(bi) { this._boundingInfo = bi; }
-    getBoundingInfo() {
-      return this._boundingInfo || {
-        boundingBox: {
-          minimum: new Vector3(-1, -1, -1),
-          maximum: new Vector3(1, 1, 1),
-          minimumWorld: new Vector3(-1, -1, -1),
-          maximumWorld: new Vector3(1, 1, 1),
-        },
-      };
-    }
-    refreshBoundingInfo() {}
     bakeTransformIntoVertices(m) {
       const p = this._buffers.position;
       for (let i = 0; i < p.length; i += 3) {
@@ -345,63 +325,16 @@ function createMiniAppHarness() {
         p[i + 2] = p[i + 2] * m.sz + m.tz;
       }
     }
-    bakeCurrentTransformIntoVertices() {
-      this.bakeTransformIntoVertices(this.computeWorldMatrix());
-      this.position.set(0, 0, 0);
-      this.rotation.set(0, 0, 0);
-      this.scaling.set(1, 1, 1);
-    }
+    isDisposed() { return this.disposed; }
     dispose() { this.disposed = true; }
   }
-  MockMesh.FRONTSIDE = 0;
-  MockMesh.BACKSIDE = 1;
   MockMesh.DOUBLESIDE = 2;
-  MockMesh.MergeMeshes = (meshes, disposeSource) => {
-    const pos = [];
-    const nrm = [];
-    const uv = [];
-    const col = [];
-    const tan = [];
-    const mi = [];
-    const mw = [];
-    const idx = [];
-    let offset = 0;
-    for (const m of meshes) {
-      const mp = m.getVerticesData('position') || [];
-      const mn = m.getVerticesData('normal') || [];
-      const mu = m.getVerticesData('uv') || [];
-      const mc = m.getVerticesData('color') || [];
-      const mt = m.getVerticesData('tangent') || [];
-      const mmi = m.getVerticesData('mi') || [];
-      const mmw = m.getVerticesData('mw') || [];
-      const mind = m.getIndices() || [];
-      for (let i = 0; i < mp.length; i++) pos.push(mp[i]);
-      for (let i = 0; i < mn.length; i++) nrm.push(mn[i]);
-      for (let i = 0; i < mu.length; i++) uv.push(mu[i]);
-      for (let i = 0; i < mc.length; i++) col.push(mc[i]);
-      for (let i = 0; i < mt.length; i++) tan.push(mt[i]);
-      for (let i = 0; i < mmi.length; i++) mi.push(mmi[i]);
-      for (let i = 0; i < mmw.length; i++) mw.push(mmw[i]);
-      for (let i = 0; i < mind.length; i++) idx.push(mind[i] + offset);
-      offset += mp.length / 3;
-      if (disposeSource) m.dispose();
-    }
-    const merged = new MockMesh(meshes[0]?.name || 'merged', pos, idx);
-    if (nrm.length) merged.setVerticesData('normal', nrm);
-    if (uv.length) merged.setVerticesData('uv', uv);
-    if (col.length) merged.setVerticesData('color', col);
-    if (tan.length) merged.setVerticesData('tangent', tan);
-    if (mi.length) merged.setVerticesData('mi', mi);
-    if (mw.length) merged.setVerticesData('mw', mw);
-    return merged;
-  };
   class VertexData {
     applyToMesh(mesh) {
       if (this.positions) mesh.setVerticesData('position', this.positions);
       if (this.normals) mesh.setVerticesData('normal', this.normals);
       if (this.uvs) mesh.setVerticesData('uv', this.uvs);
       if (this.colors) mesh.setVerticesData('color', this.colors);
-      if (this.tangents) mesh.setVerticesData('tangent', this.tangents);
       if (this.indices) mesh.setIndices(this.indices);
     }
   }
@@ -423,82 +356,48 @@ function createMiniAppHarness() {
     for (let i = 0; i + 2 < verts; i++) idx.push(0, i + 1, i + 2);
     return new MockMesh(name, pos, idx);
   };
-  class MockTexture {
-    constructor() { this.uScale = 1; this.vScale = 1; this.level = 1; this.hasAlpha = false; this.wrapU = 1; this.wrapV = 1; }
-    dispose() {}
-  }
-  class MockPBRMaterial {
-    constructor(name) {
-      this.name = name;
-      this.albedoColor = new Color3(1, 1, 1);
-      this.emissiveColor = new Color3(0, 0, 0);
-      this.metallic = 0;
-      this.roughness = 0.5;
-      this.alpha = 1;
-      this.alphaCutOff = 0.4;
-      this.transparencyMode = 0;
-      this.backFaceCulling = true;
-      this.needDepthPrePass = false;
-      this.separateCullingPass = false;
-      this.useRoughnessFromMetallicTextureAlpha = false;
-      this.useRoughnessFromMetallicTextureGreen = true;
-      this.useMetallnessFromMetallicTextureBlue = true;
-      this.useAmbientOcclusionFromMetallicTextureRed = false;
-      this.clearCoat = { isEnabled: false, intensity: 0, roughness: 0, indexOfRefraction: 1.5, remapF0OnInterfaceChange: false };
-      this.sheen = { isEnabled: false, intensity: 0, roughness: 0.5, color: new Color3(1, 1, 1), albedoScaling: false };
-      this.anisotropy = { isEnabled: false, intensity: 0, angle: 0, legacy: false };
-      this.subSurface = { isRefractionEnabled: false, refractionIntensity: 0, indexOfRefraction: 1.5, tintColor: new Color3(1, 1, 1), isTranslucencyEnabled: false, translucencyIntensity: 0 };
-      this.metadata = {};
-    }
-    dispose() {}
-  }
-  MockPBRMaterial.PBRMATERIAL_OPAQUE = 0;
-  MockPBRMaterial.PBRMATERIAL_ALPHATEST = 1;
-  MockPBRMaterial.PBRMATERIAL_ALPHABLEND = 2;
-  const mockEngine = {
-    runRenderLoop() {},
-    resize() {},
-    setHardwareScalingLevel() {},
-    getCaps() { return { textureHalfFloatRender: false, textureFloatRender: false, maxAnisotropy: 1 }; },
-  };
   const BABYLON = {
     Vector3, Color3, Color4, Matrix, TransformNode,
     Quaternion: { Identity: () => ({}) },
     PointerEventTypes: { POINTERDOWN: 1, POINTERMOVE: 2, POINTERUP: 4 },
-    Constants: { TEXTUREFORMAT_RGBA: 5, TEXTURETYPE_UNSIGNED_BYTE: 0, TEXTURETYPE_FLOAT: 1, TEXTURE_TRILINEAR_SAMPLINGMODE: 3, TEXTURE_CLAMP_ADDRESSMODE: 0, TEXTURE_WRAP_ADDRESSMODE: 1 },
-    Texture: Object.assign(MockTexture, { TRILINEAR_SAMPLINGMODE: 3, BILINEAR_SAMPLINGMODE: 2, WRAP_ADDRESSMODE: 1, CLAMP_ADDRESSMODE: 0 }),
-    RawTexture: Object.assign(class extends MockTexture {}, { CreateRGBATexture: () => new MockTexture() }),
-    RawCubeTexture: class extends MockTexture { constructor() { super(); this.sphericalPolynomial = null; } },
-    SphericalHarmonics: class { addLight() {} convertIncidentRadianceToIrradiance() {} preScaleForRendering() {} },
-    SphericalPolynomial: { FromHarmonics: () => ({}) },
-    HDRFiltering: class { isReady() { return false; } prefilter(tex, cb) { if (cb) cb(); return Promise.resolve(tex); } },
-    ImageProcessingConfiguration: { TONEMAPPING_ACES: 1 },
-    BoundingInfo: class { constructor(min, max) { this.minimum = min; this.maximum = max; } },
-    ShadowGenerator: class { constructor() { this.usePercentageCloserFiltering = false; this.filteringQuality = 1; this.bias = 0; this.normalBias = 0; this.darkness = 0; } addShadowCaster() {} removeShadowCaster() {} getShadowMap() { return { renderList: [] }; } },
-    VertexBuffer: { PositionKind: 'position', NormalKind: 'normal', ColorKind: 'color', UVKind: 'uv', TangentKind: 'tangent', MatricesIndicesKind: 'mi', MatricesWeightsKind: 'mw' },
+    VertexBuffer: { PositionKind: 'position', NormalKind: 'normal', ColorKind: 'color', UVKind: 'uv', MatricesIndicesKind: 'mi', MatricesWeightsKind: 'mw' },
     Mesh: MockMesh,
     VertexData,
-    Engine: Object.assign(class { runRenderLoop() {} resize() {} setHardwareScalingLevel() {} getCaps() { return mockEngine.getCaps(); } }, { TEXTUREFORMAT_RGBA: 5, TEXTURETYPE_UNSIGNED_BYTE: 0, TEXTURETYPE_FLOAT: 1, TEXTURE_TRILINEAR_SAMPLINGMODE: 3 }),
+    Engine: Object.assign(
+      class { runRenderLoop() {} resize() {} setHardwareScalingLevel() {} },
+      { TEXTUREFORMAT_RGBA: 5, TEXTURETYPE_UNSIGNED_INT: 0 },
+    ),
     Scene: class {
-      constructor() {
-        this.onPointerObservable = { add() {} };
-        this.imageProcessingConfiguration = { toneMappingEnabled: false, toneMappingType: 0, exposure: 1, contrast: 1 };
-        this.environmentTexture = null;
-        this.environmentIntensity = 1;
-        this.meshes = [];
-        this.materials = [];
-      }
-      getEngine() { return mockEngine; }
+      constructor() { this.onPointerObservable = { add() {} }; }
       registerBeforeRender() {}
       render() {}
     },
     ArcRotateCamera: class { constructor() { this.target = new Vector3(); } attachControl() {} detachControl() {} },
     HemisphericLight: class { constructor() {} },
-    DirectionalLight: class { constructor() { this.position = new Vector3(); this.diffuse = new Color3(1, 1, 1); this.specular = new Color3(1, 1, 1); } },
-    PointLight: class { constructor() { this.position = new Vector3(); this.diffuse = new Color3(1, 1, 1); this.specular = new Color3(1, 1, 1); } },
-    GlowLayer: class { constructor() { this.intensity = 0; this.customEmissiveColorSelector = null; } },
-    PBRMaterial: MockPBRMaterial,
+    DirectionalLight: class { constructor() {} },
+    PointLight: class { constructor() {} },
+    GlowLayer: class { constructor() {} },
+    Texture: Object.assign(
+      class { constructor() {} },
+      { TRILINEAR_SAMPLINGMODE: 3, WRAP_ADDRESSMODE: 1 },
+    ),
+    RawTexture: class { constructor() {} },
+    RawCubeTexture: class { constructor() {} },
     StandardMaterial: class { constructor() { this.diffuseColor = new Color3(1, 1, 1); } },
+    PBRMaterial: Object.assign(
+      class {
+        constructor(name) {
+          this.name = name || '';
+          this.albedoColor = new Color3(1, 1, 1);
+          this.emissiveColor = new Color3(0, 0, 0);
+          this.sheen = { isEnabled: false, albedoScaling: false, intensity: 0, roughness: 0, color: new Color3(1, 1, 1) };
+          this.clearCoat = { isEnabled: false, intensity: 0, roughness: 0, indexOfRefraction: 1.5 };
+          this.anisotropy = { isEnabled: false, intensity: 0 };
+          this.subSurface = { isRefractionEnabled: false, indexOfRefraction: 1.5, refractionIntensity: 0 };
+        }
+      },
+      { PBRMATERIAL_ALPHABLEND: 2 },
+    ),
     FresnelParameters: class {},
     Skeleton: class {},
     Bone: class { linkTransformNode() {} updateMatrix() {} setRestMatrix() {} },
@@ -581,7 +480,7 @@ function createMiniAppHarness() {
   getEl('af-char-name').value = 'Harness Fox';
 
   const context = {
-    BABYLON, AFShareCode, AFVocabulary, AFPresets, AFRecord, AFSculpt, AFAvatarPipeline, AFStudioPBR,
+    BABYLON, AFShareCode, AFVocabulary, AFPresets, AFRecord, AFSculpt, AFPBRStudio, AFAvatarPipeline, AFStudioPBR,
     console, Math, Date, Number, String, Boolean, Object, Array, Set, Map,
     Float32Array, Uint8Array, Uint16Array, Uint32Array, Int8Array, Int32Array, DataView, ArrayBuffer,
     TextEncoder, TextDecoder, Blob, Response, CompressionStream, DecompressionStream,
