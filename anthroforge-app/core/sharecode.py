@@ -12,6 +12,7 @@ import struct
 import zlib
 from .character import Character
 from .errors import ShareCodeError
+from .sliders import SliderRegistry, resolve_slider_provenance
 
 PREFIX = "AF1-"
 _CRC = struct.Struct(">I")
@@ -35,8 +36,13 @@ def encode(character: Character) -> str:
     return code
 
 
-def decode(code: str) -> Character:
-    """Decode an AF1 share code with bounded resource usage."""
+def decode(code: str, *, registry: SliderRegistry | None = None) -> Character:
+    """Decode an AF1 share code with bounded resource usage.
+
+    When ``registry`` is supplied, active morph licence tiers and attribution
+    metadata are recomputed from ``registry`` onto ``character.provenance``
+    so share-code imports cannot bypass licence gates.
+    """
     if not isinstance(code, str):
         raise ShareCodeError("share code must be a string")
     code = code.strip()
@@ -83,4 +89,15 @@ def decode(code: str) -> Character:
         data = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ShareCodeError(f"share code payload is not valid JSON: {exc}") from exc
-    return Character.from_dict(data)
+    char = Character.from_dict(data)
+    if registry is not None:
+        prov = resolve_slider_provenance(char.sliders, registry)
+        char.provenance = {
+            "licence_tier": prov.tier,
+            "study_sliders": list(prov.study_sliders),
+            "reference_sliders": list(prov.reference_sliders),
+            "attributed_sliders": list(prov.attributed_sliders),
+            "share_alike": prov.share_alike,
+            "recomputed_from_registry": True,
+        }
+    return char
