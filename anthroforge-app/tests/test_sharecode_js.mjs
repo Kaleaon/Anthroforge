@@ -19,6 +19,8 @@ const AFVocabulary = require(path.join(ROOT, 'telegram-miniapp', 'vocabulary.js'
 const AFPresets = require(path.join(ROOT, 'telegram-miniapp', 'presets.js'));
 const AFRecord = require(path.join(ROOT, 'telegram-miniapp', 'record.js'));
 const AFSculpt = require(path.join(ROOT, 'telegram-miniapp', 'sculpt.js'));
+const AFPBRStudio = require(path.join(ROOT, 'telegram-miniapp', 'pbr_studio.js'));
+const AFAvatarPipeline = require(path.join(ROOT, 'telegram-miniapp', 'avatar_pipeline.js'));
 const AFStudioPBR = require(path.join(ROOT, 'telegram-miniapp', 'pbr-studio.js'));
 
 const record = {
@@ -251,18 +253,13 @@ function createMiniAppHarness() {
     }
     static Minimize(a, b) { return new Vector3(Math.min(a.x, b.x), Math.min(a.y, b.y), Math.min(a.z, b.z)); }
     static Maximize(a, b) { return new Vector3(Math.max(a.x, b.x), Math.max(a.y, b.y), Math.max(a.z, b.z)); }
-    normalize() {
-      const len = Math.hypot(this.x, this.y, this.z) || 1;
-      return new Vector3(this.x / len, this.y / len, this.z / len);
-    }
-    add(o) { return new Vector3(this.x + o.x, this.y + o.y, this.z + o.z); }
-    subtract(o) { return new Vector3(this.x - o.x, this.y - o.y, this.z - o.z); }
   }
   class Color3 {
     constructor(r = 0, g = 0, b = 0) { this.r = r; this.g = g; this.b = b; }
-    set(r, g, b) { this.r = r; this.g = g; this.b = b; return this; }
     clone() { return new Color3(this.r, this.g, this.b); }
     scale(s) { return new Color3(this.r * s, this.g * s, this.b * s); }
+    toLinearSpace() { return new Color3(this.r, this.g, this.b); }
+    static Black() { return new Color3(0, 0, 0); }
     static FromHexString() { return new Color3(0.8, 0.6, 0.4); }
     static Lerp(a, b, t) { return new Color3(a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t); }
   }
@@ -313,8 +310,6 @@ function createMiniAppHarness() {
       this._indices = Uint32Array.from(indices);
       this.metadata = null;
       this.disposed = false;
-      this.isVisible = true;
-      this.receiveShadows = false;
     }
     getVerticesData(kind) { return this._buffers[kind] ? Float32Array.from(this._buffers[kind]) : null; }
     setVerticesData(kind, data) { this._buffers[kind] = Float32Array.from(data); }
@@ -322,20 +317,6 @@ function createMiniAppHarness() {
     getIndices() { return this._indices; }
     setIndices(indices) { this._indices = Uint32Array.from(indices); }
     getTotalVertices() { return this._buffers.position.length / 3; }
-    getTotalIndices() { return this._indices.length; }
-    isVerticesDataPresent(kind) { return !!this._buffers[kind]; }
-    setBoundingInfo(bi) { this._boundingInfo = bi; }
-    getBoundingInfo() {
-      return this._boundingInfo || {
-        boundingBox: {
-          minimum: new Vector3(-1, -1, -1),
-          maximum: new Vector3(1, 1, 1),
-          minimumWorld: new Vector3(-1, -1, -1),
-          maximumWorld: new Vector3(1, 1, 1),
-        },
-      };
-    }
-    refreshBoundingInfo() {}
     bakeTransformIntoVertices(m) {
       const p = this._buffers.position;
       for (let i = 0; i < p.length; i += 3) {
@@ -344,63 +325,16 @@ function createMiniAppHarness() {
         p[i + 2] = p[i + 2] * m.sz + m.tz;
       }
     }
-    bakeCurrentTransformIntoVertices() {
-      this.bakeTransformIntoVertices(this.computeWorldMatrix());
-      this.position.set(0, 0, 0);
-      this.rotation.set(0, 0, 0);
-      this.scaling.set(1, 1, 1);
-    }
+    isDisposed() { return this.disposed; }
     dispose() { this.disposed = true; }
   }
-  MockMesh.FRONTSIDE = 0;
-  MockMesh.BACKSIDE = 1;
   MockMesh.DOUBLESIDE = 2;
-  MockMesh.MergeMeshes = (meshes, disposeSource) => {
-    const pos = [];
-    const nrm = [];
-    const uv = [];
-    const col = [];
-    const tan = [];
-    const mi = [];
-    const mw = [];
-    const idx = [];
-    let offset = 0;
-    for (const m of meshes) {
-      const mp = m.getVerticesData('position') || [];
-      const mn = m.getVerticesData('normal') || [];
-      const mu = m.getVerticesData('uv') || [];
-      const mc = m.getVerticesData('color') || [];
-      const mt = m.getVerticesData('tangent') || [];
-      const mmi = m.getVerticesData('mi') || [];
-      const mmw = m.getVerticesData('mw') || [];
-      const mind = m.getIndices() || [];
-      for (let i = 0; i < mp.length; i++) pos.push(mp[i]);
-      for (let i = 0; i < mn.length; i++) nrm.push(mn[i]);
-      for (let i = 0; i < mu.length; i++) uv.push(mu[i]);
-      for (let i = 0; i < mc.length; i++) col.push(mc[i]);
-      for (let i = 0; i < mt.length; i++) tan.push(mt[i]);
-      for (let i = 0; i < mmi.length; i++) mi.push(mmi[i]);
-      for (let i = 0; i < mmw.length; i++) mw.push(mmw[i]);
-      for (let i = 0; i < mind.length; i++) idx.push(mind[i] + offset);
-      offset += mp.length / 3;
-      if (disposeSource) m.dispose();
-    }
-    const merged = new MockMesh(meshes[0]?.name || 'merged', pos, idx);
-    if (nrm.length) merged.setVerticesData('normal', nrm);
-    if (uv.length) merged.setVerticesData('uv', uv);
-    if (col.length) merged.setVerticesData('color', col);
-    if (tan.length) merged.setVerticesData('tangent', tan);
-    if (mi.length) merged.setVerticesData('mi', mi);
-    if (mw.length) merged.setVerticesData('mw', mw);
-    return merged;
-  };
   class VertexData {
     applyToMesh(mesh) {
       if (this.positions) mesh.setVerticesData('position', this.positions);
       if (this.normals) mesh.setVerticesData('normal', this.normals);
       if (this.uvs) mesh.setVerticesData('uv', this.uvs);
       if (this.colors) mesh.setVerticesData('color', this.colors);
-      if (this.tangents) mesh.setVerticesData('tangent', this.tangents);
       if (this.indices) mesh.setIndices(this.indices);
     }
   }
@@ -422,82 +356,48 @@ function createMiniAppHarness() {
     for (let i = 0; i + 2 < verts; i++) idx.push(0, i + 1, i + 2);
     return new MockMesh(name, pos, idx);
   };
-  class MockTexture {
-    constructor() { this.uScale = 1; this.vScale = 1; this.level = 1; this.hasAlpha = false; this.wrapU = 1; this.wrapV = 1; }
-    dispose() {}
-  }
-  class MockPBRMaterial {
-    constructor(name) {
-      this.name = name;
-      this.albedoColor = new Color3(1, 1, 1);
-      this.emissiveColor = new Color3(0, 0, 0);
-      this.metallic = 0;
-      this.roughness = 0.5;
-      this.alpha = 1;
-      this.alphaCutOff = 0.4;
-      this.transparencyMode = 0;
-      this.backFaceCulling = true;
-      this.needDepthPrePass = false;
-      this.separateCullingPass = false;
-      this.useRoughnessFromMetallicTextureAlpha = false;
-      this.useRoughnessFromMetallicTextureGreen = true;
-      this.useMetallnessFromMetallicTextureBlue = true;
-      this.useAmbientOcclusionFromMetallicTextureRed = false;
-      this.clearCoat = { isEnabled: false, intensity: 0, roughness: 0, indexOfRefraction: 1.5, remapF0OnInterfaceChange: false };
-      this.sheen = { isEnabled: false, intensity: 0, roughness: 0.5, color: new Color3(1, 1, 1), albedoScaling: false };
-      this.anisotropy = { isEnabled: false, intensity: 0, angle: 0, legacy: false };
-      this.subSurface = { isRefractionEnabled: false, refractionIntensity: 0, indexOfRefraction: 1.5, tintColor: new Color3(1, 1, 1), isTranslucencyEnabled: false, translucencyIntensity: 0 };
-      this.metadata = {};
-    }
-    dispose() {}
-  }
-  MockPBRMaterial.PBRMATERIAL_OPAQUE = 0;
-  MockPBRMaterial.PBRMATERIAL_ALPHATEST = 1;
-  MockPBRMaterial.PBRMATERIAL_ALPHABLEND = 2;
-  const mockEngine = {
-    runRenderLoop() {},
-    resize() {},
-    setHardwareScalingLevel() {},
-    getCaps() { return { textureHalfFloatRender: false, textureFloatRender: false, maxAnisotropy: 1 }; },
-  };
   const BABYLON = {
     Vector3, Color3, Color4, Matrix, TransformNode,
     Quaternion: { Identity: () => ({}) },
     PointerEventTypes: { POINTERDOWN: 1, POINTERMOVE: 2, POINTERUP: 4 },
-    Constants: { TEXTUREFORMAT_RGBA: 5, TEXTURETYPE_UNSIGNED_BYTE: 0, TEXTURETYPE_FLOAT: 1, TEXTURE_TRILINEAR_SAMPLINGMODE: 3, TEXTURE_CLAMP_ADDRESSMODE: 0, TEXTURE_WRAP_ADDRESSMODE: 1 },
-    Texture: Object.assign(MockTexture, { TRILINEAR_SAMPLINGMODE: 3, BILINEAR_SAMPLINGMODE: 2, WRAP_ADDRESSMODE: 1, CLAMP_ADDRESSMODE: 0 }),
-    RawTexture: Object.assign(class extends MockTexture {}, { CreateRGBATexture: () => new MockTexture() }),
-    RawCubeTexture: class extends MockTexture { constructor() { super(); this.sphericalPolynomial = null; } },
-    SphericalHarmonics: class { addLight() {} convertIncidentRadianceToIrradiance() {} preScaleForRendering() {} },
-    SphericalPolynomial: { FromHarmonics: () => ({}) },
-    HDRFiltering: class { isReady() { return false; } prefilter(tex, cb) { if (cb) cb(); return Promise.resolve(tex); } },
-    ImageProcessingConfiguration: { TONEMAPPING_ACES: 1 },
-    BoundingInfo: class { constructor(min, max) { this.minimum = min; this.maximum = max; } },
-    ShadowGenerator: class { constructor() { this.usePercentageCloserFiltering = false; this.filteringQuality = 1; this.bias = 0; this.normalBias = 0; this.darkness = 0; } addShadowCaster() {} removeShadowCaster() {} getShadowMap() { return { renderList: [] }; } },
-    VertexBuffer: { PositionKind: 'position', NormalKind: 'normal', ColorKind: 'color', UVKind: 'uv', TangentKind: 'tangent', MatricesIndicesKind: 'mi', MatricesWeightsKind: 'mw' },
+    VertexBuffer: { PositionKind: 'position', NormalKind: 'normal', ColorKind: 'color', UVKind: 'uv', MatricesIndicesKind: 'mi', MatricesWeightsKind: 'mw' },
     Mesh: MockMesh,
     VertexData,
-    Engine: Object.assign(class { runRenderLoop() {} resize() {} setHardwareScalingLevel() {} getCaps() { return mockEngine.getCaps(); } }, { TEXTUREFORMAT_RGBA: 5, TEXTURETYPE_UNSIGNED_BYTE: 0, TEXTURETYPE_FLOAT: 1, TEXTURE_TRILINEAR_SAMPLINGMODE: 3 }),
+    Engine: Object.assign(
+      class { runRenderLoop() {} resize() {} setHardwareScalingLevel() {} },
+      { TEXTUREFORMAT_RGBA: 5, TEXTURETYPE_UNSIGNED_INT: 0 },
+    ),
     Scene: class {
-      constructor() {
-        this.onPointerObservable = { add() {} };
-        this.imageProcessingConfiguration = { toneMappingEnabled: false, toneMappingType: 0, exposure: 1, contrast: 1 };
-        this.environmentTexture = null;
-        this.environmentIntensity = 1;
-        this.meshes = [];
-        this.materials = [];
-      }
-      getEngine() { return mockEngine; }
+      constructor() { this.onPointerObservable = { add() {} }; }
       registerBeforeRender() {}
       render() {}
     },
     ArcRotateCamera: class { constructor() { this.target = new Vector3(); } attachControl() {} detachControl() {} },
     HemisphericLight: class { constructor() {} },
-    DirectionalLight: class { constructor() { this.position = new Vector3(); this.diffuse = new Color3(1, 1, 1); this.specular = new Color3(1, 1, 1); } },
-    PointLight: class { constructor() { this.position = new Vector3(); this.diffuse = new Color3(1, 1, 1); this.specular = new Color3(1, 1, 1); } },
-    GlowLayer: class { constructor() { this.intensity = 0; this.customEmissiveColorSelector = null; } },
-    PBRMaterial: MockPBRMaterial,
+    DirectionalLight: class { constructor() {} },
+    PointLight: class { constructor() {} },
+    GlowLayer: class { constructor() {} },
+    Texture: Object.assign(
+      class { constructor() {} },
+      { TRILINEAR_SAMPLINGMODE: 3, WRAP_ADDRESSMODE: 1 },
+    ),
+    RawTexture: class { constructor() {} },
+    RawCubeTexture: class { constructor() {} },
     StandardMaterial: class { constructor() { this.diffuseColor = new Color3(1, 1, 1); } },
+    PBRMaterial: Object.assign(
+      class {
+        constructor(name) {
+          this.name = name || '';
+          this.albedoColor = new Color3(1, 1, 1);
+          this.emissiveColor = new Color3(0, 0, 0);
+          this.sheen = { isEnabled: false, albedoScaling: false, intensity: 0, roughness: 0, color: new Color3(1, 1, 1) };
+          this.clearCoat = { isEnabled: false, intensity: 0, roughness: 0, indexOfRefraction: 1.5 };
+          this.anisotropy = { isEnabled: false, intensity: 0 };
+          this.subSurface = { isRefractionEnabled: false, indexOfRefraction: 1.5, refractionIntensity: 0 };
+        }
+      },
+      { PBRMATERIAL_ALPHABLEND: 2 },
+    ),
     FresnelParameters: class {},
     Skeleton: class {},
     Bone: class { linkTransformNode() {} updateMatrix() {} setRestMatrix() {} },
@@ -551,7 +451,7 @@ function createMiniAppHarness() {
   getEl('af-char-name').value = 'Harness Fox';
 
   const context = {
-    BABYLON, AFShareCode, AFVocabulary, AFPresets, AFRecord, AFSculpt, AFStudioPBR,
+    BABYLON, AFShareCode, AFVocabulary, AFPresets, AFRecord, AFSculpt, AFPBRStudio, AFAvatarPipeline, AFStudioPBR,
     console, Math, Date, Number, String, Boolean, Object, Array, Set, Map,
     Float32Array, Uint8Array, Uint16Array, Uint32Array, Int8Array, Int32Array, DataView, ArrayBuffer,
     TextEncoder, TextDecoder, Blob, Response, CompressionStream, DecompressionStream,
@@ -921,7 +821,206 @@ for (const forbidden of ['AF_VOCABULARY', 'function decodeShareCode', 'AF_PRESET
   assert.ok(!v2Html.includes(forbidden), `v2 HTML must not contain inline ${forbidden}`);
 }
 
-// 16. Legacy 2-sided DOUBLESIDE loft arrays (740-vert HIGH, 500-vert BASE, 210-vert mandible)
+// 16. Clean-default reset + full state round-trip (colors, finish, species, parts, sliders, drivers, bone poses)
+//     and .afchar.json JSON text / file import without binary parser errors.
+const richState = {
+  activeSpecies: 'dragon',
+  baseBody: 'bara',
+  characterName: 'Ignis',
+  equipped: { head: 'head_dragon', ears: 'horns_dragon', torso: 'torso_dragon', tail: 'tail_dragon', pelvis: 'pelvis_smooth' },
+  colors: { primary: '#aa1122', secondary: '#ffdd44', accent: '#220011', glow: '#ff6600', claws: '#ffffaa', finish: 'scales' },
+  morphs: { height: 1.18, ears: 1.25, tail: 1.30 },
+  bodyslide: { samson: 75, samuel: 10, samael: 0, glutes: 40, traps: 55, meaner: 65 },
+  sos: { length: 1.15, girth: 1.05, knot: 45, lift: 15, curve: 20, scrot: 1.1 },
+  drivers: { jawOpen: 42, earPerk: 80, wingSpread: 90, tailCurl: 35 },
+  coreSliders: {},
+  manualBoneOffsets: {
+    Head: { rx: 12, ry: -18, rz: 4 },
+    Chest: { rx: 0, ry: 0, rz: 0 },
+    Tail_1: { rx: -25, ry: 10, rz: 0 },
+  },
+  headShape: { width: 1.15, height: 0.94, muzzleWidth: 1.22, muzzleHeight: 1.08, jawWidth: 1.19, cheek: 0.96, brow: 1.28 },
+  headSculpt: { 'head_dragon:headSnoutLoft': [0.015, -0.009, 0.022, 0, 0, 0] },
+};
+const richHelper = AFRecord.createRecordHelper({
+  state: richState,
+  source: 'web',
+  speciesPresets: SPECIES_PRESETS,
+  getName: () => richState.characterName,
+  setName: (n) => { richState.characterName = n; },
+});
+const richRecord = richHelper.buildRecord({ step: 1e-4, maxChars: 1000000 });
+assert.equal(richRecord.materials.colors.finish, 'scales');
+assert.deepEqual(richRecord.identity.pose, {
+  Head: { rx: 12, ry: -18, rz: 4 },
+  Tail_1: { rx: -25, ry: 10, rz: 0 },
+});
+
+// Import richRecord via raw .afchar.json text into a dirty state and verify zero stale values remain.
+const dirtyState = {
+  activeSpecies: 'wolf',
+  baseBody: 'maxine',
+  characterName: 'Stale Build',
+  equipped: { head: 'head_wolf', ears: 'ears_wolf', torso: 'torso_wolf', tail: 'tail_wolf', pelvis: 'pelvis_smooth' },
+  colors: { primary: '#111111', secondary: '#222222', accent: '#333333', glow: '#444444', claws: '#555555', finish: 'cyber' },
+  morphs: { height: 0.85, ears: 0.70, tail: 0.60 },
+  bodyslide: { samson: 99, samuel: 88, samael: 77, glutes: 66, traps: 55, meaner: 44 },
+  sos: { length: 1.5, girth: 1.5, knot: 90, lift: 40, curve: 40, scrot: 1.5 },
+  drivers: { jawOpen: 99, earPerk: 10, wingSpread: 5, tailCurl: 95 },
+  coreSliders: { 'body.stale.slider': 0.99 },
+  manualBoneOffsets: {
+    Head: { rx: 0, ry: 0, rz: 0 },
+    Chest: { rx: 45, ry: 30, rz: -15 },
+    Tail_1: { rx: 0, ry: 0, rz: 0 },
+  },
+  headShape: { width: 1.4, height: 1.4, muzzleWidth: 1.4, muzzleHeight: 1.4, jawWidth: 1.4, cheek: 1.4, brow: 1.4 },
+  headSculpt: { 'head_wolf:headSnoutLoft': [0.05, 0.05, 0.05] },
+};
+const dirtyHelper = AFRecord.createRecordHelper({
+  state: dirtyState,
+  source: 'web',
+  speciesPresets: SPECIES_PRESETS,
+  getName: () => dirtyState.characterName,
+  setName: (n) => { dirtyState.characterName = n; },
+});
+await dirtyHelper.importText(JSON.stringify(richRecord, null, 2));
+assert.equal(dirtyState.characterName, 'Ignis');
+assert.equal(dirtyState.activeSpecies, 'dragon');
+assert.equal(dirtyState.baseBody, 'bara');
+assert.equal(dirtyState.colors.finish, 'scales');
+assert.equal(dirtyState.colors.primary, '#aa1122');
+assert.deepEqual(dirtyState.drivers, richState.drivers);
+assert.deepEqual(dirtyState.manualBoneOffsets.Head, { rx: 12, ry: -18, rz: 4 });
+assert.deepEqual(dirtyState.manualBoneOffsets.Chest, { rx: 0, ry: 0, rz: 0 }, 'stale Chest bone pose must reset to 0');
+assert.deepEqual(dirtyState.manualBoneOffsets.Tail_1, { rx: -25, ry: 10, rz: 0 });
+assert.equal(dirtyState.coreSliders['body.stale.slider'], undefined, 'stale canonical sliders must be cleared');
+assert.equal(dirtyState.headSculpt['head_wolf:headSnoutLoft'], undefined, 'stale species sculpt must be cleared');
+
+// Verify Python Core validates richRecord (including identity.pose) cleanly under schema v1.
+const richCode = await AFShareCode.encodeShareCode(richRecord);
+const pyRichOut = execFileSync(
+  pyBin,
+  [
+    '-c',
+    [
+      'import json, sys',
+      'from core.sharecode import decode',
+      'from core.sliders import SliderRegistry',
+      'ch = decode(sys.argv[1])',
+      'rep = ch.validate(SliderRegistry.from_folder("library/sliders"))',
+      'print(json.dumps({"name": ch.name, "errors": rep.errors, "pose": ch.identity.get("pose")}))',
+    ].join('; '),
+    richCode,
+  ],
+  { cwd: ROOT, encoding: 'utf8' },
+);
+const pyRichParsed = JSON.parse(pyRichOut.trim());
+assert.equal(pyRichParsed.name, 'Ignis');
+assert.deepEqual(pyRichParsed.errors, []);
+assert.deepEqual(pyRichParsed.pose, richRecord.identity.pose);
+
+// 17. 35% of head vertices sculpted stays < 4,096 chars at 0.1 mm precision,
+//     and dense full-head sculpts bypass 4,096-char Telegram limit on clipboard copy.
+const partial35 = new Array(360 * 3).fill(0);
+for (let v = 0; v < Math.floor(360 * 0.35); v++) {
+  partial35[v * 3] = Math.sin(v * 0.21) * 0.018;
+  partial35[v * 3 + 1] = Math.cos(v * 0.17) * 0.014;
+  partial35[v * 3 + 2] = Math.sin(v * 0.11) * 0.022;
+}
+const packed35 = AFShareCode.packHeadSculpt({ 'head_fennec:headSnoutLoft': partial35 }, 'head_fennec');
+assert.equal(packed35['head_fennec:headSnoutLoft'].q, 1e-4);
+const code35 = await AFShareCode.encodeShareCode(AFVocabulary.translateRecord({
+  ...web,
+  identity: { ...web.identity, head_sculpt: packed35 },
+}).record);
+assert.ok(code35.length < 4096, `35% sculpted head share code must stay < 4096 chars, got ${code35.length}`);
+
+// Dense sculpt copy via Mini App AFBuildCode({ enforceTelegramLimit: false }) succeeds at 0.1 mm precision even > 4096 chars.
+const hugeDense = {};
+for (let m = 0; m < 6; m++) {
+  const arr = new Array(450 * 3);
+  for (let i = 0; i < arr.length; i++) arr[i] = nextRand() * 0.18;
+  hugeDense[`head_wolf:denseMesh_${m}`] = arr;
+}
+__AF.state.equipped.head = 'head_wolf';
+__AF.state.headSculpt = hugeDense;
+const denseClipboardCode = await app.AFBuildCode({ enforceTelegramLimit: false });
+assert.ok(denseClipboardCode.length > 4096, 'dense multi-mesh sculpt should exceed 4096 chars at 0.1 mm');
+const decodedDense = await AFShareCode.decodeShareCode(denseClipboardCode);
+assert.equal(decodedDense.identity.head_sculpt['head_wolf:denseMesh_0'].q, 1e-4);
+
+// 18. Bounded snapshot undo/redo (50-snapshot cap + gesture debounce + exact restore).
+const histState = makeMockState();
+histState.manualBoneOffsets = { Chest: { rx: 0, ry: 0, rz: 0 } };
+let restoreCalls = 0;
+const hist = AFRecord.createHistoryController({
+  state: histState,
+  maxSnapshots: 50,
+  onRestore: () => { restoreCalls++; },
+});
+for (let step = 1; step <= 60; step++) {
+  hist.record(`Step ${step}`);
+  histState.bodyslide.samson = step;
+}
+assert.equal(hist.getCounts().undo, 50, 'history must cap at 50 snapshots');
+assert.equal(hist.undo(), true);
+assert.equal(histState.bodyslide.samson, 59);
+assert.equal(hist.redo(), true);
+assert.equal(histState.bodyslide.samson, 60);
+assert.equal(restoreCalls, 2);
+
+// Continuous slider drag debounces into a single undo snapshot when flushed.
+hist.clear();
+histState.morphs.height = 1.0;
+hist.scheduleGesture('Drag height', 50);
+histState.morphs.height = 1.05;
+hist.scheduleGesture('Drag height', 50);
+histState.morphs.height = 1.12;
+hist.scheduleGesture('Drag height', 50);
+histState.morphs.height = 1.20;
+hist.flushGesture();
+assert.equal(hist.getCounts().undo, 1, 'continuous slider drag must coalesce into 1 snapshot');
+hist.undo();
+assert.equal(histState.morphs.height, 1.0);
+hist.redo();
+assert.equal(histState.morphs.height, 1.20);
+
+// 19. Offline localStorage autosave saves & restores draft cleanly.
+const mockStore = new Map();
+const mockStorage = {
+  getItem: (k) => (mockStore.has(k) ? mockStore.get(k) : null),
+  setItem: (k, v) => mockStore.set(k, String(v)),
+  removeItem: (k) => mockStore.delete(k),
+};
+const autosave = AFRecord.createAutosaveController({
+  storageKey: 'test_draft_v1',
+  storage: mockStorage,
+  buildRecord: (opts) => richHelper.buildRecord(opts),
+});
+assert.equal(autosave.saveNow(), true);
+const reloadState = makeMockState();
+reloadState.manualBoneOffsets = { Head: { rx: 0, ry: 0, rz: 0 }, Tail_1: { rx: 0, ry: 0, rz: 0 } };
+const reloadHelper = AFRecord.createRecordHelper({
+  state: reloadState,
+  source: 'web',
+  speciesPresets: SPECIES_PRESETS,
+  getName: () => reloadState.characterName,
+  setName: (n) => { reloadState.characterName = n; },
+});
+const restoredDraft = autosave.restoreDraft((rec, opts) => reloadHelper.applyRecord(rec, opts));
+assert.equal(restoredDraft.name, 'Ignis');
+assert.equal(reloadState.characterName, 'Ignis');
+assert.deepEqual(reloadState.manualBoneOffsets.Head, { rx: 12, ry: -18, rz: 4 });
+
+// 20. Both HTML editors expose unified persistence, undo/redo, and external model staging controls.
+for (const [label, htmlText] of [['Desktop v2', v2Html], ['Mini App', miniHtml]]) {
+  for (const id of ['af-char-name', 'btn-copy-sharecode', 'btn-undo', 'btn-redo', 'external-model-bar', 'btn-toggle-external-overlay', 'btn-clear-external-glb', 'af-import-file']) {
+    assert.ok(htmlText.includes(`id="${id}"`), `${label} HTML must contain #${id}`);
+  }
+  assert.match(htmlText, /id="file-import-glb"[^>]*accept="[^"]*\.afchar\.json/, `${label} file picker must accept .afchar.json`);
+}
+
+// 21. Legacy 2-sided DOUBLESIDE loft arrays (740-vert HIGH, 500-vert BASE, 210-vert mandible)
 //     resample accurately onto welded single-shell lofts without ring/shell scrambling.
 {
   const legacy740 = new Array(2 * 10 * 37 * 3).fill(0);
@@ -954,7 +1053,7 @@ for (const forbidden of ['AF_VOCABULARY', 'function decodeShareCode', 'AF_PRESET
   assert.equal(weldedMandible[(1 * 20 + 5) * 3 + 2], 0.008);
 }
 
-// 17. Per-axis sculpt offsets clamp cleanly to signed Int16 [-3.2768 m, +3.2767 m] without throwing
+// 22. Per-axis sculpt offsets clamp cleanly to signed Int16 [-3.2768 m, +3.2767 m] without throwing
 //     and without degrading 0.1 mm quantization precision on normal vertices.
 {
   const extreme = new Array(360 * 3).fill(0);

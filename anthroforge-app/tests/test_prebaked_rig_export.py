@@ -75,7 +75,7 @@ def test_hm08_base_packages_embed_uvs_36_bone_weights_and_landmarks(library, bas
 def test_sen_preset_exports_grounded_scaled_yup_glb_with_36_contract_joints(tmp_path, library):
     sen = Character.load(LIB / "presets" / "sen.afchar.json")
     out = tmp_path / "sen.glb"
-    rep = build_character(sen, library, out_path=out, run_qa=True)
+    rep = build_character(sen, library, out_path=out, run_qa=True, allow_study_tier=True)
     assert rep.ok is True
     assert rep.export_scale == pytest.approx(1.74, abs=1e-6)
     assert rep.qa is not None
@@ -107,7 +107,7 @@ def test_all_15_presets_pass_strict_character_qa_and_bind_pose_deviation(tmp_pat
     for pf in preset_files:
         char = Character.load(pf)
         out = tmp_path / f"{pf.stem}.glb"
-        rep = build_character(char, library, out_path=out, run_qa=True)
+        rep = build_character(char, library, out_path=out, run_qa=True, allow_study_tier=True)
         assert rep.ok is True, f"{pf.name}: build not ok"
         assert rep.qa is not None and rep.qa["blocked"] is False
         assert rep.qa["status"]["skin"] == "ok"
@@ -139,7 +139,7 @@ def test_optional_unbaked_morph_targets_core_and_mcp(tmp_path, library):
         sliders={"body.belly.protrusion": 0.75, "body.build.muscle": 0.5},
     )
     rep = build_character(
-        char, library, out_path=out_core, run_qa=True, include_morph_targets=True
+        char, library, out_path=out_core, run_qa=True, include_morph_targets=True, allow_study_tier=True
     )
     assert rep.ok is True
     assert rep.qa is not None and rep.qa["status"]["morphs"] == "ok"
@@ -170,6 +170,7 @@ def test_optional_unbaked_morph_targets_core_and_mcp(tmp_path, library):
             "path": str(LIB / "presets" / "sen.afchar.json"),
             "out": str(out_mcp),
             "include_morph_targets": True,
+            "allow_study_tier": True,
         },
     )
     assert res["ok"] is True

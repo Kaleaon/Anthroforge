@@ -281,7 +281,13 @@ def test_procedural_generators_and_morph_safe_stripes_and_scars(
     )
 
     rep_n = build_character(neutral_char, library, out_path=tmp_path / "neutral_tiger.glb", texture_size=256)
-    rep_d = build_character(deformed_char, library, out_path=tmp_path / "deformed_tiger.glb", texture_size=256)
+    rep_d = build_character(
+        deformed_char,
+        library,
+        out_path=tmp_path / "deformed_tiger.glb",
+        allow_study_tier=True,
+        texture_size=256,
+    )
     assert rep_n.ok
     assert rep_n.flips_body == 0 and rep_d.flips_body == 0
     assert rep_n.qa["blocked"] is False and rep_d.qa["blocked"] is False
@@ -386,6 +392,7 @@ def test_mcp_export_run_produces_textured_pbr_glb_for_brand_and_sen(tmp_path: Pa
         {
             "path": str(LIB / "presets" / "brand.afchar.json"),
             "out": str(out_glb),
+            "allow_study_tier": True,
         },
     )
     assert res["ok"] is True
@@ -410,6 +417,7 @@ def test_mcp_export_run_produces_textured_pbr_glb_for_brand_and_sen(tmp_path: Pa
         {
             "path": str(LIB / "presets" / "sen.afchar.json"),
             "out": str(sen_glb),
+            "allow_study_tier": True,
         },
     )
     assert res_sen["ok"] is True
@@ -428,7 +436,14 @@ def test_all_15_presets_build_and_pass_qa_gauntlet(
 ):
     char = Character.load(preset_path)
     out_glb = tmp_path / f"{preset_path.stem}.glb"
-    rep = build_character(char, library, out_path=out_glb, run_qa=True, texture_size=256)
+    rep = build_character(
+        char,
+        library,
+        out_path=out_glb,
+        allow_study_tier=True,
+        run_qa=True,
+        texture_size=256,
+    )
     assert rep.flips_body == 0
     assert rep.nonfinite_vertices == 0
     assert rep.qa is not None
@@ -449,7 +464,14 @@ def test_hm08_export_has_outward_normals_ccw_winding_and_anterior_markings(
     and composite ventral markings (e.g. Sen's chest crescent) onto the anterior chest."""
     sen = Character.load(LIB / "presets" / "sen.afchar.json")
     out_glb = tmp_path / "sen_outward.glb"
-    build_character(sen, library, out_path=out_glb, run_qa=False, texture_size=256)
+    build_character(
+        sen,
+        library,
+        out_path=out_glb,
+        allow_study_tier=True,
+        run_qa=False,
+        texture_size=256,
+    )
 
     raw = out_glb.read_bytes()
     json_len = struct.unpack_from("<I", raw, 12)[0]

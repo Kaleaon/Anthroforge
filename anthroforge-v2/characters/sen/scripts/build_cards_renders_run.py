@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
 # RUNNER for build_cards_renders.py (stage 2) — generated patched copy.
 # The original script is UNTOUCHED. It never ran in Nov 2026 because it
 # references names that only existed in build_body_fur.py's process
