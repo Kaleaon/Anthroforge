@@ -59,9 +59,9 @@ DEFAULT_TISSUE_PROFILE: dict[str, float] = {
 
 # Module-level caches guarded by _CACHE_LOCK to keep builds fast and thread-safe.
 _CACHE_LOCK = threading.RLock()
-_INSTANCE_CACHE: dict[tuple, tuple[tuple, "InstanceField"]] = {}
-_HEAD_INSTANCE_CACHE: dict[tuple, tuple[tuple[int, int], "HeadInstanceField"]] = {}
-_HEAD_BINDING_CACHE: dict[str, tuple["BasePackage", dict[str, Any]]] = {}
+_INSTANCE_CACHE: dict[tuple, tuple[tuple, InstanceField]] = {}
+_HEAD_INSTANCE_CACHE: dict[tuple, tuple[tuple[int, int], HeadInstanceField]] = {}
+_HEAD_BINDING_CACHE: dict[str, tuple[BasePackage, dict[str, Any]]] = {}
 _REST_METRICS_CACHE: dict[tuple[int, int], dict[str, Any]] = {}
 _REPAIR_TOPO_CACHE: dict[tuple[int, int, int, int], dict[str, Any]] = {}
 _HEAD_GLB_MESH_CACHE: dict[tuple[str, int, int], tuple[np.ndarray, np.ndarray, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]]] = {}
@@ -69,7 +69,7 @@ _UV_SPLIT_CACHE: dict[tuple[int, int, int], tuple[np.ndarray, np.ndarray, np.nda
 _MAX_DERIVED_CACHE_ENTRIES = 64
 
 
-def _freeze_instance_field(fld: "InstanceField") -> "InstanceField":
+def _freeze_instance_field(fld: InstanceField) -> InstanceField:
     fld._frozen = True
     fld._linear_idx.setflags(write=False)
     fld._linear_val.setflags(write=False)
@@ -96,7 +96,7 @@ def _freeze_instance_field(fld: "InstanceField") -> "InstanceField":
     return fld
 
 
-def _freeze_head_instance_field(hfld: "HeadInstanceField") -> "HeadInstanceField":
+def _freeze_head_instance_field(hfld: HeadInstanceField) -> HeadInstanceField:
     for arr in hfld.mesh_deltas.values():
         arr.setflags(write=False)
     return hfld
@@ -2593,7 +2593,7 @@ def compute_tangents(
     return out
 
 def build_gltf_material_spec(
-    record: "object",
+    record: object,
     *,
     name: str | None = None,
     base_color_hex: str | None = None,
