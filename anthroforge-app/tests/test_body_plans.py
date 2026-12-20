@@ -151,12 +151,12 @@ def test_default_biped_build_opens_zero_plan_files_and_stays_fast(tmp_path: Path
 
     ch = Character.from_dict(_base_record(name="Fast Biped"))
     # Warm base mesh cache, then verify default plan.biped still opens zero plan files
-    build_character(ch, lib, out_path=tmp_path / "warm.glb", run_qa=False)
+    build_character(ch, lib, out_path=tmp_path / "warm.glb", allow_study_tier=True, run_qa=False)
     assert len(lib.plans._cache) == 0
 
     out = tmp_path / "fast_biped.glb"
     t0 = time.perf_counter()
-    report = build_character(ch, lib, out_path=out, run_qa=False)
+    report = build_character(ch, lib, out_path=out, allow_study_tier=True, run_qa=False)
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
 
     assert out.exists() and out.stat().st_size > 1000
@@ -183,7 +183,7 @@ def test_core_glb_builds_pass_qa_gauntlet(tmp_path: Path, preset_file: str, expe
     assert ch.body_plan == expected_plan
 
     out = tmp_path / f"{preset_path.stem}.glb"
-    report = build_character(ch, lib, out_path=out, run_qa=False)
+    report = build_character(ch, lib, out_path=out, allow_study_tier=True, run_qa=False)
     assert report.body_plan == expected_plan
     assert out.exists()
 

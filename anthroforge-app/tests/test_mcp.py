@@ -46,6 +46,7 @@ def test_validate_character_merges_validation_and_coupling_warnings(tmp_path):
     exported = server.call_tool("export_run", {
         "character": char_dict,
         "out": str(tmp_path / "warn.glb"),
+        "allow_study_tier": True,
         "run_qa": False,
     })
     assert exported["warnings"][:len(validated["warnings"])] == validated["warnings"]
@@ -60,6 +61,7 @@ def test_export_run_live(tmp_path):
             "sliders": {"body.belly.protrusion": 1.0},
         },
         "out": str(out_path),
+        "allow_study_tier": True,
     })
     assert result["ok"] is True
     assert result["flips_body"] == 0
@@ -75,6 +77,7 @@ def test_export_run_live(tmp_path):
             "sliders": {"body.build.bara_strongman": 1.0},
         },
         "out": str(bara_out),
+        "allow_study_tier": True,
     })
     assert bara_res["ok"] is True
     assert bara_res["flips_body"] == 0
@@ -84,6 +87,7 @@ def test_export_run_live(tmp_path):
     brand_res = server.call_tool("export_run", {
         "path": str(APP / "library" / "presets" / "brand.afchar.json"),
         "out": str(brand_out),
+        "allow_study_tier": True,
     })
     assert brand_res["ok"] is True
     assert brand_res["flips_body"] == 0
