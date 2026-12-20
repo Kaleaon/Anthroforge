@@ -30,7 +30,7 @@ from .sliders import _load_json_folder
 
 _BASE_CACHE_LOCK = threading.RLock()
 # (resolved_pkg_path, base_id) -> ((st_mtime_ns, st_size), record_dict, BasePackage)
-_BASE_PACKAGE_CACHE: dict[tuple[str, str], tuple[tuple[int, int], dict, "BasePackage"]] = {}
+_BASE_PACKAGE_CACHE: dict[tuple[str, str], tuple[tuple[int, int], dict, BasePackage]] = {}
 
 
 def _freeze_array(arr: np.ndarray | None) -> None:
@@ -38,7 +38,7 @@ def _freeze_array(arr: np.ndarray | None) -> None:
         arr.setflags(write=False)
 
 
-def _freeze_base_package(pkg: "BasePackage") -> "BasePackage":
+def _freeze_base_package(pkg: BasePackage) -> BasePackage:
     """Mark all NumPy arrays owned by a cached BasePackage read-only."""
     _freeze_array(pkg.positions)
     _freeze_array(pkg.triangles)
