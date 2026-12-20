@@ -39,7 +39,7 @@ def sub(parent, tag, attrib=None, text=None):
 
 
 def fmt(arr):
-    return " ".join("%.6g" % float(x) for x in np.asarray(arr).ravel())
+    return " ".join(f"{float(x):.6g}" for x in np.asarray(arr).ravel())
 
 
 def sid(name):

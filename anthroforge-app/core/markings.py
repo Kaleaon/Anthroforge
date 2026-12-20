@@ -23,7 +23,7 @@ import colorsys
 import io
 import math
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Any
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
@@ -58,7 +58,7 @@ class UVAtlas:
     gutter_src_ys: np.ndarray              # (G,) intp nearest valid source rows
     gutter_src_xs: np.ndarray              # (G,) intp nearest valid source cols
 
-    def region_mask_2d(self, regions: Optional[list[str]]) -> np.ndarray:
+    def region_mask_2d(self, regions: list[str] | None) -> np.ndarray:
         """Return a smooth ``(S, S)`` float32 mask in ``[0, 1]`` for ``regions``."""
         out = np.zeros((self.size, self.size), dtype=np.float32)
         if not regions or "all" in regions:
@@ -677,7 +677,7 @@ def _encode_png(arr_uint8: np.ndarray, mode: str = "RGB") -> bytes:
 
 
 _EYE_CACHE: dict[tuple[str, str, tuple[float, float], float, int], bytes] = {}
-_SURFACE_CACHE: dict[tuple[str, int, str, str], "BakedSurfaceMaps"] = {}
+_SURFACE_CACHE: dict[tuple[str, int, str, str], BakedSurfaceMaps] = {}
 
 
 def generate_eye_texture_png(
@@ -771,9 +771,9 @@ def bake_character_surface_maps(
     character_materials: dict[str, Any],
     character_fur: dict[str, Any],
     materials_registry: MaterialRegistry,
-    fur_library: Optional[FurLibrary] = None,
+    fur_library: FurLibrary | None = None,
     *,
-    size: Optional[int] = None,
+    size: int | None = None,
 ) -> BakedSurfaceMaps:
     """Composite L0 ground + fur undertones + L1-L3 marking/decal/wear stack into PNG maps."""
     skin_cfg = (character_materials or {}).get("skin") or {}
