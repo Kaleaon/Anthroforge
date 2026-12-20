@@ -343,8 +343,8 @@ def test_local_bot_api_hol_isolation_and_batch_concurrency(tmp_path, monkeypatch
     send_delays: dict[int, float] = {}
     send_times: dict[int, float] = {}
     batch_dispatched_at = [0.0]
-    in_flight = [0]
-    max_in_flight = [0]
+    active_sends = [0]
+    max_concurrent_sends = [0]
     expected_chats = set()
     all_done = threading.Event()
     stop_event = threading.Event()
@@ -372,16 +372,16 @@ def test_local_bot_api_hol_isolation_and_batch_concurrency(tmp_path, monkeypatch
                 chat_id = int(form["chat_id"][0])
                 with state_lock:
                     delay = send_delays.get(chat_id, 0.0)
-                    in_flight[0] += 1
-                    if in_flight[0] > max_in_flight[0]:
-                        max_in_flight[0] = in_flight[0]
+                    active_sends[0] += 1
+                    if active_sends[0] > max_concurrent_sends[0]:
+                        max_concurrent_sends[0] = active_sends[0]
                 try:
                     if delay > 0:
                         time.sleep(delay)
                 finally:
                     now = time.monotonic()
                     with state_lock:
-                        in_flight[0] -= 1
+                        active_sends[0] -= 1
                         send_times[chat_id] = now
                         if expected_chats and expected_chats.issubset(send_times.keys()):
                             all_done.set()
@@ -396,10 +396,7 @@ def test_local_bot_api_hol_isolation_and_batch_concurrency(tmp_path, monkeypatch
             self.wfile.write(body)
 
     class _MockTelegramServer(ThreadingHTTPServer):
-        # Default TCPServer.request_queue_size is 5, which overflows when 8
-        # concurrent workers + the polling thread connect simultaneously,
-        # triggering Linux's 1s TCP SYN retransmit delay on loopback.
-        request_queue_size = 128
+        request_queue_size = 64
 
     server = _MockTelegramServer(("127.0.0.1", 0), MockTelegramHandler)
     port = server.server_address[1]
@@ -446,33 +443,29 @@ def test_local_bot_api_hol_isolation_and_batch_concurrency(tmp_path, monkeypatch
         )
 
         # --- Phase 2: 25-update multi-chat batch across 8 workers ---
-        per_update_delay = 0.1
         with state_lock:
             send_delays.clear()
             send_times.clear()
             batch_dispatched_at[0] = 0.0
-            max_in_flight[0] = 0
+            max_concurrent_sends[0] = active_sends[0]
             expected_chats.clear()
             all_done.clear()
             batch2 = []
             for idx in range(25):
                 cid = 100 + idx
-                send_delays[cid] = per_update_delay
+                send_delays[cid] = 0.05
                 expected_chats.add(cid)
                 batch2.append(_msg_update(5001 + idx, cid, "/app"))
             pending_updates.extend(batch2)
 
-        assert all_done.wait(timeout=10.0), "Phase 2 25-update batch did not complete in time"
+        assert all_done.wait(timeout=5.0), "Phase 2 25-update batch did not complete in time"
+        # Verify genuine concurrent worker overlap (serial execution would peak at 1)
+        # while remaining bounded by max_workers=8, without relying on a brittle
+        # wall-clock cutoff that flakes under 2-vCPU CI + fsync load.
         with state_lock:
-            peak_in_flight = max_in_flight[0]
-        assert peak_in_flight >= 2, (
-            f"Expected concurrent multi-worker execution, saw max_in_flight={peak_in_flight}"
-        )
-        batch2_elapsed_ms = (max(send_times.values()) - batch_dispatched_at[0]) * 1000.0
-        # Serial would be >= 25 * 100 ms = 2,500 ms; 8 workers finish in ~4 waves (~400 ms).
-        # Use a generous wall-clock bound well below serial to tolerate 2-vCPU CI runner jitter.
-        assert batch2_elapsed_ms < 1800.0, (
-            f"25-update multi-chat batch took too long: {batch2_elapsed_ms:.1f} ms"
+            peak_concurrency = max_concurrent_sends[0]
+        assert 4 <= peak_concurrency <= 8, (
+            f"Expected 4..8 concurrent workers in 25-update batch, observed peak={peak_concurrency}"
         )
 
         stop_event.set()

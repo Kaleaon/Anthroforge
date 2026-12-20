@@ -19,6 +19,7 @@ const AFVocabulary = require(path.join(ROOT, 'telegram-miniapp', 'vocabulary.js'
 const AFPresets = require(path.join(ROOT, 'telegram-miniapp', 'presets.js'));
 const AFRecord = require(path.join(ROOT, 'telegram-miniapp', 'record.js'));
 const AFSculpt = require(path.join(ROOT, 'telegram-miniapp', 'sculpt.js'));
+const AFAvatarPipeline = require(path.join(ROOT, 'telegram-miniapp', 'avatar_pipeline.js'));
 const AFStudioPBR = require(path.join(ROOT, 'telegram-miniapp', 'pbr-studio.js'));
 
 const record = {
@@ -551,7 +552,7 @@ function createMiniAppHarness() {
   getEl('af-char-name').value = 'Harness Fox';
 
   const context = {
-    BABYLON, AFShareCode, AFVocabulary, AFPresets, AFRecord, AFSculpt, AFStudioPBR,
+    BABYLON, AFShareCode, AFVocabulary, AFPresets, AFRecord, AFSculpt, AFAvatarPipeline, AFStudioPBR,
     console, Math, Date, Number, String, Boolean, Object, Array, Set, Map,
     Float32Array, Uint8Array, Uint16Array, Uint32Array, Int8Array, Int32Array, DataView, ArrayBuffer,
     TextEncoder, TextDecoder, Blob, Response, CompressionStream, DecompressionStream,
