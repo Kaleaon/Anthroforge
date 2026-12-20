@@ -55,7 +55,7 @@ def read_glb(path):
     """
     raw = open(path, "rb").read()
     if raw[:4] != b"glTF":
-        raise ValueError("not a GLB: %s" % path)
+        raise ValueError(f"not a GLB: {path}")
     jlen, = struct.unpack_from("<I", raw, 12)
     js = json.loads(raw[20:20 + jlen])
     off = 20 + jlen
@@ -74,7 +74,7 @@ def read_glb(path):
             return np.frombuffer(bin_, "<u4", n, o).astype(np.int64)
         if ty == "SCALAR" and ct == 5123:
             return np.frombuffer(bin_, "<u2", n, o).astype(np.int64)
-        raise ValueError("unsupported accessor %s/%s" % (ty, ct))
+        raise ValueError(f"unsupported accessor {ty}/{ct}")
 
     node_mesh = {}
     for node in js.get("nodes", []):
@@ -85,7 +85,7 @@ def read_glb(path):
         pr = m["primitives"][0]
         V = accessor(pr["attributes"]["POSITION"])
         F = accessor(pr["indices"]).reshape(-1, 3)
-        out[node_mesh.get(mi, m.get("name", "mesh%d" % mi))] = (V, F)
+        out[node_mesh.get(mi, m.get("name", f"mesh{mi:d}"))] = (V, F)
     return out
 
 

@@ -29,18 +29,22 @@ the MCP server contains no implementation; it calls this).
 
 from __future__ import annotations
 
-import json
+import importlib.util
 import os
-import subprocess
-import sys
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 
 import numpy as np
 
 from .anatomy import AnatomyLibrary, validate_character_anatomy
+from .avatar_pipeline import (
+    VALID_EXPORT_PROFILES,
+    evaluate_export_package,
+    export_avatar_package,
+)
 from .bases import BasePackage, BaseRegistry
 from .character import Character
 from .errors import GeometryError
@@ -60,7 +64,6 @@ from .geometry import (
     get_rest_mesh_metrics,
     load_instance,
     signed_volume,
-    vertex_normals_from_face_cross,
     write_glb,
 )
 from .markings import bake_character_surface_maps, generate_eye_texture_png
@@ -80,6 +83,8 @@ WORKSPACE_ROOT = APP_ROOT.parent
 DEFAULT_LIBRARY = APP_ROOT / "library"
 V2_PARTS_ROOT = WORKSPACE_ROOT / "anthroforge-v2"
 QA_GAUNTLET = WORKSPACE_ROOT / "anthroforge-v2" / "qa-gauntlet" / "validate_glb.py"
+_QA_VALIDATOR_LOCK = threading.Lock()
+_QA_VALIDATOR_CACHE: dict[Path, ModuleType] = {}
 
 # Maps PascalCase species-head-spec.md names in character.species_preset["head_sliders"]
 # to canonical head.* slider IDs when not explicitly overridden in character.sliders.
@@ -139,7 +144,7 @@ class _CachedLibraryEntry:
     materials: MaterialRegistry | None
     fur_sig: tuple[tuple[str, int, int], ...] | None
     fur: FurLibrary | None
-    library: "Library"
+    library: Library
 
 
 _LIBRARY_CACHE_LOCK = threading.RLock()
@@ -207,19 +212,19 @@ def _cached_rig_and_weights(
     return entry
 
 
-def _json_folder_signature(folder: Path) -> tuple[tuple[str, int, int], ...] | None:
+def _json_folder_signature(folder: str | Path) -> tuple[tuple[str, int, int], ...] | None:
     """Return sorted (name, st_mtime_ns, st_size) tuples for *.json files in folder."""
     try:
         with os.scandir(folder) as it:
-            entries = []
-            for entry in it:
-                if not entry.name.endswith(".json"):
-                    continue
-                st = entry.stat()
-                entries.append((entry.name, st.st_mtime_ns, st.st_size))
+            entries = [
+                (entry.name, st.st_mtime_ns, st.st_size)
+                for entry in it
+                if entry.name.endswith(".json")
+                for st in (entry.stat(),)
+            ]
     except OSError:
         return None
-    entries.sort(key=lambda item: item[0])
+    entries.sort()
     return tuple(entries)
 
 
@@ -272,20 +277,20 @@ class Library:
         """Load the library registries, reusing cached registries while the
         JSON file timestamps and byte sizes in sliders/, couplings/, bases/,
         materials/, and fur/ are unchanged."""
-        lib_path = Path(library).resolve()
-        cache_key = str(lib_path)
-        sliders_dir = lib_path / "sliders"
-        couplings_dir = lib_path / "couplings"
-        bases_dir = lib_path / "bases"
-        materials_dir = lib_path / "materials"
-        fur_dir = lib_path / "fur"
+        cache_key = os.path.realpath(os.fspath(library))
+        lib_path = Path(cache_key)
+        sliders_dir = os.path.join(cache_key, "sliders")
+        couplings_dir = os.path.join(cache_key, "couplings")
+        bases_dir = os.path.join(cache_key, "bases")
+        materials_dir = os.path.join(cache_key, "materials")
+        fur_dir = os.path.join(cache_key, "fur")
 
         with _LIBRARY_CACHE_LOCK:
             sliders_sig = _json_folder_signature(sliders_dir)
             couplings_sig = _json_folder_signature(couplings_dir)
             bases_sig = _json_folder_signature(bases_dir)
-            materials_sig = _json_folder_signature(materials_dir) if materials_dir.is_dir() else None
-            fur_sig = _json_folder_signature(fur_dir) if fur_dir.is_dir() else None
+            materials_sig = _json_folder_signature(materials_dir)
+            fur_sig = _json_folder_signature(fur_dir)
 
             entry = _LIBRARY_CACHE.get(cache_key)
             if (
@@ -304,34 +309,32 @@ class Library:
             sliders = (
                 entry.sliders
                 if (entry is not None and sliders_sig is not None and entry.sliders_sig == sliders_sig)
-                else SliderRegistry.from_folder(sliders_dir)
+                else SliderRegistry.from_folder(Path(sliders_dir))
             )
             couplings = (
                 entry.couplings
                 if (entry is not None and couplings_sig is not None and entry.couplings_sig == couplings_sig)
-                else CouplingRegistry.from_folder(couplings_dir)
+                else CouplingRegistry.from_folder(Path(couplings_dir))
             )
             bases = (
                 entry.bases
                 if (entry is not None and bases_sig is not None and entry.bases_sig == bases_sig)
-                else BaseRegistry(bases_dir)
+                else BaseRegistry(Path(bases_dir))
             )
-            if materials_dir.is_dir():
+            if entry is not None and entry.materials_sig == materials_sig:
+                materials = entry.materials
+            else:
+                materials_path = Path(materials_dir)
                 materials = (
-                    entry.materials
-                    if (entry is not None and materials_sig is not None and entry.materials_sig == materials_sig)
-                    else MaterialRegistry.from_folder(materials_dir)
+                    MaterialRegistry.from_folder(materials_path)
+                    if materials_path.is_dir()
+                    else None
                 )
+            if entry is not None and entry.fur_sig == fur_sig:
+                fur = entry.fur
             else:
-                materials = None
-            if fur_dir.is_dir():
-                fur = (
-                    entry.fur
-                    if (entry is not None and fur_sig is not None and entry.fur_sig == fur_sig)
-                    else FurLibrary(fur_dir)
-                )
-            else:
-                fur = None
+                fur_path = Path(fur_dir)
+                fur = FurLibrary(fur_path) if fur_path.is_dir() else None
             # Re-stat after loading if any signature was None (impossible if load succeeded,
             # but keeps types crisp).
             sliders_sig = sliders_sig if sliders_sig is not None else (_json_folder_signature(sliders_dir) or ())
@@ -404,6 +407,8 @@ class BuildReport:
     embedded_textures: int = 0
     glb_path: str | None = None
     qa: dict | None = None                              # qa-gauntlet verdicts
+    export_profile: str = "glb"
+    export_report: dict | None = None                   # rank & export gate verdict
 
     @property
     def ok(self) -> bool:
@@ -415,6 +420,7 @@ class BuildReport:
             and self.nonfinite_vertices == 0
             and (self.body_volume_m3 is None or self.body_volume_m3 > 0.0)
             and not (self.qa and self.qa.get("blocked"))
+            and not (self.export_report and self.export_report.get("blocked"))
         )
 
 
@@ -462,49 +468,82 @@ def _merge_warnings(report, effective) -> list[str]:
     return [w.message for w in (*report.warnings, *effective.warnings)]
 
 
-def run_qa_gauntlet(glb_path: str | Path, *, role: str = "avatar") -> dict | None:
-    """Run the QA gauntlet on one GLB and return its verdict summary,
-    or None when the gauntlet is not available on this machine."""
-    if not QA_GAUNTLET.is_file():
+def _load_qa_validator(script_path: Path) -> ModuleType | None:
+    """Load and cache the QA gauntlet validator module once per process."""
+    if not script_path.is_file():
         return None
-    import tempfile
+    resolved = script_path.resolve()
+    with _QA_VALIDATOR_LOCK:
+        cached = _QA_VALIDATOR_CACHE.get(resolved)
+        if cached is not None:
+            return cached
+        spec = importlib.util.spec_from_file_location(
+            "_anthroforge_qa_validate_glb", resolved
+        )
+        if spec is None or spec.loader is None:
+            raise ImportError(f"unable to load QA validator from {resolved}")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        if not callable(getattr(module, "validate", None)):
+            raise AttributeError(
+                f"QA validator module {resolved} does not expose a callable validate()"
+            )
+        _QA_VALIDATOR_CACHE[resolved] = module
+        return module
+
+
+def run_qa_gauntlet(glb_path: str | Path, *, role: str = "avatar") -> dict | None:
+    """Run the QA gauntlet on one GLB in process and return its verdict summary,
+    or None when the gauntlet is not available on this machine."""
+    qa_script = Path(QA_GAUNTLET)
+    if not qa_script.is_file():
+        return None
 
     glb_path = Path(glb_path)
-    with tempfile.TemporaryDirectory() as td:
-        out_dir = Path(td) / "results"
-        proc = subprocess.run(
-            [
-                sys.executable,
-                str(QA_GAUNTLET),
-                str(glb_path),
-                "--role",
-                role,
-                "--out",
-                str(out_dir),
-            ],
-            capture_output=True, text=True, timeout=300,
-        )
-        results = sorted(out_dir.glob("*.qa.json")) if out_dir.is_dir() else []
-        if not results:
-            return {"error": (proc.stderr or proc.stdout or "gauntlet produced no result")[-500:],
-                    "blocked": True}
-        data = json.loads(results[0].read_text(encoding="utf-8"))
+    try:
+        validator = _load_qa_validator(qa_script)
+        if validator is None:
+            return None
+        data = validator.validate(str(glb_path), role=role)
+    except Exception as exc:
+        return {
+            "error": f"{type(exc).__name__}: {exc}"[-500:],
+            "blocked": True,
+        }
+
+    if not isinstance(data, dict) or not isinstance(data.get("parses"), bool):
+        return {
+            "error": "gauntlet returned an invalid verdict payload",
+            "blocked": True,
+        }
+
     # Gauntlet report shape: flat fields + a `status` dict whose values
     # are ok / warn / fail per gate (parse, skin, contract, morphs,
     # textures, geometry, winding, scale, uvs, tangents, materials).
     # The block list (qa-gauntlet REPORT.md): parse failure, NaN/Inf verts,
     # external texture URIs, degenerate tris > 0.1%, invalid UVs/tangents/
     # materials, or negative-volume closed shells.
-    status = data.get("status", {}) if isinstance(data, dict) else {}
-    textures = data.get("textures", {}) if isinstance(data, dict) else {}
-    neg_vol_comps = int(data.get("negative_volume_components") or 0)
-    blocked = (
-        any(v == "fail" for v in status.values())
-        or data.get("parses") is False
-        or (data.get("nan_vertices") or 0) > 0
-        or (textures.get("external") or 0) > 0
-        or neg_vol_comps > 0
-    )
+    try:
+        status = data.get("status", {})
+        textures = data.get("textures", {})
+        if not isinstance(status, dict) or not isinstance(textures, dict):
+            return {
+                "error": "gauntlet returned malformed status or textures payload",
+                "blocked": True,
+            }
+        neg_vol_comps = int(data.get("negative_volume_components") or 0)
+        blocked = (
+            any(v == "fail" for v in status.values())
+            or data.get("parses") is False
+            or (data.get("nan_vertices") or 0) > 0
+            or (textures.get("external") or 0) > 0
+            or neg_vol_comps > 0
+        )
+    except Exception as exc:
+        return {
+            "error": f"{type(exc).__name__}: {exc}"[-500:],
+            "blocked": True,
+        }
     return {
         "file": glb_path.name,
         "role": data.get("role", role),
@@ -862,15 +901,20 @@ def build_character(
     body_plan: str | None = None,
     texture_size: int | None = None,
     include_anatomy_layers: bool = True,
+    profile: str = "glb",
 ) -> BuildReport:
     """Evaluate a character onto its base, assemble parts, and export a
-    self-contained 36-bone skinned & PBR GLB.
+    self-contained 36-bone skinned & PBR GLB (or Social-VR/VRM package).
 
     Raises ValidationError (via the report) when the character names
     sliders, materials, fur profiles, or anatomy parts that fail validation;
     GeometryError when an instance is malformed or (with ``strict``)
     when the fold gate fails.
     """
+    if profile not in VALID_EXPORT_PROFILES:
+        raise ValueError(
+            f"Unknown export profile {profile!r}; expected one of {VALID_EXPORT_PROFILES}"
+        )
     resolved_plan = _character_body_plan(character, body_plan)
     report, effective = evaluate_character(
         character,
@@ -1056,9 +1100,14 @@ def build_character(
     if head_res is not None and min_all_dot is not None:
         min_all_dot = min(min_all_dot, head_res.min_surface_dot)
     pos_yup = export_positions(positions)
+    body_def_cross_yup = -body_def_cross[:, [0, 2, 1]]
     body_tris = base.triangles[base.body_face_mask]
     body_volume_m3 = (
-        signed_volume(pos_yup, body_tris)
+        signed_volume(
+            pos_yup,
+            body_tris,
+            face_cross=body_def_cross_yup[base.body_face_mask],
+        )
         if len(body_tris) else None
     )
     if strict and (
@@ -1114,54 +1163,70 @@ def build_character(
             head_glb_meshes[mname] = (h_arr, mp.triangles)
         head_mount = head_base.neck_mount
 
+    export_report: dict | None = None
     material_ids: list[str] = []
     marking_layers: list[str] = []
     embedded_textures = 0
-    if base.has_uvs and base.uv_triangles is not None:
-        # Swapping columns [1, 2] (export_positions) has det=-1, so
-        # cross(export_positions(u), export_positions(v)) == -cross(u, v)[:, [0, 2, 1]].
-        canonical_normals = vertex_normals_from_face_cross(
-            -body_def_cross[:, [0, 2, 1]], base.triangles, len(pos_yup)
-        )
-        if library.materials is not None:
-            prims, gltf_mats, material_ids, marking_layers, embedded_textures = (
-                _build_pbr_primitives_and_materials(
-                    character,
-                    base,
-                    positions,
-                    canonical_normals,
-                    base.triangles,
-                    base.uv_triangles,
-                    library,
-                    texture_size=texture_size,
-                    pos_yup=pos_yup,
-                    joints_0=joints_0,
-                    weights_0=weights_0,
-                    morph_targets=morph_targets,
+    if profile == "glb":
+        if base.has_uvs and base.uv_triangles is not None:
+            canonical_normals = compute_vertex_normals(
+                pos_yup,
+                base.triangles,
+                face_cross=body_def_cross_yup,
+            )
+            if library.materials is not None:
+                prims, gltf_mats, material_ids, marking_layers, embedded_textures = (
+                    _build_pbr_primitives_and_materials(
+                        character,
+                        base,
+                        positions,
+                        canonical_normals,
+                        base.triangles,
+                        base.uv_triangles,
+                        library,
+                        texture_size=texture_size,
+                        pos_yup=pos_yup,
+                        joints_0=joints_0,
+                        weights_0=weights_0,
+                        morph_targets=morph_targets,
+                    )
                 )
-            )
-            glb = write_glb(
-                out_path,
-                pos_yup,
-                base.triangles,
-                primitives=prims,
-                materials=gltf_mats,
-                skin=skin_dict,
-                morph_targets=morph_targets,
-                morph_weights=morph_weights,
-                extra_primitives=extra_primitives,
-                head_meshes=head_glb_meshes,
-                head_mount=head_mount,
-                convert_frame1=False,
-            )
+                glb = write_glb(
+                    out_path,
+                    pos_yup,
+                    base.triangles,
+                    primitives=prims,
+                    materials=gltf_mats,
+                    skin=skin_dict,
+                    morph_targets=morph_targets,
+                    morph_weights=morph_weights,
+                    extra_primitives=extra_primitives,
+                    head_meshes=head_glb_meshes,
+                    head_mount=head_mount,
+                    convert_frame1=False,
+                )
+            else:
+                glb = write_glb(
+                    out_path,
+                    pos_yup,
+                    base.triangles,
+                    normals=canonical_normals,
+                    uvs=base.uvs,
+                    uv_triangles=base.uv_triangles,
+                    skin=skin_dict,
+                    morph_targets=morph_targets,
+                    morph_weights=morph_weights,
+                    extra_primitives=extra_primitives,
+                    head_meshes=head_glb_meshes,
+                    head_mount=head_mount,
+                    convert_frame1=False,
+                )
         else:
+            export_tris = clean_nondegenerate_triangles(pos_yup, base.triangles)
             glb = write_glb(
                 out_path,
                 pos_yup,
-                base.triangles,
-                normals=canonical_normals,
-                uvs=base.uvs,
-                uv_triangles=base.uv_triangles,
+                export_tris,
                 skin=skin_dict,
                 morph_targets=morph_targets,
                 morph_weights=morph_weights,
@@ -1171,20 +1236,18 @@ def build_character(
                 convert_frame1=False,
             )
     else:
-        export_tris = clean_nondegenerate_triangles(pos_yup, base.triangles)
-        glb = write_glb(
+        glb, export_report = export_avatar_package(
             out_path,
-            pos_yup,
-            export_tris,
-            skin=skin_dict,
-            morph_targets=morph_targets,
-            morph_weights=morph_weights,
-            extra_primitives=extra_primitives,
-            head_meshes=head_glb_meshes,
+            positions,
+            base.triangles,
+            profile=profile,
+            head_meshes_zup=head_glb_meshes,
             head_mount=head_mount,
-            convert_frame1=False,
+            character_name=character.name or character.id,
+            block_on_failure=True,
         )
-    qa = run_qa_gauntlet(glb) if run_qa else None
+
+    qa = run_qa_gauntlet(glb) if (run_qa and profile == "glb") else None
     warnings = _merge_warnings(report, effective) + instance_warnings + preset_head_warnings
     if unapplied:
         warnings.append(
@@ -1227,4 +1290,6 @@ def build_character(
         embedded_textures=embedded_textures,
         glb_path=str(glb),
         qa=qa,
+        export_profile=profile,
+        export_report=export_report,
     )

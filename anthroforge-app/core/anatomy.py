@@ -233,7 +233,7 @@ class _CachedAnatomyEntry:
     manifest_sigs: tuple[tuple[str, int, int], ...]
     # (part_root, raw_mesh, resolved_asset_path_or_none, asset_sig_or_none)
     lod0_entries: tuple[tuple[Path, str, Path | None, tuple[int, int] | None], ...]
-    library: "AnatomyLibrary"
+    library: AnatomyLibrary
 
 
 _ANATOMY_CACHE_LOCK = threading.RLock()
