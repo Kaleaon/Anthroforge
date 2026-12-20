@@ -40,9 +40,14 @@ from typing import Any
 import numpy as np
 
 from .anatomy import AnatomyLibrary, validate_character_anatomy
+from .avatar_pipeline import (
+    VALID_EXPORT_PROFILES,
+    evaluate_export_package,
+    export_avatar_package,
+)
 from .bases import BasePackage, BaseRegistry
 from .character import Character
-from .errors import GeometryError
+from .errors import EXPORT_VALIDATION, LICENCE_TIER, GeometryError, LicenceError
 from .fur import FurLibrary
 from .geometry import (
     build_gltf_material_spec,
@@ -55,6 +60,7 @@ from .geometry import (
     degenerate_face_mask,
     export_positions,
     face_normals,
+    face_normals_and_degenerate_mask,
     get_rest_mesh_metrics,
     load_instance,
     signed_volume,
@@ -70,7 +76,14 @@ from .rig import (
     frame1_delta_to_gltf_yup,
     frame1_to_gltf_yup,
 )
-from .sliders import ClampWarning, CouplingRegistry, SliderRegistry
+from .sliders import (
+    ClampWarning,
+    CouplingRegistry,
+    ProvenanceSummary,
+    SliderRegistry,
+    is_attributed_licence,
+    resolve_slider_provenance,
+)
 
 APP_ROOT = Path(__file__).resolve().parent.parent
 WORKSPACE_ROOT = APP_ROOT.parent
@@ -404,7 +417,12 @@ class BuildReport:
     marking_layers: list[str] = field(default_factory=list)
     embedded_textures: int = 0
     glb_path: str | None = None
+    conformance: str = "clean"
+    licence_tier: str = "build"
+    credits_path: str | None = None
     qa: dict | None = None                              # qa-gauntlet verdicts
+    export_profile: str = "glb"
+    export_report: dict | None = None                   # rank & export gate verdict
 
     @property
     def ok(self) -> bool:
@@ -416,6 +434,7 @@ class BuildReport:
             and self.nonfinite_vertices == 0
             and (self.body_volume_m3 is None or self.body_volume_m3 > 0.0)
             and not (self.qa and self.qa.get("blocked"))
+            and not (self.export_report and self.export_report.get("blocked"))
         )
 
 
@@ -487,7 +506,12 @@ def _load_qa_validator(script_path: Path) -> ModuleType | None:
         return module
 
 
-def run_qa_gauntlet(glb_path: str | Path, *, role: str = "avatar") -> dict | None:
+def run_qa_gauntlet(
+    glb_path: str | Path,
+    *,
+    role: str = "avatar",
+    reference: str | Path | None = None,
+) -> dict | None:
     """Run the QA gauntlet on one GLB in process and return its verdict summary,
     or None when the gauntlet is not available on this machine."""
     qa_script = Path(QA_GAUNTLET)
@@ -499,7 +523,10 @@ def run_qa_gauntlet(glb_path: str | Path, *, role: str = "avatar") -> dict | Non
         validator = _load_qa_validator(qa_script)
         if validator is None:
             return None
-        data = validator.validate(str(glb_path), role=role)
+        if reference is not None:
+            data = validator.validate(str(glb_path), role=role, reference=reference)
+        else:
+            data = validator.validate(str(glb_path), role=role)
     except Exception as exc:
         return {
             "error": f"{type(exc).__name__}: {exc}"[-500:],
@@ -511,13 +538,12 @@ def run_qa_gauntlet(glb_path: str | Path, *, role: str = "avatar") -> dict | Non
             "error": "gauntlet returned an invalid verdict payload",
             "blocked": True,
         }
-
     # Gauntlet report shape: flat fields + a `status` dict whose values
     # are ok / warn / fail per gate (parse, skin, contract, morphs,
     # textures, geometry, winding, scale, uvs, tangents, materials).
     # The block list (qa-gauntlet REPORT.md): parse failure, NaN/Inf verts,
-    # external texture URIs, degenerate tris > 0.1%, invalid UVs/tangents/
-    # materials, or negative-volume closed shells.
+    # external texture URIs, degenerate tris > 0.1%, reference-normal flips,
+    # invalid UVs/tangents/materials, or negative-volume closed shells.
     try:
         status = data.get("status", {})
         textures = data.get("textures", {})
@@ -527,19 +553,22 @@ def run_qa_gauntlet(glb_path: str | Path, *, role: str = "avatar") -> dict | Non
                 "blocked": True,
             }
         neg_vol_comps = int(data.get("negative_volume_components") or 0)
+        ref_flipped = int(data.get("reference_flipped_faces") or 0)
         blocked = (
-            any(v == "fail" for v in status.values())
+            bool(data.get("blocked"))
+            or any(v == "fail" for v in status.values())
             or data.get("parses") is False
             or (data.get("nan_vertices") or 0) > 0
             or (textures.get("external") or 0) > 0
             or neg_vol_comps > 0
+            or ref_flipped > 0
         )
     except Exception as exc:
         return {
             "error": f"{type(exc).__name__}: {exc}"[-500:],
             "blocked": True,
         }
-    return {
+    out = {
         "file": glb_path.name,
         "role": data.get("role", role),
         "status": status,
@@ -563,6 +592,11 @@ def run_qa_gauntlet(glb_path: str | Path, *, role: str = "avatar") -> dict | Non
         "signed_volume_m3": data.get("signed_volume_m3"),
         "blocked": blocked,
     }
+    if reference is not None:
+        out["reference_checked_faces"] = data.get("reference_checked_faces")
+        out["reference_flipped_faces"] = ref_flipped
+        out["reference_min_normal_dot"] = data.get("reference_min_normal_dot")
+    return out
 
 
 def _extract_group_submesh(
@@ -884,27 +918,91 @@ def _resolve_head_sliders(
     return head_vals, preset_warnings
 
 
+def _write_credits_file(
+    out_path: Path,
+    character: Character,
+    base_record: dict,
+    head_record: dict | None,
+    prov: ProvenanceSummary,
+    conformance: str,
+) -> Path:
+    """Write ``CREDITS.txt`` beside ``out_path`` for study-tier or attributed exports."""
+    credits_path = out_path.parent / "CREDITS.txt"
+    credits_path.parent.mkdir(parents=True, exist_ok=True)
+    lines = [
+        "AnthroForge Export Credits & Provenance",
+        "=======================================",
+        f"Character: {character.name} ({character.id})",
+        f"Export file: {out_path.name}",
+        f"Conformance: {conformance}",
+        f"Licence tier: {prov.tier}",
+    ]
+    if prov.share_alike:
+        lines.append("Share-alike: YES (CC BY-SA terms apply to derivatives)")
+    if prov.tier == "study":
+        lines.append("NOTICE: Contains study-only (internal) morphs — NOT FOR REDISTRIBUTION.")
+    lines.append("")
+    lines.append("Base Meshes:")
+    for rec in (base_record, head_record):
+        if not isinstance(rec, dict) or not rec:
+            continue
+        bprov = rec.get("provenance") or {}
+        bid = rec.get("id", "unknown")
+        blic = bprov.get("licence", "unspecified")
+        bsrc = bprov.get("source", "")
+        lines.append(f"  - {bid}: {blic}" + (f" ({bsrc})" if bsrc else ""))
+    if prov.entries:
+        lines.append("")
+        lines.append("Active Morph Provenance:")
+        for entry in prov.entries:
+            detail = f"  - {entry['slider_id']} [{entry['tier']}]: {entry['licence']}"
+            if entry.get("attribution"):
+                detail += f" — Attribution: {entry['attribution']}"
+            elif entry.get("source"):
+                detail += f" — Source: {entry['source']}"
+            lines.append(detail)
+    credits_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return credits_path
+
+
 def build_character(
     character: Character,
     library: Library,
     *,
     out_path: str | Path,
     belly_variant: str | None = None,
-    strict: bool = False,
+    strict: bool = True,
+    allow_broken: bool = False,
+    allow_study_tier: bool = False,
     run_qa: bool = True,
     adult_content_enabled: bool = False,
     body_plan: str | None = None,
     texture_size: int | None = None,
     include_anatomy_layers: bool = True,
+    profile: str = "glb",
 ) -> BuildReport:
-    """Evaluate a character onto its base, assemble parts, and export a
-    self-contained 36-bone skinned & PBR GLB.
+    """Evaluate a character onto its body and head bases, assemble parts,
+    and export a self-contained 36-bone skinned & PBR GLB (or Social-VR/VRM package).
 
     Raises ValidationError (via the report) when the character names
     sliders, materials, fur profiles, or anatomy parts that fail validation;
+    LicenceError when clean export encounters restricted licence tiers;
     GeometryError when an instance is malformed or (with ``strict``)
-    when the fold gate fails.
+    when the fold/collapse/QA gate fails.
+
+    Fail-closed defaults (APP_BLUEPRINT §11.0, §13):
+    - ``strict=True`` blocks GLB creation whenever any face flips, collapses,
+      or produces a non-positive body volume. Pass ``allow_broken=True`` for
+      diagnostic exports (stamps ``asset.extras.conformance = "broken"``).
+    - ``allow_study_tier=False`` blocks GLB creation whenever any active morph
+      carries a ``study`` or ``reference`` licence tier. Pass
+      ``allow_study_tier=True`` to opt into internal study exports (stamps
+      ``conformance = "study"`` and writes ``CREDITS.txt``).
     """
+    if profile not in VALID_EXPORT_PROFILES:
+        raise ValueError(
+            f"Unknown export profile {profile!r}; expected one of {VALID_EXPORT_PROFILES}"
+        )
     resolved_plan = _character_body_plan(character, body_plan)
     report, effective = evaluate_character(
         character,
@@ -914,6 +1012,42 @@ def build_character(
         strict_parts=strict,
     )
     report.raise_if_errors()
+
+    # 0. Resolve head sliders and enforce licence-tier gate BEFORE any file write
+    head_id_raw = character.base.get("head", "")
+    head_vals: dict[str, float] = {}
+    preset_head_warnings: list[str] = []
+    loaded_head = None
+    if head_id_raw:
+        loaded_head = library.bases.load(head_id_raw)
+        if loaded_head.is_multi_mesh:
+            head_vals, preset_head_warnings = _resolve_head_sliders(
+                character, effective.sliders, library.sliders
+            )
+
+    prov = resolve_slider_provenance(
+        effective.sliders, library.sliders, head_sliders=head_vals
+    )
+    if prov.reference_sliders:
+        offending = ", ".join(prov.reference_sliders)
+        raise LicenceError(
+            f"[{LICENCE_TIER}] build of character {character.id!r}: reference-tier "
+            f"slider(s) cannot be exported ({offending})",
+            code=LICENCE_TIER,
+            recovery="Remove reference-tier sliders from the character record before exporting.",
+        )
+    if prov.tier == "study" and not allow_study_tier:
+        offending = ", ".join(prov.study_sliders)
+        raise LicenceError(
+            f"[{LICENCE_TIER}] build of character {character.id!r}: clean export "
+            f"rejected because active morph(s) use study-only (internal) licences: "
+            f"{offending}",
+            code=LICENCE_TIER,
+            recovery=(
+                "Pass allow_study_tier=True to export a study-stamped GLB with CREDITS.txt, "
+                "or remove the restricted study-tier sliders for a clean export."
+            ),
+        )
 
     anat = validate_character_anatomy(
         character.parts,
@@ -1035,20 +1169,13 @@ def build_character(
                 break
 
     # 2. Layered Head Composition & Part Re-Seating
-    head_id_raw = character.base.get("head", "")
     head_base = None
     head_res = None
-    preset_head_warnings: list[str] = []
-    if head_id_raw:
-        loaded_head = library.bases.load(head_id_raw)
-        if loaded_head.is_multi_mesh:
-            head_base = loaded_head
-            head_vals, preset_head_warnings = _resolve_head_sliders(
-                character, effective.sliders, library.sliders
-            )
-            head_res = compose_head_fields(
-                head_base, head_vals, library.sliders, WORKSPACE_ROOT
-            )
+    if loaded_head is not None and loaded_head.is_multi_mesh:
+        head_base = loaded_head
+        head_res = compose_head_fields(
+            head_base, head_vals, library.sliders, WORKSPACE_ROOT
+        )
 
     applied = sorted(set(body_res.applied) | set(head_res.applied if head_res else ()))
     unapplied = sorted(set(body_res.unapplied) | set(head_res.unapplied if head_res else ()))
@@ -1060,11 +1187,15 @@ def build_character(
             nonfinite_vertices += int((~np.isfinite(hpos).all(axis=1)).sum())
     if nonfinite_vertices:
         raise GeometryError(
-            f"build of character {character.id!r} on base {base.id!r}: "
-            f"{nonfinite_vertices} vertices contain NaN or infinity"
+            f"[{EXPORT_VALIDATION}] build of character {character.id!r} on base {base.id!r}: "
+            f"{nonfinite_vertices} vertices contain NaN or infinity",
+            code=EXPORT_VALIDATION,
+            recovery="Check slider values and target instances for non-finite coordinates.",
         )
     body_rest_m = get_rest_mesh_metrics(base.positions, base.triangles)
-    body_def_dmask = degenerate_face_mask(positions, base.triangles)
+    body_def_normals, body_def_dmask, body_def_cross = face_normals_and_degenerate_mask(
+        positions, base.triangles, return_cross=True
+    )
     base_degenerate_faces = body_rest_m["degen_count"]
     degenerate_faces = int(body_def_dmask.sum())
     new_degenerate_faces = int((body_def_dmask & ~body_rest_m["degen_mask"]).sum())
@@ -1076,7 +1207,7 @@ def build_character(
     dots = np.einsum(
         "ij,ij->i",
         body_rest_m["normals"],
-        face_normals(positions, base.triangles),
+        body_def_normals,
     )
     body_dots = dots[base.body_face_mask]
     flips_body = int((body_dots < 0).sum())
@@ -1087,30 +1218,78 @@ def build_character(
     min_all_dot = float(dots.min()) if len(dots) else None
     if head_res is not None and min_all_dot is not None:
         min_all_dot = min(min_all_dot, head_res.min_surface_dot)
+    pos_yup = export_positions(positions)
+    body_def_cross_yup = -body_def_cross[:, [0, 2, 1]]
     body_tris = base.triangles[base.body_face_mask]
     body_volume_m3 = (
-        signed_volume(export_positions(positions), body_tris)
+        signed_volume(
+            pos_yup,
+            body_tris,
+            face_cross=body_def_cross_yup[base.body_face_mask],
+        )
         if len(body_tris) else None
     )
-    if strict and (
-        flips_all
+    geometry_broken = bool(
+        flips_body
+        or flips_head
+        or flips_all
         or new_degenerate_faces
         or (body_volume_m3 is not None and body_volume_m3 <= 0.0)
-    ):
+    )
+    if strict and not allow_broken and geometry_broken:
+        offending_str = (
+            ", ".join(f"{sid}={effective.sliders.get(sid, head_vals.get(sid, 0.0)):.3g}" for sid in applied)
+            if applied else "none"
+        )
         raise GeometryError(
-            f"build of character {character.id!r} on base {base.id!r}: "
-            f"geometry gate failed — {flips_all} flipped faces across the full mesh, "
+            f"[{EXPORT_VALIDATION}] build of character {character.id!r} on base {base.id!r}: "
+            f"geometry gate failed — {flips_body} body flips, {flips_all} flipped faces across the full mesh, "
             f"{new_degenerate_faces} newly degenerate faces, "
-            f"body signed volume {body_volume_m3!r} m^3"
+            f"body signed volume {body_volume_m3!r} m^3; active sliders: {offending_str}",
+            code=EXPORT_VALIDATION,
+            recovery=(
+                "Reduce or reset the active sliders into their safe range, or pass "
+                "allow_broken=True to write a diagnostic GLB stamped conformance='broken'."
+            ),
         )
 
-    # 4. Skinned + PBR + Multi-Node GLB Export
+    # 4. Conformance Stamp, Credits File, & Skinned + PBR + Multi-Node GLB Export
+    conformance = "broken" if geometry_broken else ("study" if prov.tier == "study" else "clean")
+    base_attr, base_sa = is_attributed_licence(base.record.get("provenance") if isinstance(base.record, dict) else None)
+    head_attr, head_sa = is_attributed_licence(
+        head_base.record.get("provenance") if (head_base is not None and isinstance(head_base.record, dict)) else None
+    )
+    needs_credits = prov.requires_credits or base_attr or head_attr
+    share_alike = prov.share_alike or base_sa or head_sa
+
+    out_path = Path(out_path)
+    credits_file: Path | None = None
+    if needs_credits:
+        credits_file = _write_credits_file(
+            out_path,
+            character,
+            base.record if isinstance(base.record, dict) else {},
+            head_base.record if (head_base is not None and isinstance(head_base.record, dict)) else None,
+            prov,
+            conformance,
+        )
+
+    asset_extras = {
+        "conformance": conformance,
+        "licence_tier": prov.tier,
+        "character_id": character.id,
+        "base_id": base.id,
+        "study_sliders": list(prov.study_sliders),
+        "attributed_sliders": list(prov.attributed_sliders),
+        "share_alike": share_alike,
+        "credits_file": credits_file.name if credits_file is not None else None,
+    }
+
     # Keep exact export_positions(positions) Y-up coordinates (pelvis near Y=0)
     # and anchor the 36-bone rig root at y_offset=z_floor so body, head_mount,
     # skeleton, and attached parts share one aligned coordinate frame.
     z_slice = base.positions[:base.body_end, 2] if base.body_end > 0 else base.positions[:, 2]
     z_floor = float(z_slice.min()) if len(z_slice) else 0.0
-    pos_yup = export_positions(positions)
 
     rig, skin_dict, joints_0, weights_0 = _cached_rig_and_weights(base.positions, z_floor)
 
@@ -1146,73 +1325,114 @@ def build_character(
             head_glb_meshes[mname] = (h_arr, mp.triangles)
         head_mount = head_base.neck_mount
 
+    export_report: dict | None = None
     material_ids: list[str] = []
     marking_layers: list[str] = []
     embedded_textures = 0
-    if base.has_uvs and base.uv_triangles is not None:
-        canonical_normals = compute_vertex_normals(pos_yup, base.triangles)
-        if library.materials is not None:
-            prims, gltf_mats, material_ids, marking_layers, embedded_textures = (
-                _build_pbr_primitives_and_materials(
-                    character,
-                    base,
-                    positions,
-                    canonical_normals,
-                    base.triangles,
-                    base.uv_triangles,
-                    library,
-                    texture_size=texture_size,
-                    pos_yup=pos_yup,
-                    joints_0=joints_0,
-                    weights_0=weights_0,
-                    morph_targets=morph_targets,
+    if profile == "glb":
+        if base.has_uvs and base.uv_triangles is not None:
+            canonical_normals = compute_vertex_normals(
+                pos_yup,
+                base.triangles,
+                face_cross=body_def_cross_yup,
+            )
+            if library.materials is not None:
+                prims, gltf_mats, material_ids, marking_layers, embedded_textures = (
+                    _build_pbr_primitives_and_materials(
+                        character,
+                        base,
+                        positions,
+                        canonical_normals,
+                        base.triangles,
+                        base.uv_triangles,
+                        library,
+                        texture_size=texture_size,
+                        pos_yup=pos_yup,
+                        joints_0=joints_0,
+                        weights_0=weights_0,
+                        morph_targets=morph_targets,
+                    )
                 )
-            )
-            glb = write_glb(
-                out_path,
-                pos_yup,
-                base.triangles,
-                primitives=prims,
-                materials=gltf_mats,
-                skin=skin_dict,
-                morph_targets=morph_targets,
-                morph_weights=morph_weights,
-                extra_primitives=extra_primitives,
-                head_meshes=head_glb_meshes,
-                head_mount=head_mount,
-                convert_frame1=False,
-            )
+                glb = write_glb(
+                    out_path,
+                    pos_yup,
+                    base.triangles,
+                    primitives=prims,
+                    materials=gltf_mats,
+                    skin=skin_dict,
+                    morph_targets=morph_targets,
+                    morph_weights=morph_weights,
+                    extra_primitives=extra_primitives,
+                    head_meshes=head_glb_meshes,
+                    head_mount=head_mount,
+                    extras=asset_extras,
+                    convert_frame1=False,
+                )
+            else:
+                glb = write_glb(
+                    out_path,
+                    pos_yup,
+                    base.triangles,
+                    normals=canonical_normals,
+                    uvs=base.uvs,
+                    uv_triangles=base.uv_triangles,
+                    skin=skin_dict,
+                    morph_targets=morph_targets,
+                    morph_weights=morph_weights,
+                    extra_primitives=extra_primitives,
+                    head_meshes=head_glb_meshes,
+                    head_mount=head_mount,
+                    extras=asset_extras,
+                    convert_frame1=False,
+                )
         else:
+            export_tris = clean_nondegenerate_triangles(pos_yup, base.triangles)
             glb = write_glb(
                 out_path,
                 pos_yup,
-                base.triangles,
-                normals=canonical_normals,
-                uvs=base.uvs,
-                uv_triangles=base.uv_triangles,
+                export_tris,
                 skin=skin_dict,
                 morph_targets=morph_targets,
                 morph_weights=morph_weights,
                 extra_primitives=extra_primitives,
                 head_meshes=head_glb_meshes,
                 head_mount=head_mount,
+                extras=asset_extras,
                 convert_frame1=False,
             )
     else:
-        export_tris = clean_nondegenerate_triangles(pos_yup, base.triangles)
-        glb = write_glb(
+        glb, export_report = export_avatar_package(
             out_path,
-            pos_yup,
-            export_tris,
-            skin=skin_dict,
-            morph_targets=morph_targets,
-            morph_weights=morph_weights,
-            extra_primitives=extra_primitives,
-            head_meshes=head_glb_meshes,
+            positions,
+            base.triangles,
+            profile=profile,
+            head_meshes_zup=head_glb_meshes,
             head_mount=head_mount,
-            convert_frame1=False,
+            character_name=character.name or character.id,
+            block_on_failure=True,
         )
-    qa = run_qa_gauntlet(glb) if run_qa else None
+
+    ref_pkg: Path | None = None
+    if isinstance(base.record, dict) and base.record.get("package"):
+        cand = library.bases.folder / str(base.record["package"])
+        if cand.is_file():
+            ref_pkg = cand
+    qa = (
+        run_qa_gauntlet(glb, reference=ref_pkg)
+        if (run_qa and profile == "glb")
+        else None
+    )
+    if strict and not allow_broken and qa and qa.get("blocked"):
+        try:
+            glb.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise GeometryError(
+            f"[{EXPORT_VALIDATION}] build of character {character.id!r} on base {base.id!r}: "
+            f"post-export QA gauntlet blocked export ({qa.get('status')}); removed broken GLB",
+            code=EXPORT_VALIDATION,
+            recovery="Inspect QA status or pass allow_broken=True to keep diagnostic output.",
+        )
     warnings = _merge_warnings(report, effective) + instance_warnings + preset_head_warnings
     if unapplied:
         warnings.append(
@@ -1254,5 +1474,10 @@ def build_character(
         marking_layers=marking_layers,
         embedded_textures=embedded_textures,
         glb_path=str(glb),
+        conformance=conformance,
+        licence_tier=prov.tier,
+        credits_path=str(credits_file) if credits_file is not None else None,
         qa=qa,
+        export_profile=profile,
+        export_report=export_report,
     )
