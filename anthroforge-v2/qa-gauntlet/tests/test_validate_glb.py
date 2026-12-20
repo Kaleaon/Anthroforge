@@ -155,7 +155,7 @@ class ValidateGlbFoldAndBloatTests(unittest.TestCase):
             self.assertTrue(rep["vertex_bloat_flag"])
             self.assertEqual(rep["status"]["geometry"], "fail")
 
-    def test_trimmed_hm08_body_packs_pass_and_catch_normal_flips(self):
+    def test_trimmed_hm08_web_pack_bodies_pass_geometry_gate(self):
         packs_dir = V2_DIR.parent / "anthroforge-app" / "telegram-miniapp" / "packs"
         for fname in ("makehuman_hm08_body.glb", "makehuman_hm08_masculine_body.glb"):
             glb_path = packs_dir / fname
@@ -184,6 +184,75 @@ class ValidateGlbFoldAndBloatTests(unittest.TestCase):
             rep = validate_glb.validate(str(p), role="avatar")
             self.assertGreater(rep["welded_exterior_folds"], 0)
             self.assertEqual(rep["status"]["geometry"], "fail")
+
+    def test_modular_attached_part_exempt_while_primary_body_checked(self):
+        # Smooth planar quad for primary 'body' mesh + sharp folded modular part '<part_id>__<submesh>'
+        body_pos = np.array(
+            [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.8, 0.0], [0.0, 1.8, 0.0]],
+            dtype="<f4",
+        )
+        body_idx = np.array([[0, 1, 2], [0, 2, 3]], dtype="<u4").ravel()
+        part_pos = np.array(
+            [[0.0, 0.0, 0.0], [0.5, 0.0, 0.0], [0.25, 0.4, 0.0], [0.25, 0.35, 0.05]],
+            dtype="<f4",
+        )
+        part_idx = np.array([[0, 1, 2], [1, 0, 3]], dtype="<u4").ravel()
+
+        def _write_two_mesh_glb(path: Path, n0: str, p0: np.ndarray, i0: np.ndarray, n1: str, p1: np.ndarray, i1: np.ndarray):
+            chunks = [p0.tobytes(), i0.tobytes(), p1.tobytes(), i1.tobytes()]
+            bvs, accs = [], []
+            bin_bytes = b""
+            for raw, target, comp, atype, count, arr in (
+                (chunks[0], 34962, 5126, "VEC3", len(p0), p0),
+                (chunks[1], 34963, 5125, "SCALAR", len(i0), None),
+                (chunks[2], 34962, 5126, "VEC3", len(p1), p1),
+                (chunks[3], 34963, 5125, "SCALAR", len(i1), None),
+            ):
+                bvs.append({"buffer": 0, "byteOffset": len(bin_bytes), "byteLength": len(raw), "target": target})
+                acc = {"bufferView": len(bvs) - 1, "componentType": comp, "count": int(count), "type": atype}
+                if arr is not None:
+                    acc["min"] = arr.min(axis=0).astype(float).tolist()
+                    acc["max"] = arr.max(axis=0).astype(float).tolist()
+                accs.append(acc)
+                bin_bytes += raw
+                while len(bin_bytes) % 4:
+                    bin_bytes += b"\x00"
+            gltf = {
+                "asset": {"version": "2.0", "generator": "test_validate_glb"},
+                "scene": 0,
+                "scenes": [{"nodes": [0, 1]}],
+                "nodes": [{"name": n0, "mesh": 0}, {"name": n1, "mesh": 1}],
+                "meshes": [
+                    {"name": n0, "primitives": [{"attributes": {"POSITION": 0}, "indices": 1}]},
+                    {"name": n1, "primitives": [{"attributes": {"POSITION": 2}, "indices": 3}]},
+                ],
+                "buffers": [{"byteLength": len(bin_bytes)}],
+                "bufferViews": bvs,
+                "accessors": accs,
+            }
+            json_bytes = json.dumps(gltf).encode("utf-8")
+            while len(json_bytes) % 4:
+                json_bytes += b" "
+            total_len = 12 + 8 + len(json_bytes) + 8 + len(bin_bytes)
+            path.write_bytes(
+                struct.pack("<III", 0x46546C67, 2, total_len)
+                + struct.pack("<II", len(json_bytes), 0x4E4F534A) + json_bytes
+                + struct.pack("<II", len(bin_bytes), 0x004E4942) + bin_bytes
+            )
+
+        with tempfile.TemporaryDirectory() as td:
+            p_ok = Path(td) / "combined_with_part.glb"
+            _write_two_mesh_glb(p_ok, "body", body_pos, body_idx, "ear_canine_upright__ear_L_outer", part_pos, part_idx)
+            rep_ok = validate_glb.validate(str(p_ok), role="avatar")
+            self.assertEqual(rep_ok["welded_exterior_folds"], 0)
+            self.assertEqual(rep_ok["status"]["geometry"], "ok", rep_ok)
+
+            # Primary 'body' mesh with a fold MUST still fail even when modular parts are present
+            p_bad = Path(td) / "combined_bad_body.glb"
+            _write_two_mesh_glb(p_bad, "body", part_pos, part_idx, "ear_canine_upright__ear_L_outer", body_pos, body_idx)
+            rep_bad = validate_glb.validate(str(p_bad), role="avatar")
+            self.assertGreater(rep_bad["welded_exterior_folds"], 0)
+            self.assertEqual(rep_bad["status"]["geometry"], "fail", rep_bad)
 
 
 if __name__ == "__main__":
