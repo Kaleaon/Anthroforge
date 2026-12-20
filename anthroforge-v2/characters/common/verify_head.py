@@ -199,9 +199,9 @@ def rulers(M, tissue_index=None):
     fh = tis[(np.abs(tis[:, 1] - (ec[1] + 0.01 * L)) < 0.035 * L)
              & (tis[:, 2] >= ec[2]) & (tis[:, 2] <= ec[2] + 0.10 * L)]
     ruff = tis[(tis[:, 2] < pal + 0.10 * L) & (tis[:, 1] < ec[1] - 0.02 * L)]
-    stop_probe = tis[np.argmin(((tis[:, 0]) ** 2
-                                + (tis[:, 1] - (ec[1] - 0.01 * L)) ** 2
-                                + (tis[:, 2] - (ec[2] + 0.095 * L)) ** 2))]
+    stop_probe = tis[np.argmin((tis[:, 0]) ** 2
+                               + (tis[:, 1] - (ec[1] - 0.01 * L)) ** 2
+                               + (tis[:, 2] - (ec[2] + 0.095 * L)) ** 2)]
     return {
         "L": L,
         "ZB": float(np.ptp(tis[:, 0])),
