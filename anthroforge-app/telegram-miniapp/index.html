@@ -4808,6 +4808,7 @@
   <script src="sharecode.js"></script>
   <script src="vocabulary.js"></script>
   <script src="presets.js"></script>
+  <script src="canonical_morphs.js"></script>
   <script src="record.js"></script>
   <script>
     /* AnthroForge Mini App bridge: Telegram WebApp integration, character
@@ -4835,12 +4836,25 @@
         if (box) { box.textContent = msg; box.style.opacity = '1'; setTimeout(function () { box.style.opacity = '0'; }, 2600); }
       }
 
+      var canonicalMorphs = (window.AFCanonicalMorphs && typeof AFCanonicalMorphs.createCanonicalMorphController === 'function')
+        ? AFCanonicalMorphs.createCanonicalMorphController({
+            bundleBasePath: 'web-bundles',
+            baseId: 'makehuman_hm08',
+            getScene: function () { return typeof scene !== 'undefined' ? scene : null; },
+            getState: function () { return state; },
+            getProceduralRoot: function () { return typeof avatarRoot !== 'undefined' ? avatarRoot : null; },
+            toast: toast
+          })
+        : null;
+      window.AFCanonicalMorphController = canonicalMorphs;
+
       function refreshAllStudioUI(record) {
         if (typeof updateBaseBodyButtons === 'function') updateBaseBodyButtons();
         if (typeof renderPartsGrid === 'function') renderPartsGrid();
         if (typeof renderSocketDropzones === 'function') renderSocketDropzones();
         if (typeof syncControlsFromState === 'function') syncControlsFromState();
         if (typeof rebuildAvatarGeometry === 'function') rebuildAvatarGeometry();
+        if (canonicalMorphs) canonicalMorphs.syncSlidersFromState();
         var statusEl = document.getElementById('status-text');
         if (statusEl) {
           var nameEl = document.getElementById('af-char-name');
@@ -5041,6 +5055,7 @@
 
         // Import AF1- / .afchar.json / preset (shared via AFRecord + AFShareCode.decodeShareCode).
         recordHelper.bindImportModal();
+        if (canonicalMorphs) canonicalMorphs.mountPanel();
         historyController.bindShortcuts(window);
         if (window.__AF) {
           window.__AF.history = historyController;

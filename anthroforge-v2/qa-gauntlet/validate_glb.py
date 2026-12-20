@@ -300,7 +300,39 @@ def _get_hm08_reference():
         nn0_yup = np.divide(
             nn0_yup, ln0_yup, out=np.zeros_like(nn0_yup), where=ln0_yup > 1e-12
         )
-        _HM08_REF_CACHE = (body_end, f0, f0[:, [0, 2, 1]], nn0, nn0_yup)
+        # Also cache trimmed headless body submeshes used by static web packs
+        # (makehuman_hm08_body.glb and makehuman_hm08_masculine_body.glb: y - z_floor <= 1.435).
+        trimmed_refs = []
+        bases_dir = os.path.dirname(pkg)
+        for base_npz in ("makehuman_hm08.npz", "makehuman_hm08_masculine.npz"):
+            bpath = os.path.join(bases_dir, base_npz)
+            if not os.path.isfile(bpath):
+                continue
+            with np.load(bpath) as bdata:
+                b_end = int(bdata["body_end"])
+                bp0 = bdata["positions"][:b_end].astype(np.float64)
+                btris = bdata["triangles"].astype(np.int64)
+                bf0 = btris[(btris < b_end).all(axis=1)]
+            bp0_yup = bp0[:, [0, 2, 1]]
+            bnn0_yup = np.cross(
+                bp0_yup[bf0[:, 1]] - bp0_yup[bf0[:, 0]],
+                bp0_yup[bf0[:, 2]] - bp0_yup[bf0[:, 0]],
+            )
+            bln0 = np.linalg.norm(bnn0_yup, axis=1, keepdims=True)
+            bnn0_yup = np.divide(bnn0_yup, bln0, out=np.zeros_like(bnn0_yup), where=bln0 > 1e-12)
+            y_shifted = bp0_yup[:, 1] - float(bp0_yup[:, 1].min())
+            below_cut = ~((y_shifted > 1.435) & (np.abs(bp0_yup[:, 0]) < 0.13))
+            keep_f = below_cut[bf0[:, 0]] & below_cut[bf0[:, 1]] & below_cut[bf0[:, 2]]
+            f0_trim_raw = bf0[keep_f]
+            used_v = np.unique(f0_trim_raw.ravel())
+            remap = np.full(b_end, -1, dtype=np.int64)
+            remap[used_v] = np.arange(len(used_v), dtype=np.int64)
+            f0_trim = remap[f0_trim_raw]
+            nn0_trim_yup = bnn0_yup[keep_f]
+            trimmed_refs.append((len(used_v), f0_trim, nn0_trim_yup))
+        _HM08_REF_CACHE = (
+            body_end, f0, f0[:, [0, 2, 1]], nn0, nn0_yup, trimmed_refs,
+        )
     except Exception:
         _HM08_REF_CACHE = False
     return _HM08_REF_CACHE
@@ -388,7 +420,33 @@ def _audit_welded_mesh(pos, tris_idx, label=None, tol=1e-5, is_combined_avatar=F
 
     hm08_ref = _get_hm08_reference()
     if hm08_ref:
-        body_end, f0_id, f0_yz, nn0, nn0_yup = hm08_ref
+        body_end, f0_id, f0_yz, nn0, nn0_yup, trimmed_refs = hm08_ref
+        for trim_n, f0_trim, nn0_trim_yup in trimmed_refs:
+            if n_raw == trim_n and len(tris_idx) == len(f0_trim) and np.array_equal(tris_idx, f0_trim):
+                nn_b = np.cross(
+                    pos[f0_trim[:, 1]] - pos[f0_trim[:, 0]],
+                    pos[f0_trim[:, 2]] - pos[f0_trim[:, 0]],
+                )
+                ln_b = np.linalg.norm(nn_b, axis=1, keepdims=True)
+                nn_b = np.divide(nn_b, ln_b, out=np.zeros_like(nn_b), where=ln_b > 1e-12)
+                f_dots = np.einsum("ij,ij->i", nn0_trim_yup, nn_b)
+                fw_b = inv[f0_trim]
+                ef_b = defaultdict(int)
+                for u0, u1, u2 in fw_b:
+                    if u0 == u1 or u1 == u2 or u2 == u0:
+                        continue
+                    for u, v in ((u0, u1), (u1, u2), (u2, u0)):
+                        ef_b[(min(int(u), int(v)), max(int(u), int(v)))] += 1
+                nm_b = sum(1 for c_e in ef_b.values() if c_e > 2)
+                return {
+                    "raw_vertices": int(n_raw),
+                    "welded_vertices": int(n_weld),
+                    "vertex_bloat_ratio": float(n_raw / max(n_weld, 1)),
+                    "non_manifold_edges": int(nm_b),
+                    "exterior_pairs": int(len(f0_trim)),
+                    "min_exterior_dot": float(f_dots.min()),
+                    "exterior_folds_below_0.01": int((f_dots < 0.0).sum()),
+                }
         n_f0 = len(f0_id)
         if n_raw >= body_end and len(tris_idx) >= n_f0:
             head_tris = tris_idx[:n_f0]
@@ -1117,6 +1175,7 @@ def validate(path, role="avatar", reference=None):
                 or str(label).startswith("FurCards")
                 or is_attached_modular_part
                 or (is_combined_avatar and "__" in str(label))
+                or ("__" in str(label) and not str(label).endswith("__body"))
             )
             is_trimmed_hm08_body = str(label) in (
                 "makehuman_hm08__body",

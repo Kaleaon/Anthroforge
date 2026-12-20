@@ -1090,6 +1090,7 @@
   <script src="../anthroforge-app/telegram-miniapp/sharecode.js"></script>
   <script src="../anthroforge-app/telegram-miniapp/vocabulary.js"></script>
   <script src="../anthroforge-app/telegram-miniapp/presets.js"></script>
+  <script src="../anthroforge-app/telegram-miniapp/canonical_morphs.js"></script>
   <script src="../anthroforge-app/telegram-miniapp/record.js"></script>
   <script src="../anthroforge-app/telegram-miniapp/avatar_pipeline.js"></script>
   <script src="../anthroforge-app/library/materials/studio_pbr.js"></script>
@@ -4599,6 +4600,19 @@
       document.getElementById('btn-export-json').addEventListener('click', downloadAfcharJson);
     }
 
+    const canonicalMorphs = (window.AFCanonicalMorphs && typeof AFCanonicalMorphs.createCanonicalMorphController === 'function')
+      ? AFCanonicalMorphs.createCanonicalMorphController({
+          bundleBasePath: '../anthroforge-app/telegram-miniapp/web-bundles',
+          baseId: 'makehuman_hm08',
+          getScene: () => (typeof scene !== 'undefined' ? scene : null),
+          getState: () => state,
+          getProceduralRoot: () => (typeof avatarRoot !== 'undefined' ? avatarRoot : null),
+          ensureLoaders: () => ensureBabylonPlugin('loaders'),
+          toast: showToast
+        })
+      : null;
+    window.AFCanonicalMorphController = canonicalMorphs;
+
     function downloadAfcharJson() {
       flushPendingAvatarUpdates();
       const record = recordHelper.buildRecord({ step: 1e-4, maxChars: 1000000 });
@@ -4634,6 +4648,7 @@
       renderSocketDropzones();
       syncControlsFromState();
       rebuildAvatarGeometry();
+      if (canonicalMorphs) canonicalMorphs.syncSlidersFromState();
       const statusEl = document.getElementById('status-text');
       if (statusEl) {
         const label = (record && record.name) || state.characterName || (SPECIES_PRESETS[state.activeSpecies] && SPECIES_PRESETS[state.activeSpecies].label) || state.activeSpecies;
@@ -4817,6 +4832,7 @@
       syncControlsFromState();
       bindUIEvents();
       recordHelper.bindImportModal();
+      if (canonicalMorphs) canonicalMorphs.mountPanel();
       historyController.bindShortcuts(window);
       const restored = autosaveController.restoreDraft((rec, opts) => recordHelper.applyRecord(rec, opts));
       if (restored) {
