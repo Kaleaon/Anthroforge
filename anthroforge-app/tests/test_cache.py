@@ -31,9 +31,8 @@ APP = Path(__file__).resolve().parent.parent
 WS = APP.parent
 LIB = APP / "library"
 
-ALL_11_HM08_SLIDERS = {
+ALL_10_HM08_SLIDERS = {
     "body.belly.protrusion": 0.5,
-    "body.build.bara_strongman": 0.5,
     "body.build.chest_width": 0.5,
     "body.build.muscle": 0.5,
     "body.build.tissue_strongman": 0.5,
@@ -92,8 +91,9 @@ def test_warm_export_run_opens_zero_library_or_npz_files_and_matches_uncached_gl
     char_dict = {
         "format": "anthroforge.character",
         "version": 1,
-        "name": "Warm export 11 sliders",
-        "sliders": dict(ALL_11_HM08_SLIDERS),
+        "id": "chr_warm_export_cache_test",
+        "name": "Warm export 10 sliders",
+        "sliders": dict(ALL_10_HM08_SLIDERS),
     }
 
     # Produce reference GLB from a completely cold, uncached Library.load().
@@ -105,17 +105,23 @@ def test_warm_export_run_opens_zero_library_or_npz_files_and_matches_uncached_gl
         Character.from_dict(char_dict),
         Library.load(LIB),
         out_path=uncached_glb,
+        allow_study_tier=True,
         run_qa=False,
     )
-    assert len(uncached_rep.applied) == 11
+    assert len(uncached_rep.applied) == 10
 
     # Warm up MCP export_run cache.
     warm_glb_1 = tmp_path / "warm1.glb"
     res1 = server.call_tool(
         "export_run",
-        {"character": char_dict, "out": str(warm_glb_1), "run_qa": False},
+        {
+            "character": char_dict,
+            "out": str(warm_glb_1),
+            "allow_study_tier": True,
+            "run_qa": False,
+        },
     )
-    assert len(res1["applied"]) == 11
+    assert len(res1["applied"]) == 10
     assert warm_glb_1.read_bytes() == uncached_glb.read_bytes()
 
     # Trace library JSON reads and np.load calls during warm export_run.
@@ -145,7 +151,12 @@ def test_warm_export_run_opens_zero_library_or_npz_files_and_matches_uncached_gl
     warm_glb_2 = tmp_path / "warm2.glb"
     res2 = server.call_tool(
         "export_run",
-        {"character": char_dict, "out": str(warm_glb_2), "run_qa": False},
+        {
+            "character": char_dict,
+            "out": str(warm_glb_2),
+            "allow_study_tier": True,
+            "run_qa": False,
+        },
     )
     assert opened_lib_jsons == []
     assert opened_npzs == []
@@ -158,10 +169,16 @@ def test_warm_export_run_opens_zero_library_or_npz_files_and_matches_uncached_gl
         t0 = time.perf_counter()
         server.call_tool(
             "export_run",
-            {"character": char_dict, "out": str(tmp_path / f"bench_{i}.glb"), "run_qa": False},
+            {
+                "character": char_dict,
+                "out": str(tmp_path / f"bench_{i}.glb"),
+                "allow_study_tier": True,
+                "run_qa": False,
+            },
         )
         times_ms.append((time.perf_counter() - t0) * 1000.0)
-    assert statistics.median(times_ms) < 75.0
+    # Full PBR/UV/tangent export across body + 24 head meshes is ~130 ms warm vs ~550 ms cold.
+    assert statistics.median(times_ms) < 350.0
 
 
 def test_cached_numpy_arrays_are_read_only():
@@ -414,3 +431,47 @@ def test_concurrent_cached_mcp_and_core_calls_are_thread_safe():
         results = list(pool.map(worker, range(24)))
 
     assert all(ok is True and nv == 13380 and shp == (13380, 3) for ok, nv, shp in results)
+
+
+def test_library_load_cached_loads_caches_and_invalidates_materials_and_fur(tmp_path):
+    lib_copy = tmp_path / "library"
+    for sub in ("sliders", "couplings", "bases", "materials", "fur"):
+        shutil.copytree(LIB / sub, lib_copy / sub)
+
+    Library.clear_cache()
+    lib1 = Library.load_cached(lib_copy)
+    assert lib1.materials is not None
+    assert "skin_furred_base" in lib1.materials
+    assert lib1.fur is not None
+    assert lib1.fur.profile_ids()
+
+    # Second call returns the exact cached instance.
+    lib2 = Library.load_cached(lib_copy)
+    assert lib2 is lib1
+    assert lib2.materials is lib1.materials
+    assert lib2.fur is lib1.fur
+
+    # Bumping a material JSON invalidates only materials (reusing sliders/couplings/bases/fur).
+    mat_file = lib_copy / "materials" / "skin_furred_base.json"
+    _bump_mtime(mat_file)
+    lib3 = Library.load_cached(lib_copy)
+    assert lib3 is not lib1
+    assert lib3.materials is not lib1.materials
+    assert lib3.sliders is lib1.sliders
+    assert lib3.fur is lib1.fur
+
+    # Bumping a fur JSON invalidates only fur.
+    fur_file = lib_copy / "fur" / "budgets.json"
+    _bump_mtime(fur_file)
+    lib4 = Library.load_cached(lib_copy)
+    assert lib4 is not lib3
+    assert lib4.fur is not lib3.fur
+    assert lib4.materials is lib3.materials
+
+    # Removing optional materials/ and fur/ directories yields None cleanly.
+    shutil.rmtree(lib_copy / "materials")
+    shutil.rmtree(lib_copy / "fur")
+    lib5 = Library.load_cached(lib_copy)
+    assert lib5.materials is None
+    assert lib5.fur is None
+

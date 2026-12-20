@@ -48,7 +48,7 @@ fields = {
  "combo gachidebu": load_target(BP/"body.coupling.gachidebu.target"),
  "belly + strongman (all)": load_target(FP/"body.belly.protrusion_v5.1.target") + load_target(BP/"body.bara.strongman.target"),
 }
-print("=== fold counts by scale (of %d body faces) ===" % len(Fb))
+print(f"=== fold counts by scale (of {len(Fb):d} body faces) ===")
 res = {}
 for name, d in fields.items():
     row = {s: flips(d*s) for s in SCALES}
