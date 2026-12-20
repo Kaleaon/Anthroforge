@@ -7,6 +7,14 @@ library index join it here as later phases land.
 """
 
 from .anatomy import AnatomyLibrary, AnatomyValidation, validate_character_anatomy, validate_part_manifest
+from .avatar_pipeline import (
+    FACS_24_TARGETS,
+    HUMANOID_54_BONES,
+    VISEME_12_TARGETS,
+    evaluate_export_package,
+    export_avatar_package,
+    predict_vrchat_rank,
+)
 from .character import Character, ValidationReport, new_character_id
 from .errors import (
     AnthroForgeError,

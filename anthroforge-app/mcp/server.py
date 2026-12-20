@@ -149,6 +149,7 @@ def _export_run(arguments: dict) -> dict:
         adult_content_enabled=bool(arguments.get("adult_content_enabled", False)),
         body_plan=arguments.get("body_plan"),
         include_anatomy_layers=bool(arguments.get("include_anatomy_layers", True)),
+        profile=str(arguments.get("profile", "glb")),
     )
     return {
         "ok": report.ok,
@@ -156,6 +157,8 @@ def _export_run(arguments: dict) -> dict:
         "base_id": report.base_id,
         "head_base_id": report.head_base_id,
         "glb_path": report.glb_path,
+        "export_profile": report.export_profile,
+        "export_report": report.export_report,
         "applied": report.applied,
         "unapplied": report.unapplied,
         "assembled_parts": report.assembled_parts,
