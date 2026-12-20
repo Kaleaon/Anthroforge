@@ -190,7 +190,11 @@ class _FakeObject:
         self.type = obj_type
         self.selected = False
         self.data = SimpleNamespace(
-            bones=_NamedCollection([SimpleNamespace(name=b) for b in (bones or [])])
+            bones=_NamedCollection([SimpleNamespace(name=b) for b in (bones or [])]),
+            materials=[],
+            shape_keys=None,
+            loop_triangles=[0, 1, 2, 3],
+            calc_loop_triangles=lambda: None,
         )
         self.vertex_groups = _NamedCollection([SimpleNamespace(name=g) for g in (vgroups or [])])
 
@@ -235,7 +239,12 @@ def _make_fake_bpy(export_mod):
             view_layer=view_layer,
         ),
         ops=SimpleNamespace(
-            object=SimpleNamespace(select_all=select_all, delete=delete),
+            object=SimpleNamespace(
+                select_all=select_all,
+                delete=delete,
+                vertex_group_limit_total=lambda **kwargs: None,
+                vertex_group_normalize_all=lambda **kwargs: None,
+            ),
             import_scene=SimpleNamespace(gltf=import_gltf),
             export_scene=SimpleNamespace(fbx=export_fbx),
         ),
@@ -368,6 +377,7 @@ def test_mcp_export_run_reports_rigged_and_warns_if_unskinned(tmp_path, monkeypa
             "sliders": {"body.belly.protrusion": 0.5},
         },
         "out": str(skinned_out),
+        "allow_study_tier": True,
         "run_qa": False,
     })
     assert res["ok"] is True
@@ -392,6 +402,11 @@ def test_mcp_export_run_reports_rigged_and_warns_if_unskinned(tmp_path, monkeypa
             base_id="test_base",
             head_base_id="test_head",
             glb_path=str(unskinned_out),
+            conformance="clean",
+            licence_tier="clean",
+            credits_path=None,
+            export_profile="glb",
+            export_report=None,
             applied=[],
             unapplied=[],
             assembled_parts=[],
@@ -430,5 +445,8 @@ def test_web_exporters_emit_canonical_transform_nodes_and_preserve_joint_markers
         assert "new BABYLON.TransformNode(def.name, scene)" in html
         assert "new BABYLON.TransformNode('bone_' + def.name, scene)" not in html
         assert "'joint_' + def.name" in html
-        assert "canonical joint names match BONE_HIERARCHY" in html
+        assert "AFAvatarPipeline.compileAvatarBinary" in html
+        assert "0 bone_ prefixes" in html
+    pipeline_js = (REPO_ROOT / "anthroforge-app" / "telegram-miniapp" / "avatar_pipeline.js").read_text(encoding="utf-8")
+    assert "Joints carry forbidden bone_ prefix" in pipeline_js
 

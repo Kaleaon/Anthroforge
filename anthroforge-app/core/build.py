@@ -29,33 +29,44 @@ the MCP server contains no implementation; it calls this).
 
 from __future__ import annotations
 
-import json
+import importlib.util
 import os
-import subprocess
-import sys
 import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 
 import numpy as np
 
 from .anatomy import AnatomyLibrary, validate_character_anatomy
+from .avatar_pipeline import (
+    VALID_EXPORT_PROFILES,
+    evaluate_export_package,
+    export_avatar_package,
+)
 from .bases import BasePackage, BaseRegistry
 from .character import Character
-from .errors import GeometryError
+from .errors import EXPORT_VALIDATION, LICENCE_TIER, GeometryError, LicenceError
 from .fur import FurLibrary
 from .geometry import (
     build_gltf_material_spec,
     compute_vertex_normals,
     DEFAULT_FIELD_ORDER,
     DEFAULT_TISSUE_PROFILE,
+    InstanceField,
+    _cross3,
+    _gather_csr,
+    _get_repair_topo,
+    classify_body_slider_stage,
     compose_body_fields,
     compose_head_fields,
     count_flips,
     degenerate_face_mask,
     export_positions,
     face_normals,
+    face_normals_and_degenerate_mask,
     get_rest_mesh_metrics,
     load_instance,
     signed_volume,
@@ -71,13 +82,22 @@ from .rig import (
     frame1_delta_to_gltf_yup,
     frame1_to_gltf_yup,
 )
-from .sliders import ClampWarning, CouplingRegistry, SliderRegistry
+from .sliders import (
+    ClampWarning,
+    CouplingRegistry,
+    ProvenanceSummary,
+    SliderRegistry,
+    is_attributed_licence,
+    resolve_slider_provenance,
+)
 
 APP_ROOT = Path(__file__).resolve().parent.parent
 WORKSPACE_ROOT = APP_ROOT.parent
 DEFAULT_LIBRARY = APP_ROOT / "library"
 V2_PARTS_ROOT = WORKSPACE_ROOT / "anthroforge-v2"
 QA_GAUNTLET = WORKSPACE_ROOT / "anthroforge-v2" / "qa-gauntlet" / "validate_glb.py"
+_QA_VALIDATOR_LOCK = threading.Lock()
+_QA_VALIDATOR_CACHE: dict[Path, ModuleType] = {}
 
 # Maps PascalCase species-head-spec.md names in character.species_preset["head_sliders"]
 # to canonical head.* slider IDs when not explicitly overridden in character.sliders.
@@ -137,7 +157,7 @@ class _CachedLibraryEntry:
     materials: MaterialRegistry | None
     fur_sig: tuple[tuple[str, int, int], ...] | None
     fur: FurLibrary | None
-    library: "Library"
+    library: Library
 
 
 _LIBRARY_CACHE_LOCK = threading.RLock()
@@ -205,19 +225,19 @@ def _cached_rig_and_weights(
     return entry
 
 
-def _json_folder_signature(folder: Path) -> tuple[tuple[str, int, int], ...] | None:
+def _json_folder_signature(folder: str | Path) -> tuple[tuple[str, int, int], ...] | None:
     """Return sorted (name, st_mtime_ns, st_size) tuples for *.json files in folder."""
     try:
         with os.scandir(folder) as it:
-            entries = []
-            for entry in it:
-                if not entry.name.endswith(".json"):
-                    continue
-                st = entry.stat()
-                entries.append((entry.name, st.st_mtime_ns, st.st_size))
+            entries = [
+                (entry.name, st.st_mtime_ns, st.st_size)
+                for entry in it
+                if entry.name.endswith(".json")
+                for st in (entry.stat(),)
+            ]
     except OSError:
         return None
-    entries.sort(key=lambda item: item[0])
+    entries.sort()
     return tuple(entries)
 
 
@@ -270,20 +290,20 @@ class Library:
         """Load the library registries, reusing cached registries while the
         JSON file timestamps and byte sizes in sliders/, couplings/, bases/,
         materials/, and fur/ are unchanged."""
-        lib_path = Path(library).resolve()
-        cache_key = str(lib_path)
-        sliders_dir = lib_path / "sliders"
-        couplings_dir = lib_path / "couplings"
-        bases_dir = lib_path / "bases"
-        materials_dir = lib_path / "materials"
-        fur_dir = lib_path / "fur"
+        cache_key = os.path.realpath(os.fspath(library))
+        lib_path = Path(cache_key)
+        sliders_dir = os.path.join(cache_key, "sliders")
+        couplings_dir = os.path.join(cache_key, "couplings")
+        bases_dir = os.path.join(cache_key, "bases")
+        materials_dir = os.path.join(cache_key, "materials")
+        fur_dir = os.path.join(cache_key, "fur")
 
         with _LIBRARY_CACHE_LOCK:
             sliders_sig = _json_folder_signature(sliders_dir)
             couplings_sig = _json_folder_signature(couplings_dir)
             bases_sig = _json_folder_signature(bases_dir)
-            materials_sig = _json_folder_signature(materials_dir) if materials_dir.is_dir() else None
-            fur_sig = _json_folder_signature(fur_dir) if fur_dir.is_dir() else None
+            materials_sig = _json_folder_signature(materials_dir)
+            fur_sig = _json_folder_signature(fur_dir)
 
             entry = _LIBRARY_CACHE.get(cache_key)
             if (
@@ -302,34 +322,32 @@ class Library:
             sliders = (
                 entry.sliders
                 if (entry is not None and sliders_sig is not None and entry.sliders_sig == sliders_sig)
-                else SliderRegistry.from_folder(sliders_dir)
+                else SliderRegistry.from_folder(Path(sliders_dir))
             )
             couplings = (
                 entry.couplings
                 if (entry is not None and couplings_sig is not None and entry.couplings_sig == couplings_sig)
-                else CouplingRegistry.from_folder(couplings_dir)
+                else CouplingRegistry.from_folder(Path(couplings_dir))
             )
             bases = (
                 entry.bases
                 if (entry is not None and bases_sig is not None and entry.bases_sig == bases_sig)
-                else BaseRegistry(bases_dir)
+                else BaseRegistry(Path(bases_dir))
             )
-            if materials_dir.is_dir():
+            if entry is not None and entry.materials_sig == materials_sig:
+                materials = entry.materials
+            else:
+                materials_path = Path(materials_dir)
                 materials = (
-                    entry.materials
-                    if (entry is not None and materials_sig is not None and entry.materials_sig == materials_sig)
-                    else MaterialRegistry.from_folder(materials_dir)
+                    MaterialRegistry.from_folder(materials_path)
+                    if materials_path.is_dir()
+                    else None
                 )
+            if entry is not None and entry.fur_sig == fur_sig:
+                fur = entry.fur
             else:
-                materials = None
-            if fur_dir.is_dir():
-                fur = (
-                    entry.fur
-                    if (entry is not None and fur_sig is not None and entry.fur_sig == fur_sig)
-                    else FurLibrary(fur_dir)
-                )
-            else:
-                fur = None
+                fur_path = Path(fur_dir)
+                fur = FurLibrary(fur_path) if fur_path.is_dir() else None
             # Re-stat after loading if any signature was None (impossible if load succeeded,
             # but keeps types crisp).
             sliders_sig = sliders_sig if sliders_sig is not None else (_json_folder_signature(sliders_dir) or ())
@@ -370,6 +388,7 @@ class Library:
         """Clear the shared Library cache (primarily for tests)."""
         with _LIBRARY_CACHE_LOCK:
             _LIBRARY_CACHE.clear()
+            _SUBMESH_TOPO_CACHE.clear()
 
 
 @dataclass
@@ -401,7 +420,12 @@ class BuildReport:
     marking_layers: list[str] = field(default_factory=list)
     embedded_textures: int = 0
     glb_path: str | None = None
+    conformance: str = "clean"
+    licence_tier: str = "build"
+    credits_path: str | None = None
     qa: dict | None = None                              # qa-gauntlet verdicts
+    export_profile: str = "glb"
+    export_report: dict | None = None                   # rank & export gate verdict
 
     @property
     def ok(self) -> bool:
@@ -413,6 +437,7 @@ class BuildReport:
             and self.nonfinite_vertices == 0
             and (self.body_volume_m3 is None or self.body_volume_m3 > 0.0)
             and not (self.qa and self.qa.get("blocked"))
+            and not (self.export_report and self.export_report.get("blocked"))
         )
 
 
@@ -460,50 +485,93 @@ def _merge_warnings(report, effective) -> list[str]:
     return [w.message for w in (*report.warnings, *effective.warnings)]
 
 
-def run_qa_gauntlet(glb_path: str | Path, *, role: str = "avatar") -> dict | None:
-    """Run the QA gauntlet on one GLB and return its verdict summary,
-    or None when the gauntlet is not available on this machine."""
-    if not QA_GAUNTLET.is_file():
+def _load_qa_validator(script_path: Path) -> ModuleType | None:
+    """Load and cache the QA gauntlet validator module once per process."""
+    if not script_path.is_file():
         return None
-    import tempfile
+    resolved = script_path.resolve()
+    with _QA_VALIDATOR_LOCK:
+        cached = _QA_VALIDATOR_CACHE.get(resolved)
+        if cached is not None:
+            return cached
+        spec = importlib.util.spec_from_file_location(
+            "_anthroforge_qa_validate_glb", resolved
+        )
+        if spec is None or spec.loader is None:
+            raise ImportError(f"unable to load QA validator from {resolved}")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        if not callable(getattr(module, "validate", None)):
+            raise AttributeError(
+                f"QA validator module {resolved} does not expose a callable validate()"
+            )
+        _QA_VALIDATOR_CACHE[resolved] = module
+        return module
+
+
+def run_qa_gauntlet(
+    glb_path: str | Path,
+    *,
+    role: str = "avatar",
+    reference: str | Path | None = None,
+) -> dict | None:
+    """Run the QA gauntlet on one GLB in process and return its verdict summary,
+    or None when the gauntlet is not available on this machine."""
+    qa_script = Path(QA_GAUNTLET)
+    if not qa_script.is_file():
+        return None
 
     glb_path = Path(glb_path)
-    with tempfile.TemporaryDirectory() as td:
-        out_dir = Path(td) / "results"
-        proc = subprocess.run(
-            [
-                sys.executable,
-                str(QA_GAUNTLET),
-                str(glb_path),
-                "--role",
-                role,
-                "--out",
-                str(out_dir),
-            ],
-            capture_output=True, text=True, timeout=300,
-        )
-        results = sorted(out_dir.glob("*.qa.json")) if out_dir.is_dir() else []
-        if not results:
-            return {"error": (proc.stderr or proc.stdout or "gauntlet produced no result")[-500:],
-                    "blocked": True}
-        data = json.loads(results[0].read_text(encoding="utf-8"))
+    try:
+        validator = _load_qa_validator(qa_script)
+        if validator is None:
+            return None
+        if reference is not None:
+            data = validator.validate(str(glb_path), role=role, reference=reference)
+        else:
+            data = validator.validate(str(glb_path), role=role)
+    except Exception as exc:
+        return {
+            "error": f"{type(exc).__name__}: {exc}"[-500:],
+            "blocked": True,
+        }
+
+    if not isinstance(data, dict) or not isinstance(data.get("parses"), bool):
+        return {
+            "error": "gauntlet returned an invalid verdict payload",
+            "blocked": True,
+        }
     # Gauntlet report shape: flat fields + a `status` dict whose values
     # are ok / warn / fail per gate (parse, skin, contract, morphs,
     # textures, geometry, winding, scale, uvs, tangents, materials).
     # The block list (qa-gauntlet REPORT.md): parse failure, NaN/Inf verts,
-    # external texture URIs, degenerate tris > 0.1%, invalid UVs/tangents/
-    # materials, or negative-volume closed shells.
-    status = data.get("status", {}) if isinstance(data, dict) else {}
-    textures = data.get("textures", {}) if isinstance(data, dict) else {}
-    neg_vol_comps = int(data.get("negative_volume_components") or 0)
-    blocked = (
-        any(v == "fail" for v in status.values())
-        or data.get("parses") is False
-        or (data.get("nan_vertices") or 0) > 0
-        or (textures.get("external") or 0) > 0
-        or neg_vol_comps > 0
-    )
-    return {
+    # external texture URIs, degenerate tris > 0.1%, reference-normal flips,
+    # invalid UVs/tangents/materials, or negative-volume closed shells.
+    try:
+        status = data.get("status", {})
+        textures = data.get("textures", {})
+        if not isinstance(status, dict) or not isinstance(textures, dict):
+            return {
+                "error": "gauntlet returned malformed status or textures payload",
+                "blocked": True,
+            }
+        neg_vol_comps = int(data.get("negative_volume_components") or 0)
+        ref_flipped = int(data.get("reference_flipped_faces") or 0)
+        blocked = (
+            bool(data.get("blocked"))
+            or any(v == "fail" for v in status.values())
+            or data.get("parses") is False
+            or (data.get("nan_vertices") or 0) > 0
+            or (textures.get("external") or 0) > 0
+            or neg_vol_comps > 0
+            or ref_flipped > 0
+        )
+    except Exception as exc:
+        return {
+            "error": f"{type(exc).__name__}: {exc}"[-500:],
+            "blocked": True,
+        }
+    out = {
         "file": glb_path.name,
         "role": data.get("role", role),
         "status": status,
@@ -527,6 +595,14 @@ def run_qa_gauntlet(glb_path: str | Path, *, role: str = "avatar") -> dict | Non
         "signed_volume_m3": data.get("signed_volume_m3"),
         "blocked": blocked,
     }
+    if reference is not None:
+        out["reference_checked_faces"] = data.get("reference_checked_faces")
+        out["reference_flipped_faces"] = ref_flipped
+        out["reference_min_normal_dot"] = data.get("reference_min_normal_dot")
+    return out
+
+
+_SUBMESH_TOPO_CACHE: dict[tuple[int, int, bytes], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
 
 
 def _extract_group_submesh(
@@ -666,6 +742,7 @@ def _build_pbr_primitives_and_materials(
                 "triangles": b_tris,
                 "uvs": base.uvs,
                 "uv_triangles": b_uv_tris,
+                "vertex_map": b_used,
                 "material": 0,
                 **_slice_prim_extras(b_used),
             }
@@ -728,6 +805,7 @@ def _build_pbr_primitives_and_materials(
                         "triangles": e_tris,
                         "uvs": norm_eye_uv,
                         "uv_triangles": local_e_uv_tris,
+                        "vertex_map": e_used,
                         "material": eye_idx,
                         **_slice_prim_extras(e_used),
                     }
@@ -766,6 +844,7 @@ def _build_pbr_primitives_and_materials(
                         "triangles": t_tris,
                         "uvs": base.uvs,
                         "uv_triangles": t_uv_tris,
+                        "vertex_map": t_used,
                         "material": teeth_idx,
                         **_slice_prim_extras(t_used),
                     }
@@ -799,6 +878,7 @@ def _build_pbr_primitives_and_materials(
                         "triangles": m_tris,
                         "uvs": base.uvs,
                         "uv_triangles": m_uv_tris,
+                        "vertex_map": m_used,
                         "material": mouth_idx,
                         **_slice_prim_extras(m_used),
                     }
@@ -848,27 +928,232 @@ def _resolve_head_sliders(
     return head_vals, preset_warnings
 
 
+def provenance_tier(provenance: dict[str, Any] | None) -> str:
+    """Classify a slider record's provenance dict into a canonical tier:
+    ``'study-only'``, ``'reference-only'``, ``'build'``, or ``'unknown'``."""
+    if not isinstance(provenance, dict):
+        return "unknown"
+    raw = str(
+        provenance.get("tier")
+        or provenance.get("licence_tier")
+        or provenance.get("licence")
+        or ""
+    ).lower()
+    if "study" in raw:
+        return "study-only"
+    if "reference" in raw:
+        return "reference-only"
+    if "build" in raw:
+        return "build"
+    return "unknown"
+
+
+def evaluate_provenance_summary(
+    slider_registry: SliderRegistry,
+    active_sliders: dict[str, float],
+) -> dict[str, Any]:
+    """Summarize provenance tiers across active sliders (|value| >= 1e-12) and
+    refuse clean stamps whenever any ``study-only`` slider participates."""
+    study_only: list[str] = []
+    reference_only: list[str] = []
+    build_tier: list[str] = []
+    unknown_tier: list[str] = []
+    for sid in sorted(active_sliders):
+        if abs(float(active_sliders[sid])) < 1e-12:
+            continue
+        rec = slider_registry.find(sid)
+        tier = provenance_tier(rec.provenance if rec else None)
+        if tier == "study-only":
+            study_only.append(sid)
+        elif tier == "reference-only":
+            reference_only.append(sid)
+        elif tier == "build":
+            build_tier.append(sid)
+        else:
+            unknown_tier.append(sid)
+    clean_eligible = len(study_only) == 0 and len(reference_only) == 0
+    return {
+        "clean_stamp_eligible": clean_eligible,
+        "study_only_sliders": study_only,
+        "reference_only_sliders": reference_only,
+        "build_sliders": build_tier,
+        "unknown_sliders": unknown_tier,
+    }
+
+
+def _collect_base_morph_targets(
+    base: BasePackage,
+    library: Library,
+    *,
+    workspace_root: Path = WORKSPACE_ROOT,
+    belly_variant: str | None = None,
+) -> tuple[list[tuple[str, np.ndarray]], dict[str, dict[str, Any]]]:
+    """Collect named morph target delta arrays for every slider instanced on ``base``.
+
+    Gravity-coupled sliders export separate ``<sid>__linear`` and ``<sid>__sag``
+    targets (plus ``<sid>__seg_<i>`` for any hyper segments). Linear sliders
+    export a single ``<sid>`` target.
+    """
+    targets: list[tuple[str, np.ndarray]] = []
+    spec_map: dict[str, dict[str, Any]] = {}
+    for sid in library.sliders.ids():
+        if sid.startswith("head."):
+            continue
+        rec = library.sliders.get(sid)
+        inst = (rec.instances or {}).get(base.id)
+        if inst is None:
+            continue
+        variant = belly_variant if sid == "body.belly.protrusion" else None
+        fld = load_instance(
+            sid, inst, base.id, base.n_verts, workspace_root,
+            variant=variant, source_verts=base.source_n_verts,
+        )
+        if fld.has_sag and fld.sag is not None:
+            lin_name = f"{sid}__linear"
+            sag_name = f"{sid}__sag"
+            targets.append((lin_name, fld.linear))
+            targets.append((sag_name, fld.sag))
+            seg_entries: list[dict[str, Any]] = []
+            for idx_seg, (s0, s1, sdelta) in enumerate(fld.segments):
+                seg_name = f"{sid}__seg_{idx_seg}"
+                targets.append((seg_name, sdelta))
+                seg_entries.append({"from": s0, "to": s1, "target": seg_name})
+            spec_map[sid] = {
+                "kind": "gravity_coupled",
+                "linear_target": lin_name,
+                "sag_target": sag_name,
+                "gamma": fld.gamma,
+                "max_value": fld.max_value,
+                "segments": seg_entries,
+            }
+        else:
+            targets.append((sid, fld.linear))
+            seg_entries = []
+            for idx_seg, (s0, s1, sdelta) in enumerate(fld.segments):
+                seg_name = f"{sid}__seg_{idx_seg}"
+                targets.append((seg_name, sdelta))
+                seg_entries.append({"from": s0, "to": s1, "target": seg_name})
+            spec_map[sid] = {
+                "kind": "linear",
+                "target": sid,
+                "max_value": fld.max_value,
+                "segments": seg_entries,
+            }
+    return targets, spec_map
+
+
+def _morph_weights_for_effective(
+    targets: list[tuple[str, np.ndarray]],
+    spec_map: dict[str, dict[str, Any]],
+    effective_sliders: dict[str, float],
+) -> list[float]:
+    weight_by_name: dict[str, float] = {}
+    for sid, spec in spec_map.items():
+        raw_w = float(effective_sliders.get(sid, 0.0))
+        max_v = float(spec.get("max_value") or 1.0)
+        w = min(raw_w, max_v)
+        if spec["kind"] == "gravity_coupled":
+            w_base = min(w, 1.0)
+            weight_by_name[spec["linear_target"]] = w_base
+            weight_by_name[spec["sag_target"]] = (
+                (w_base ** float(spec.get("gamma", 2.0))) if w_base > 0.0 else 0.0
+            )
+        else:
+            w_base = min(w, 1.0) if spec.get("segments") else w
+            weight_by_name[spec["target"]] = w_base
+        for seg in spec.get("segments", ()):
+            s0, s1 = float(seg["from"]), float(seg["to"])
+            t = min(1.0, max(0.0, (w - s0) / (s1 - s0))) if w > s0 else 0.0
+            weight_by_name[seg["target"]] = t
+    return [float(weight_by_name.get(name, 0.0)) for name, _ in targets]
+
+
+def _write_credits_file(
+    out_path: Path,
+    character: Character,
+    base_record: dict,
+    head_record: dict | None,
+    prov: ProvenanceSummary,
+    conformance: str,
+) -> Path:
+    """Write ``CREDITS.txt`` beside ``out_path`` for study-tier or attributed exports."""
+    credits_path = out_path.parent / "CREDITS.txt"
+    credits_path.parent.mkdir(parents=True, exist_ok=True)
+    lines = [
+        "AnthroForge Export Credits & Provenance",
+        "=======================================",
+        f"Character: {character.name} ({character.id})",
+        f"Export file: {out_path.name}",
+        f"Conformance: {conformance}",
+        f"Licence tier: {prov.tier}",
+    ]
+    if prov.share_alike:
+        lines.append("Share-alike: YES (CC BY-SA terms apply to derivatives)")
+    if prov.tier == "study":
+        lines.append("NOTICE: Contains study-only (internal) morphs — NOT FOR REDISTRIBUTION.")
+    lines.append("")
+    lines.append("Base Meshes:")
+    for rec in (base_record, head_record):
+        if not isinstance(rec, dict) or not rec:
+            continue
+        bprov = rec.get("provenance") or {}
+        bid = rec.get("id", "unknown")
+        blic = bprov.get("licence", "unspecified")
+        bsrc = bprov.get("source", "")
+        lines.append(f"  - {bid}: {blic}" + (f" ({bsrc})" if bsrc else ""))
+    if prov.entries:
+        lines.append("")
+        lines.append("Active Morph Provenance:")
+        for entry in prov.entries:
+            detail = f"  - {entry['slider_id']} [{entry['tier']}]: {entry['licence']}"
+            if entry.get("attribution"):
+                detail += f" — Attribution: {entry['attribution']}"
+            elif entry.get("source"):
+                detail += f" — Source: {entry['source']}"
+            lines.append(detail)
+    credits_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return credits_path
+
+
 def build_character(
     character: Character,
     library: Library,
     *,
     out_path: str | Path,
     belly_variant: str | None = None,
-    strict: bool = False,
+    strict: bool = True,
+    allow_broken: bool = False,
+    allow_study_tier: bool = False,
     run_qa: bool = True,
     adult_content_enabled: bool = False,
     body_plan: str | None = None,
     texture_size: int | None = None,
     include_anatomy_layers: bool = True,
+    include_morphs: bool | None = None,
+    profile: str = "glb",
 ) -> BuildReport:
-    """Evaluate a character onto its base, assemble parts, and export a
-    self-contained 36-bone skinned & PBR GLB.
+    """Evaluate a character onto its body and head bases, assemble parts,
+    and export a self-contained 36-bone skinned & PBR GLB (or Social-VR/VRM package).
 
     Raises ValidationError (via the report) when the character names
     sliders, materials, fur profiles, or anatomy parts that fail validation;
+    LicenceError when clean export encounters restricted licence tiers;
     GeometryError when an instance is malformed or (with ``strict``)
-    when the fold gate fails.
+    when the fold/collapse/QA gate fails.
+
+    Fail-closed defaults (APP_BLUEPRINT §11.0, §13):
+    - ``strict=True`` blocks GLB creation whenever any face flips, collapses,
+      or produces a non-positive body volume. Pass ``allow_broken=True`` for
+      diagnostic exports (stamps ``asset.extras.conformance = "broken"``).
+    - ``allow_study_tier=False`` blocks GLB creation whenever any active morph
+      carries a ``study`` or ``reference`` licence tier. Pass
+      ``allow_study_tier=True`` to opt into internal study exports (stamps
+      ``conformance = "study"`` and writes ``CREDITS.txt``).
     """
+    if profile not in VALID_EXPORT_PROFILES:
+        raise ValueError(
+            f"Unknown export profile {profile!r}; expected one of {VALID_EXPORT_PROFILES}"
+        )
     resolved_plan = _character_body_plan(character, body_plan)
     report, effective = evaluate_character(
         character,
@@ -878,6 +1163,42 @@ def build_character(
         strict_parts=strict,
     )
     report.raise_if_errors()
+
+    # 0. Resolve head sliders and enforce licence-tier gate BEFORE any file write
+    head_id_raw = character.base.get("head", "")
+    head_vals: dict[str, float] = {}
+    preset_head_warnings: list[str] = []
+    loaded_head = None
+    if head_id_raw:
+        loaded_head = library.bases.load(head_id_raw)
+        if loaded_head.is_multi_mesh:
+            head_vals, preset_head_warnings = _resolve_head_sliders(
+                character, effective.sliders, library.sliders
+            )
+
+    prov = resolve_slider_provenance(
+        effective.sliders, library.sliders, head_sliders=head_vals
+    )
+    if prov.reference_sliders:
+        offending = ", ".join(prov.reference_sliders)
+        raise LicenceError(
+            f"[{LICENCE_TIER}] build of character {character.id!r}: reference-tier "
+            f"slider(s) cannot be exported ({offending})",
+            code=LICENCE_TIER,
+            recovery="Remove reference-tier sliders from the character record before exporting.",
+        )
+    if prov.tier == "study" and not allow_study_tier:
+        offending = ", ".join(prov.study_sliders)
+        raise LicenceError(
+            f"[{LICENCE_TIER}] build of character {character.id!r}: clean export "
+            f"rejected because active morph(s) use study-only (internal) licences: "
+            f"{offending}",
+            code=LICENCE_TIER,
+            recovery=(
+                "Pass allow_study_tier=True to export a study-stamped GLB with CREDITS.txt, "
+                "or remove the restricted study-tier sliders for a clean export."
+            ),
+        )
 
     anat = validate_character_anatomy(
         character.parts,
@@ -999,20 +1320,13 @@ def build_character(
                 break
 
     # 2. Layered Head Composition & Part Re-Seating
-    head_id_raw = character.base.get("head", "")
     head_base = None
     head_res = None
-    preset_head_warnings: list[str] = []
-    if head_id_raw:
-        loaded_head = library.bases.load(head_id_raw)
-        if loaded_head.is_multi_mesh:
-            head_base = loaded_head
-            head_vals, preset_head_warnings = _resolve_head_sliders(
-                character, effective.sliders, library.sliders
-            )
-            head_res = compose_head_fields(
-                head_base, head_vals, library.sliders, WORKSPACE_ROOT
-            )
+    if loaded_head is not None and loaded_head.is_multi_mesh:
+        head_base = loaded_head
+        head_res = compose_head_fields(
+            head_base, head_vals, library.sliders, WORKSPACE_ROOT
+        )
 
     applied = sorted(set(body_res.applied) | set(head_res.applied if head_res else ()))
     unapplied = sorted(set(body_res.unapplied) | set(head_res.unapplied if head_res else ()))
@@ -1024,11 +1338,15 @@ def build_character(
             nonfinite_vertices += int((~np.isfinite(hpos).all(axis=1)).sum())
     if nonfinite_vertices:
         raise GeometryError(
-            f"build of character {character.id!r} on base {base.id!r}: "
-            f"{nonfinite_vertices} vertices contain NaN or infinity"
+            f"[{EXPORT_VALIDATION}] build of character {character.id!r} on base {base.id!r}: "
+            f"{nonfinite_vertices} vertices contain NaN or infinity",
+            code=EXPORT_VALIDATION,
+            recovery="Check slider values and target instances for non-finite coordinates.",
         )
     body_rest_m = get_rest_mesh_metrics(base.positions, base.triangles)
-    body_def_dmask = degenerate_face_mask(positions, base.triangles)
+    body_def_normals, body_def_dmask, body_def_cross = face_normals_and_degenerate_mask(
+        positions, base.triangles, return_cross=True
+    )
     base_degenerate_faces = body_rest_m["degen_count"]
     degenerate_faces = int(body_def_dmask.sum())
     new_degenerate_faces = int((body_def_dmask & ~body_rest_m["degen_mask"]).sum())
@@ -1040,7 +1358,7 @@ def build_character(
     dots = np.einsum(
         "ij,ij->i",
         body_rest_m["normals"],
-        face_normals(positions, base.triangles),
+        body_def_normals,
     )
     body_dots = dots[base.body_face_mask]
     flips_body = int((body_dots < 0).sum())
@@ -1051,30 +1369,78 @@ def build_character(
     min_all_dot = float(dots.min()) if len(dots) else None
     if head_res is not None and min_all_dot is not None:
         min_all_dot = min(min_all_dot, head_res.min_surface_dot)
+    pos_yup = export_positions(positions)
+    body_def_cross_yup = -body_def_cross[:, [0, 2, 1]]
     body_tris = base.triangles[base.body_face_mask]
     body_volume_m3 = (
-        signed_volume(export_positions(positions), body_tris)
+        signed_volume(
+            pos_yup,
+            body_tris,
+            face_cross=body_def_cross_yup[base.body_face_mask],
+        )
         if len(body_tris) else None
     )
-    if strict and (
-        flips_all
+    geometry_broken = bool(
+        flips_body
+        or flips_head
+        or flips_all
         or new_degenerate_faces
         or (body_volume_m3 is not None and body_volume_m3 <= 0.0)
-    ):
+    )
+    if strict and not allow_broken and geometry_broken:
+        offending_str = (
+            ", ".join(f"{sid}={effective.sliders.get(sid, head_vals.get(sid, 0.0)):.3g}" for sid in applied)
+            if applied else "none"
+        )
         raise GeometryError(
-            f"build of character {character.id!r} on base {base.id!r}: "
-            f"geometry gate failed — {flips_all} flipped faces across the full mesh, "
+            f"[{EXPORT_VALIDATION}] build of character {character.id!r} on base {base.id!r}: "
+            f"geometry gate failed — {flips_body} body flips, {flips_all} flipped faces across the full mesh, "
             f"{new_degenerate_faces} newly degenerate faces, "
-            f"body signed volume {body_volume_m3!r} m^3"
+            f"body signed volume {body_volume_m3!r} m^3; active sliders: {offending_str}",
+            code=EXPORT_VALIDATION,
+            recovery=(
+                "Reduce or reset the active sliders into their safe range, or pass "
+                "allow_broken=True to write a diagnostic GLB stamped conformance='broken'."
+            ),
         )
 
-    # 4. Skinned + PBR + Multi-Node GLB Export
+    # 4. Conformance Stamp, Credits File, & Skinned + PBR + Multi-Node GLB Export
+    conformance = "broken" if geometry_broken else ("study" if prov.tier == "study" else "clean")
+    base_attr, base_sa = is_attributed_licence(base.record.get("provenance") if isinstance(base.record, dict) else None)
+    head_attr, head_sa = is_attributed_licence(
+        head_base.record.get("provenance") if (head_base is not None and isinstance(head_base.record, dict)) else None
+    )
+    needs_credits = prov.requires_credits or base_attr or head_attr
+    share_alike = prov.share_alike or base_sa or head_sa
+
+    out_path = Path(out_path)
+    credits_file: Path | None = None
+    if needs_credits:
+        credits_file = _write_credits_file(
+            out_path,
+            character,
+            base.record if isinstance(base.record, dict) else {},
+            head_base.record if (head_base is not None and isinstance(head_base.record, dict)) else None,
+            prov,
+            conformance,
+        )
+
+    asset_extras = {
+        "conformance": conformance,
+        "licence_tier": prov.tier,
+        "character_id": character.id,
+        "base_id": base.id,
+        "study_sliders": list(prov.study_sliders),
+        "attributed_sliders": list(prov.attributed_sliders),
+        "share_alike": share_alike,
+        "credits_file": credits_file.name if credits_file is not None else None,
+    }
+
     # Keep exact export_positions(positions) Y-up coordinates (pelvis near Y=0)
     # and anchor the 36-bone rig root at y_offset=z_floor so body, head_mount,
     # skeleton, and attached parts share one aligned coordinate frame.
     z_slice = base.positions[:base.body_end, 2] if base.body_end > 0 else base.positions[:, 2]
     z_floor = float(z_slice.min()) if len(z_slice) else 0.0
-    pos_yup = export_positions(positions)
 
     rig, skin_dict, joints_0, weights_0 = _cached_rig_and_weights(base.positions, z_floor)
 
@@ -1110,73 +1476,134 @@ def build_character(
             head_glb_meshes[mname] = (h_arr, mp.triangles)
         head_mount = head_base.neck_mount
 
+    export_pos = positions
+    export_pos_yup = pos_yup
+    prim_morph_targets: list[dict[str, Any]] | None = morph_targets
+    glb_morph_targets: list[dict[str, Any]] | list[tuple[str, np.ndarray]] | None = morph_targets
+    glb_morph_weights: list[float] | None = morph_weights
+    if include_morphs is True:
+        m_targets, m_spec_map = _collect_base_morph_targets(
+            base, library, workspace_root=WORKSPACE_ROOT, belly_variant=belly_variant
+        )
+        m_weights = _morph_weights_for_effective(m_targets, m_spec_map, effective.sliders)
+        export_pos = base.positions
+        export_pos_yup = export_positions(base.positions)
+        prim_morph_targets = None
+        glb_morph_targets = m_targets
+        glb_morph_weights = m_weights
+    elif include_morphs is False:
+        prim_morph_targets = None
+        glb_morph_targets = None
+        glb_morph_weights = None
+
+    export_report: dict | None = None
     material_ids: list[str] = []
     marking_layers: list[str] = []
     embedded_textures = 0
-    if base.has_uvs and base.uv_triangles is not None:
-        canonical_normals = compute_vertex_normals(pos_yup, base.triangles)
-        if library.materials is not None:
-            prims, gltf_mats, material_ids, marking_layers, embedded_textures = (
-                _build_pbr_primitives_and_materials(
-                    character,
-                    base,
-                    positions,
-                    canonical_normals,
-                    base.triangles,
-                    base.uv_triangles,
-                    library,
-                    texture_size=texture_size,
-                    pos_yup=pos_yup,
-                    joints_0=joints_0,
-                    weights_0=weights_0,
-                    morph_targets=morph_targets,
+    if profile == "glb":
+        if base.has_uvs and base.uv_triangles is not None:
+            canonical_normals = compute_vertex_normals(
+                export_pos_yup,
+                base.triangles,
+                face_cross=body_def_cross_yup if export_pos_yup is pos_yup else None,
+            )
+            if library.materials is not None:
+                prims, gltf_mats, material_ids, marking_layers, embedded_textures = (
+                    _build_pbr_primitives_and_materials(
+                        character,
+                        base,
+                        export_pos,
+                        canonical_normals,
+                        base.triangles,
+                        base.uv_triangles,
+                        library,
+                        texture_size=texture_size,
+                        pos_yup=export_pos_yup,
+                        joints_0=joints_0,
+                        weights_0=weights_0,
+                        morph_targets=prim_morph_targets,
+                    )
                 )
-            )
-            glb = write_glb(
-                out_path,
-                pos_yup,
-                base.triangles,
-                primitives=prims,
-                materials=gltf_mats,
-                skin=skin_dict,
-                morph_targets=morph_targets,
-                morph_weights=morph_weights,
-                extra_primitives=extra_primitives,
-                head_meshes=head_glb_meshes,
-                head_mount=head_mount,
-                convert_frame1=False,
-            )
+                glb = write_glb(
+                    out_path,
+                    export_pos_yup,
+                    base.triangles,
+                    primitives=prims,
+                    materials=gltf_mats,
+                    skin=skin_dict,
+                    morph_targets=glb_morph_targets,
+                    morph_weights=glb_morph_weights,
+                    extra_primitives=extra_primitives,
+                    head_meshes=head_glb_meshes,
+                    head_mount=head_mount,
+                    extras=asset_extras,
+                    convert_frame1=False,
+                )
+            else:
+                glb = write_glb(
+                    out_path,
+                    export_pos_yup,
+                    base.triangles,
+                    normals=canonical_normals,
+                    uvs=base.uvs,
+                    uv_triangles=base.uv_triangles,
+                    skin=skin_dict,
+                    morph_targets=glb_morph_targets,
+                    morph_weights=glb_morph_weights,
+                    extra_primitives=extra_primitives,
+                    head_meshes=head_glb_meshes,
+                    head_mount=head_mount,
+                    extras=asset_extras,
+                    convert_frame1=False,
+                )
         else:
+            export_tris = clean_nondegenerate_triangles(export_pos_yup, base.triangles)
             glb = write_glb(
                 out_path,
-                pos_yup,
-                base.triangles,
-                normals=canonical_normals,
-                uvs=base.uvs,
-                uv_triangles=base.uv_triangles,
+                export_pos_yup,
+                export_tris,
                 skin=skin_dict,
-                morph_targets=morph_targets,
-                morph_weights=morph_weights,
+                morph_targets=glb_morph_targets,
+                morph_weights=glb_morph_weights,
                 extra_primitives=extra_primitives,
                 head_meshes=head_glb_meshes,
                 head_mount=head_mount,
+                extras=asset_extras,
                 convert_frame1=False,
             )
     else:
-        export_tris = clean_nondegenerate_triangles(pos_yup, base.triangles)
-        glb = write_glb(
+        glb, export_report = export_avatar_package(
             out_path,
-            pos_yup,
-            export_tris,
-            skin=skin_dict,
-            morph_targets=morph_targets,
-            morph_weights=morph_weights,
-            extra_primitives=extra_primitives,
-            head_meshes=head_glb_meshes,
+            positions,
+            base.triangles,
+            profile=profile,
+            head_meshes_zup=head_glb_meshes,
             head_mount=head_mount,
-            convert_frame1=False,
+            character_name=character.name or character.id,
+            block_on_failure=True,
         )
-    qa = run_qa_gauntlet(glb) if run_qa else None
+
+    ref_pkg: Path | None = None
+    if isinstance(base.record, dict) and base.record.get("package"):
+        cand = library.bases.folder / str(base.record["package"])
+        if cand.is_file():
+            ref_pkg = cand
+    qa = (
+        run_qa_gauntlet(glb, reference=ref_pkg)
+        if (run_qa and profile == "glb")
+        else None
+    )
+    if strict and not allow_broken and qa and qa.get("blocked"):
+        try:
+            glb.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise GeometryError(
+            f"[{EXPORT_VALIDATION}] build of character {character.id!r} on base {base.id!r}: "
+            f"post-export QA gauntlet blocked export ({qa.get('status')}); removed broken GLB",
+            code=EXPORT_VALIDATION,
+            recovery="Inspect QA status or pass allow_broken=True to keep diagnostic output.",
+        )
     warnings = _merge_warnings(report, effective) + instance_warnings + preset_head_warnings
     if unapplied:
         warnings.append(
@@ -1218,5 +1645,727 @@ def build_character(
         marking_layers=marking_layers,
         embedded_textures=embedded_textures,
         glb_path=str(glb),
+        conformance=conformance,
+        licence_tier=prov.tier,
+        credits_path=str(credits_file) if credits_file is not None else None,
         qa=qa,
+        export_profile=profile,
+        export_report=export_report,
     )
+
+
+@dataclass
+class SessionUpdateReport:
+    """Result of one stateful ``CharacterSession.set_sliders`` step."""
+
+    character_id: str
+    base_id: str
+    effective_sliders: dict[str, float]
+    derived: dict[str, float]
+    warnings: list[str]
+    applied: list[str]
+    unapplied: list[str]
+    flips_body: int | None
+    flips_all: int | None
+    min_body_dot: float | None
+    elapsed_ms: float
+    incremental: bool
+    affected_faces: int
+    provenance: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def ok(self) -> bool:
+        return self.flips_body in (0, None) and self.flips_all in (0, None)
+
+
+class CharacterSession:
+    """Stateful in-memory character editing session for sub-2 ms slider updates.
+
+    Caches the loaded base package, CSR adjacency for regional fold checks,
+    and sparse ``InstanceField`` objects per base. Applies only effective
+    slider diffs in-place when global coupling substrates are unchanged, and
+    automatically falls back to full staged ``compose_body_fields()`` when
+    global couplings or local fold repair are needed.
+    """
+
+    def __init__(
+        self,
+        character: Character,
+        library: Library | None = None,
+        *,
+        belly_variant: str | None = None,
+        include_anatomy_layers: bool = True,
+        workspace_root: Path = WORKSPACE_ROOT,
+    ) -> None:
+        self.character = Character.from_dict(character.to_dict(include_provenance=True))
+        self.library = library if library is not None else Library.load()
+        self.belly_variant = belly_variant
+        self.include_anatomy_layers = include_anatomy_layers
+        self.workspace_root = Path(workspace_root)
+
+        comp_rec = self.library.couplings.find_kind("composition_order")
+        self.field_order = (
+            list(comp_rec.params["field_order"])
+            if comp_rec and "field_order" in comp_rec.params
+            else list(DEFAULT_FIELD_ORDER)
+        )
+        reg_rec = self.library.couplings.find_kind("regional_tissue")
+        if reg_rec and "profiles" in reg_rec.params:
+            prof_name = reg_rec.params.get("default_profile", "lifter")
+            self.tissue_profile = {
+                k: float(v) for k, v in reg_rec.params["profiles"][prof_name].items()
+            }
+        else:
+            self.tissue_profile = dict(DEFAULT_TISSUE_PROFILE)
+        wrap_rec = self.library.couplings.find_kind("tissue_wrap")
+        self.wrap_floor = float(wrap_rec.params.get("floor_ratio", 0.40)) if wrap_rec else 0.40
+
+        self.base_id = BaseRegistry.resolve(self.character.base.get("body", ""))
+        self.base = self.library.bases.load(self.base_id)
+        self._rest_metrics = get_rest_mesh_metrics(self.base.positions, self.base.triangles)
+        self._body_topo = _get_repair_topo(
+            self.base.positions,
+            self.base.triangles,
+            self.base.body_face_mask,
+            self.base.body_edges,
+        )
+        self._instances: dict[tuple[str, str | None], InstanceField] = {}
+        self._slider_face_cache: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, int]] = {}
+        max_tris = int(self._body_topo["t0"].shape[0])
+        self._fold_scratch: tuple[np.ndarray, ...] = tuple(
+            np.empty(max_tris, dtype=np.float64) for _ in range(11)
+        )
+        self._px_buf = np.empty(self.base.n_verts, dtype=np.float64)
+        self._py_buf = np.empty(self.base.n_verts, dtype=np.float64)
+        self._pz_buf = np.empty(self.base.n_verts, dtype=np.float64)
+        self._mfac_is_unit: bool = True
+        self._rfac_is_unit: bool = True
+
+        self.positions: np.ndarray = self.base.positions.copy()
+        self.effective_sliders: dict[str, float] = {}
+        self.derived: dict[str, float] = {}
+        self.warnings: list[str] = []
+        self.applied: list[str] = []
+        self.unapplied: list[str] = []
+        self.flips_body: int | None = 0
+        self.flips_all: int | None = 0
+        self.min_body_dot: float | None = 1.0
+        self._global_sig: tuple | None = None
+        self._mfac: np.ndarray | None = None
+        self._rfac: np.ndarray | None = None
+        self._chest_mf: float = 1.0
+        self._applied_values: dict[str, float] = {}
+        self._stage_by_sid: dict[str, str] = {}
+        self._repair_active: bool = False
+        self._instance_warnings: list[str] = []
+
+        self._full_recompute(check_folds=True)
+
+    def _get_instance(self, sid: str) -> InstanceField | None:
+        variant = self.belly_variant if sid == "body.belly.protrusion" else None
+        key = (sid, variant)
+        cached = self._instances.get(key)
+        if cached is not None:
+            return cached
+        rec = self.library.sliders.find(sid)
+        inst = (rec.instances or {}).get(self.base.id) if rec else None
+        if inst is None:
+            return None
+        fld = load_instance(
+            sid,
+            inst,
+            self.base.id,
+            self.base.n_verts,
+            self.workspace_root,
+            variant=variant,
+            source_verts=self.base.source_n_verts,
+        )
+        self._instances[key] = fld
+        return fld
+
+    def _compute_factors(self, derived: dict[str, float]) -> tuple[np.ndarray, np.ndarray, float]:
+        base = self.base
+        if base.macro_weights is not None:
+            m_vec = np.array(
+                [float(derived.get(f"distribution.muscle.{m}", 1.0)) for m in base.macro_names],
+                dtype=np.float64,
+            )
+            mfac = base.macro_weights @ m_vec
+            t_macro_vec = np.array(
+                [float(derived.get(f"distribution.tissue.{m}", 1.0)) for m in base.macro_names],
+                dtype=np.float64,
+            )
+            tfac_macro = base.macro_weights @ t_macro_vec
+        else:
+            mfac = np.ones(base.n_verts, dtype=np.float64)
+            tfac_macro = np.ones(base.n_verts, dtype=np.float64)
+
+        t_level = float(derived.get("tissue.level", 0.0))
+        if t_level > 1e-12 and base.region_weights is not None:
+            r_vec = np.array(
+                [
+                    float(derived.get(f"tissue.{r}", t_level * self.tissue_profile.get(r, 0.5)))
+                    / max(t_level * self.tissue_profile.get(r, 0.5), 1e-12)
+                    for r in base.tissue_region_names
+                ],
+                dtype=np.float64,
+            )
+            rfac = base.region_weights @ r_vec
+        else:
+            rfac = tfac_macro.copy()
+
+        if base.body_end < base.n_verts:
+            mfac = mfac.copy()
+            rfac = rfac.copy()
+            mfac[base.body_end:] = 1.0
+            rfac[base.body_end:] = 1.0
+        chest_mf = float(derived.get("distribution.muscle.chest", 1.0))
+        return mfac, rfac, chest_mf
+
+    def _global_coupling_signature(
+        self,
+        eff_sliders: dict[str, float],
+        derived: dict[str, float],
+    ) -> tuple:
+        has_muscle_core = any(
+            abs(float(eff_sliders.get(s, 0.0))) >= 1e-12
+            for s in ("body.build.muscle", "body.build.bara_strongman")
+        )
+        has_whole_tissue = any(
+            abs(float(eff_sliders.get(s, 0.0))) >= 1e-12
+            for s in ("body.build.tissue_strongman", "body.build.bara_strongman")
+        )
+        dist_vals = tuple(
+            round(float(derived.get(f"distribution.muscle.{m}", 1.0)), 12)
+            for m in self.base.macro_names
+        ) + tuple(
+            round(float(derived.get(f"distribution.tissue.{m}", 1.0)), 12)
+            for m in self.base.macro_names
+        )
+        t_level = round(float(derived.get("tissue.level", 0.0)), 12)
+        tissue_vals = tuple(
+            round(float(derived.get(f"tissue.{r}", 0.0)), 12)
+            for r in self.base.tissue_region_names
+        )
+        pb_vals = (
+            round(float(derived.get("power_belly.core_share", 0.0)), 12),
+            round(float(derived.get("power_belly.drape_share", 1.0)), 12),
+            round(float(derived.get("power_belly.tilt_deg", 0.0)), 12),
+        )
+        wrap_vals = (
+            round(float(derived.get("wrap.factor.chest", 0.0)), 12),
+            round(float(derived.get("wrap.factor.waist", 0.0)), 12),
+        )
+        return (
+            has_muscle_core,
+            has_whole_tissue,
+            round(float(eff_sliders.get("body.muscle", 0.0)), 12),
+            round(float(eff_sliders.get("body.belly.pot", 0.0)), 12),
+            round(float(eff_sliders.get("body.distribution", 0.0)), 12),
+            t_level,
+            dist_vals,
+            tissue_vals,
+            pb_vals,
+            wrap_vals,
+        )
+
+    def _get_slider_faces(
+        self, sid: str, fld: InstanceField
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, int]:
+        cached = self._slider_face_cache.get(sid)
+        if cached is not None:
+            return cached
+        topo = self._body_topo
+        verts = fld.affected_vertices
+        if len(verts) == 0:
+            empty_i = np.empty(0, dtype=np.int32)
+            empty_f = np.empty(0, dtype=np.float64)
+            entry = (empty_i, empty_i, empty_i, empty_f, empty_f, empty_f, 0)
+        else:
+            dirty_raw = _gather_csr(topo["v_tri_off"], topo["v_tri_idx"], verts)
+            dirty_tris = np.unique(dirty_raw) if len(dirty_raw) else np.empty(0, dtype=np.int32)
+            entry = (
+                np.ascontiguousarray(topo["t0"][dirty_tris]),
+                np.ascontiguousarray(topo["t1"][dirty_tris]),
+                np.ascontiguousarray(topo["t2"][dirty_tris]),
+                np.ascontiguousarray(topo["bn0"][dirty_tris]),
+                np.ascontiguousarray(topo["bn1"][dirty_tris]),
+                np.ascontiguousarray(topo["bn2"][dirty_tris]),
+                int(len(dirty_tris)),
+            )
+        self._slider_face_cache[sid] = entry
+        return entry
+
+    def _regional_fold_check_slices(
+        self,
+        slices: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, int]],
+    ) -> tuple[int, float | None, int]:
+        """Fast allocation-free SoA regional fold check over pre-cached incident triangles."""
+        if not slices:
+            return 0, self.min_body_dot, 0
+        px = self._px_buf
+        py = self._py_buf
+        pz = self._pz_buf
+        px[:] = self.positions[:, 0]
+        py[:] = self.positions[:, 1]
+        pz[:] = self.positions[:, 2]
+        s0, s1, s2, s3, s4, s5, s6, s7, s8, s9, s10 = self._fold_scratch
+        total_flips = 0
+        total_faces = 0
+        min_dot: float | None = None
+        for t0, t1, t2, bn0, bn1, bn2, n_f in slices:
+            if n_f == 0:
+                continue
+            total_faces += n_f
+            x0 = s0[:n_f]; y0 = s1[:n_f]; z0 = s2[:n_f]
+            e1x = s3[:n_f]; e1y = s4[:n_f]; e1z = s5[:n_f]
+            e2x = s6[:n_f]; e2y = s7[:n_f]; e2z = s8[:n_f]
+            cx = s9[:n_f]; tmp = s10[:n_f]
+
+            np.take(px, t0, out=x0)
+            np.take(py, t0, out=y0)
+            np.take(pz, t0, out=z0)
+            np.take(px, t1, out=e1x); e1x -= x0
+            np.take(py, t1, out=e1y); e1y -= y0
+            np.take(pz, t1, out=e1z); e1z -= z0
+            np.take(px, t2, out=e2x); e2x -= x0
+            np.take(py, t2, out=e2y); e2y -= y0
+            np.take(pz, t2, out=e2z); e2z -= z0
+
+            # cx = e1y*e2z - e1z*e2y, cy -> x0, cz -> y0, dot_raw -> z0
+            np.multiply(e1y, e2z, out=cx)
+            np.multiply(e1z, e2y, out=tmp); cx -= tmp
+
+            cy = x0
+            np.multiply(e1z, e2x, out=cy)
+            np.multiply(e1x, e2z, out=tmp); cy -= tmp
+
+            cz = y0
+            np.multiply(e1x, e2y, out=cz)
+            np.multiply(e1y, e2x, out=tmp); cz -= tmp
+
+            dot_raw = z0
+            np.multiply(bn0, cx, out=dot_raw)
+            np.multiply(bn1, cy, out=tmp); dot_raw += tmp
+            np.multiply(bn2, cz, out=tmp); dot_raw += tmp
+
+            if float(dot_raw.min()) < 0.0:
+                flips = int((dot_raw < 0.0).sum())
+                total_flips += flips
+                return total_flips, -1.0, total_faces
+
+            # Normalized min dot: sqrt(min(dot_raw^2 / max(cx^2+cy^2+cz^2, 1e-30)))
+            ln2 = e1x
+            np.multiply(cx, cx, out=ln2)
+            np.multiply(cy, cy, out=tmp); ln2 += tmp
+            np.multiply(cz, cz, out=tmp); ln2 += tmp
+            np.maximum(ln2, 1e-30, out=ln2)
+            np.multiply(dot_raw, dot_raw, out=tmp)
+            tmp /= ln2
+            d_min = float(np.sqrt(float(tmp.min())))
+            min_dot = d_min if min_dot is None else min(min_dot, d_min)
+        return total_flips, min_dot, total_faces
+
+    def _full_fold_check(self) -> tuple[int, int, float | None]:
+        dots = np.einsum(
+            "ij,ij->i",
+            self._rest_metrics["normals"],
+            face_normals(self.positions, self.base.triangles),
+        )
+        body_dots = dots[self.base.body_face_mask]
+        flips_body = int((body_dots < 0.0).sum())
+        flips_all = int((dots < 0.0).sum())
+        min_body_dot = float(body_dots.min()) if len(body_dots) else None
+        return flips_body, flips_all, min_body_dot
+
+    def _full_recompute(self, *, check_folds: bool = True) -> tuple[int, bool]:
+        report, effective = evaluate_character(self.character, self.library)
+        report.raise_if_errors()
+
+        body_res = compose_body_fields(
+            self.base,
+            effective.sliders,
+            effective.derived,
+            self.library.sliders,
+            self.workspace_root,
+            field_order=self.field_order,
+            tissue_profile=self.tissue_profile,
+            wrap_floor_ratio=self.wrap_floor,
+            belly_variant=self.belly_variant,
+            instance_loader=lambda sid, inst, bid, nv, wr, variant=None, source_verts=None: (
+                self._get_instance(sid)
+                or load_instance(sid, inst, bid, nv, wr, variant=variant, source_verts=source_verts)
+            ),
+        )
+        self.positions = body_res.positions
+        self.effective_sliders = dict(effective.sliders)
+        self.derived = dict(effective.derived)
+        self.applied = list(body_res.applied)
+        self.unapplied = list(body_res.unapplied)
+        self._instance_warnings = list(body_res.warnings)
+
+        self._mfac, self._rfac, self._chest_mf = self._compute_factors(self.derived)
+        self._mfac_is_unit = bool(np.allclose(self._mfac, 1.0, atol=1e-12))
+        self._rfac_is_unit = bool(np.allclose(self._rfac, 1.0, atol=1e-12))
+        self._global_sig = self._global_coupling_signature(self.effective_sliders, self.derived)
+        self._applied_values = {}
+        self._stage_by_sid = {}
+        for sid in self.applied:
+            if sid.startswith("head."):
+                continue
+            fld = self._get_instance(sid)
+            if fld is not None:
+                val, _ = fld.clamp(float(self.effective_sliders.get(sid, 0.0)))
+                self._applied_values[sid] = val
+                rec = self.library.sliders.find(sid)
+                self._stage_by_sid[sid] = classify_body_slider_stage(sid, rec.group if rec else "")
+
+        # Detect whether tissue_wrap or power_belly routing or multi-field repair could
+        # make naive linear superposition inaccurate on the next incremental step.
+        self._repair_active = (
+            float(self.derived.get("power_belly.core_share", 0.0)) > 1e-12
+            or float(self.derived.get("power_belly.tilt_deg", 0.0)) > 1e-12
+            or float(self.derived.get("tissue.level", 0.0)) >= 0.05
+        )
+
+        if check_folds:
+            self.flips_body, self.flips_all, self.min_body_dot = self._full_fold_check()
+            affected_faces = int(self.base.body_face_mask.sum())
+        else:
+            self.flips_body = None
+            self.flips_all = None
+            self.min_body_dot = None
+            affected_faces = 0
+
+        warnings = _merge_warnings(report, effective) + self._instance_warnings
+        if self.unapplied:
+            warnings.append(
+                f"{len(self.unapplied)} active slider(s) have no geometry instance on "
+                f"base {self.base.id!r}; they were not applied"
+            )
+        if self.flips_all:
+            warnings.append(f"Full-mesh fold gate: {self.flips_all} face(s) flipped")
+        self.warnings = warnings
+        return affected_faces, False
+
+    def set_sliders(
+        self,
+        updates: dict[str, float],
+        *,
+        check_folds: bool = True,
+    ) -> SessionUpdateReport:
+        """Apply slider updates incrementally when safe, with regional fold checks."""
+        t0 = time.perf_counter()
+        for sid, val in updates.items():
+            fval = float(val)
+            if abs(fval) < 1e-12:
+                self.character.sliders.pop(sid, None)
+            else:
+                self.character.sliders[sid] = fval
+
+        report, effective = evaluate_character(self.character, self.library)
+        report.raise_if_errors()
+
+        new_eff = effective.sliders
+        new_derived = effective.derived
+        new_sig = self._global_coupling_signature(new_eff, new_derived)
+
+        # Find changed effective sliders
+        all_keys = set(self.effective_sliders) | set(new_eff)
+        changed_sids: list[str] = []
+        head_changed = False
+        for sid in all_keys:
+            old_v = float(self.effective_sliders.get(sid, 0.0))
+            new_v = float(new_eff.get(sid, 0.0))
+            if abs(new_v - old_v) >= 1e-12:
+                if sid.startswith("head."):
+                    head_changed = True
+                else:
+                    changed_sids.append(sid)
+
+        can_incremental = (
+            not head_changed
+            and not self._repair_active
+            and new_sig == self._global_sig
+            and self._mfac is not None
+            and self._rfac is not None
+            and self.flips_body in (0, None)
+        )
+
+        # Also reject incremental if a changed slider is in tissue_field with active wrap
+        if can_incremental:
+            for sid in changed_sids:
+                fld = self._get_instance(sid)
+                if fld is not None:
+                    rec = self.library.sliders.find(sid)
+                    st = classify_body_slider_stage(sid, rec.group if rec else "")
+                    if st == "tissue_field" and float(new_derived.get("tissue.level", 0.0)) >= 0.05:
+                        can_incremental = False
+                        break
+
+        if can_incremental:
+            affected_slices: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, int]] = []
+            inst_warnings: list[str] = []
+            applied_set = set(self.applied)
+            unapplied_set = set(self.unapplied)
+
+            for sid in changed_sids:
+                fld = self._get_instance(sid)
+                new_raw = float(new_eff.get(sid, 0.0))
+                if fld is None:
+                    if abs(new_raw) >= 1e-12:
+                        unapplied_set.add(sid)
+                    else:
+                        unapplied_set.discard(sid)
+                    continue
+
+                old_val = self._applied_values.get(sid, 0.0)
+                if abs(new_raw) >= 1e-12:
+                    new_val, cap_w = fld.clamp(new_raw)
+                    if cap_w is not None:
+                        inst_warnings.append(cap_w)
+                    applied_set.add(sid)
+                    unapplied_set.discard(sid)
+                else:
+                    new_val = 0.0
+                    applied_set.discard(sid)
+
+                if abs(new_val - old_val) < 1e-12:
+                    self._applied_values[sid] = new_val
+                    continue
+
+                rec = self.library.sliders.find(sid)
+                st = classify_body_slider_stage(sid, rec.group if rec else "")
+                if st == "base":
+                    scale = self._chest_mf
+                    pv_scale = None
+                elif st == "muscle_field":
+                    scale = 1.0
+                    pv_scale = None if self._mfac_is_unit else self._mfac
+                else:
+                    scale = 1.0
+                    pv_scale = None if self._rfac_is_unit else self._rfac
+
+                fld.accumulate_diff_into(
+                    self.positions, old_val, new_val, scale=scale, per_vertex_scale=pv_scale
+                )
+                if abs(new_val) >= 1e-12:
+                    self._applied_values[sid] = new_val
+                    self._stage_by_sid[sid] = st
+                else:
+                    self._applied_values.pop(sid, None)
+                    self._stage_by_sid.pop(sid, None)
+
+                affected_slices.append(self._get_slider_faces(sid, fld))
+
+            if check_folds and affected_slices:
+                reg_flips, reg_min_dot, affected_faces = self._regional_fold_check_slices(
+                    affected_slices
+                )
+                if reg_flips > 0:
+                    # Fall back to full staged recomputation from base.positions with repair_inc.
+                    affected_faces, incremental = self._full_recompute(check_folds=True)
+                    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+                    return SessionUpdateReport(
+                        character_id=self.character.id,
+                        base_id=self.base.id,
+                        effective_sliders=dict(self.effective_sliders),
+                        derived=dict(self.derived),
+                        warnings=list(self.warnings),
+                        applied=list(self.applied),
+                        unapplied=list(self.unapplied),
+                        flips_body=self.flips_body,
+                        flips_all=self.flips_all,
+                        min_body_dot=self.min_body_dot,
+                        elapsed_ms=elapsed_ms,
+                        incremental=incremental,
+                        affected_faces=affected_faces,
+                        provenance=evaluate_provenance_summary(
+                            self.library.sliders, self.effective_sliders
+                        ),
+                    )
+                self.flips_body = 0
+                self.flips_all = 0
+                self.min_body_dot = reg_min_dot
+            else:
+                affected_faces = 0
+
+            self.effective_sliders = dict(new_eff)
+            self.derived = dict(new_derived)
+            self.applied = sorted(applied_set)
+            self.unapplied = sorted(unapplied_set)
+            warnings = _merge_warnings(report, effective) + inst_warnings
+            if self.unapplied:
+                warnings.append(
+                    f"{len(self.unapplied)} active slider(s) have no geometry instance on "
+                    f"base {self.base.id!r}; they were not applied"
+                )
+            self.warnings = warnings
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            return SessionUpdateReport(
+                character_id=self.character.id,
+                base_id=self.base.id,
+                effective_sliders=dict(self.effective_sliders),
+                derived=dict(self.derived),
+                warnings=list(self.warnings),
+                applied=list(self.applied),
+                unapplied=list(self.unapplied),
+                flips_body=self.flips_body,
+                flips_all=self.flips_all,
+                min_body_dot=self.min_body_dot,
+                elapsed_ms=elapsed_ms,
+                incremental=True,
+                affected_faces=affected_faces,
+                provenance=evaluate_provenance_summary(
+                    self.library.sliders, self.effective_sliders
+                ),
+            )
+
+        affected_faces, incremental = self._full_recompute(check_folds=check_folds)
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        return SessionUpdateReport(
+            character_id=self.character.id,
+            base_id=self.base.id,
+            effective_sliders=dict(self.effective_sliders),
+            derived=dict(self.derived),
+            warnings=list(self.warnings),
+            applied=list(self.applied),
+            unapplied=list(self.unapplied),
+            flips_body=self.flips_body,
+            flips_all=self.flips_all,
+            min_body_dot=self.min_body_dot,
+            elapsed_ms=elapsed_ms,
+            incremental=incremental,
+            affected_faces=affected_faces,
+            provenance=evaluate_provenance_summary(
+                self.library.sliders, self.effective_sliders
+            ),
+        )
+
+    def export_glb(
+        self,
+        out_path: str | Path,
+        *,
+        include_morphs: bool = False,
+        run_qa: bool = False,
+        strict: bool = False,
+    ) -> BuildReport:
+        """Export the current session character as a baked or morph-target GLB."""
+        return build_character(
+            self.character,
+            self.library,
+            out_path=out_path,
+            belly_variant=self.belly_variant,
+            strict=strict,
+            run_qa=run_qa,
+            include_anatomy_layers=self.include_anatomy_layers,
+            include_morphs=include_morphs,
+        )
+
+
+def build_web_bundle(
+    base_id: str,
+    library: Library,
+    out_dir: str | Path,
+    *,
+    workspace_root: Path = WORKSPACE_ROOT,
+    presets_index_path: Path | None = None,
+) -> dict[str, Any]:
+    """Emit a static web bundle for ``base_id`` into ``out_dir``:
+
+    - ``<base_id>.morphs.glb``: float32 glTF 2.0 morph-target GLB with
+      separate ``__linear`` and ``__sag`` targets for gravity-coupled sliders.
+    - ``<base_id>.registry.json``: canonical sliders (ranges, safe ranges,
+      provenance tiers, base geometry availability, target bindings),
+      coupling records, presets + share codes, and provenance summary.
+    """
+    out_path = Path(out_dir)
+    out_path.mkdir(parents=True, exist_ok=True)
+    resolved_base_id = BaseRegistry.resolve(base_id)
+    base = library.bases.load(resolved_base_id)
+
+    m_targets, spec_map = _collect_base_morph_targets(
+        base, library, workspace_root=workspace_root
+    )
+    glb_name = f"{base.id}.morphs.glb"
+    glb_path = write_glb(
+        out_path / glb_name,
+        base.positions,
+        base.triangles,
+        morph_targets=m_targets,
+        morph_weights=[0.0] * len(m_targets),
+    )
+
+    sliders_payload: list[dict[str, Any]] = []
+    instanced_study_only: list[str] = []
+    for sid in library.sliders.ids():
+        rec = library.sliders.get(sid)
+        tier = provenance_tier(rec.provenance)
+        has_geom = sid in spec_map
+        if has_geom and tier == "study-only":
+            instanced_study_only.append(sid)
+        sliders_payload.append({
+            "id": rec.id,
+            "label": rec.label,
+            "group": rec.group,
+            "range": {
+                "min": rec.range_min,
+                "max": rec.range_max,
+                "default": rec.default,
+                "safe_min": rec.safe_min,
+                "safe_max": rec.safe_max,
+                "units": rec.units,
+            },
+            "provenance": {
+                "tier": tier,
+                "licence": rec.provenance.get("licence", ""),
+            },
+            "has_geometry": has_geom,
+            "targets": spec_map.get(sid),
+        })
+
+    couplings_payload = [
+        library.couplings._records[cid].raw for cid in library.couplings.ids()
+    ]
+
+    presets_payload: list[dict[str, Any]] = []
+    idx_path = presets_index_path or (DEFAULT_LIBRARY / "presets" / "INDEX.json")
+    if idx_path.is_file():
+        idx_data = json.loads(idx_path.read_text(encoding="utf-8"))
+        for entry in idx_data.get("presets", []):
+            presets_payload.append({
+                "id": entry.get("id"),
+                "name": entry.get("name"),
+                "file": entry.get("file"),
+                "share_code": entry.get("share_code"),
+            })
+
+    registry = {
+        "format": "anthroforge.web_bundle",
+        "version": 1,
+        "base_id": base.id,
+        "glb": glb_name,
+        "n_verts": base.n_verts,
+        "target_names": [name for name, _ in m_targets],
+        "instanced_sliders": sorted(spec_map),
+        "sliders": sliders_payload,
+        "couplings": couplings_payload,
+        "presets": presets_payload,
+        "provenance_summary": {
+            "clean_stamp_eligible": len(instanced_study_only) == 0,
+            "study_only_instanced_sliders": sorted(instanced_study_only),
+        },
+    }
+    reg_name = f"{base.id}.registry.json"
+    reg_path = out_path / reg_name
+    reg_path.write_text(
+        json.dumps(registry, indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+    return {
+        "base_id": base.id,
+        "glb_path": str(glb_path),
+        "registry_path": str(reg_path),
+        "target_count": len(m_targets),
+        "instanced_slider_count": len(spec_map),
+    }
