@@ -382,6 +382,7 @@ class Library:
         """Clear the shared Library cache (primarily for tests)."""
         with _LIBRARY_CACHE_LOCK:
             _LIBRARY_CACHE.clear()
+            _SUBMESH_TOPO_CACHE.clear()
 
 
 @dataclass

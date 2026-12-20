@@ -42,6 +42,8 @@ def _freeze_base_package(pkg: BasePackage) -> BasePackage:
     """Mark all NumPy arrays owned by a cached BasePackage read-only."""
     _freeze_array(pkg.positions)
     _freeze_array(pkg.triangles)
+    _freeze_array(pkg.uvs)
+    _freeze_array(pkg.uv_triangles)
     for attr in (
         "uvs",
         "uv_triangles",
