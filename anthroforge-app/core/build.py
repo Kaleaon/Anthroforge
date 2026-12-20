@@ -90,6 +90,17 @@ from .sliders import (
     is_attributed_licence,
     resolve_slider_provenance,
 )
+from .vocabulary import translate_record
+
+SUPPORTED_EXPORT_FORMATS = frozenset({"glb"})
+
+
+@dataclass(frozen=True)
+class TranslationWarning:
+    """One web-to-Core vocabulary translation warning."""
+
+    message: str
+    kind: str = "translation"
 
 APP_ROOT = Path(__file__).resolve().parent.parent
 WORKSPACE_ROOT = APP_ROOT.parent
@@ -424,6 +435,7 @@ class BuildReport:
     licence_tier: str = "build"
     credits_path: str | None = None
     qa: dict | None = None                              # qa-gauntlet verdicts
+    identity: dict = field(default_factory=dict)
     export_profile: str = "glb"
     export_report: dict | None = None                   # rank & export gate verdict
 
@@ -439,6 +451,46 @@ class BuildReport:
             and not (self.qa and self.qa.get("blocked"))
             and not (self.export_report and self.export_report.get("blocked"))
         )
+
+
+def normalize_character(character: Character) -> tuple[Character, list[str]]:
+    """Translate a web-vocabulary character into canonical Core form.
+
+    Already-canonical characters pass through with identical values and
+    zero warnings. The input ``character`` is never mutated.
+    """
+    translated, warnings = translate_record(character.to_dict())
+    return Character.from_dict(translated), warnings
+
+
+def validate_export_format(
+    export_format: str | None = "glb",
+    out_path: str | Path | None = None,
+    *,
+    profile: str = "glb",
+) -> str:
+    """Validate and normalize an export format before any file is written."""
+    allowed = SUPPORTED_EXPORT_FORMATS | ({"vrm"} if profile == "vrm" else set())
+    if export_format is None:
+        normalized = "glb"
+    elif isinstance(export_format, str) and export_format.strip():
+        normalized = export_format.strip().lower().lstrip(".")
+    else:
+        raise ValueError("export format must be a non-empty string")
+    if normalized not in allowed:
+        supported = ", ".join(sorted(allowed))
+        raise ValueError(
+            f"unsupported export format {export_format!r} (supported: {supported})"
+        )
+    if out_path is not None:
+        suffix = Path(out_path).suffix.lower().lstrip(".")
+        if suffix and suffix not in allowed:
+            supported = ", ".join(sorted(allowed))
+            raise ValueError(
+                f"unsupported export file extension '.{suffix}' for {str(out_path)!r} "
+                f"(supported: {supported})"
+            )
+    return normalized
 
 
 def _character_body_plan(character: Character, body_plan: str | None = None) -> str:
@@ -458,16 +510,20 @@ def evaluate_character(
     body_plan: str | None = None,
     strict_parts: bool = False,
 ):
-    """Vector + anatomy validation half of the pipeline: validate + couple.
+    """Vector + anatomy validation half of the pipeline: translate web vocabulary + validate + couple.
     Returns (ValidationReport, EffectiveVector)."""
-    report = character.validate(
+    normalized, translation_warnings = normalize_character(character)
+    report = normalized.validate(
         library.sliders,
         materials=library.materials,
         fur=library.fur,
     )
-    resolved_plan = _character_body_plan(character, body_plan)
+    report.identity = dict(normalized.identity)
+    if translation_warnings:
+        report.warnings.extend(TranslationWarning(message=msg) for msg in translation_warnings)
+    resolved_plan = _character_body_plan(normalized, body_plan)
     anat = validate_character_anatomy(
-        character.parts,
+        normalized.parts,
         library.anatomy,
         body_plan=resolved_plan,
         adult_content_enabled=adult_content_enabled,
@@ -476,13 +532,16 @@ def evaluate_character(
     report.errors.extend(anat.errors)
     for w in anat.warnings:
         report.warnings.append(ClampWarning("anatomy_part", 0.0, 0.0, "anatomy", w))
-    effective = character.effective_sliders(library.sliders, library.couplings)
+    effective = normalized.effective_sliders(library.sliders, library.couplings)
     return report, effective
 
 
 def _merge_warnings(report, effective) -> list[str]:
-    """Merge validation and coupling clamp/advisory warning messages."""
-    return [w.message for w in (*report.warnings, *effective.warnings)]
+    """Merge validation, translation, and coupling clamp/advisory warning messages."""
+    return [
+        w.message if hasattr(w, "message") else str(w)
+        for w in (*report.warnings, *effective.warnings)
+    ]
 
 
 def _load_qa_validator(script_path: Path) -> ModuleType | None:
@@ -605,6 +664,9 @@ def run_qa_gauntlet(
 _SUBMESH_TOPO_CACHE: dict[tuple[int, int, bytes], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
 
 
+_SUBMESH_TOPO_CACHE: dict[tuple[int, int, str], tuple[np.ndarray, np.ndarray, np.ndarray | None, np.ndarray, np.ndarray]] = {}
+
+
 def _extract_group_submesh(
     positions: np.ndarray,
     normals: np.ndarray,
@@ -626,7 +688,9 @@ def _extract_group_submesh(
     cached = None
     if can_cache:
         with _LIBRARY_CACHE_LOCK:
-            cached = _SUBMESH_TOPO_CACHE.get(key)
+            entry = _SUBMESH_TOPO_CACHE.get(key)
+            if entry is not None and entry[0] is triangles and entry[1] is uv_triangles:
+                cached = entry[2:]
     if cached is not None:
         sub_tris, sub_uv_tris, used_verts = cached
     else:
@@ -644,9 +708,15 @@ def _extract_group_submesh(
             sub_uv_tris.setflags(write=False)
             used_verts.setflags(write=False)
             with _LIBRARY_CACHE_LOCK:
-                if len(_SUBMESH_TOPO_CACHE) > 64:
-                    _SUBMESH_TOPO_CACHE.clear()
-                _SUBMESH_TOPO_CACHE[key] = (sub_tris, sub_uv_tris, used_verts)
+                if len(_SUBMESH_TOPO_CACHE) >= 64:
+                    _SUBMESH_TOPO_CACHE.pop(next(iter(_SUBMESH_TOPO_CACHE)))
+                _SUBMESH_TOPO_CACHE[key] = (
+                    triangles,
+                    uv_triangles,
+                    sub_tris,
+                    sub_uv_tris,
+                    used_verts,
+                )
     sub_pos = positions[used_verts]
     sub_nrm = normals[used_verts]
     return sub_pos, sub_nrm, sub_tris, sub_uv_tris, used_verts
@@ -1120,6 +1190,7 @@ def build_character(
     library: Library,
     *,
     out_path: str | Path,
+    export_format: str = "glb",
     belly_variant: str | None = None,
     strict: bool = True,
     allow_broken: bool = False,
@@ -1135,8 +1206,9 @@ def build_character(
     """Evaluate a character onto its body and head bases, assemble parts,
     and export a self-contained 36-bone skinned & PBR GLB (or Social-VR/VRM package).
 
-    Raises ValidationError (via the report) when the character names
-    sliders, materials, fur profiles, or anatomy parts that fail validation;
+    Raises ValueError when the export format/extension or profile is unsupported;
+    ValidationError (via the report) when the character names sliders,
+    materials, fur profiles, or anatomy parts that fail validation;
     LicenceError when clean export encounters restricted licence tiers;
     GeometryError when an instance is malformed or (with ``strict``)
     when the fold/collapse/QA gate fails.
@@ -1154,7 +1226,9 @@ def build_character(
         raise ValueError(
             f"Unknown export profile {profile!r}; expected one of {VALID_EXPORT_PROFILES}"
         )
-    resolved_plan = _character_body_plan(character, body_plan)
+    validate_export_format(export_format, out_path, profile=profile)
+    normalized, _ = normalize_character(character)
+    resolved_plan = _character_body_plan(normalized, body_plan)
     report, effective = evaluate_character(
         character,
         library,
@@ -1163,6 +1237,7 @@ def build_character(
         strict_parts=strict,
     )
     report.raise_if_errors()
+    character = normalized
 
     # 0. Resolve head sliders and enforce licence-tier gate BEFORE any file write
     head_id_raw = character.base.get("head", "")
@@ -1649,6 +1724,7 @@ def build_character(
         licence_tier=prov.tier,
         credits_path=str(credits_file) if credits_file is not None else None,
         qa=qa,
+        identity=dict(character.identity),
         export_profile=profile,
         export_report=export_report,
     )
