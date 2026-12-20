@@ -151,14 +151,14 @@ def author_brow_projection():
     os.makedirs(os.path.join(OUT, "instances"), exist_ok=True)
     moved = np.linalg.norm(field, axis=1) > 1e-7
     idx = np.nonzero(moved)[0].astype(np.int32)
-    inst_npz = "instances/%s__%s.npz" % (spec["id"], BASE_ID)
+    inst_npz = f"instances/{spec['id']}__{BASE_ID}.npz"
     np.savez_compressed(
         os.path.join(OUT, inst_npz),
         indices=idx, delta=field[idx].astype(np.float32),
         base=np.array(BASE_ID), slider=np.array(spec["id"]),
         note=np.array("delta field at normalised value +1.0; "
                       "runtime scales linearly"))
-    inst_json = "instances/%s__%s.instance.json" % (spec["id"], BASE_ID)
+    inst_json = f"instances/{spec['id']}__{BASE_ID}.instance.json"
     with open(os.path.join(OUT, inst_json), "w") as fh:
         json.dump({"slider": spec["id"], "base": BASE_ID,
                    "indices": idx.tolist(),
@@ -177,7 +177,7 @@ def author_brow_projection():
         "sweep": sweep,
         "safe_max_from_sweep": safe_max,
     }
-    with open(os.path.join(OUT, "%s.qa.json" % spec["id"]), "w") as fh:
+    with open(os.path.join(OUT, f"{spec['id']}.qa.json"), "w") as fh:
         json.dump(qa, fh, indent=2)
 
     record = {
@@ -190,14 +190,13 @@ def author_brow_projection():
         "region": {
             "landmarks": ["brow_band.L", "brow_band.R"],
             "mask_rule": ("geodesic falloff from BrowL+BrowR vertex groups, "
-                          "plateau %.3f L, falloff to %.3f L. No group "
+                          f"plateau {spec['r_plateau']:.3f} L, falloff to {spec['r_fall']:.3f} L. No group "
                           "exclusion (base groups overlap wholesale). "
                           "Glabella/medial band moves with the torus "
                           "(anatomically part of it); the low nasal bridge "
                           "carries falloff-tail weights only. A hard stop "
                           "guard per brow-study §5.8 is future work — "
-                          "guard prototypes introduced folds (see QA)."
-                          % (spec["r_plateau"], spec["r_fall"])),
+                          "guard prototypes introduced folds (see QA)."),
         },
         "range": {
             "min": spec["range_native"][0] / 100.0,
@@ -222,7 +221,7 @@ def author_brow_projection():
             }
         },
     }
-    rec_path = os.path.join(OUT, "%s.json" % spec["id"])
+    rec_path = os.path.join(OUT, f"{spec['id']}.json")
     with open(rec_path, "w") as fh:
         json.dump(record, fh, indent=2)
 
@@ -242,9 +241,8 @@ def author_brow_projection():
     print("  anchors:", anchors, "mask weights:", anchor_mask,
           " displacement at +1 (L):", anchor_disp)
     for r in sweep:
-        print("  v=%+.2f folds(region/total)=%d/%d max|d|=%.4f L dV=%+.5f"
-              % (r["value"], r["folds_in_region"], r["folds_total"],
-                 r["max_displacement_L"], r["delta_volume"]))
+        print(f"  v={r['value']:+.2f} folds(region/total)={r['folds_in_region']:d}/{r['folds_total']:d} "
+              f"max|d|={r['max_displacement_L']:.4f} L dV={r['delta_volume']:+.5f}")
     print("  safe_max =", safe_max)
     print("  wrote:", rec_path)
     return qa
