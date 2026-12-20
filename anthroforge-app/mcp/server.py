@@ -106,6 +106,7 @@ def _validate_character(arguments: dict) -> dict:
         body_plan=body_plan,
         strict_parts=strict_parts,
     )
+    prov = report.provenance_summary
     anat = validate_character_anatomy(
         character.parts,
         library.anatomy,
@@ -119,6 +120,8 @@ def _validate_character(arguments: dict) -> dict:
         "warnings": _merge_warnings(report, effective),
         "effective_sliders": effective.sliders,
         "derived": effective.derived,
+        "licence_tier": prov.tier if prov is not None else "build",
+        "study_sliders": list(prov.study_sliders) if prov is not None else [],
         "resolved_parts": anat.resolved_parts,
         "unapplied_parts": anat.unapplied_parts,
     }
@@ -126,7 +129,12 @@ def _validate_character(arguments: dict) -> dict:
 
 def _export_run(arguments: dict) -> dict:
     """#20: evaluate a character onto its base, assemble validated parts,
-    export a 36-bone skinned GLB, and run the QA gauntlet."""
+    export a 36-bone skinned GLB, and run the QA gauntlet. Arguments:
+    'character' (record) or 'path' (.afchar.json), 'out' (GLB path),
+    optional 'belly_variant' ('contact'), 'strict' (default true; fold gate
+    raises), 'allow_broken' (default false; diagnostic override),
+    'allow_study_tier' (default false; opt-in for study-only morphs),
+    'run_qa' (default true)."""
     from core.build import Library, build_character
 
     character = _character_from_args(arguments)
@@ -138,7 +146,9 @@ def _export_run(arguments: dict) -> dict:
         character, library,
         out_path=Path(out),
         belly_variant=arguments.get("belly_variant"),
-        strict=bool(arguments.get("strict", False)),
+        strict=bool(arguments.get("strict", True)),
+        allow_broken=bool(arguments.get("allow_broken", False)),
+        allow_study_tier=bool(arguments.get("allow_study_tier", False)),
         run_qa=bool(arguments.get("run_qa", True)),
         adult_content_enabled=bool(arguments.get("adult_content_enabled", False)),
         body_plan=arguments.get("body_plan"),
@@ -151,6 +161,9 @@ def _export_run(arguments: dict) -> dict:
         "base_id": report.base_id,
         "head_base_id": report.head_base_id,
         "glb_path": report.glb_path,
+        "conformance": report.conformance,
+        "licence_tier": report.licence_tier,
+        "credits_path": report.credits_path,
         "export_profile": report.export_profile,
         "export_report": report.export_report,
         "applied": report.applied,
