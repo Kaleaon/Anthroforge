@@ -9,6 +9,7 @@ import AFShareCode from '../telegram-miniapp/sharecode.js';
 import AFVocabulary from '../telegram-miniapp/vocabulary.js';
 import AFPresets from '../telegram-miniapp/presets.js';
 import AFRecord from '../telegram-miniapp/record.js';
+import AFAvatarPipeline from '../telegram-miniapp/avatar_pipeline.js';
 import AFStudioPBR from '../library/materials/studio_pbr.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -363,6 +364,7 @@ function createHarness(htmlRelPath) {
   };
   context.window = context;
   context.globalThis = context;
+  context.AFAvatarPipeline = AFAvatarPipeline;
   vm.createContext(context);
   vm.runInContext(fs.readFileSync(path.join(REPO_ROOT, 'anthroforge-app/telegram-miniapp/record.js'), 'utf8'), context);
   vm.runInContext(fs.readFileSync(path.join(REPO_ROOT, 'anthroforge-app/telegram-miniapp/studio-engine.js'), 'utf8'), context);
@@ -459,9 +461,9 @@ for (const relPath of [
   assert.equal(stats.disposed, headCount);
   assert.ok(nonHeadRefs.every((m) => !m.isDisposed()));
 
-  // 5. selectBoneInUI across all 36 bones with heatmap OFF: 0 ColorKind writes
+  // 5. selectBoneInUI across all 70 canonical bones with heatmap OFF: 0 ColorKind writes
   resetStats();
-  assert.equal(__AF.BONE_HIERARCHY.length, 36);
+  assert.equal(__AF.BONE_HIERARCHY.length, 70);
   for (const b of __AF.BONE_HIERARCHY) {
     __AF.selectBoneInUI(b.name);
   }

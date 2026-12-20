@@ -243,12 +243,14 @@
       selectedBone: 'Chest',
       manualBoneOffsets: {},
       draggedPartId: null,
-      importedGlbMeshes: []
+      importedGlbMeshes: [],
+      importedGlbName: '',
+      externalOverlayMode: false
     };
     if (enableCharacterName) state.characterName = '';
 
     // ============================================================================
-    // 3. BABYLON.JS SCENE, 32-BONE XPMSE/BENTO RIG & LINEAR BLEND SKINNING
+    // 3. BABYLON.JS SCENE, 54-HUMANOID + FURRY/SOS RIG & LINEAR BLEND SKINNING
     // ============================================================================
     let engine, scene, camera, glowLayer;
     let keyLight, rimLight, fillLight, hemiLight;
@@ -261,62 +263,12 @@
     let avatarMeshGroup = [];
     let socketDropIndicators = {};
 
-    // 32-Bone Hierarchy combining SL Bento + XPMSE / Schlongs of Skyrim (GenBase, GenScrot, Gen01-04)
-    const BONE_HIERARCHY = [
-      { name: 'Root', parent: null, pos: [0, 0, 0] },
-      { name: 'Pelvis', parent: 'Root', pos: [0, 1.04, 0] },
-      { name: 'Spine1', parent: 'Pelvis', pos: [0, 0.20, 0] },
-      { name: 'Chest', parent: 'Spine1', pos: [0, 0.28, 0] },
-      { name: 'Neck', parent: 'Chest', pos: [0, 0.30, 0.01] },
-      { name: 'Head', parent: 'Neck', pos: [0, 0.15, 0.02] },
-      { name: 'Jaw', parent: 'Head', pos: [0, -0.03, 0.09] },
-      { name: 'Ear_L', parent: 'Head', pos: [0.10, 0.17, -0.02] },
-      { name: 'Ear_R', parent: 'Head', pos: [-0.10, 0.17, -0.02] },
-
-      // Left Arm Chain
-      { name: 'Shoulder_L', parent: 'Chest', pos: [0.24, 0.19, 0] },
-      { name: 'Elbow_L', parent: 'Shoulder_L', pos: [0.24, -0.23, 0] },
-      { name: 'Wrist_L', parent: 'Elbow_L', pos: [0.19, -0.23, 0.03] },
-
-      // Right Arm Chain
-      { name: 'Shoulder_R', parent: 'Chest', pos: [-0.24, 0.19, 0] },
-      { name: 'Elbow_R', parent: 'Shoulder_R', pos: [-0.24, -0.23, 0] },
-      { name: 'Wrist_R', parent: 'Elbow_R', pos: [-0.19, -0.23, 0.03] },
-
-      // Left Leg Chain
-      { name: 'Hip_L', parent: 'Pelvis', pos: [0.14, -0.05, 0] },
-      { name: 'Knee_L', parent: 'Hip_L', pos: [0.02, -0.37, 0.08] },
-      { name: 'Ankle_L', parent: 'Knee_L', pos: [0.0, -0.33, -0.14] },
-      { name: 'Foot_L', parent: 'Ankle_L', pos: [0.0, -0.25, 0.14] },
-
-      // Right Leg Chain
-      { name: 'Hip_R', parent: 'Pelvis', pos: [-0.14, -0.05, 0] },
-      { name: 'Knee_R', parent: 'Hip_R', pos: [-0.02, -0.37, 0.08] },
-      { name: 'Ankle_R', parent: 'Knee_R', pos: [0.0, -0.33, -0.14] },
-      { name: 'Foot_R', parent: 'Ankle_R', pos: [0.0, -0.25, 0.14] },
-
-      // Dorsal Wing Chains
-      { name: 'Wing_L1', parent: 'Chest', pos: [0.11, 0.16, -0.13] },
-      { name: 'Wing_L2', parent: 'Wing_L1', pos: [0.42, 0.20, -0.08] },
-      { name: 'Wing_R1', parent: 'Chest', pos: [-0.11, 0.16, -0.13] },
-      { name: 'Wing_R2', parent: 'Wing_R1', pos: [-0.42, 0.20, -0.08] },
-
-      // Articulated 3-Segment Tail Chain
-      { name: 'Tail_1', parent: 'Pelvis', pos: [0, -0.02, -0.14] },
-      { name: 'Tail_2', parent: 'Tail_1', pos: [0, -0.04, -0.30] },
-      { name: 'Tail_3', parent: 'Tail_2', pos: [0, 0.03, -0.32] },
-
-      // XPMSE / Schlongs of Skyrim (SoS) 6-Bone Pelvic & Genital Chain
-      { name: 'GenBase', parent: 'Pelvis', pos: [0, -0.08, 0.13] },
-      { name: 'GenScrot', parent: 'GenBase', pos: [0, -0.04, 0.01] },
-      { name: 'Gen01', parent: 'GenBase', pos: [0, 0.01, 0.03] },
-      { name: 'Gen02', parent: 'Gen01', pos: [0, -0.01, 0.06] },
-      { name: 'Gen03', parent: 'Gen02', pos: [0, 0.00, 0.06] },
-      { name: 'Gen04', parent: 'Gen03', pos: [0, 0.01, 0.05] }
-    ];
+    // Canonical 54-Humanoid + Furry / SoS Rig Contract (70 joints, zero 'bone_' prefixes)
+    const BONE_HIERARCHY = AFAvatarPipeline.CANONICAL_BONE_HIERARCHY;
 
     const BONE_INDEX_MAP = {};
     BONE_HIERARCHY.forEach((b, idx) => { BONE_INDEX_MAP[b.name] = idx; });
+    AFAvatarPipeline.attachLegacyAliases(BONE_INDEX_MAP);
 
     const materials = {};
 
@@ -412,6 +364,8 @@
       // v2 verification handle (console / automated checks)
       const debugHandle = {
         state, rigNodes, BONE_HIERARCHY, materials, AFStudioPBR, sculpt: sculptController, AFSculpt,
+        rebuildAvatarGeometry, applySpeciesPreset, importExternalGlbFile,
+        clearExternalGlbModel, updateExternalModelVisibility,
         get skeleton() { return avatarSkeleton; },
         get bones() { return avatarBones; },
         get meshes() { return avatarMeshGroup; },
@@ -419,12 +373,13 @@
         get camera() { return camera; },
         get scene() { return scene; }
       };
+      if (window.__AFHistory) debugHandle.history = window.__AFHistory;
+      if (window.__AFAutosave) debugHandle.autosave = window.__AFAutosave;
+      if (window.__AFRecordHelper) debugHandle.recordHelper = window.__AFRecordHelper;
       if (exposeExtendedDebugHooks) {
         debugHandle.sculptHeadAt = sculptHeadAt;
         debugHandle.pushSculptUndo = pushSculptUndo;
         debugHandle.undoSculptStroke = undoSculptStroke;
-        debugHandle.rebuildAvatarGeometry = rebuildAvatarGeometry;
-        debugHandle.applySpeciesPreset = applySpeciesPreset;
       }
       window.__AF = debugHandle;
     }
@@ -484,7 +439,7 @@
 
     function buildSkeletonHierarchy() {
       BONE_HIERARCHY.forEach(def => {
-        const node = new BABYLON.TransformNode('bone_' + def.name, scene);
+        const node = new BABYLON.TransformNode(def.name, scene);
         if (def.parent && rigNodes[def.parent]) {
           node.parent = rigNodes[def.parent];
         }
@@ -493,9 +448,9 @@
         state.manualBoneOffsets[def.name] = { rx: 0, ry: 0, rz: 0 };
 
         if (def.name !== 'Root') {
-          const isSoSBone = def.name.startsWith('Gen');
+          const isFine = def.name.startsWith('Gen') || /(Thumb|Index|Middle|Ring|Little|Eye)/.test(def.name);
           const jointMarker = BABYLON.MeshBuilder.CreatePolyhedron('joint_' + def.name, {
-            type: 1, size: isSoSBone ? 0.016 : 0.024
+            type: 1, size: isFine ? 0.010 : 0.024
           }, scene);
           jointMarker.parent = node;
           jointMarker.material = materials.boneJoint;
@@ -505,9 +460,7 @@
         }
       });
 
-      // === v2: REAL SKELETON — one BABYLON.Bone per rig node, linked to it ===
-      // Posing a rig node now drives its Bone; meshes bind to this Skeleton and
-      // deform by true 4-bone linear blend skinning (and export as a glTF skin).
+      // === v2: REAL SKELETON — one BABYLON.Bone per canonical rig node ===
       avatarSkeleton = new BABYLON.Skeleton('anthroForgeSkeleton', 'anthroforge-skeleton-1', scene);
       BONE_HIERARCHY.forEach(def => {
         const node = rigNodes[def.name];
@@ -516,6 +469,9 @@
         bone.linkTransformNode(node);
         avatarBones[def.name] = bone;
       });
+      AFAvatarPipeline.attachLegacyAliases(rigNodes);
+      AFAvatarPipeline.attachLegacyAliases(avatarBones);
+      AFAvatarPipeline.attachLegacyAliases(state.manualBoneOffsets);
     }
 
     function createSocketHighlightRings() {
@@ -606,13 +562,14 @@
           (childrenOf[b.parent] = childrenOf[b.parent] || []).push(b.name);
         }
       });
-      const candidateNames = new Set([primaryBoneName]);
-      let up = primaryBoneName;
+      const canonPrimary = AFAvatarPipeline.resolveCanonicalBoneName(primaryBoneName);
+      const candidateNames = new Set([canonPrimary]);
+      let up = canonPrimary;
       for (let i = 0; i < 2 && parentOf[up]; i++) {
         up = parentOf[up];
         if (up !== 'Root') candidateNames.add(up);
       }
-      (childrenOf[primaryBoneName] || []).forEach(c => candidateNames.add(c));
+      (childrenOf[canonPrimary] || []).forEach(c => candidateNames.add(c));
       let candidateBones = boneWorldPositions.filter(bw => bw.idx !== 0 && candidateNames.has(bw.name));
       if (candidateBones.length === 0) candidateBones = boneWorldPositions.slice(1); // unknown primary: fall back to all bones, as before
 
@@ -622,7 +579,7 @@
       const heightScale = state.morphs && state.morphs.height > 0 ? state.morphs.height : 1;
       const sigma = 0.16 * state.weightFalloffSigma * heightScale;
       const twoSigmaSq = 2 * sigma * sigma;
-      const primaryIdx = BONE_INDEX_MAP[primaryBoneName] ?? 0;
+      const primaryIdx = BONE_INDEX_MAP[canonPrimary] ?? 0;
 
       for (let v = 0; v < numVerts; v++) {
         const localPos = new BABYLON.Vector3(positions[v * 3], positions[v * 3 + 1], positions[v * 3 + 2]);
@@ -1064,8 +1021,10 @@
       const sScale = state.morphs.shoulders * (base.shoulderWidth + samsonBoost - samaelLean * 0.3);
       const hScale = base.hipWidth + samuelBelly * 0.25;
 
-      rigNodes['Shoulder_L'].position.set(0.21 * sScale, 0.20, 0);
-      rigNodes['Shoulder_R'].position.set(-0.21 * sScale, 0.20, 0);
+      rigNodes['LeftShoulder'].position.set(0.08 * sScale, 0.20, 0);
+      rigNodes['LeftUpperArm'].position.set(0.13 * sScale, 0.0, 0);
+      rigNodes['RightShoulder'].position.set(-0.08 * sScale, 0.20, 0);
+      rigNodes['RightUpperArm'].position.set(-0.13 * sScale, 0.0, 0);
       rigNodes['Hip_L'].position.set(0.135 * hScale, -0.05, 0);
       rigNodes['Hip_R'].position.set(-0.135 * hScale, -0.05, 0);
 
@@ -1276,6 +1235,7 @@
       });
       refreshSkinWeightHeatmapView();
       updateBoneOverlayVisibility();
+      updateExternalModelVisibility();
       updatePolyCounter();
     }
 
@@ -2257,14 +2217,48 @@
     }
 
     function updateBoneOverlayVisibility() {
+      const showProcedural = state.importedGlbMeshes.length === 0 || state.externalOverlayMode;
       boneVisuals.forEach(v => {
-        v.isVisible = state.showSkeleton;
+        v.isVisible = state.showSkeleton && showProcedural;
         if (v.metadata && v.metadata.boneName === state.selectedBone) {
           v.scaling.setAll(1.65);
         } else {
           v.scaling.setAll(1.0);
         }
       });
+    }
+
+    function updateExternalModelVisibility() {
+      const hasExternal = state.importedGlbMeshes.length > 0;
+      const showProcedural = !hasExternal || state.externalOverlayMode;
+      avatarMeshGroup.forEach(m => {
+        m.isVisible = showProcedural;
+        m.isPickable = showProcedural;
+      });
+      updateBoneOverlayVisibility();
+      const bar = document.getElementById('external-model-bar');
+      if (bar) bar.classList.toggle('hidden', !hasExternal);
+      const lbl = document.getElementById('lbl-external-model');
+      if (lbl && hasExternal) lbl.textContent = `3D: ${(state.importedGlbName || 'External').slice(0, 18)}`;
+      const ovBtn = document.getElementById('btn-toggle-external-overlay');
+      if (ovBtn) ovBtn.textContent = `👁️ Overlay Avatar: ${state.externalOverlayMode ? 'ON' : 'OFF'}`;
+    }
+
+    function clearExternalGlbModel() {
+      state.importedGlbMeshes.forEach(m => {
+        try { m.dispose(); } catch (e) {}
+      });
+      state.importedGlbMeshes = [];
+      state.importedGlbName = '';
+      state.externalOverlayMode = false;
+      updateExternalModelVisibility();
+      const meshMode = document.getElementById('lbl-mesh-mode');
+      if (meshMode) meshMode.textContent = 'Real Skeleton • 4-Bone LBS';
+      const preset = SPECIES_PRESETS[state.activeSpecies];
+      const statusEl = document.getElementById('status-text');
+      if (statusEl) statusEl.textContent = `32-Bone LBS Rig Ready — ${(preset && preset.label) || state.activeSpecies}`;
+      updatePolyCounter();
+      showToast('🧹 Cleared external 3D model — restored procedural avatar');
     }
 
     // ============================================================================
@@ -2342,6 +2336,10 @@
     // ============================================================================
     async function importExternalGlbFile(file) {
       if (!file) return;
+      if (typeof AFRecord !== 'undefined' && AFRecord.isCharacterFile(file) && typeof window.__AFImportCharacterFile === 'function') {
+        window.__AFImportCharacterFile(file);
+        return;
+      }
       showToast(`📂 Loading ${file.name} into Babylon.js Studio...`);
       if (onDemandBabylonPlugins) {
         try {
@@ -2352,11 +2350,13 @@
         }
       }
       const url = URL.createObjectURL(file);
-      const ext = file.name.toLowerCase().endsWith('.gltf') ? '.gltf' : '.glb';
+      const ext = file.name.toLowerCase().endsWith('.gltf') ? '.gltf' : (file.name.toLowerCase().endsWith('.obj') ? '.obj' : '.glb');
 
       BABYLON.SceneLoader.ImportMeshAsync('', '', url, scene, null, ext).then((result) => {
         state.importedGlbMeshes.forEach(m => m.dispose());
         state.importedGlbMeshes = result.meshes;
+        state.importedGlbName = file.name;
+        state.externalOverlayMode = false;
 
         let min = new BABYLON.Vector3(Infinity, Infinity, Infinity);
         let max = new BABYLON.Vector3(-Infinity, -Infinity, -Infinity);
@@ -2377,10 +2377,11 @@
           rootMesh.position.y = -min.y * targetScale;
         }
 
+        updateExternalModelVisibility();
         document.getElementById('lbl-mesh-mode').textContent = `Imported: ${file.name.slice(0, 14)}`;
-        document.getElementById('status-text').textContent = `Loaded External GLB: ${file.name} (${result.meshes.length} meshes)`;
+        document.getElementById('status-text').textContent = `Loaded External GLB: ${file.name} (${result.meshes.length} meshes — procedural avatar hidden)`;
         updatePolyCounter();
-        showToast(`✅ Imported ${file.name} onto Studio Stage!`);
+        showToast(`✅ Imported ${file.name} (procedural avatar hidden)`);
         URL.revokeObjectURL(url);
       }).catch((err) => {
         showToast(`⚠️ Could not parse ${file.name}: ${err.message || 'Check format'}`);
@@ -2397,6 +2398,7 @@
 
       const proc = {};
       BONE_HIERARCHY.forEach(b => { proc[b.name] = { x: 0, y: 0, z: 0 }; });
+      AFAvatarPipeline.attachLegacyAliases(proc);
 
       const jawRad = (state.drivers.jawOpen / 100) * 0.55;
       const earRad = ((state.drivers.earPerk - 50) / 50) * 0.45;
@@ -2506,14 +2508,40 @@
     // ============================================================================
     // 9. UI RENDERING, DRAG-AND-DROP & EVENT HANDLERS
     // ============================================================================
-    function showToast(msg) {
+    function showToast(msg, options) {
       const box = document.getElementById('toast-box');
-      box.textContent = msg;
-      box.classList.remove('opacity-0');
+      if (!box) return;
+      const msgEl = document.getElementById('toast-message');
+      const actBtn = document.getElementById('toast-action');
+      if (msgEl) {
+        msgEl.textContent = msg;
+      } else {
+        box.textContent = msg;
+      }
+      if (actBtn) {
+        if (options && options.actionLabel && typeof options.onAction === 'function') {
+          actBtn.textContent = options.actionLabel;
+          actBtn.classList.remove('hidden');
+          actBtn.onclick = () => {
+            options.onAction();
+            box.classList.add('opacity-0', 'pointer-events-none');
+            box.classList.remove('pointer-events-auto');
+          };
+        } else {
+          actBtn.classList.add('hidden');
+          actBtn.onclick = null;
+        }
+      }
+      box.classList.remove('opacity-0', 'pointer-events-none');
+      box.classList.add('pointer-events-auto');
       clearTimeout(window.__toastTimer);
+      const duration = (options && typeof options.duration === 'number')
+        ? options.duration
+        : (options && options.actionLabel ? 5500 : 2400);
       window.__toastTimer = setTimeout(() => {
-        box.classList.add('opacity-0');
-      }, 2200);
+        box.classList.add('opacity-0', 'pointer-events-none');
+        box.classList.remove('pointer-events-auto');
+      }, duration);
     }
 
     function isPartEquipped(part) {
@@ -2532,6 +2560,7 @@
     function _applyEquipPartCore(partId, targetSlotKey = null) {
       const part = PART_CATALOG.find(p => p.id === partId);
       if (!part) return;
+      if (window.__AFHistory) window.__AFHistory.record(`Equip ${part.name}`);
 
       let changedSlots = [];
       if (part.slot === 'arm') {
@@ -2577,6 +2606,7 @@
       }
       renderPartsGrid();
       renderSocketDropzones();
+      if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
       document.getElementById('status-text').textContent = `Equipped ${part.name} (${part.badge})`;
       showToast(`✨ Equipped: ${part.name}`);
     }
@@ -2786,9 +2816,19 @@
       });
     }
 
+    function updateSpeciesButtons() {
+      document.querySelectorAll('.species-btn').forEach(btn => {
+        const isCurrent = btn.dataset.species === state.activeSpecies;
+        btn.className = isCurrent
+          ? 'species-btn px-2.5 py-1 rounded-md text-xs font-medium bg-amber-500/20 text-amber-300 border border-amber-400/50 hover:bg-amber-500/30 transition'
+          : 'species-btn px-2.5 py-1 rounded-md text-xs font-medium bg-slate-800/80 text-slate-300 border border-slate-700 hover:border-amber-400/40 transition';
+      });
+    }
+
     function applySpeciesPreset(speciesKey) {
       const preset = SPECIES_PRESETS[speciesKey];
       if (!preset) return;
+      if (window.__AFHistory) window.__AFHistory.record(`Preset: ${preset.label}`);
       state.activeSpecies = speciesKey;
       if (enableCharacterName) state.characterName = '';
       state.baseBody = preset.baseBody || 'max';
@@ -2802,26 +2842,32 @@
       rebuildAvatarGeometry();
       renderPartsGrid();
       renderSocketDropzones();
-
-      document.querySelectorAll('.species-btn').forEach(btn => {
-        const isCurrent = btn.dataset.species === speciesKey;
-        btn.className = isCurrent
-          ? 'species-btn px-2.5 py-1 rounded-md text-xs font-medium bg-amber-500/20 text-amber-300 border border-amber-400/50 hover:bg-amber-500/30 transition'
-          : 'species-btn px-2.5 py-1 rounded-md text-xs font-medium bg-slate-800/80 text-slate-300 border border-slate-700 hover:border-amber-400/40 transition';
-      });
+      if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
 
       document.getElementById('status-text').textContent = `32-Bone LBS Rig Ready — ${preset.label}`;
-      showToast(`🧬 Loaded ${preset.label} (${BASE_BODY_PROFILES[state.baseBody].name.split(' ')[0]})`);
+      showToast(`🧬 Loaded ${preset.label} (${BASE_BODY_PROFILES[state.baseBody].name.split(' ')[0]})`, {
+        actionLabel: 'Undo',
+        onAction: () => { if (window.__AFHistory) window.__AFHistory.undo(); }
+      });
     }
 
     function syncControlsFromState() {
+      if (enableCharacterName) {
+        const nameInput = document.getElementById('af-char-name');
+        if (nameInput && nameInput.value !== (state.characterName || '')) {
+          nameInput.value = state.characterName || '';
+        }
+      }
+      updateSpeciesButtons();
+
       ['primary', 'secondary', 'accent', 'glow', 'claws'].forEach(k => {
         const el = document.getElementById('col-' + k);
         const hex = document.getElementById('hex-' + k);
         if (el) el.value = state.colors[k];
         if (hex) hex.textContent = state.colors[k].toUpperCase();
       });
-      document.getElementById('sel-finish').value = state.colors.finish;
+      const selFinish = document.getElementById('sel-finish');
+      if (selFinish) selFinish.value = state.colors.finish;
 
       ['height', 'torso', 'shoulders', 'muzzle', 'ears', 'limbs', 'tail', 'wings'].forEach(m => {
         const rng = document.getElementById('rng-morph-' + m);
@@ -2846,6 +2892,19 @@
         if (val) val.textContent = `${state.bodyslide[k]}%`;
       });
 
+      // Sync Procedural Pose Drivers
+      [
+        { id: 'jaw-open', key: 'jawOpen' },
+        { id: 'ear-perk', key: 'earPerk' },
+        { id: 'wing-spread', key: 'wingSpread' },
+        { id: 'tail-curl', key: 'tailCurl' }
+      ].forEach(d => {
+        const rng = document.getElementById('rng-' + d.id);
+        const val = document.getElementById('val-' + d.id);
+        if (rng) rng.value = state.drivers[d.key];
+        if (val) val.textContent = `${state.drivers[d.key]}%`;
+      });
+
       // Sync SoS Sliders
       document.getElementById('sel-pelvis-addon').value = state.equipped.pelvis || 'pelvis_smooth';
       document.getElementById('rng-sos-length').value = state.sos.length;
@@ -2860,6 +2919,10 @@
       document.getElementById('val-sos-curve').textContent = `${state.sos.curve}°`;
       document.getElementById('rng-sos-scrot').value = state.sos.scrot;
       document.getElementById('val-sos-scrot').textContent = state.sos.scrot.toFixed(2) + 'x';
+      if (state.selectedBone && document.getElementById('sel-bone')) {
+        selectBoneInUI(state.selectedBone);
+      }
+      if (materials.organicSkin) updateMaterialsFromState();
       if (window.AFStudioLoader) window.AFStudioLoader.syncCanonicalControlsFromState();
       sculptController.syncToolbarUI();
     }
@@ -2871,14 +2934,34 @@
 
       document.querySelectorAll('.base-body-btn').forEach(btn => {
         btn.addEventListener('click', () => {
+          if (window.__AFHistory) window.__AFHistory.record(`Base body: ${btn.dataset.base}`);
           state.baseBody = btn.dataset.base;
           updateBaseBodyButtons();
           rebuildAvatarGeometry();
+          if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
           const profile = BASE_BODY_PROFILES[state.baseBody];
           document.getElementById('status-text').textContent = `Base Topology: ${profile.name}`;
           showToast(`📐 Applied ${profile.name}`);
         });
       });
+
+      const undoBtn = document.getElementById('btn-undo');
+      const redoBtn = document.getElementById('btn-redo');
+      if (undoBtn) undoBtn.addEventListener('click', () => { if (window.__AFHistory) window.__AFHistory.undo(); });
+      if (redoBtn) redoBtn.addEventListener('click', () => { if (window.__AFHistory) window.__AFHistory.redo(); });
+
+      const toggleOverlayBtn = document.getElementById('btn-toggle-external-overlay');
+      if (toggleOverlayBtn) {
+        toggleOverlayBtn.addEventListener('click', () => {
+          state.externalOverlayMode = !state.externalOverlayMode;
+          updateExternalModelVisibility();
+          showToast(state.externalOverlayMode ? '👁️ Procedural avatar overlay ON' : '👁️ Procedural avatar hidden');
+        });
+      }
+      const clearExternalBtn = document.getElementById('btn-clear-external-glb');
+      if (clearExternalBtn) {
+        clearExternalBtn.addEventListener('click', clearExternalGlbModel);
+      }
 
       const fileInput = document.getElementById('file-import-glb');
       document.getElementById('btn-import-glb').addEventListener('click', () => {
@@ -2887,6 +2970,7 @@
       fileInput.addEventListener('change', (e) => {
         if (e.target.files && e.target.files[0]) {
           importExternalGlbFile(e.target.files[0]);
+          e.target.value = '';
         }
       });
 
@@ -3006,23 +3090,36 @@
 
       ['rx', 'ry', 'rz'].forEach(axis => {
         document.getElementById('rng-bone-' + axis).addEventListener('input', (e) => {
+          if (window.__AFHistory) window.__AFHistory.scheduleGesture(`Rotate ${state.selectedBone}`);
           const val = parseFloat(e.target.value);
           state.manualBoneOffsets[state.selectedBone][axis] = val;
           document.getElementById('val-bone-' + axis).textContent = `${val}°`;
+          if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
         });
       });
 
       document.getElementById('btn-reset-single-bone').addEventListener('click', () => {
+        if (window.__AFHistory) window.__AFHistory.record(`Zero ${state.selectedBone}`);
         state.manualBoneOffsets[state.selectedBone] = { rx: 0, ry: 0, rz: 0 };
         selectBoneInUI(state.selectedBone);
+        if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
+        showToast(`🦴 Zeroed ${state.selectedBone}`, {
+          actionLabel: 'Undo',
+          onAction: () => { if (window.__AFHistory) window.__AFHistory.undo(); }
+        });
       });
 
       document.getElementById('btn-reset-pose').addEventListener('click', () => {
+        if (window.__AFHistory) window.__AFHistory.record('Reset All Bones');
         Object.keys(state.manualBoneOffsets).forEach(k => {
           state.manualBoneOffsets[k] = { rx: 0, ry: 0, rz: 0 };
         });
         selectBoneInUI(state.selectedBone);
-        showToast('🦴 Reset all 32 bones to rest pose');
+        if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
+        showToast('🦴 Reset all 32 bones to rest pose', {
+          actionLabel: 'Undo',
+          onAction: () => { if (window.__AFHistory) window.__AFHistory.undo(); }
+        });
       });
 
       const driverBindings = [
@@ -3033,22 +3130,27 @@
       ];
       driverBindings.forEach(d => {
         document.getElementById('rng-' + d.id).addEventListener('input', (e) => {
+          if (window.__AFHistory) window.__AFHistory.scheduleGesture(`Driver ${d.key}`);
           state.drivers[d.key] = parseFloat(e.target.value);
           document.getElementById('val-' + d.id).textContent = `${state.drivers[d.key]}%`;
+          if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
         });
       });
 
       ['width', 'height', 'muzzle-width', 'muzzle-height', 'jaw-width', 'cheek', 'brow'].forEach(k => {
         const key = k === 'muzzle-width' ? 'muzzleWidth' : k === 'muzzle-height' ? 'muzzleHeight' : k === 'jaw-width' ? 'jawWidth' : k;
         document.getElementById('rng-head-' + k).addEventListener('input', (e) => {
+          if (window.__AFHistory) window.__AFHistory.scheduleGesture(`Head ${key}`);
           state.headShape[key] = parseFloat(e.target.value);
           document.getElementById('val-head-' + k).textContent = state.headShape[key].toFixed(2) + 'x';
           if (window.AFStudioLoader) window.AFStudioLoader.applyLiveSliders();
           else scheduleAvatarUpdate({ slots: ['head'] });
+          if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
         });
       });
 
       document.getElementById('btn-reset-head-shape').addEventListener('click', () => {
+        if (window.__AFHistory) window.__AFHistory.record('Reset Head Shape');
         state.headShape = { width: 1.0, height: 1.0, muzzleWidth: 1.0, muzzleHeight: 1.0, jawWidth: 1.0, cheek: 1.0, brow: 1.0 };
         syncControlsFromState();
         if (window.AFStudioLoader) window.AFStudioLoader.applyLiveSliders();
@@ -3056,6 +3158,11 @@
           flushPendingAvatarUpdates();
           rebuildAvatarSlots(['head']);
         }
+        if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
+        showToast('🦊 Reset head proportions', {
+          actionLabel: 'Undo',
+          onAction: () => { if (window.__AFHistory) window.__AFHistory.undo(); }
+        });
       });
 
       const MORPH_DIRTY_MAP = {
@@ -3070,10 +3177,12 @@
       };
       ['height', 'torso', 'shoulders', 'muzzle', 'ears', 'limbs', 'tail', 'wings'].forEach(m => {
         document.getElementById('rng-morph-' + m).addEventListener('input', (e) => {
+          if (window.__AFHistory) window.__AFHistory.scheduleGesture(`Morph ${m}`);
           state.morphs[m] = parseFloat(e.target.value);
           document.getElementById('val-morph-' + m).textContent = state.morphs[m].toFixed(2) + 'x';
           if (window.AFStudioLoader) window.AFStudioLoader.applyLiveSliders();
           else scheduleAvatarUpdate(MORPH_DIRTY_MAP[m]);
+          if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
         });
       });
 
@@ -3088,10 +3197,12 @@
       };
       ['samson', 'samuel', 'samael', 'glutes', 'traps', 'meaner'].forEach(k => {
         document.getElementById('rng-bsd-' + k).addEventListener('input', (e) => {
+          if (window.__AFHistory) window.__AFHistory.scheduleGesture(`BodySlide ${k}`);
           state.bodyslide[k] = parseFloat(e.target.value);
           document.getElementById('val-bsd-' + k).textContent = `${state.bodyslide[k]}%`;
           if (window.AFStudioLoader) window.AFStudioLoader.applyLiveSliders();
           else scheduleAvatarUpdate(BODYSLIDE_DIRTY_MAP[k]);
+          if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
         });
       });
 
@@ -3101,44 +3212,57 @@
       });
 
       document.getElementById('rng-sos-length').addEventListener('input', (e) => {
+        if (window.__AFHistory) window.__AFHistory.scheduleGesture('SoS Length');
         state.sos.length = parseFloat(e.target.value);
         document.getElementById('val-sos-length').textContent = state.sos.length.toFixed(2) + 'x';
         scheduleAvatarUpdate({ rigPose: true, slots: ['pelvis'] });
+        if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
       });
 
       document.getElementById('rng-sos-girth').addEventListener('input', (e) => {
+        if (window.__AFHistory) window.__AFHistory.scheduleGesture('SoS Girth');
         state.sos.girth = parseFloat(e.target.value);
         document.getElementById('val-sos-girth').textContent = state.sos.girth.toFixed(2) + 'x';
         if (state.equipped.pelvis && state.equipped.pelvis !== 'pelvis_smooth') {
           scheduleAvatarUpdate({ slots: ['pelvis'] });
         }
+        if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
       });
 
       document.getElementById('rng-sos-knot').addEventListener('input', (e) => {
+        if (window.__AFHistory) window.__AFHistory.scheduleGesture('SoS Knot');
         state.sos.knot = parseFloat(e.target.value);
         document.getElementById('val-sos-knot').textContent = `${state.sos.knot}%`;
         if (state.equipped.pelvis && state.equipped.pelvis !== 'pelvis_smooth') {
           scheduleAvatarUpdate({ slots: ['pelvis'] });
         }
+        if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
       });
 
       document.getElementById('rng-sos-lift').addEventListener('input', (e) => {
+        if (window.__AFHistory) window.__AFHistory.scheduleGesture('SoS Lift');
         state.sos.lift = parseFloat(e.target.value);
         document.getElementById('val-sos-lift').textContent = `${state.sos.lift}°`;
+        if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
       });
 
       document.getElementById('rng-sos-curve').addEventListener('input', (e) => {
+        if (window.__AFHistory) window.__AFHistory.scheduleGesture('SoS Curve');
         state.sos.curve = parseFloat(e.target.value);
         document.getElementById('val-sos-curve').textContent = `${state.sos.curve}°`;
+        if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
       });
 
       document.getElementById('rng-sos-scrot').addEventListener('input', (e) => {
+        if (window.__AFHistory) window.__AFHistory.scheduleGesture('SoS Scrot');
         state.sos.scrot = parseFloat(e.target.value);
         document.getElementById('val-sos-scrot').textContent = state.sos.scrot.toFixed(2) + 'x';
         scheduleAvatarUpdate({ rigPose: true, slots: ['pelvis'] });
+        if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
       });
 
       document.getElementById('btn-reset-morphs').addEventListener('click', () => {
+        if (window.__AFHistory) window.__AFHistory.record('Reset Proportions');
         ['height', 'torso', 'shoulders', 'muzzle', 'ears', 'limbs', 'tail', 'wings'].forEach(m => {
           state.morphs[m] = 1.0;
         });
@@ -3148,10 +3272,16 @@
         syncControlsFromState();
         if (window.AFStudioLoader) window.AFStudioLoader.applyLiveSliders();
         else rebuildAvatarGeometry();
+        if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
+        showToast('📐 Reset proportions to defaults', {
+          actionLabel: 'Undo',
+          onAction: () => { if (window.__AFHistory) window.__AFHistory.undo(); }
+        });
       });
 
       ['primary', 'secondary', 'accent', 'glow', 'claws'].forEach(k => {
         document.getElementById('col-' + k).addEventListener('input', (e) => {
+          if (window.__AFHistory) window.__AFHistory.scheduleGesture(`Color ${k}`);
           state.colors[k] = e.target.value;
           document.getElementById('hex-' + k).textContent = e.target.value.toUpperCase();
           if (window.AFStudioLoader) {
@@ -3161,12 +3291,15 @@
           } else {
             scheduleAvatarUpdate({ materials: true, coatColors: true });
           }
+          if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
         });
       });
 
       document.getElementById('sel-finish').addEventListener('change', (e) => {
+        if (window.__AFHistory) window.__AFHistory.record(`Finish: ${e.target.value}`);
         state.colors.finish = e.target.value;
         rebuildAvatarGeometry();
+        if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
       });
 
       document.getElementById('sel-lighting').addEventListener('change', (e) => {
@@ -3191,6 +3324,7 @@
       });
 
       document.getElementById('btn-randomize').addEventListener('click', () => {
+        if (window.__AFHistory) window.__AFHistory.record('Hybridize Species');
         const pickRandom = (slot) => {
           const list = PART_CATALOG.filter(p => p.slot === slot && !p.isToggleAccessory && (!p.adultOnly || state.adultContentEnabled));
           return list[Math.floor(Math.random() * list.length)].id;
@@ -3219,82 +3353,163 @@
         rebuildAvatarGeometry();
         renderPartsGrid();
         renderSocketDropzones();
-        showToast('🎲 Generated Custom Hybrid Species!');
+        if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
+        showToast('🎲 Generated Custom Hybrid Species!', {
+          actionLabel: 'Undo',
+          onAction: () => { if (window.__AFHistory) window.__AFHistory.undo(); }
+        });
       });
 
-      document.getElementById('btn-export-glb').addEventListener('click', async () => {
-        if (typeof BABYLON.GLTF2Export === 'undefined') {
-          if (!onDemandBabylonPlugins) {
-            showToast('⚠️ Serializer initializing, please try again');
-            return;
-          }
-          showToast('📦 Loading GLB serializer plugin...');
-          try {
+      // Unified Social-VR (VRChat PC / Mobile) & VRM Export Modal + Automated Rank Gate
+      let activeExportProfile = 'vrchat-pc';
+      let lastCompiledExport = null;
+
+      if (onDemandBabylonPlugins) {
+        window.__loadBabylonSerializers = async () => {
+          if (typeof BABYLON.GLTF2Export === 'undefined') {
             await ensureBabylonPlugin('serializers');
-          } catch (err) {
-            const statusEl = document.getElementById('status-text');
-            if (statusEl) statusEl.textContent = `⛔ Serializer load error: ${err.message || err}`;
-            showToast(`⚠️ Failed to load GLB serializer plugin: ${err.message || err}`);
+          }
+          return BABYLON.GLTF2Export;
+        };
+      }
+
+      function rankColorClass(rank) {
+        if (rank === 'Excellent') return 'text-emerald-300';
+        if (rank === 'Good') return 'text-cyan-300';
+        if (rank === 'Medium') return 'text-amber-300';
+        return 'text-rose-400';
+      }
+
+      function compileAndRenderExportProfile(profile) {
+        if (typeof flushPendingAvatarUpdates === 'function') flushPendingAvatarUpdates();
+        activeExportProfile = profile;
+        const compiled = AFAvatarPipeline.compileAvatarBinary(
+          avatarMeshGroup, rigNodes, BONE_HIERARCHY,
+          { profile, title: `AnthroForge ${state.activeSpecies || 'Avatar'}` }
+        );
+        lastCompiledExport = compiled;
+        const report = compiled.report;
+        window.__lastExportReport = report;
+        const rep = report;
+        const st = rep.stats || {};
+
+        document.querySelectorAll('#af-export-profile-tabs .af-exp-tab').forEach(btn => {
+          const active = btn.dataset.profile === profile;
+          btn.className = active
+            ? 'af-exp-tab px-2.5 py-2 rounded-lg text-xs font-semibold bg-amber-500/20 text-amber-200 border border-amber-400/60 text-left'
+            : 'af-exp-tab px-2.5 py-2 rounded-lg text-xs font-semibold bg-slate-800/80 text-slate-300 border border-slate-700 text-left hover:border-amber-400/40';
+        });
+
+        const pcEl = document.getElementById('af-exp-rank-pc');
+        const mobEl = document.getElementById('af-exp-rank-mobile');
+        if (pcEl && rep.predicted_rank_pc) {
+          pcEl.className = `text-sm font-bold mt-0.5 ${rankColorClass(rep.predicted_rank_pc.overall)}`;
+          pcEl.textContent = `${rep.predicted_rank_pc.overall} (Desktop VR)`;
+        }
+        if (mobEl && rep.predicted_rank_mobile) {
+          mobEl.className = `text-sm font-bold mt-0.5 ${rankColorClass(rep.predicted_rank_mobile.overall)}`;
+          mobEl.textContent = `${rep.predicted_rank_mobile.overall}${rep.predicted_rank_mobile.visible_by_default ? ' • Visible on Quest' : ' • Hidden on Quest'}`;
+        }
+
+        const statsEl = document.getElementById('af-exp-stats');
+        if (statsEl) {
+          const kb = ((st.file_bytes || 0) / 1024).toFixed(0);
+          const cards = [
+            ['Skinned Meshes', `${st.skinned_meshes}`],
+            ['Triangles', `${(st.triangles || 0).toLocaleString()}`],
+            ['Materials', `${st.materials}`],
+            ['Humanoid Bones', `${st.humanoid_54_mapped}/54 (${st.bones} total)`],
+            ['Head / Body Morphs', `${st.head_morphs} / ${st.body_morphs}`],
+            ['Package Size', `${kb} KB${profile === 'vrm' ? ' • ' + st.vrm_spring_bone_groups + ' SpringBones' : ''}`]
+          ];
+          statsEl.innerHTML = cards.map(([k, v]) =>
+            `<div class="rounded bg-slate-900/80 border border-slate-800 p-2"><div class="text-[10px] text-slate-400">${k}</div><div class="text-slate-100 font-semibold mt-0.5">${v}</div></div>`
+          ).join('');
+        }
+
+        const gateEl = document.getElementById('af-exp-gate');
+        const dlBtn = document.getElementById('af-export-download');
+        if (gateEl) {
+          if (rep.passed) {
+            gateEl.className = 'rounded-lg p-2.5 text-xs border border-emerald-500/40 bg-emerald-500/10 text-emerald-200';
+            gateEl.textContent = `✅ Automated Export Gate Passed — ${compiled.filename} ready (${st.skinned_meshes} mesh, ${st.humanoid_54_mapped}/54 Humanoid, ${st.head_morphs} head morphs, 0 bone_ prefixes)`;
+          } else {
+            gateEl.className = 'rounded-lg p-2.5 text-xs border border-rose-500/50 bg-rose-500/15 text-rose-200';
+            gateEl.textContent = `⛔ Blocked by Automated Export Gate: ${(rep.blocking_errors || []).join('; ')}`;
+          }
+        }
+        if (dlBtn) {
+          dlBtn.disabled = !rep.passed;
+          dlBtn.textContent = `Download ${compiled.filename}`;
+        }
+        return compiled;
+      }
+
+      window.__exportAvatarProfile = (profile = 'vrchat-pc', opts = {}) => {
+        const compiled = compileAndRenderExportProfile(profile);
+        if (opts.download && compiled.report.passed) {
+          const blob = new Blob([compiled.buffer], { type: compiled.mimeType });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = compiled.filename;
+          a.click();
+          URL.revokeObjectURL(url);
+        }
+        return compiled;
+      };
+
+      document.getElementById('btn-export-glb').addEventListener('click', () => {
+        const modal = document.getElementById('af-export-modal');
+        if (modal) modal.classList.remove('hidden');
+        compileAndRenderExportProfile(activeExportProfile);
+      });
+
+      document.querySelectorAll('#af-export-profile-tabs .af-exp-tab').forEach(btn => {
+        btn.addEventListener('click', () => compileAndRenderExportProfile(btn.dataset.profile));
+      });
+
+      ['af-export-close', 'af-export-cancel'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.addEventListener('click', () => {
+          const modal = document.getElementById('af-export-modal');
+          if (modal) modal.classList.add('hidden');
+        });
+      });
+
+      const dlBtnEl = document.getElementById('af-export-download');
+      if (dlBtnEl) {
+        dlBtnEl.addEventListener('click', () => {
+          if (!lastCompiledExport || !lastCompiledExport.report.passed) {
+            showToast('⛔ Export blocked by automated validation gate');
             return;
           }
-        }
-        flushPendingAvatarUpdates();
-        // === v2 EXPORT: the bone_ TransformNodes ARE the glTF joints (each Bone is
-        // linked to one), so they must be exported — v1's filter luckily kept them
-        // but the meshes carried no skeleton, so the file had no skin at all.
-        // Only visual helpers (joint markers, drop rings, pedestal) are excluded.
-        const HELPER_NAMES = new Set(['pedestal', 'pedestalRing', 'innerRing']);
-        try {
-          showToast('📦 Compiling skinned .GLB (36-joint skin)...');
-          const glb = await BABYLON.GLTF2Export.GLBAsync(scene, 'anthroforge_avatar', {
-            shouldExportNode: (node) => !node.name.startsWith('joint_') && !node.name.startsWith('dropRing_') && !HELPER_NAMES.has(node.name)
-          });
-          // --- Validate the actual binary before downloading: parse the GLB JSON
-          // chunk and prove a skin, its joints, inverse bind matrices, and
-          // JOINTS_0 / WEIGHTS_0 attributes on every avatar primitive survived.
-          const files = glb.glTFFiles || {};
-          const key = Object.keys(files).find(k => k.toLowerCase().endsWith('.glb'));
-          if (!key) throw new Error('serializer produced no .glb file');
-          const buf = await files[key].arrayBuffer();
-          const pbrExportValidation = AFStudioPBR.validateExportedGlbBuffer(buf, BONE_HIERARCHY.length, avatarMeshGroup.length);
-          const gj = pbrExportValidation.gltf;
-          const skins = gj.skins || [];
-          const prims = pbrExportValidation.totalPrims;
-          const skinnedPrims = pbrExportValidation.skinnedPrims;
-          const checks = pbrExportValidation.checks;
-          const failed = checks.filter(c => !c.ok);
-          const report = {
-            file: key, bytes: buf.byteLength, generatedBy: 'AnthroForge 3D Pro v2',
-            joints: skins.length ? (skins[0].joints || []).length : 0,
-            checks, pass: failed.length === 0, exportedAtPose: 'current rig pose (bind pose is stored in the skin)'
-          };
-          if (typeof opts.onGlbValidated === 'function') {
-            opts.onGlbValidated({ report, key, BONE_HIERARCHY });
-          }
-          window.__lastExportReport = report;
+          const blob = new Blob([lastCompiledExport.buffer], { type: lastCompiledExport.mimeType });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = lastCompiledExport.filename;
+          a.click();
+          URL.revokeObjectURL(url);
+          const st = lastCompiledExport.report.stats;
           const statusEl = document.getElementById('status-text');
-          if (failed.length === 0) {
-            glb.downloadFiles();
-            if (typeof opts.onGlbExportSuccess === 'function') {
-              opts.onGlbExportSuccess({ report, key, buf, skinnedPrims, statusEl, showToast });
-            } else {
-              if (statusEl) statusEl.textContent = `✅ Export validated: ${key} • skin with ${report.joints} joints • ${skinnedPrims} skinned prims • ${(buf.byteLength / 1024).toFixed(0)} KB`;
-              showToast('✅ Exported + validated anthroforge_avatar.glb (real skin inside)');
-            }
-          } else {
-            if (statusEl) statusEl.textContent = `⛔ Export FAILED validation — not downloaded: ${failed.map(f => f.name).join('; ')}`;
-            showToast('⛔ Export failed validation — see status bar');
+          if (statusEl) {
+            statusEl.textContent = `✅ Exported ${lastCompiledExport.filename} • ${st.skinned_meshes} skinned mesh(es) • ${st.humanoid_54_mapped}/54 Humanoid • ${st.head_morphs} morphs`;
           }
-        } catch (err) {
-          document.getElementById('status-text').textContent = `⛔ Export error: ${err.message || err}`;
-          showToast('⛔ Export error — see status bar');
-        }
-      });
+          showToast(`✅ Downloaded validated ${lastCompiledExport.filename}`);
+          const modal = document.getElementById('af-export-modal');
+          if (modal) modal.classList.add('hidden');
+        });
+      }
 
       // Shared canonical Core record (.afchar.json) export via AFRecord / window.AFBuildRecord.
       document.getElementById('btn-export-json').addEventListener('click', () => {
         flushPendingAvatarUpdates();
-        const record = window.AFBuildRecord();
+        if (typeof window.__AFDownloadJson === 'function') {
+          window.__AFDownloadJson();
+          return;
+        }
+        const record = window.AFBuildRecord({ step: 1e-4, maxChars: 1000000 });
         const blob = new Blob([JSON.stringify(record, null, 2)], { type: 'application/json' });
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
@@ -3465,7 +3680,10 @@
       rebuildAvatarGeometry,
       applySpeciesPreset,
       equipPart,
-      selectBoneInUI
+      selectBoneInUI,
+      importExternalGlbFile,
+      clearExternalGlbModel,
+      updateExternalModelVisibility
     };
 
     window.addEventListener('DOMContentLoaded', () => {
