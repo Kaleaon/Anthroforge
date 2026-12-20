@@ -343,6 +343,8 @@ def test_local_bot_api_hol_isolation_and_batch_concurrency(tmp_path, monkeypatch
     send_delays: dict[int, float] = {}
     send_times: dict[int, float] = {}
     batch_dispatched_at = [0.0]
+    active_sends = [0]
+    max_concurrent_sends = [0]
     expected_chats = set()
     all_done = threading.Event()
     stop_event = threading.Event()
@@ -370,13 +372,19 @@ def test_local_bot_api_hol_isolation_and_batch_concurrency(tmp_path, monkeypatch
                 chat_id = int(form["chat_id"][0])
                 with state_lock:
                     delay = send_delays.get(chat_id, 0.0)
-                if delay > 0:
-                    time.sleep(delay)
-                now = time.monotonic()
-                with state_lock:
-                    send_times[chat_id] = now
-                    if expected_chats and expected_chats.issubset(send_times.keys()):
-                        all_done.set()
+                    active_sends[0] += 1
+                    if active_sends[0] > max_concurrent_sends[0]:
+                        max_concurrent_sends[0] = active_sends[0]
+                try:
+                    if delay > 0:
+                        time.sleep(delay)
+                finally:
+                    now = time.monotonic()
+                    with state_lock:
+                        active_sends[0] -= 1
+                        send_times[chat_id] = now
+                        if expected_chats and expected_chats.issubset(send_times.keys()):
+                            all_done.set()
                 body = json.dumps({"ok": True, "result": {"message_id": 1}}).encode("utf-8")
             else:
                 body = json.dumps({"ok": False}).encode("utf-8")
@@ -439,6 +447,7 @@ def test_local_bot_api_hol_isolation_and_batch_concurrency(tmp_path, monkeypatch
             send_delays.clear()
             send_times.clear()
             batch_dispatched_at[0] = 0.0
+            max_concurrent_sends[0] = active_sends[0]
             expected_chats.clear()
             all_done.clear()
             batch2 = []
@@ -450,10 +459,13 @@ def test_local_bot_api_hol_isolation_and_batch_concurrency(tmp_path, monkeypatch
             pending_updates.extend(batch2)
 
         assert all_done.wait(timeout=5.0), "Phase 2 25-update batch did not complete in time"
-        batch2_elapsed_ms = (max(send_times.values()) - batch_dispatched_at[0]) * 1000.0
-        # Serial would be >= 25 * 50 ms = 1,250 ms; 8 workers finish in ~4 waves (~200-350 ms).
-        assert batch2_elapsed_ms < 600.0, (
-            f"25-update multi-chat batch took too long: {batch2_elapsed_ms:.1f} ms"
+        # Verify genuine concurrent worker overlap (serial execution would peak at 1)
+        # while remaining bounded by max_workers=8, without relying on a brittle
+        # wall-clock cutoff that flakes under 2-vCPU CI + fsync load.
+        with state_lock:
+            peak_concurrency = max_concurrent_sends[0]
+        assert 4 <= peak_concurrency <= 8, (
+            f"Expected 4..8 concurrent workers in 25-update batch, observed peak={peak_concurrency}"
         )
 
         stop_event.set()
