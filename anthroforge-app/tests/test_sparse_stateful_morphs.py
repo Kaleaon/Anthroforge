@@ -165,7 +165,7 @@ def test_character_session_matches_build_character_across_core_presets(tmp_path)
     for fname in CORE_PRESETS:
         char = Character.load(presets_dir / fname)
         glb = tmp_path / f"{char.id}.glb"
-        rep = build_character(char, out_path=glb, library=lib, run_qa=False)
+        rep = build_character(char, out_path=glb, library=lib, run_qa=False, allow_study_tier=True)
         sess = CharacterSession(char, library=lib)
         glb_pos = _read_glb_body_positions(glb).astype(np.float64)
         sess_pos = export_positions(sess.positions)
@@ -180,7 +180,7 @@ def test_character_session_matches_build_character_across_core_presets(tmp_path)
     # Also verify incremental stepping into sen.afchar.json
     sen = Character.load(presets_dir / "sen.afchar.json")
     sen_glb = tmp_path / "sen_ref.glb"
-    build_character(sen, out_path=sen_glb, library=lib, run_qa=False)
+    build_character(sen, out_path=sen_glb, library=lib, run_qa=False, allow_study_tier=True)
     empty_sen = Character.from_dict({
         "format": "anthroforge.character",
         "version": 1,
@@ -271,12 +271,16 @@ def test_glb_morph_targets_and_default_morphless_export(tmp_path):
     })
 
     baked_path = tmp_path / "baked.glb"
-    build_character(char, out_path=baked_path, library=lib, run_qa=False, include_morphs=False)
+    build_character(
+        char, out_path=baked_path, library=lib, run_qa=False, include_morphs=False, allow_study_tier=True
+    )
     baked_gltf = _read_glb_json(baked_path)
     assert "targets" not in baked_gltf["meshes"][0]["primitives"][0]
 
     morph_path = tmp_path / "with_morphs.glb"
-    rep = build_character(char, out_path=morph_path, library=lib, run_qa=True, include_morphs=True)
+    rep = build_character(
+        char, out_path=morph_path, library=lib, run_qa=True, include_morphs=True, allow_study_tier=True
+    )
     assert rep.ok is True
     assert rep.qa is not None
     assert rep.qa["parses"] is True
