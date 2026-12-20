@@ -194,11 +194,12 @@
       ? source.skeleton._transformMatrixTexture.getSize().width : 0;
     const patternSpace = hasUV ? 'uv' : 'object';
 
+    const origMaterial = source.material;
     let baseMaterial = null;
-    if (source.material &&
-        (source.material instanceof B.StandardMaterial ||
-         source.material instanceof B.PBRMaterial)) {
-      baseMaterial = source.material.clone(source.name + '_furbase');
+    if (origMaterial &&
+        (origMaterial instanceof B.StandardMaterial ||
+         origMaterial instanceof B.PBRMaterial)) {
+      baseMaterial = origMaterial.clone(source.name + '_furbase');
       const dk = params.rootColor.scale(1.6);
       if (baseMaterial instanceof B.PBRMaterial) {
         baseMaterial.metallic = 0.0;
@@ -342,7 +343,12 @@
         scene.onBeforeRenderObservable.remove(camObserver);
         for (const m of group.meshes) m.dispose(false, false);
         for (const mt of group.materials) mt.dispose();
-        if (baseMaterial) baseMaterial.dispose();
+        if (baseMaterial) {
+          if (!source.isDisposed() && source.material === baseMaterial) {
+            source.material = origMaterial;
+          }
+          baseMaterial.dispose();
+        }
       }
     };
   }

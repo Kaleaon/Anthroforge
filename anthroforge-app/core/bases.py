@@ -42,9 +42,14 @@ def _freeze_base_package(pkg: BasePackage) -> BasePackage:
     """Mark all NumPy arrays owned by a cached BasePackage read-only."""
     _freeze_array(pkg.positions)
     _freeze_array(pkg.triangles)
+    _freeze_array(pkg.uvs)
+    _freeze_array(pkg.uv_triangles)
     for attr in (
         "uvs",
         "uv_triangles",
+        "mirror_partners",
+        "vertex_regions",
+        "face_group_ids",
         "macro_weights",
         "region_weights",
         "torso_h",
@@ -56,8 +61,12 @@ def _freeze_base_package(pkg: BasePackage) -> BasePackage:
         "tissue_lin",
         "tissue_sag",
         "posture_tilt",
+        "uvs",
+        "uv_triangles",
+        "face_group_ids",
+        "vertex_regions",
     ):
-        _freeze_array(getattr(pkg, attr))
+        _freeze_array(getattr(pkg, attr, None))
     for mp in pkg.meshes.values():
         _freeze_array(mp.positions)
         _freeze_array(mp.triangles)
