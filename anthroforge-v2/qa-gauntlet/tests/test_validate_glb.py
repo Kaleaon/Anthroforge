@@ -265,7 +265,17 @@ class ValidateGlbFoldAndBloatTests(unittest.TestCase):
             self.assertEqual(rep_ok["welded_exterior_folds"], 0)
             self.assertEqual(rep_ok["status"]["geometry"], "ok")
 
-            # 2) Combined body avatar where primary TissueHead is folded -> still fails geometry
+            # 2) Primary 'body' mesh with a fold MUST still fail even when modular parts are present
+            p_bad_body = Path(td) / "body_with_bad_body.glb"
+            _write_multi_mesh_glb(
+                p_bad_body,
+                [("body", folded_verts, folded_tris), ("ear_canine_upright__ear_L_outer", smooth_verts, smooth_tris)],
+            )
+            rep_bad_body = validate_glb.validate(str(p_bad_body), role="avatar")
+            self.assertGreater(rep_bad_body["welded_exterior_folds"], 0)
+            self.assertEqual(rep_bad_body["status"]["geometry"], "fail")
+
+            # 3) Combined body avatar where primary TissueHead is folded -> still fails geometry
             p_bad_head = Path(td) / "body_with_bad_head.glb"
             _write_multi_mesh_glb(
                 p_bad_head,
@@ -279,7 +289,7 @@ class ValidateGlbFoldAndBloatTests(unittest.TestCase):
             self.assertGreater(rep_bad_head["welded_exterior_folds"], 0)
             self.assertEqual(rep_bad_head["status"]["geometry"], "fail")
 
-            # 3) Standalone mesh with '__' (no 'body' node) is NOT exempted -> fails geometry
+            # 4) Standalone mesh with '__' (no 'body' node) is NOT exempted -> fails geometry
             p_standalone = Path(td) / "standalone_double_underscore.glb"
             _write_minimal_glb(p_standalone, folded_verts, folded_tris, mesh_name="custom__mesh")
             rep_standalone = validate_glb.validate(str(p_standalone), role="avatar")

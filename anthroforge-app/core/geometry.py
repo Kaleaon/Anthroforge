@@ -2484,6 +2484,7 @@ def write_glb(
     compute_missing_tangents: bool = True,
     head_meshes: dict[str, tuple[np.ndarray, np.ndarray]] | None = None,
     head_mount: dict[str, Any] | None = None,
+    extras: dict[str, Any] | None = None,
     skin: dict[str, Any] | None = None,
     morph_targets: list[dict[str, Any]] | None = None,
     morph_weights: list[float] | None = None,
@@ -2500,7 +2501,8 @@ def write_glb(
     textures and ``KHR_materials_*`` extensions, single-armature 36-bone glTF
     ``skins`` (``JOINTS_0``/``WEIGHTS_0``/``inverseBindMatrices``), float32
     ``morph_targets`` (POSITION deltas + targetNames + weights), attached
-    modular ``extra_primitives``, and multi-node ``head_meshes``.
+    modular ``extra_primitives``, multi-node ``head_meshes``, and optional
+    ``asset.extras`` metadata (e.g. conformance and licence provenance).
     """
     import copy
     import hashlib
@@ -3213,8 +3215,11 @@ def write_glb(
             head_root_node["children"].append(child_idx)
 
     bin_byte_length = offset
+    asset: dict[str, Any] = {"version": "2.0", "generator": "AnthroForge core.geometry"}
+    if extras is not None:
+        asset["extras"] = dict(extras)
     gltf: dict[str, Any] = {
-        "asset": {"version": "2.0", "generator": "AnthroForge core.geometry"},
+        "asset": asset,
         "scene": 0,
         "scenes": [{"nodes": scene_roots}],
         "nodes": nodes,

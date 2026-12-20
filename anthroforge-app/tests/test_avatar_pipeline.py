@@ -86,7 +86,14 @@ def test_canonical_rig_has_exact_54_humanoid_slots():
 
 def test_vrchat_pc_export_meets_caps_and_head_only_morphs(library, sample_character, tmp_path):
     out = tmp_path / "avatar_pc.glb"
-    rep = build_character(sample_character, library, out_path=out, profile="vrchat-pc", run_qa=False)
+    rep = build_character(
+        sample_character,
+        library,
+        out_path=out,
+        profile="vrchat-pc",
+        allow_study_tier=True,
+        run_qa=False,
+    )
     assert rep.ok
     assert rep.export_profile == "vrchat-pc"
     er = rep.export_report
@@ -112,7 +119,14 @@ def test_vrchat_pc_export_meets_caps_and_head_only_morphs(library, sample_charac
 
 def test_vrchat_mobile_export_packs_single_mesh_material_and_under_15k_tris(library, sample_character, tmp_path):
     out = tmp_path / "avatar_mobile.glb"
-    rep = build_character(sample_character, library, out_path=out, profile="vrchat-mobile", run_qa=False)
+    rep = build_character(
+        sample_character,
+        library,
+        out_path=out,
+        profile="vrchat-mobile",
+        allow_study_tier=True,
+        run_qa=False,
+    )
     assert rep.ok
     er = rep.export_report
     assert er is not None and er["passed"] and not er["blocked"]
@@ -133,7 +147,14 @@ def test_vrchat_mobile_export_packs_single_mesh_material_and_under_15k_tris(libr
 
 def test_vrm_export_parses_cleanly_with_humanoid_expressions_gaze_and_springbones(library, sample_character, tmp_path):
     out = tmp_path / "avatar.vrm"
-    rep = build_character(sample_character, library, out_path=out, profile="vrm", run_qa=False)
+    rep = build_character(
+        sample_character,
+        library,
+        out_path=out,
+        profile="vrm",
+        allow_study_tier=True,
+        run_qa=False,
+    )
     assert rep.ok
     er = rep.export_report
     assert er is not None and er["passed"] and not er["blocked"]
@@ -226,6 +247,7 @@ def test_mcp_export_run_supports_social_vr_and_vrm_profiles(tmp_path):
         "path": str(preset),
         "out": str(tmp_path / "mcp_avatar.vrm"),
         "profile": "vrm",
+        "allow_study_tier": True,
         "run_qa": False,
     })
     assert res["export_profile"] == "vrm"
