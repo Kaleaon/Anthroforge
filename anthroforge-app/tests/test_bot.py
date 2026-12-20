@@ -395,7 +395,10 @@ def test_local_bot_api_hol_isolation_and_batch_concurrency(tmp_path, monkeypatch
             self.end_headers()
             self.wfile.write(body)
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), MockTelegramHandler)
+    class _MockTelegramServer(ThreadingHTTPServer):
+        request_queue_size = 64
+
+    server = _MockTelegramServer(("127.0.0.1", 0), MockTelegramHandler)
     port = server.server_address[1]
     srv_thread = threading.Thread(target=server.serve_forever, daemon=True)
     srv_thread.start()
