@@ -64,8 +64,8 @@ _HEAD_INSTANCE_CACHE: dict[tuple, tuple[tuple[int, int], HeadInstanceField]] = {
 _HEAD_BINDING_CACHE: dict[str, tuple[BasePackage, dict[str, Any]]] = {}
 _REST_METRICS_CACHE: dict[tuple[int, int], dict[str, Any]] = {}
 _REPAIR_TOPO_CACHE: dict[tuple[int, int, int, int], dict[str, Any]] = {}
-_HEAD_GLB_MESH_CACHE: dict[tuple[str, int, int], tuple[np.ndarray, np.ndarray, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]]] = {}
-_UV_SPLIT_CACHE: dict[tuple[int, int, int], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
+_TANGENT_UV_CACHE: dict[tuple[int, int], dict[str, Any]] = {}
+_RESOLVED_PATH_CACHE: dict[tuple[str, str], Path] = {}
 _MAX_DERIVED_CACHE_ENTRIES = 64
 
 
@@ -102,33 +102,17 @@ def _freeze_head_instance_field(hfld: HeadInstanceField) -> HeadInstanceField:
     return hfld
 
 
-_HEAD_MESH_PREP_CACHE: dict[
-    tuple[int, int],
-    tuple[
-        np.ndarray,
-        np.ndarray,
-        np.ndarray,
-        np.ndarray,
-        np.ndarray,
-        list[float],
-        list[float],
-        list[float],
-        list[float],
-    ],
-] = {}
+_HEAD_MESH_PREP_CACHE: dict[tuple[str, tuple[int, ...], tuple[int, ...], bytes], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[float], list[float], list[float], list[float]]] = {}
+_HEAD_MESH_PREP_ID_CACHE: dict[tuple[str, int, int], tuple[np.ndarray, np.ndarray, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[float], list[float], list[float], list[float]]]] = {}
 _HEAD_SKIN_CACHE: dict[tuple[int, int], tuple[np.ndarray, np.ndarray]] = {}
 _UV_SEAM_SPLIT_CACHE: dict[
     tuple[int, int, int, int], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]
 ] = {}
-_TANGENT_UV_CACHE: dict[
-    tuple[int, int],
-    tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray],
-] = {}
+_UV_SEAM_SPLIT_ID_CACHE: dict[tuple[int, int, int, int], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
 _SKIN_SEAM_CACHE: dict[tuple[int, int, int], tuple[np.ndarray, np.ndarray]] = {}
 _MORPH_TARGET_CACHE: dict[
     tuple[int, int], tuple[np.ndarray, bytes, list[float], list[float]]
 ] = {}
-_RESOLVED_PATH_CACHE: dict[tuple[str, str], Path] = {}
 
 
 def clear_geometry_caches() -> None:
@@ -138,8 +122,10 @@ def clear_geometry_caches() -> None:
         _HEAD_INSTANCE_CACHE.clear()
         _HEAD_BINDING_CACHE.clear()
         _HEAD_MESH_PREP_CACHE.clear()
+        _HEAD_MESH_PREP_ID_CACHE.clear()
         _HEAD_SKIN_CACHE.clear()
         _UV_SEAM_SPLIT_CACHE.clear()
+        _UV_SEAM_SPLIT_ID_CACHE.clear()
         _TANGENT_UV_CACHE.clear()
         _SKIN_SEAM_CACHE.clear()
         _REST_METRICS_CACHE.clear()
@@ -2504,6 +2490,22 @@ def split_uv_seams(
         and not uv_triangles.flags.writeable
     )
     split_key = (id(triangles), id(uvs), id(uv_triangles), len(pos))
+    if can_cache_split:
+        with _CACHE_LOCK:
+            cached_id = _UV_SEAM_SPLIT_ID_CACHE.get(split_key)
+            if (
+                cached_id is not None
+                and cached_id[0] is triangles
+                and cached_id[1] is uvs
+                and cached_id[2] is uv_triangles
+            ):
+                _, _, _, w_v, wedge_uv_cached, wedge_tris_cached = cached_id
+                wedge_pos = np.ascontiguousarray(pos[w_v], dtype=np.float32)
+                wedge_nrm = np.ascontiguousarray(nrm[w_v], dtype=np.float32)
+                if return_vertex_map:
+                    return wedge_pos, wedge_nrm, wedge_uv_cached, wedge_tris_cached, w_v
+                return wedge_pos, wedge_nrm, wedge_uv_cached, wedge_tris_cached
+
     cached_split = None
     if can_cache_split:
         with _CACHE_LOCK:
@@ -2545,7 +2547,6 @@ def split_uv_seams(
             w_v = w_v[order]
             w_uv = w_uv[order]
             inverse = remap[inverse]
-        wedge_uv = np.ascontiguousarray(uv[w_uv], dtype=np.float32)
         wedge_tris = np.ascontiguousarray(inverse.reshape(-1, 3), dtype=np.uint32)
         wedge_uv = np.ascontiguousarray(uv[w_uv], dtype=np.float32)
         if can_cache_split:
@@ -2560,6 +2561,18 @@ def split_uv_seams(
 
     wedge_pos = np.ascontiguousarray(pos[w_v], dtype=np.float32)
     wedge_nrm = np.ascontiguousarray(nrm[w_v], dtype=np.float32)
+    if can_cache_split:
+        with _CACHE_LOCK:
+            if len(_UV_SEAM_SPLIT_ID_CACHE) >= _MAX_DERIVED_CACHE_ENTRIES:
+                _UV_SEAM_SPLIT_ID_CACHE.pop(next(iter(_UV_SEAM_SPLIT_ID_CACHE)))
+            _UV_SEAM_SPLIT_ID_CACHE[split_key] = (
+                triangles,
+                uvs,
+                uv_triangles,
+                w_v,
+                wedge_uv,
+                wedge_tris,
+            )
     if return_vertex_map:
         return wedge_pos, wedge_nrm, wedge_uv, wedge_tris, w_v
     return wedge_pos, wedge_nrm, wedge_uv, wedge_tris
@@ -2578,42 +2591,55 @@ def compute_tangents(
     """
     pos = np.asarray(positions, dtype=np.float64)
     nrm = np.asarray(normals, dtype=np.float64)
-    uv = np.asarray(uvs, dtype=np.float64)
-    tris = np.asarray(triangles)
 
     if pos.ndim != 2 or pos.shape[1:] != (3,) or not len(pos):
         raise GeometryError(f"compute_tangents: positions must have shape (N, 3), got {pos.shape}")
     if nrm.shape != pos.shape:
         raise GeometryError(f"compute_tangents: normals shape {nrm.shape} != positions {pos.shape}")
-    if uv.shape != (len(pos), 2):
-        raise GeometryError(f"compute_tangents: uvs shape {uv.shape} != ({len(pos)}, 2)")
-    if tris.ndim != 2 or tris.shape[1:] != (3,) or not len(tris):
-        raise GeometryError(f"compute_tangents: triangles must have shape (M, 3), got {tris.shape}")
-    if not np.issubdtype(tris.dtype, np.integer):
-        raise GeometryError("compute_tangents: triangle indices must be integers")
-    if tris.min() < 0 or tris.max() >= len(pos):
-        raise GeometryError("compute_tangents: triangle index is outside the vertex array")
-    if not (np.isfinite(pos).all() and np.isfinite(nrm).all() and np.isfinite(uv).all()):
-        raise GeometryError("compute_tangents: inputs contain non-finite values")
 
-    nrm_len = np.sqrt(nrm[:, 0] ** 2 + nrm[:, 1] ** 2 + nrm[:, 2] ** 2)
-    valid_n = nrm_len > 1e-12
-    nrm = np.where(valid_n[:, None], nrm / np.where(valid_n, nrm_len, 1.0)[:, None], np.array([0.0, 1.0, 0.0]))
-
-    can_cache_uv = (
+    uv_cacheable = (
         isinstance(uvs, np.ndarray)
         and isinstance(triangles, np.ndarray)
         and not uvs.flags.writeable
         and not triangles.flags.writeable
     )
-    uv_cache_key = (id(uvs), id(triangles))
-    cached_uv = None
-    if can_cache_uv:
+    uv_coeffs = None
+    if uv_cacheable:
+        tkey = (id(uvs), id(triangles))
         with _CACHE_LOCK:
-            cached_uv = _TANGENT_UV_CACHE.get(uv_cache_key)
-    if cached_uv is not None:
-        i0, i1, i2, a1, b1, a2, b2 = cached_uv
+            cand = _TANGENT_UV_CACHE.get(tkey)
+            if (
+                cand is not None
+                and cand["uvs"] is uvs
+                and cand["triangles"] is triangles
+                and cand["n_verts"] == len(pos)
+            ):
+                uv_coeffs = cand
+
+    if uv_coeffs is not None:
+        if not (np.isfinite(pos).all() and np.isfinite(nrm).all()):
+            raise GeometryError("compute_tangents: inputs contain non-finite values")
+        i0 = uv_coeffs["i0"]
+        i1 = uv_coeffs["i1"]
+        i2 = uv_coeffs["i2"]
+        a1 = uv_coeffs["a1"]
+        b1 = uv_coeffs["b1"]
+        a2 = uv_coeffs["a2"]
+        b2 = uv_coeffs["b2"]
     else:
+        uv = np.asarray(uvs, dtype=np.float64)
+        tris = np.asarray(triangles)
+        if uv.shape != (len(pos), 2):
+            raise GeometryError(f"compute_tangents: uvs shape {uv.shape} != ({len(pos)}, 2)")
+        if tris.ndim != 2 or tris.shape[1:] != (3,) or not len(tris):
+            raise GeometryError(f"compute_tangents: triangles must have shape (M, 3), got {tris.shape}")
+        if not np.issubdtype(tris.dtype, np.integer):
+            raise GeometryError("compute_tangents: triangle indices must be integers")
+        if tris.min() < 0 or tris.max() >= len(pos):
+            raise GeometryError("compute_tangents: triangle index is outside the vertex array")
+        if not (np.isfinite(pos).all() and np.isfinite(nrm).all() and np.isfinite(uv).all()):
+            raise GeometryError("compute_tangents: inputs contain non-finite values")
+
         tris_i64 = tris.astype(np.int64, copy=False)
         i0, i1, i2 = tris_i64[:, 0], tris_i64[:, 1], tris_i64[:, 2]
         uv0 = uv[i0]
@@ -2629,13 +2655,31 @@ def compute_tangents(
         b1 = duv1_1 * inv_det
         a2 = duv1_0 * inv_det
         b2 = duv2_0 * inv_det
-        if can_cache_uv:
-            for _arr in (i0, i1, i2, a1, b1, a2, b2):
-                _arr.setflags(write=False)
+        if uv_cacheable:
+            i0_c = np.ascontiguousarray(i0)
+            i1_c = np.ascontiguousarray(i1)
+            i2_c = np.ascontiguousarray(i2)
+            for arr in (i0_c, i1_c, i2_c, a1, b1, a2, b2):
+                arr.setflags(write=False)
             with _CACHE_LOCK:
-                if len(_TANGENT_UV_CACHE) > 32:
-                    _TANGENT_UV_CACHE.clear()
-                _TANGENT_UV_CACHE[uv_cache_key] = (i0, i1, i2, a1, b1, a2, b2)
+                if len(_TANGENT_UV_CACHE) >= _MAX_DERIVED_CACHE_ENTRIES:
+                    _TANGENT_UV_CACHE.pop(next(iter(_TANGENT_UV_CACHE)))
+                _TANGENT_UV_CACHE[tkey] = {
+                    "uvs": uvs,
+                    "triangles": triangles,
+                    "n_verts": len(pos),
+                    "i0": i0_c,
+                    "i1": i1_c,
+                    "i2": i2_c,
+                    "a1": a1,
+                    "b1": b1,
+                    "a2": a2,
+                    "b2": b2,
+                }
+
+    nrm_len = np.sqrt(nrm[:, 0] ** 2 + nrm[:, 1] ** 2 + nrm[:, 2] ** 2)
+    valid_n = nrm_len > 1e-12
+    nrm = np.where(valid_n[:, None], nrm / np.where(valid_n, nrm_len, 1.0)[:, None], np.array([0.0, 1.0, 0.0]))
 
     n_v = len(pos)
     tan1 = np.empty((n_v, 3), dtype=np.float64)
@@ -2807,6 +2851,7 @@ def _validate_and_prepare_mesh(
     triangles: np.ndarray,
     *,
     coord_mode: str = "frame1",
+    normals: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     source_positions, source_triangles = _validate_mesh_arrays(
         positions,
@@ -2835,6 +2880,19 @@ def _validate_and_prepare_mesh(
             f"write_glb ({name}): vertex positions contain non-finite values (NaN or infinity) — "
             "refusing to write an invalid GLB"
         )
+    if normals is not None:
+        nrm_arr = np.asarray(normals, dtype=np.float64)
+        if nrm_arr.ndim != 2 or nrm_arr.shape != pos.shape:
+            raise GeometryError(
+                f"write_glb ({name}): normals must have shape {pos.shape}, got {nrm_arr.shape}"
+            )
+        if not np.isfinite(nrm_arr).all():
+            raise GeometryError(
+                f"write_glb ({name}): normals contain non-finite values"
+            )
+        vn = np.ascontiguousarray(nrm_arr, dtype=np.float32)
+        return pos, vn, idx
+
     n_v = len(pos)
     i0, i1, i2 = idx[:, 0], idx[:, 1], idx[:, 2]
     v0 = pos[i0]
@@ -2853,12 +2911,39 @@ def _validate_and_prepare_mesh(
     return pos, vn, idx
 
 
+def _pack_glb_prefix(gltf: dict[str, Any], bin_byte_length: int) -> bytes:
+    """Build the 4-byte-aligned GLB v2 header, JSON chunk, and BIN chunk header."""
+    raw_json = _json.dumps(gltf, separators=(",", ":")).encode("utf-8")
+    json_pad = b" " * (-len(raw_json) % 4)
+    json_len = len(raw_json) + len(json_pad)
+    total = 12 + 8 + json_len + 8 + bin_byte_length
+    return b"".join((
+        struct.pack("<4sII", b"glTF", 2, total),
+        struct.pack("<I4s", json_len, b"JSON"),
+        raw_json,
+        json_pad,
+        struct.pack("<I4s", bin_byte_length, b"BIN\x00"),
+    ))
+
+
+def pack_glb(gltf: dict[str, Any], bin_blob: bytes | bytearray | memoryview) -> bytes:
+    """Pack a glTF 2.0 JSON dict and BIN payload into 4-byte-aligned GLB bytes."""
+    bin_bytes = bytes(bin_blob)
+    bin_pad = b"\x00" * (-len(bin_bytes) % 4)
+    bin_len = len(bin_bytes) + len(bin_pad)
+    return b"".join((_pack_glb_prefix(gltf, bin_len), bin_bytes, bin_pad))
+
+
 def write_glb(
     path: str | Path,
     positions: np.ndarray,
     triangles: np.ndarray,
     *,
     normals: np.ndarray | None = None,
+    material: dict[str, Any] | None = None,
+    node_name: str | None = None,
+    mesh_name: str = "body",
+    generator: str = "AnthroForge core.geometry",
     uvs: np.ndarray | None = None,
     uv_triangles: np.ndarray | None = None,
     tangents: np.ndarray | None = None,
@@ -2873,7 +2958,6 @@ def write_glb(
     morph_weights: list[float] | None = None,
     extra_primitives: list[dict[str, Any]] | None = None,
     colors: np.ndarray | None = None,
-    mesh_name: str = "body",
     convert_frame1: bool = True,
 ) -> Path:
     """Write a self-contained binary glTF 2.0 (GLB) file.
@@ -2888,11 +2972,12 @@ def write_glb(
     solver residue ``<= 1e-7 m`` zeroed before float32 cast), attached modular
     ``extra_primitives``, multi-node ``head_meshes``, and optional
     ``asset.extras`` metadata (e.g. conformance and licence provenance).
+    Optional keyword-only overrides ``normals``, ``material``, ``node_name``,
+    ``mesh_name``, and ``generator`` customize primary mesh metadata without
+    changing default output.
     """
     import copy
     import hashlib
-    import json as _json
-    import struct
 
     def _validate_and_prepare_prim(p_dict: dict) -> dict:
         src_pos, src_tris = _validate_mesh_arrays(
@@ -2935,8 +3020,12 @@ def write_glb(
             idx_u32 = np.ascontiguousarray(src_tris, dtype=np.uint32)
             if p_normals is not None:
                 vn_f32 = np.ascontiguousarray(p_normals, dtype=np.float32)
-                if vn_f32.shape != pos_f32.shape or not np.isfinite(vn_f32).all():
-                    raise GeometryError("write_glb: normals must be finite with shape (N, 3)")
+                if vn_f32.shape != pos_f32.shape:
+                    raise GeometryError(
+                        f"write_glb: normals must have shape {pos_f32.shape}, got {vn_f32.shape}"
+                    )
+                if not np.isfinite(vn_f32).all():
+                    raise GeometryError("write_glb: normals contain non-finite values")
             else:
                 nrm = np.ascontiguousarray(face_normals(pos_f32, idx_u32), dtype=np.float32)
                 if not np.isfinite(nrm).all():
@@ -3216,8 +3305,9 @@ def write_glb(
         target: int | None = None,
         *,
         with_minmax: bool = False,
+        precomputed_minmax: tuple[list[float], list[float]] | None = None,
     ) -> int:
-        contig = np.ascontiguousarray(arr)
+        contig = arr if arr.flags.c_contiguous else np.ascontiguousarray(arr)
         raw_bytes = memoryview(contig).cast("B")
         bv_idx = _add_buffer_view(raw_bytes, target=target)
         acc: dict[str, Any] = {
@@ -3226,7 +3316,10 @@ def write_glb(
             "count": int(contig.size if acc_type == "SCALAR" else len(contig)),
             "type": acc_type,
         }
-        if with_minmax:
+        if precomputed_minmax is not None:
+            acc["min"] = precomputed_minmax[0]
+            acc["max"] = precomputed_minmax[1]
+        elif with_minmax:
             acc["min"] = contig.min(axis=0).tolist()
             acc["max"] = contig.max(axis=0).tolist()
         acc_idx = len(accessors)
@@ -3364,7 +3457,7 @@ def write_glb(
                     gp["material"] = stripped_clone_map[m_idx]
 
     if not gltf_materials:
-        gltf_materials = [{
+        mat_def = material if material is not None else {
             "name": "body",
             "pbrMetallicRoughness": {
                 "baseColorFactor": [0.62, 0.58, 0.55, 1.0],
@@ -3372,7 +3465,8 @@ def write_glb(
                 "roughnessFactor": 0.85,
             },
             "doubleSided": False,
-        }]
+        }
+        gltf_materials = [mat_def]
         for gp in gltf_prims:
             if "material" not in gp:
                 gp["material"] = 0
@@ -3463,8 +3557,9 @@ def write_glb(
     scene_roots: list[int] = []
     skins_json: list[dict[str, Any]] = []
 
+    resolved_node_name = mesh_name if node_name is None else node_name
     if skin is None:
-        nodes.append({"mesh": 0, "name": mesh_name})
+        nodes.append({"mesh": 0, "name": resolved_node_name})
         scene_roots.append(0)
         for ep_name, m_idx, _ in extra_mesh_indices:
             nodes.append({"mesh": m_idx, "name": ep_name})
@@ -3515,7 +3610,7 @@ def write_glb(
         # Parent skinned mesh nodes under the Armature container node (standard Blender glTF layout)
         armature_children = list(root_joint_indices)
         body_node_idx = len(nodes)
-        nodes.append({"name": mesh_name, "mesh": 0, "skin": 0})
+        nodes.append({"name": resolved_node_name, "mesh": 0, "skin": 0})
         armature_children.append(body_node_idx)
 
         for ep_name, m_idx, ep_skinned in extra_mesh_indices:
@@ -3547,17 +3642,34 @@ def write_glb(
             else {}
         )
         for mname, (hpos, htris) in head_meshes.items():
-            can_cache_h = (
+            cached_h = None
+            can_cache_head_id = (
                 isinstance(hpos, np.ndarray)
                 and isinstance(htris, np.ndarray)
                 and not hpos.flags.writeable
                 and not htris.flags.writeable
             )
-            h_key = (id(hpos), id(htris))
-            cached_h = None
-            if can_cache_h:
+            if can_cache_head_id:
+                h_id_key = (mname, id(hpos), id(htris))
+                with _CACHE_LOCK:
+                    id_entry = _HEAD_MESH_PREP_ID_CACHE.get(h_id_key)
+                    if id_entry is not None and id_entry[0] is hpos and id_entry[1] is htris:
+                        cached_h = id_entry[2]
+            if cached_h is None:
+                hpos_c = np.ascontiguousarray(hpos)
+                htris_c = np.ascontiguousarray(htris)
+                h_digest = hashlib.blake2b(
+                    hpos_c.view(np.uint8), digest_size=16
+                )
+                h_digest.update(htris_c.view(np.uint8))
+                h_key = (mname, hpos_c.shape, htris_c.shape, h_digest.digest())
                 with _CACHE_LOCK:
                     cached_h = _HEAD_MESH_PREP_CACHE.get(h_key)
+                if cached_h is not None and can_cache_head_id:
+                    with _CACHE_LOCK:
+                        if len(_HEAD_MESH_PREP_ID_CACHE) >= 128:
+                            _HEAD_MESH_PREP_ID_CACHE.clear()
+                        _HEAD_MESH_PREP_ID_CACHE[h_id_key] = (hpos, htris, cached_h)
             if cached_h is not None:
                 h_pos, h_vn, h_uv, h_tan, h_idx, h_pos_min, h_pos_max, h_uv_min, h_uv_max = cached_h
             else:
@@ -3581,25 +3693,24 @@ def write_glb(
                     h_uv.astype(np.float64),
                     h_idx.reshape(-1, 3).astype(np.int64),
                 )
+                h_pos = np.ascontiguousarray(h_pos)
+                h_vn = np.ascontiguousarray(h_vn)
+                h_uv = np.ascontiguousarray(h_uv)
+                h_tan = np.ascontiguousarray(h_tan)
+                h_idx = np.ascontiguousarray(h_idx.ravel())
                 h_pos_min = h_pos.min(axis=0).tolist()
                 h_pos_max = h_pos.max(axis=0).tolist()
                 h_uv_min = h_uv.min(axis=0).tolist()
                 h_uv_max = h_uv.max(axis=0).tolist()
-                if can_cache_h:
-                    with _CACHE_LOCK:
-                        if len(_HEAD_MESH_PREP_CACHE) > 128:
-                            _HEAD_MESH_PREP_CACHE.clear()
-                        _HEAD_MESH_PREP_CACHE[h_key] = (
-                            h_pos,
-                            h_vn,
-                            h_uv,
-                            h_tan,
-                            h_idx,
-                            h_pos_min,
-                            h_pos_max,
-                            h_uv_min,
-                            h_uv_max,
-                        )
+                packed_h = (h_pos, h_vn, h_uv, h_tan, h_idx, h_pos_min, h_pos_max, h_uv_min, h_uv_max)
+                with _CACHE_LOCK:
+                    if len(_HEAD_MESH_PREP_CACHE) >= 128:
+                        _HEAD_MESH_PREP_CACHE.clear()
+                    _HEAD_MESH_PREP_CACHE[h_key] = packed_h
+                    if can_cache_head_id:
+                        if len(_HEAD_MESH_PREP_ID_CACHE) >= 128:
+                            _HEAD_MESH_PREP_ID_CACHE.clear()
+                        _HEAD_MESH_PREP_ID_CACHE[h_id_key] = (hpos, htris, packed_h)
 
             h_pos_acc = _add_accessor(h_pos, 5126, "VEC3", 34962)
             accessors[h_pos_acc]["min"] = h_pos_min
@@ -3644,7 +3755,7 @@ def write_glb(
                 h_attrs["WEIGHTS_0"] = _add_accessor(hw, 5126, "VEC4", 34962)
             h_prim = {
                 "attributes": h_attrs,
-                "indices": _add_accessor(h_idx.ravel(), 5125, "SCALAR", 34963),
+                "indices": _add_accessor(h_idx, 5125, "SCALAR", 34963),
                 "mode": 4,
                 "material": 0,
             }
@@ -3657,7 +3768,7 @@ def write_glb(
             head_root_node["children"].append(child_idx)
 
     bin_byte_length = offset
-    asset: dict[str, Any] = {"version": "2.0", "generator": "AnthroForge core.geometry"}
+    asset: dict[str, Any] = {"version": "2.0", "generator": generator}
     if extras is not None:
         asset["extras"] = dict(extras)
     gltf: dict[str, Any] = {
@@ -3686,16 +3797,10 @@ def write_glb(
         if exts_used:
             gltf["extensionsUsed"] = sorted(exts_used)
 
-    # glTF: the JSON chunk is padded with spaces (0x20), the BIN chunk
-    # with zeros — strict parsers reject NUL-padded JSON.
-    raw_json = _json.dumps(gltf, separators=(",", ":")).encode("utf-8")
-    json_blob = raw_json + b" " * (-len(raw_json) % 4)
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("wb", buffering=1024 * 1024) as fh:
-        fh.write(struct.pack("<4sII", b"glTF", 2, 12 + 8 + len(json_blob) + 8 + bin_byte_length))
-        fh.write(struct.pack("<I4s", len(json_blob), b"JSON"))
-        fh.write(json_blob)
-        fh.write(struct.pack("<I4s", bin_byte_length, b"BIN\x00"))
+    prefix = _pack_glb_prefix(gltf, bin_byte_length)
+    with path.open("wb", buffering=2 * 1024 * 1024) as fh:
+        fh.write(prefix)
         fh.writelines(bin_parts)
     return path

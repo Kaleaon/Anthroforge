@@ -20,7 +20,18 @@
   };
   var VALID_BASE_BODIES = ['max', 'maxine', 'maxwell', 'bara'];
   var SAFE_CHAR_ID = /^[A-Za-z0-9_-]+$/;
+  var SFW_PELVIS_PART = 'pelvis_smooth';
   var MAX_HISTORY_SNAPSHOTS = 50;
+
+  function isAdultPelvisPart(partId) {
+    return typeof partId === 'string' && partId.length > 0 && partId !== SFW_PELVIS_PART;
+  }
+
+  function isAdultPartEntry(entry) {
+    if (!entry || typeof entry !== 'object') return false;
+    if (entry.slot === 'pelvis.genital') return true;
+    return entry.slot === 'pelvis' && isAdultPelvisPart(entry.part);
+  }
 
   function cloneJson(value) {
     if (value === null || typeof value !== 'object') return value;
@@ -155,6 +166,7 @@
     var storedUnmappedSliders = null;
     var storedCanonicalParts = [];
     var lastWarnings = [];
+    var lastAdultBlockNotice = null;
 
     function resetSection(target, source) {
       if (!target || typeof target !== 'object') return;
@@ -166,6 +178,10 @@
     }
 
     function buildRecord(sculptOptions) {
+      var adultEnabled = !!(state.adultContentEnabled);
+      var equippedPelvis = state.equipped ? state.equipped.pelvis : null;
+      var hasAdultPelvis = adultEnabled && isAdultPelvisPart(equippedPelvis);
+
       var sliders = {};
       // Canonical sliders imported from a preset/code go in first:
       // a bodyslide key below overwrites its canonical twin, because
@@ -173,14 +189,22 @@
       Object.keys(state.coreSliders || {}).forEach(function (k) { sliders[k] = state.coreSliders[k]; });
       Object.keys(state.morphs || {}).forEach(function (k) { sliders['morph.' + k] = state.morphs[k]; });
       Object.keys(state.bodyslide || {}).forEach(function (k) { sliders['bodyslide.' + k] = state.bodyslide[k]; });
-      Object.keys(state.sos || {}).forEach(function (k) { sliders['sos.' + k] = state.sos[k]; });
+      if (hasAdultPelvis) {
+        Object.keys(state.sos || {}).forEach(function (k) { sliders['sos.' + k] = state.sos[k]; });
+      }
       Object.keys(state.drivers || {}).forEach(function (k) { sliders['driver.' + k] = state.drivers[k]; });
 
       var studioLoader = global.AFStudioLoader || null;
       var parts = (studioLoader && typeof studioLoader.serializeEquippedParts === 'function')
-        ? studioLoader.serializeEquippedParts()
+        ? studioLoader.serializeEquippedParts().filter(function (entry) {
+            return adultEnabled || !isAdultPartEntry(entry);
+          })
         : Object.keys(state.equipped || {}).map(function (slot) {
-            return { slot: slot, part: state.equipped[slot] };
+            var partId = state.equipped[slot];
+            if (!adultEnabled && slot === 'pelvis' && isAdultPelvisPart(partId)) {
+              partId = SFW_PELVIS_PART;
+            }
+            return { slot: slot, part: partId };
           });
       if (Array.isArray(storedCanonicalParts) && storedCanonicalParts.length) {
         storedCanonicalParts.forEach(function (entry) {
@@ -264,7 +288,7 @@
 
       var vocab = getVocabulary();
       if (vocab && typeof vocab.translateRecord === 'function') {
-        var translated = vocab.translateRecord(raw);
+        var translated = vocab.translateRecord(raw, { adultContentEnabled: hasAdultPelvis });
         translated.warnings.forEach(function (w) { console.warn('[vocabulary]', w); });
         return translated.record;
       }
@@ -279,6 +303,10 @@
         throw new Error('unsupported character record version: ' + record.version);
       }
       lastWarnings = [];
+
+      var adultEnabled = !!(state.adultContentEnabled);
+      var blockedAdultParts = [];
+      lastAdultBlockNotice = null;
 
       var aopts = applyOpts || {};
       if (!aopts.skipBeforeHook && typeof opts.onBeforeApply === 'function') {
@@ -348,8 +376,12 @@
         ? cloneJson(identity.unmapped_sliders)
         : null;
 
-      // 2. Restore carried web sections (morphs, sos, drivers).
-      [['morphs', state.morphs], ['sos', state.sos], ['drivers', state.drivers]].forEach(function (pair) {
+      // 2. Restore carried web sections (morphs, drivers; sos only when adultContentEnabled).
+      var identityPairs = [['morphs', state.morphs], ['drivers', state.drivers]];
+      if (adultEnabled) {
+        identityPairs.push(['sos', state.sos]);
+      }
+      identityPairs.forEach(function (pair) {
         var vals = identity[pair[0]];
         var target = pair[1];
         if (vals && typeof vals === 'object' && target && typeof target === 'object') {
@@ -406,15 +438,15 @@
       }
 
       var studioLoader = global.AFStudioLoader || null;
-      if (typeof identity.adult_content_enabled === 'boolean') {
-        state.adultContentEnabled = identity.adult_content_enabled;
-      }
       if (identity.equipped && typeof identity.equipped === 'object' && !Array.isArray(identity.equipped) && state.equipped) {
         Object.keys(identity.equipped).forEach(function (slot) {
           if (slot in state.equipped && typeof identity.equipped[slot] === 'string' && identity.equipped[slot]) {
             var pid = identity.equipped[slot];
-            if (!state.adultContentEnabled && studioLoader && typeof studioLoader.isPartAdultOnly === 'function' && studioLoader.isPartAdultOnly(pid)) {
-              state.equipped[slot] = 'pelvis_smooth';
+            var isAdultSlotPart = (slot === 'pelvis' && isAdultPelvisPart(pid))
+              || (studioLoader && typeof studioLoader.isPartAdultOnly === 'function' && studioLoader.isPartAdultOnly(pid));
+            if (!adultEnabled && isAdultSlotPart) {
+              blockedAdultParts.push(pid);
+              state.equipped[slot] = SFW_PELVIS_PART;
             } else {
               state.equipped[slot] = pid;
             }
@@ -432,17 +464,37 @@
         }
       });
       if (studioLoader && typeof studioLoader.restoreEquippedParts === 'function') {
-        studioLoader.restoreEquippedParts(record);
-      } else {
         (record.parts || []).forEach(function (entry) {
-          if (entry && entry.slot && entry.part && state.equipped && entry.slot in state.equipped) {
-            if (!state.adultContentEnabled && studioLoader && typeof studioLoader.isPartAdultOnly === 'function' && studioLoader.isPartAdultOnly(entry.part)) {
-              state.equipped[entry.slot] = 'pelvis_smooth';
-            } else {
-              state.equipped[entry.slot] = entry.part;
-            }
+          if (!entry || !entry.slot || !entry.part) return;
+          if (!adultEnabled && (isAdultPartEntry(entry) || (typeof studioLoader.isPartAdultOnly === 'function' && studioLoader.isPartAdultOnly(entry.part)))) {
+            blockedAdultParts.push(entry.part);
           }
         });
+        studioLoader.restoreEquippedParts(record);
+        if (!adultEnabled) {
+          state.adultContentEnabled = false;
+        }
+      } else {
+        (record.parts || []).forEach(function (entry) {
+          if (!entry || !entry.slot || !entry.part) return;
+          if (!adultEnabled && (isAdultPartEntry(entry) || (studioLoader && typeof studioLoader.isPartAdultOnly === 'function' && studioLoader.isPartAdultOnly(entry.part)))) {
+            blockedAdultParts.push(entry.part);
+            if (state.equipped && 'pelvis' in state.equipped) {
+              state.equipped.pelvis = SFW_PELVIS_PART;
+            }
+            return;
+          }
+          if (state.equipped && entry.slot in state.equipped) {
+            state.equipped[entry.slot] = entry.part;
+          }
+        });
+      }
+      if (!adultEnabled && state.equipped && 'pelvis' in state.equipped && isAdultPelvisPart(state.equipped.pelvis)) {
+        state.equipped.pelvis = SFW_PELVIS_PART;
+      }
+      if (blockedAdultParts.length > 0) {
+        lastAdultBlockNotice = '🛡️ SFW mode blocked adult anatomy (' + blockedAdultParts.join(', ') +
+          '); smooth pelvis equipped. Enable Adult Anatomy preference to view.';
       }
 
       var incomingPose = (identity.pose && typeof identity.pose === 'object')
@@ -467,9 +519,17 @@
       if (Array.isArray(state.sculptUndo)) {
         state.sculptUndo = [];
       }
+      state.headSculptTiers = { high: {}, base: {} };
 
       if (!aopts.skipAfterHook && typeof opts.onAfterApply === 'function') {
         opts.onAfterApply(record);
+      }
+      if (blockedAdultParts.length > 0) {
+        if (typeof opts.onAdultPartBlocked === 'function') {
+          opts.onAdultPartBlocked(blockedAdultParts, lastAdultBlockNotice);
+        } else if (typeof opts.toast === 'function') {
+          opts.toast(lastAdultBlockNotice);
+        }
       }
       return record;
     }
@@ -537,10 +597,16 @@
         var label = record.name || 'character';
         var warnings = lastWarnings.slice();
         if (warnings.length) {
+          var suffix = lastAdultBlockNotice ? ' (' + lastAdultBlockNotice + ')' : '';
           if (importStatus) {
-            importStatus.textContent = '⚠️ Imported ' + label + ' with warning: ' + warnings.join('; ');
+            importStatus.textContent = '⚠️ Imported ' + label + ' with warning: ' + warnings.join('; ') + suffix;
           }
           if (typeof toastFn === 'function') toastFn('⚠️ Imported ' + label + ' — ' + warnings[0]);
+        } else if (lastAdultBlockNotice) {
+          if (importStatus) {
+            importStatus.textContent = '✅ Imported ' + label + ' — ' + lastAdultBlockNotice;
+          }
+          if (typeof toastFn === 'function') toastFn(lastAdultBlockNotice);
         } else {
           if (importStatus) {
             importStatus.textContent = '✅ Imported ' + label +
@@ -615,6 +681,7 @@
       bindImportModal: bindImportModal,
       getCharacterId: function () { return charId; },
       getLastWarnings: function () { return lastWarnings.slice(); },
+      getLastAdultBlockNotice: function () { return lastAdultBlockNotice; },
       setCharacterId: function (id) {
         if (typeof id === 'string' && SAFE_CHAR_ID.test(id)) charId = id;
       }
@@ -889,7 +956,9 @@
 
   var api = {
     DEFAULT_HEAD_SHAPE: DEFAULT_HEAD_SHAPE,
+    SFW_PELVIS_PART: SFW_PELVIS_PART,
     MAX_HISTORY_SNAPSHOTS: MAX_HISTORY_SNAPSHOTS,
+    isAdultPelvisPart: isAdultPelvisPart,
     isCharacterFile: isCharacterFile,
     serializeBonePose: serializeBonePose,
     applyBonePose: applyBonePose,

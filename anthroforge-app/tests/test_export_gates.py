@@ -129,7 +129,7 @@ def test_allow_broken_override_writes_diagnostic_glb_stamped_broken(tmp_path, li
 
 def test_mcp_export_run_defaults_strict_and_enforces_licence_gate(tmp_path):
     out_glb = tmp_path / "clean_reject.glb"
-    err_res = server.call_tool(
+    rejected = server.call_tool(
         "export_run",
         {
             "character": {
@@ -141,8 +141,9 @@ def test_mcp_export_run_defaults_strict_and_enforces_licence_gate(tmp_path):
             "out": str(out_glb),
         },
     )
-    assert err_res["ok"] is False
-    assert err_res["error"]["code"] == LICENCE_TIER
+    assert rejected["ok"] is False
+    assert "error" in rejected
+    assert rejected["error"]["code"] == LICENCE_TIER
     assert not out_glb.exists()
 
     # Clean build-tier export succeeds via MCP with conformance="clean"

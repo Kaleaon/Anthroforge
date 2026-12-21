@@ -4,46 +4,24 @@ For GLBs that store the character lying (Sketchfab exports): PC1 = body
 axis (head end toward -Z by that pipeline's convention). Stdlib+numpy+
 matplotlib; reuses the QA gauntlet's GLB reader for world triangles."""
 import sys
+from pathlib import Path
 import numpy as np
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.collections import PolyCollection
 
-sys.path.insert(0, "/home/hatch/workspace/anthroforge-v2/qa-gauntlet")
-from validate_glb import parse_glb, read_accessor  # noqa: E402
-
-
-def quat_mat(q):
-    x, y, z, w = q
-    return np.array([
-        [1-2*(y*y+z*z), 2*(x*y-z*w), 2*(x*z+y*w)],
-        [2*(x*y+z*w), 1-2*(x*x+z*z), 2*(y*z-x*w)],
-        [2*(x*z-y*w), 2*(y*z+x*w), 1-2*(x*x+y*y)]], dtype=np.float64)
-
-
-def node_local(n):
-    if "matrix" in n:
-        return np.array(n["matrix"], dtype=np.float64).reshape(4, 4).T
-    M = np.eye(4)
-    M[:3, :3] = quat_mat(n.get("rotation", [0, 0, 0, 1])) @ np.diag(n.get("scale", [1, 1, 1]))
-    M[:3, 3] = n.get("translation", [0, 0, 0])
-    return M
+_QA_DIR = Path(__file__).resolve().parents[3] / "qa-gauntlet"
+if str(_QA_DIR) not in sys.path:
+    sys.path.insert(0, str(_QA_DIR))
+from validate_glb import parse_glb, read_accessor, world_matrices  # noqa: E402
 
 
 def world_tris(path):
     g, buf = parse_glb(path)
-    nodes = g.get("nodes", [])
-    W = [None] * len(nodes)
-
-    def walk(i, parent):
-        W[i] = parent @ node_local(nodes[i])
-        for c in nodes[i].get("children", []):
-            walk(c, W[i])
-    for r in g["scenes"][g.get("scene", 0)]["nodes"]:
-        walk(r, np.eye(4))
+    W = world_matrices(g)
     out = []
-    for ni, node in enumerate(nodes):
+    for ni, node in enumerate(g.get("nodes", [])):
         if "mesh" not in node:
             continue
         M = W[ni]
