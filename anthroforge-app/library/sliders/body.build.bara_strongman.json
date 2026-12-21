@@ -2,6 +2,11 @@
   "id": "body.build.bara_strongman",
   "label": "Bara strongman — combined build",
   "group": "body/build",
+  "components": [
+    "body.build.muscle",
+    "body.build.chest_width",
+    "body.build.tissue_strongman"
+  ],
   "semantics": "The full strongman composition (body.build.muscle + body.build.chest_width + body.build.tissue_strongman, all at +1) summed into one field — verified equal to the component sum (max deviation 0.020 cm). Scorecard: M4 chest:waist 1.303, M13 chest width x1.199, volume +94.2%. Honest misses: M2 neck ratios and M3 forearm ratio are vocabulary-capped by the HIMBO source fields (see body.neck.mass / body.forearm.mass for the authored correctives).",
   "range": {
     "min": 0.0,
