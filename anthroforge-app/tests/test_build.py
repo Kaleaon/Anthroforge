@@ -675,7 +675,7 @@ def test_build_character_preserves_bit_exact_float64_belly_margins(
 
     char = Character(
         name=f"Margin {base_id} {variant}",
-        base={"body": base_id, "head": ""},
+        base={"body": base_id, "head": "af_head_neutral_v2"},
         sliders={"body.belly.protrusion": 1.0},
     )
     rep = build_character(
@@ -701,9 +701,22 @@ def test_build_character_executes_single_fused_normal_pass_and_preserves_count_f
     import core.geometry as geom
 
     base = library.bases.load("makehuman_hm08")
-    # Warm cached immutable base invariants before measuring the build pass count.
+    # Warm cached immutable base and neutral head invariants before measuring the build pass count.
     _ = base.face_normals
     _ = base.body_face_mask
+
+    char = Character(
+        name="Single pass",
+        base={"body": "makehuman_hm08", "head": "af_head_neutral_v2"},
+        sliders={"body.belly.protrusion": 1.0},
+    )
+    build_character(
+        char,
+        library,
+        out_path=tmp_path / "warmup.glb",
+        allow_study_tier=True,
+        run_qa=False,
+    )
 
     fused_calls = 0
     normal_cross_callers: list[str] = []
@@ -724,11 +737,6 @@ def test_build_character_executes_single_fused_normal_pass_and_preserves_count_f
     monkeypatch.setattr(build, "face_normals_and_degeneracy", _spy_fused)
     monkeypatch.setattr(geom, "_cross3", _spy_cross)
 
-    char = Character(
-        name="Single pass",
-        base={"body": "makehuman_hm08", "head": ""},
-        sliders={"body.belly.protrusion": 1.0},
-    )
     rep = build_character(
         char,
         library,
