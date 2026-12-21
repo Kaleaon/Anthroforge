@@ -492,6 +492,7 @@ def _export_run(arguments: dict[str, Any]) -> dict[str, Any]:
         adult_content_enabled=bool(arguments.get("adult_content_enabled", False)),
         body_plan=arguments.get("body_plan"),
         include_anatomy_layers=bool(arguments.get("include_anatomy_layers", True)),
+        clean_export=bool(arguments.get("clean_export", False)),
         include_morphs=(
             bool(arguments["include_morphs"])
             if "include_morphs" in arguments and arguments["include_morphs"] is not None
@@ -506,6 +507,11 @@ def _export_run(arguments: dict[str, Any]) -> dict[str, Any]:
         "head_base_id": report.head_base_id,
         "format": export_format,
         "glb_path": report.glb_path,
+        "export_scale": report.export_scale,
+        "fur_profile": report.fur_profile,
+        "parts_assembled": report.parts_assembled,
+        "parts_excluded": report.parts_excluded,
+        "skinned": report.skinned,
         "conformance": report.conformance,
         "licence_tier": report.licence_tier,
         "credits_path": report.credits_path,

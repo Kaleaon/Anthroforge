@@ -194,19 +194,19 @@ print(json.dumps(out))
     }
   }
 
-  // 1. Verify all 6 canonical presets in presets.js decode and match Python Core to 1e-9
-  assert.equal(AFPresets.presets.length, 6, 'expected 6 canonical presets in presets.js');
+  // 1. Verify all 15 canonical presets in presets.js decode and match Python Core to 1e-9
+  assert.equal(AFPresets.presets.length, 15, 'expected 15 canonical presets in presets.js');
   for (const p of AFPresets.presets) {
     const decoded = await AFShareCode.decodeShareCode(p.share_code);
     const jsEff = AFCouplings.evaluateEffectiveVector(bundle.sliders, bundle.couplings, decoded.sliders || {});
     const pyEff = pyRef.presets[p.id];
     assert.ok(pyEff, `missing Python reference for preset ${p.id}`);
-    assertMapClose(jsEff.sliders, pyEff.effective, `canonical6:${p.id}:sliders`);
-    assertMapClose(jsEff.derived, pyEff.derived, `canonical6:${p.id}:derived`);
+    assertMapClose(jsEff.sliders, pyEff.effective, `canonical15:${p.id}:sliders`);
+    assertMapClose(jsEff.derived, pyEff.derived, `canonical15:${p.id}:derived`);
     assert.deepEqual(
       jsEff.warnings.map((w) => w.message).slice().sort(),
       pyEff.warnings.slice().sort(),
-      `canonical6:${p.id}:warnings`
+      `canonical15:${p.id}:warnings`
     );
   }
 
