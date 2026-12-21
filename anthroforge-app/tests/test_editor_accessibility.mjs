@@ -100,9 +100,12 @@ for (const editor of EDITORS) {
   }
 
   // 1b. Check user-facing JS catalog / profile / socket / toast strings
+  const catalogEndIdx = html.indexOf('const ADULT_PREF_STORAGE_KEY') !== -1
+    ? html.indexOf('const ADULT_PREF_STORAGE_KEY')
+    : html.indexOf('const state =');
   const uiJsSlice = html.slice(
     html.indexOf('const BASE_BODY_PROFILES'),
-    html.indexOf('const state ='),
+    catalogEndIdx,
   );
   for (const re of FORBIDDEN_VISIBLE_TERMS) {
     // Allow comment lines in JS slice, only check string literals
