@@ -249,6 +249,8 @@
     var storedUnmappedSliders = null;
     var storedPoseMeta = null;
     var lastImportWarnings = [];
+    var storedCanonicalParts = [];
+    var lastWarnings = [];
     var lastAdultBlockNotice = null;
 
     function knownPartIds() {
@@ -347,6 +349,16 @@
             }
             return { slot: slot, part: partId };
           });
+      if (Array.isArray(storedCanonicalParts) && storedCanonicalParts.length) {
+        storedCanonicalParts.forEach(function (entry) {
+          var alreadyPresent = parts.some(function (p) {
+            return p && entry && p.slot === entry.slot && p.part === entry.part;
+          });
+          if (!alreadyPresent) {
+            parts.push(cloneJson(entry));
+          }
+        });
+      }
 
       var rawName = typeof opts.getName === 'function' ? opts.getName() : storedName;
       var name = (typeof rawName === 'string' && rawName.trim())
@@ -454,6 +466,7 @@
       if (record.version !== undefined && record.version !== 1) {
         throw new Error('unsupported character record version: ' + record.version);
       }
+      lastWarnings = [];
       var adultEnabled = !!(state.adultContentEnabled);
       var blockedAdultParts = [];
       lastAdultBlockNotice = null;
@@ -523,6 +536,31 @@
       if (hasLayer('parts')) {
         resetObjectFromDefaults(state.equipped, defaults.equipped);
         var studioLoader = global.AFStudioLoader || null;
+        if (identity.equipped && typeof identity.equipped === 'object' && !Array.isArray(identity.equipped) && state.equipped) {
+          Object.keys(identity.equipped).forEach(function (slot) {
+            if (slot in state.equipped && typeof identity.equipped[slot] === 'string' && identity.equipped[slot]) {
+              var pid = identity.equipped[slot];
+              var isAdultSlotPart = (slot === 'pelvis' && isAdultPelvisPart(pid))
+                || (studioLoader && typeof studioLoader.isPartAdultOnly === 'function' && studioLoader.isPartAdultOnly(pid));
+              if (!adultEnabled && isAdultSlotPart) {
+                blockedAdultParts.push(pid);
+                state.equipped[slot] = SFW_PELVIS_PART;
+              } else {
+                state.equipped[slot] = pid;
+              }
+            }
+          });
+        }
+        storedCanonicalParts = [];
+        (record.parts || []).forEach(function (entry) {
+          if (!entry || typeof entry !== 'object') return;
+          var isWebSlot = vocab && typeof vocab.isWebEquippedSlot === 'function'
+            ? vocab.isWebEquippedSlot(entry.slot)
+            : (state.equipped && entry.slot in state.equipped);
+          if (!isWebSlot) {
+            storedCanonicalParts.push(cloneJson(entry));
+          }
+        });
         if (studioLoader && typeof studioLoader.restoreEquippedParts === 'function') {
           (record.parts || []).forEach(function (entry) {
             if (!entry || !entry.slot || !entry.part) return;
@@ -630,6 +668,7 @@
       // Canonical & vocabulary-mapped sliders for body / head layers
       if (hasLayer('body') || hasLayer('head')) {
         var nextCore = {};
+        var unknownImported = [];
         if (!fullImport && state.coreSliders) {
           Object.keys(state.coreSliders).forEach(function (cid) {
             var isHead = cid.indexOf('head.') === 0;
@@ -652,11 +691,24 @@
             } else {
               nextCore[cid] = sliders[cid];
             }
+          } else if (vocab && typeof vocab.isCanonicalSlider === 'function' && !vocab.isCanonicalSlider(cid)) {
+            if (!storedUnmappedSliders) storedUnmappedSliders = {};
+            storedUnmappedSliders[cid] = sliders[cid];
+            unknownImported.push(cid);
           } else {
             nextCore[cid] = sliders[cid];
           }
         });
         state.coreSliders = nextCore;
+        if (unknownImported.length) {
+          var warnMsg = 'Quarantined ' + unknownImported.length +
+            ' unknown slider(s) under identity.unmapped_sliders: ' + unknownImported.join(', ');
+          lastWarnings.push(warnMsg);
+          lastImportWarnings.push(warnMsg);
+          if (!(aopts && aopts.silentToast) && typeof opts.toast === 'function') {
+            opts.toast('⚠️ ' + warnMsg);
+          }
+        }
       }
 
       // 5. Pose layer: manualBoneOffsets (under identity.pose or legacy identity.manual_bone_offsets) and pose drivers
@@ -976,21 +1028,31 @@
           if (!rec) throw new Error('paste a share code, pick a preset, or choose a .afchar.json file');
           var selected = getSelectedLayers();
           if (!selected.length) throw new Error('select at least one layer to import');
-          applyRecord(rec, { layers: selected });
+          applyRecord(rec, { layers: selected, silentToast: true });
           var label = rec.name || 'character';
           var modeLabel = isFullLayerSet(selected)
             ? 'full import'
             : 'layers: ' + selected.join(', ');
-          if (importStatus) {
-            importStatus.textContent = lastAdultBlockNotice
-              ? '✅ Imported ' + label + ' (' + modeLabel + ') — ' + lastAdultBlockNotice
-              : '✅ Imported ' + label + ' (' + modeLabel + ') — ' + Object.keys(rec.sliders || {}).length + ' sliders.';
+          var warnings = lastWarnings.slice();
+          if (warnings.length) {
+            var suffix = lastAdultBlockNotice ? ' (' + lastAdultBlockNotice + ')' : '';
+            if (importStatus) {
+              importStatus.textContent = '⚠️ Imported ' + label + ' with warning: ' + warnings.join('; ') + suffix;
+            }
+            if (typeof toastFn === 'function') toastFn('⚠️ Imported ' + label + ' — ' + warnings[0]);
+          } else if (lastAdultBlockNotice) {
+            if (importStatus) {
+              importStatus.textContent = '✅ Imported ' + label + ' (' + modeLabel + ') — ' + lastAdultBlockNotice;
+            }
+            if (typeof toastFn === 'function') toastFn(lastAdultBlockNotice);
+          } else {
+            if (importStatus) {
+              importStatus.textContent = '✅ Imported ' + label + ' (' + modeLabel + ') — ' + Object.keys(rec.sliders || {}).length + ' sliders.';
+            }
+            if (typeof toastFn === 'function') toastFn('✅ Imported ' + label);
           }
           if (importWarnings && lastImportWarnings.length) {
             importWarnings.textContent = '⚠️ ' + lastImportWarnings.join(' | ');
-          }
-          if (typeof toastFn === 'function') {
-            toastFn(lastAdultBlockNotice || ('✅ Imported ' + label));
           }
           pendingFileRecord = null;
           if (importModal && importModal.classList) {
@@ -1090,6 +1152,7 @@
       bindImportModal: bindImportModal,
       getLastImportWarnings: function () { return lastImportWarnings.slice(); },
       getCharacterId: function () { return charId; },
+      getLastWarnings: function () { return lastWarnings.slice(); },
       getLastAdultBlockNotice: function () { return lastAdultBlockNotice; },
       setCharacterId: function (id) {
         if (typeof id === 'string' && SAFE_CHAR_ID.test(id)) charId = id;
