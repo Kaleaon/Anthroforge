@@ -67,6 +67,9 @@
     if (n.indexOf('joint_') === 0 || n.indexOf('dropRing_') === 0 || n.indexOf('boneLine_') === 0 || n.indexOf('__stl_tmp_') === 0) {
       return true;
     }
+    if (/_shell\d+$/.test(n) || /_fuzz$/.test(n)) {
+      return true;
+    }
     if (mesh.isVisible === false) return true;
     if (typeof mesh.isEnabled === 'function' && !mesh.isEnabled()) return true;
     return false;

@@ -35,20 +35,28 @@ SEN_PRESET = APP / "library" / "presets" / "sen.afchar.json"
 # ---------------------------------------------------------------------------
 
 def test_mcp_export_run_rejects_unsupported_format_and_profile(tmp_path):
-    with pytest.raises(ValueError, match="unsupported export format"):
-        server.call_tool("export_run", {
-            "path": str(SEN_PRESET),
-            "format": "fbx",
-            "out": str(tmp_path / "sen.fbx"),
-        })
+    fbx_out = tmp_path / "sen.fbx"
+    res_fbx = server.call_tool("export_run", {
+        "path": str(SEN_PRESET),
+        "format": "fbx",
+        "out": str(fbx_out),
+    })
+    assert "error" in res_fbx
+    assert res_fbx["error"]["code"] == "BAD_INPUT"
+    assert "unsupported export format" in res_fbx["error"]["message"].lower()
+    assert not fbx_out.exists()
 
-    with pytest.raises(ValueError, match="unsupported print profile"):
-        server.call_tool("export_run", {
-            "path": str(SEN_PRESET),
-            "format": "stl",
-            "profile": "mega_99mm",
-            "out": str(tmp_path / "sen.stl"),
-        })
+    stl_out = tmp_path / "sen.stl"
+    res_prof = server.call_tool("export_run", {
+        "path": str(SEN_PRESET),
+        "format": "stl",
+        "profile": "mega_99mm",
+        "out": str(stl_out),
+    })
+    assert "error" in res_prof
+    assert res_prof["error"]["code"] == "BAD_INPUT"
+    assert "unsupported print profile" in res_prof["error"]["message"].lower()
+    assert not stl_out.exists()
 
 
 def test_mcp_export_run_stl_sen_30mm_34mm_wearable(tmp_path):
