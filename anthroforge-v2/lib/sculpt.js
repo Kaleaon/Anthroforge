@@ -66,7 +66,7 @@
   }
 
   function isProtectedHeadSubmesh(meshName) {
-    return typeof meshName === 'string' && /(eyeIris|eyePupil|protoEye|lowerFang|fang|tooth|teeth|mouthTube)/i.test(meshName);
+    return typeof meshName === 'string' && /(eyeIris|eyeCornea|eyeLid|eyePupil|protoEye|lowerFang|fang|tooth|teeth|mouthTube)/i.test(meshName);
   }
 
   function isSculptableFacialMesh(meshName, boneName) {
@@ -438,9 +438,10 @@
 
   function fillCoatColorsFromWeights(BABYLON, weights, colorsState, outColors) {
     var cols = colorsState || { primary: '#e09f5a', secondary: '#fff3e0', accent: '#3b2314' };
-    var cPrimary = BABYLON.Color3.FromHexString(cols.primary || '#e09f5a');
-    var cSecondary = BABYLON.Color3.FromHexString(cols.secondary || '#fff3e0');
-    var cAccent = BABYLON.Color3.FromHexString(cols.accent || '#3b2314');
+    var toLin = function (c) { return (c && typeof c.toLinearSpace === 'function') ? c.toLinearSpace() : c; };
+    var cPrimary = toLin(BABYLON.Color3.FromHexString(cols.primary || '#e09f5a'));
+    var cSecondary = toLin(BABYLON.Color3.FromHexString(cols.secondary || '#fff3e0'));
+    var cAccent = toLin(BABYLON.Color3.FromHexString(cols.accent || '#3b2314'));
     var numVerts = (weights.length / 2) | 0;
     for (var vi = 0; vi < numVerts; vi++) {
       var wS = weights[vi * 2];

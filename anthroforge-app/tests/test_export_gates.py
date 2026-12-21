@@ -129,20 +129,20 @@ def test_allow_broken_override_writes_diagnostic_glb_stamped_broken(tmp_path, li
 
 def test_mcp_export_run_defaults_strict_and_enforces_licence_gate(tmp_path):
     out_glb = tmp_path / "clean_reject.glb"
-    with pytest.raises(LicenceError) as exc_info:
-        server.call_tool(
-            "export_run",
-            {
-                "character": {
-                    "format": "anthroforge.character",
-                    "version": 1,
-                    "name": "Study reject",
-                    "sliders": {"body.belly.protrusion": 1.0},
-                },
-                "out": str(out_glb),
+    rejected = server.call_tool(
+        "export_run",
+        {
+            "character": {
+                "format": "anthroforge.character",
+                "version": 1,
+                "name": "Study reject",
+                "sliders": {"body.belly.protrusion": 1.0},
             },
-        )
-    assert exc_info.value.code == LICENCE_TIER
+            "out": str(out_glb),
+        },
+    )
+    assert "error" in rejected
+    assert rejected["error"]["code"] == LICENCE_TIER
     assert not out_glb.exists()
 
     # Clean build-tier export succeeds via MCP with conformance="clean"
