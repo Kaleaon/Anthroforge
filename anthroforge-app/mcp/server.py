@@ -282,13 +282,21 @@ _TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                 },
                 "format": {
                     "type": "string",
-                    "enum": ["glb", "vrm"],
+                    "enum": ["glb", "stl", "vrm"],
                     "default": "glb",
-                    "description": "Export format ('glb', or 'vrm' when profile='vrm').",
+                    "description": "Export format ('glb', 'stl', or 'vrm' when profile='vrm').",
                 },
                 "profile": {
                     "type": "string",
-                    "enum": ["glb", "vrchat-pc", "vrchat-mobile", "vrm"],
+                    "enum": [
+                        "glb",
+                        "vrchat-pc",
+                        "vrchat-mobile",
+                        "vrm",
+                        "miniature_30mm",
+                        "miniature_34mm",
+                        "wearable",
+                    ],
                     "default": "glb",
                     "description": "Target export profile.",
                 },
@@ -330,9 +338,57 @@ _TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                     "default": True,
                     "description": "Include head internal anatomy layers in the exported GLB.",
                 },
+                "include_morph_targets": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Include unbaked active body slider morph targets in the exported GLB.",
+                },
                 "include_morphs": {
                     "type": ["boolean", "null"],
                     "description": "Include glTF morph targets in the exported GLB.",
+                },
+                "include_base": {
+                    "type": ["boolean", "null"],
+                    "description": "Include a pedestal base in STL export (defaults by print profile).",
+                },
+                "separate_base": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Export pedestal base as a separate watertight STL file.",
+                },
+                "base_out": {
+                    "type": ["string", "null"],
+                    "description": "Optional explicit path for the separate pedestal base STL.",
+                },
+                "base_diameter_mm": {
+                    "type": ["number", "null"],
+                    "description": "Optional pedestal base diameter in millimetres.",
+                },
+                "base_height_mm": {
+                    "type": ["number", "null"],
+                    "description": "Optional pedestal base height in millimetres.",
+                },
+                "strength_pass": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Explicit opt-in strength pass to thicken thin walls for STL printing.",
+                },
+                "min_wall_mm": {
+                    "type": ["number", "null"],
+                    "description": "Optional minimum wall thickness threshold in millimetres.",
+                },
+                "target_height_mm": {
+                    "type": ["number", "null"],
+                    "description": "Optional explicit target height in millimetres for STL export.",
+                },
+                "parts_root": {
+                    "type": ["string", "null"],
+                    "description": "Optional directory root for resolving socketed part manifests.",
+                },
+                "include_head": {
+                    "type": "boolean",
+                    "default": True,
+                    "description": "Include head meshes in STL export.",
                 },
             },
             "additionalProperties": False,
@@ -401,6 +457,143 @@ def describe_tools(*, include_stubs: bool = False) -> list[dict[str, Any]]:
             entry["inputSchema"] = _TOOL_SCHEMAS[name]["inputSchema"]
         descriptors.append(entry)
     return descriptors
+
+
+# ---------------------------------------------------------------------------
+# Structured error envelopes (APP_BLUEPRINT §4.6 — no stack traces over wire)
+# ---------------------------------------------------------------------------
+
+def error_envelope(
+    code: str,
+    message: str,
+    *,
+    details: dict | None = None,
+    retryable: bool = False,
+    suggestion: str = "",
+) -> dict[str, Any]:
+    return {
+        "ok": False,
+        "error": {
+            "code": code,
+            "message": message,
+            "details": dict(details) if details is not None else {},
+            "retryable": bool(retryable),
+            "suggestion": suggestion,
+        },
+    }
+
+
+_error_envelope = error_envelope
+
+
+def _exception_to_envelope(tool_name: str, exc: Exception) -> dict:
+    from core.errors import (
+        LICENCE_TIER,
+        AnthroForgeError,
+        BaseRecordError,
+        GeometryError,
+        LicenceError,
+        SchemaError,
+        UnknownSliderError,
+        ValidationError,
+    )
+
+    if isinstance(exc, LicenceError):
+        return _error_envelope(
+            exc.code or LICENCE_TIER,
+            str(exc),
+            details={"tool": tool_name, "error_type": "LicenceError"},
+            retryable=False,
+            suggestion=(
+                exc.recovery
+                or "Remove study/reference-tier sliders or set allow_study_tier=true to opt in."
+            ),
+        )
+
+    if isinstance(exc, ValidationError):
+        errors = list(exc.report.errors) if getattr(exc, "report", None) else [str(exc)]
+        has_part_error = any(
+            "parts[" in err or "anatomy" in err or "pelvis.genital" in err or "body plan" in err
+            for err in errors
+        )
+        code = "EXPORT_VALIDATION" if tool_name == "export_run" else (
+            "PART_CONFLICT" if has_part_error else "BAD_INPUT"
+        )
+        return _error_envelope(
+            code,
+            str(exc),
+            details={"tool": tool_name, "errors": errors},
+            retryable=False,
+            suggestion="Fix the reported slider or anatomy part errors and re-run validate_character.",
+        )
+
+    if isinstance(exc, SchemaError):
+        code = "NOT_FOUND" if isinstance(exc.__cause__, FileNotFoundError) else "BAD_INPUT"
+        return _error_envelope(
+            code,
+            str(exc),
+            details={"tool": tool_name, "error_type": "SchemaError"},
+            retryable=False,
+            suggestion="Check the character record schema (format='anthroforge.character', version=1) and file path.",
+        )
+
+    if isinstance(exc, UnknownSliderError):
+        return _error_envelope(
+            "BAD_INPUT",
+            str(exc),
+            details={"tool": tool_name, "error_type": "UnknownSliderError"},
+            retryable=False,
+            suggestion="Use canonical slider IDs registered in library/sliders/.",
+        )
+
+    if isinstance(exc, GeometryError):
+        return _error_envelope(
+            "EXPORT_VALIDATION",
+            str(exc),
+            details={"tool": tool_name, "error_type": "GeometryError"},
+            retryable=False,
+            suggestion="Adjust extreme sliders or set strict=false to inspect geometry warnings.",
+        )
+
+    if isinstance(exc, (BaseRecordError, FileNotFoundError)):
+        return _error_envelope(
+            "NOT_FOUND",
+            str(exc),
+            details={"tool": tool_name, "error_type": type(exc).__name__},
+            retryable=False,
+            suggestion="Verify that the requested base, preset, or file path exists.",
+        )
+
+    if isinstance(exc, AnthroForgeError):
+        return _error_envelope(
+            "BAD_INPUT",
+            str(exc),
+            details={"tool": tool_name, "error_type": type(exc).__name__},
+            retryable=False,
+            suggestion="Check the input record and library definitions for malformed values.",
+        )
+
+    if isinstance(exc, ValueError):
+        suggestion = (
+            "Provide 'character' or 'path' plus an 'out' GLB destination path."
+            if tool_name == "export_run"
+            else "Provide either a 'character' record object or a 'path' to an .afchar.json file."
+        )
+        return _error_envelope(
+            "BAD_INPUT",
+            str(exc),
+            details={"tool": tool_name},
+            retryable=False,
+            suggestion=suggestion,
+        )
+
+    return _error_envelope(
+        "JOB_FAILED",
+        f"Tool {tool_name!r} failed: {exc}",
+        details={"tool": tool_name, "error_type": type(exc).__name__},
+        retryable=False,
+        suggestion="Verify the tool arguments and retry.",
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -489,13 +682,22 @@ def _resolve_export_destination(arguments: dict[str, Any]) -> str:
 def _validate_character(arguments: dict[str, Any]) -> dict[str, Any]:
     """#27: validate a character (sliders + anatomy parts) + return its effective vector."""
     from core.anatomy import validate_character_anatomy
-    from core.build import Library, _character_body_plan, _merge_warnings, evaluate_character
+    from core.build import (
+        Library,
+        _character_adult_enabled,
+        _character_body_plan,
+        _merge_warnings,
+        evaluate_character,
+    )
 
     character = _character_from_args(arguments)
     library = Library.load_cached()
-    adult_enabled = bool(arguments.get("adult_content_enabled", False))
+    adult_arg = arguments.get("adult_content_enabled")
+    adult_enabled = _character_adult_enabled(
+        character, bool(adult_arg) if adult_arg is not None else None
+    )
     body_plan = arguments.get("body_plan")
-    strict_parts = bool(arguments.get("strict_parts", False))
+    strict_parts = bool(arguments.get("strict_parts", True))
     report, effective = evaluate_character(
         character,
         library,
@@ -527,22 +729,31 @@ def _validate_character(arguments: dict[str, Any]) -> dict[str, Any]:
 
 def _export_run(arguments: dict[str, Any]) -> dict[str, Any]:
     """#20: evaluate a character onto its base, assemble validated parts,
-    export a 36-bone skinned GLB (or Social-VR/VRM package), and run the QA
-    gauntlet. Rejects unsupported formats before writing any file. Arguments:
-    'character' (record) or 'path' (.afchar.json), 'out' (or alias) destination
-    path, optional 'belly_variant' ('contact'), 'strict' (default true; fold gate
-    raises), 'allow_broken' (default false; diagnostic override),
-    'allow_study_tier' (default false; opt-in for study-only morphs),
-    'run_qa' (default true), 'profile' ('glb'|'vrchat-pc'|'vrchat-mobile'|'vrm')."""
+    route requested format (``glb``, ``stl``, or ``vrm``) and profile explicitly
+    (exporting a 36-bone skinned GLB/VRM/VRChat avatar or print-ready STL),
+    and run QA. Rejects unsupported formats before writing any file.
+    Arguments: 'character' (record) or 'path' (.afchar.json), 'out' (or alias)
+    destination path, optional 'format' ('glb'|'stl'|'vrm', default 'glb'),
+    'profile' ('glb'|'vrchat-pc'|'vrchat-mobile'|'vrm' for glb, or
+    'miniature_30mm'|'miniature_34mm'|'wearable' for stl), 'include_base',
+    'separate_base', 'base_out', 'base_diameter_mm', 'base_height_mm',
+    'strength_pass', 'min_wall_mm', 'target_height_mm', 'belly_variant',
+    'strict' (default true for glb; fold gate raises), 'allow_broken'
+    (default false; diagnostic override), 'allow_study_tier' (default false;
+    opt-in for study-only morphs), 'run_qa' (default true),
+    'adult_content_enabled', 'body_plan', 'include_anatomy_layers',
+    'include_morphs'."""
     from core.build import (
         Library,
         SUPPORTED_EXPORT_FORMATS,
         build_character,
+        export_character_stl,
         validate_export_format,
     )
 
     out = _resolve_export_destination(arguments)
-    profile = str(arguments.get("profile", "glb"))
+    raw_profile = arguments.get("profile")
+    profile = str(raw_profile) if raw_profile is not None else "glb"
     raw_format = arguments.get("format", "glb")
     try:
         export_format = validate_export_format(raw_format, out, profile=profile)
@@ -557,38 +768,66 @@ def _export_run(arguments: dict[str, Any]) -> dict[str, Any]:
                 "supported_formats": supported,
                 "reason": "unsupported_format",
             },
-            suggestion="Use format='glb' with a '.glb' output path (or profile='vrm' for '.vrm').",
+            suggestion="Use format='glb' ('.glb'), format='stl' ('.stl'), or profile='vrm' ('.vrm').",
         ) from exc
 
     character = _character_from_args(arguments)
     library = Library.load_cached()
-    report = build_character(
-        character,
-        library,
-        out_path=Path(out),
-        export_format=export_format,
-        belly_variant=arguments.get("belly_variant"),
-        strict=bool(arguments.get("strict", True)),
-        allow_broken=bool(arguments.get("allow_broken", False)),
-        allow_study_tier=bool(arguments.get("allow_study_tier", False)),
-        run_qa=bool(arguments.get("run_qa", True)),
-        adult_content_enabled=bool(arguments.get("adult_content_enabled", False)),
-        body_plan=arguments.get("body_plan"),
-        include_anatomy_layers=bool(arguments.get("include_anatomy_layers", True)),
-        include_morphs=(
-            bool(arguments["include_morphs"])
-            if "include_morphs" in arguments and arguments["include_morphs"] is not None
-            else None
-        ),
-        profile=str(arguments.get("profile", "glb")),
-    )
+    adult_arg = arguments.get("adult_content_enabled")
+    if export_format == "stl":
+        report = export_character_stl(
+            character,
+            library,
+            out_path=Path(out),
+            profile=raw_profile,
+            belly_variant=arguments.get("belly_variant"),
+            strict=bool(arguments.get("strict", False)),
+            include_base=arguments.get("include_base"),
+            separate_base=bool(arguments.get("separate_base", False)),
+            base_out_path=Path(arguments["base_out"]) if arguments.get("base_out") else None,
+            base_diameter_mm=arguments.get("base_diameter_mm"),
+            base_height_mm=arguments.get("base_height_mm"),
+            strength_pass=bool(arguments.get("strength_pass", False)),
+            min_wall_mm=arguments.get("min_wall_mm"),
+            target_height_mm=arguments.get("target_height_mm"),
+            parts_root=arguments.get("parts_root"),
+            part_meshes=arguments.get("part_meshes"),
+            include_head=bool(arguments.get("include_head", True)),
+        )
+    else:
+        report = build_character(
+            character,
+            library,
+            out_path=Path(out),
+            export_format=export_format,
+            belly_variant=arguments.get("belly_variant"),
+            strict=bool(arguments.get("strict", True)),
+            allow_broken=bool(arguments.get("allow_broken", False)),
+            allow_study_tier=bool(arguments.get("allow_study_tier", False)),
+            run_qa=bool(arguments.get("run_qa", True)),
+            adult_content_enabled=bool(adult_arg) if adult_arg is not None else None,
+            body_plan=arguments.get("body_plan"),
+            strict_parts=bool(arguments.get("strict_parts", True)),
+            include_anatomy_layers=bool(arguments.get("include_anatomy_layers", True)),
+            include_morph_targets=bool(arguments.get("include_morph_targets", False)),
+            include_morphs=(
+                bool(arguments["include_morphs"])
+                if "include_morphs" in arguments and arguments["include_morphs"] is not None
+                else None
+            ),
+            profile=profile,
+        )
     return {
         "ok": report.ok,
+        "format": export_format,
+        "profile": report.print_profile,
         "character_id": report.character_id,
         "base_id": report.base_id,
         "head_base_id": report.head_base_id,
-        "format": export_format,
+        "export_scale": report.export_scale,
         "glb_path": report.glb_path,
+        "stl_path": report.stl_path,
+        "base_stl_path": report.base_stl_path,
         "conformance": report.conformance,
         "licence_tier": report.licence_tier,
         "credits_path": report.credits_path,
@@ -607,6 +846,7 @@ def _export_run(arguments: dict[str, Any]) -> dict[str, Any]:
         "derived": report.derived,
         "warnings": report.warnings,
         "qa": report.qa,
+        "print_qa": report.print_qa,
         "identity": dict(report.identity),
     }
 

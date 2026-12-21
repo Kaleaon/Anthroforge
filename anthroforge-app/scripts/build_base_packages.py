@@ -39,6 +39,10 @@ from core.geometry import (  # noqa: E402
     generate_cylindrical_uvs,
     signed_volume,
 )
+from core.rig import (  # noqa: E402
+    CONTRACT_BONES,
+    compute_hm08_rig_and_weights,
+)
 OUT = APP / "library" / "bases"
 MPFB_ZIP = WS / "stick-figure-avatar" / "photoreal" / "tools" / "mpfb2.zip"
 UV_SOURCE_NPZ = OUT / "mpfb_hm08_uv_source.npz"
@@ -498,7 +502,7 @@ def compute_body_weights(
     macro_weights = np.divide(macro_weights, msum, out=macro_oh, where=msum > 1e-12)
 
     # 2. 12-region anatomical partition (matching muscle_tissue.regional_tissue.json)
-    reg_idx = {name: i for i, name in enumerate(UV_REGION_NAMES)}
+    reg_idx = {name: i for i, name in enumerate(REGION_NAMES)}
     region = np.full(nb, reg_idx["chest"], dtype=np.int32)
 
     # Torso sub-regions
@@ -582,7 +586,7 @@ def compute_body_weights(
             region[lg_idx[(t >= knee_t) & (t < ankle_t)]] = reg_idx["calf"]
             region[lg_idx[t >= ankle_t]] = reg_idx["foot"]
 
-    reg_oh = np.eye(len(UV_REGION_NAMES), dtype=np.float64)[region]
+    reg_oh = np.eye(len(REGION_NAMES), dtype=np.float64)[region]
     region_weights = lap_smooth(reg_oh, body_mask, edges, iters=3)
     rsum = region_weights.sum(axis=1, keepdims=True)
     region_weights = np.divide(region_weights, rsum, out=reg_oh, where=rsum > 1e-12)
@@ -1032,6 +1036,8 @@ def main() -> None:
                     help="Optional explicit path to MPFB2 base.obj")
     ap.add_argument("--save-uv-source", action="store_true",
                     help="Write library/bases/mpfb_hm08_uv_source.npz cache")
+    ap.add_argument("--body-only", action="store_true",
+                    help="Rebuild only the hm08 body base packages (skip base-head-v5)")
     args = ap.parse_args()
     if args.verify_existing:
         verify_existing_packages()
@@ -1090,6 +1096,14 @@ def main() -> None:
         posture_per_deg = (v4["d_posture_canonical_m"][:BODY_END].astype(np.float64) / 3.0).copy()
 
     fem_weights = compute_body_weights(fem_body, tris, mh_crotch, mh_neck, BODY_END)
+    fem_rig = compute_hm08_rig_and_weights(
+        fem_body,
+        fem_weights["body_edges"],
+        mh_crotch,
+        mh_neck,
+        region_weights=fem_weights["region_weights"],
+        region_names=REGION_NAMES,
+    )
     np.savez_compressed(
         OUT / "makehuman_hm08.npz",
         positions=fem_body,
@@ -1108,8 +1122,9 @@ def main() -> None:
         tissue_sag=tissue_sag_hm08,
         posture_tilt=posture_per_deg,
         **fem_weights,
+        **fem_rig,
     )
-    print("makehuman_hm08 written with smooth macro_weights & region_weights")
+    print("makehuman_hm08 written with smooth macro_weights, region_weights, UVs & 36-bone rig")
 
     # ---- masculine (gender 1.0) ------------------------------------------
     with np.load(MASC / "work" / "correspondence_masc.npz") as corrm:
@@ -1128,6 +1143,14 @@ def main() -> None:
     assert np.array_equal(masc_tris, tris)
     verify_body_shell_volume("makehuman_hm08_masculine", masc_body, masc_tris)
     masc_weights = compute_body_weights(masc_body, masc_tris, masc_crotch, masc_neck, BODY_END)
+    masc_rig = compute_hm08_rig_and_weights(
+        masc_body,
+        masc_weights["body_edges"],
+        masc_crotch,
+        masc_neck,
+        region_weights=masc_weights["region_weights"],
+        region_names=REGION_NAMES,
+    )
     masc_belly = parse_target_delta(MASC / "body.belly.protrusion.target", BODY_END)
     # Decompose masculine belly/tissue using smooth limb supplement + sag share
     masc_sag = tissue_sag_hm08.copy()
@@ -1154,8 +1177,9 @@ def main() -> None:
         tissue_sag=masc_sag.astype(np.float64),
         posture_tilt=posture_per_deg,
         **masc_weights,
+        **masc_rig,
     )
-    print("makehuman_hm08_masculine written with smooth macro_weights & region_weights")
+    print("makehuman_hm08_masculine written with smooth macro_weights, region_weights, UVs & 36-bone rig")
 
     region_counts = {
         str(nm): int(fem_regions[:, idx].sum())
@@ -1183,6 +1207,15 @@ def main() -> None:
                          "as written by the proof builders (pos = [obj.x, obj.z, obj.y])",
                 "macro_regions": list(MACRO_NAMES),
                 "tissue_regions": list(REGION_NAMES),
+                "has_uvs": True,
+                "has_skin_weights": True,
+                "has_joint_landmarks": True,
+            },
+            "rig": {
+                "contract": "anthroforge-36",
+                "joint_count": len(CONTRACT_BONES),
+                "max_influences_per_vertex": 4,
+                "joints": list(CONTRACT_BONES),
             },
             "uv": uv_stats,
             "regions": {
@@ -1236,7 +1269,8 @@ def main() -> None:
     (OUT / "makehuman_hm08_masculine.json").write_text(json.dumps(masc_rec, indent=2) + "\n", encoding="utf-8")
 
     # Build multi-mesh base-head-v5 package
-    build_head_v5_package()
+    if not args.body_only:
+        build_head_v5_package()
     print("All base packages and records written.")
 
 

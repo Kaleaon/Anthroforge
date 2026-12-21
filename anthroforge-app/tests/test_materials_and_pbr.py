@@ -504,8 +504,19 @@ def test_hm08_export_has_outward_normals_ccw_winding_and_anterior_markings(
     fn = np.cross(tri_pos[:, 1] - tri_pos[:, 0], tri_pos[:, 2] - tri_pos[:, 0])
     outward_dot = np.einsum("ij,ij->i", tri_pos.mean(axis=1) - pos.mean(axis=0), fn).sum()
     assert outward_dot > 0.0
-    # Anterior belly near navel in glTF Y-up Z-forward space (|x| < 0.03, z > 0.12, 0.20 < y < 0.35) points +Z forward
-    anterior_belly = (np.abs(pos[:, 0]) < 0.03) & (pos[:, 2] > 0.12) & (pos[:, 1] > 0.20) & (pos[:, 1] < 0.35)
+    # Normalize grounded, export_scale-scaled positions back to unit height fraction
+    y_min = float(pos[:, 1].min())
+    y_span = float(pos[:, 1].max()) - y_min
+    assert y_min == pytest.approx(0.0, abs=1e-3)
+    h_frac = (pos[:, 1] - y_min) / y_span
+    scale = float(sen.species_preset.get("export_scale", 1.0))
+    # Anterior belly near navel in glTF Y-up Z-forward space points +Z forward
+    anterior_belly = (
+        (np.abs(pos[:, 0]) < 0.03 * scale)
+        & (pos[:, 2] > 0.12 * scale)
+        & (h_frac > 0.60)
+        & (h_frac < 0.70)
+    )
     assert np.any(anterior_belly)
     assert float(nrm[anterior_belly, 2].mean()) > 0.7
 
@@ -515,8 +526,18 @@ def test_hm08_export_has_outward_normals_ccw_winding_and_anterior_markings(
     tex = np.asarray(Image.open(io.BytesIO(img_bytes)).convert("RGB"), dtype=np.float32) / 255.0
     h, w, _ = tex.shape
 
-    ant_pec = (np.abs(pos[:, 0]) < 0.09) & (pos[:, 2] > 0.06) & (pos[:, 1] > 0.38) & (pos[:, 1] < 0.46)
-    dor_back = (np.abs(pos[:, 0]) < 0.09) & (pos[:, 2] < -0.06) & (pos[:, 1] > 0.38) & (pos[:, 1] < 0.46)
+    ant_pec = (
+        (np.abs(pos[:, 0]) < 0.09 * scale)
+        & (pos[:, 2] > 0.06 * scale)
+        & (h_frac > 0.72)
+        & (h_frac < 0.78)
+    )
+    dor_back = (
+        (np.abs(pos[:, 0]) < 0.09 * scale)
+        & (pos[:, 2] < -0.06 * scale)
+        & (h_frac > 0.72)
+        & (h_frac < 0.78)
+    )
     assert np.any(ant_pec) and np.any(dor_back)
 
     def sample_luma(mask: np.ndarray) -> float:
