@@ -86,6 +86,65 @@ REQUIRED_HUMANOID = (
     "RightUpperArm", "RightLowerArm", "RightHand", "LeftUpperLeg", "LeftLowerLeg",
     "LeftFoot", "RightUpperLeg", "RightLowerLeg", "RightFoot",
 )
+PROFILE_EXPORT_FLAGS = {
+    "vrchat": {
+        "apply_unit_scale": True,
+        "apply_scale_options": "FBX_SCALE_ALL",
+        "axis_forward": "-Z",
+        "axis_up": "Y",
+        "use_space_transform": True,
+        "bake_space_transform": False,
+        "use_mesh_modifiers": True,
+        "mesh_smooth_type": "FACE",
+        "use_tspace": True,
+        "add_leaf_bones": False,
+        "primary_bone_axis": "Y",
+        "secondary_bone_axis": "X",
+        "use_armature_deform_only": True,
+        "armature_nodetype": "NULL",
+        "bake_anim": False,
+        "path_mode": "COPY",
+        "embed_textures": True,
+    },
+    "unity": {
+        "apply_unit_scale": True,
+        "apply_scale_options": "FBX_SCALE_UNITS",
+        "axis_forward": "-Z",
+        "axis_up": "Y",
+        "use_space_transform": True,
+        "bake_space_transform": False,
+        "use_mesh_modifiers": True,
+        "mesh_smooth_type": "FACE",
+        "use_tspace": True,
+        "add_leaf_bones": False,
+        "primary_bone_axis": "Y",
+        "secondary_bone_axis": "X",
+        "use_armature_deform_only": True,
+        "armature_nodetype": "NULL",
+        "bake_anim": False,
+        "path_mode": "AUTO",
+        "embed_textures": False,
+    },
+    "unreal": {
+        "apply_unit_scale": True,
+        "apply_scale_options": "FBX_SCALE_NONE",
+        "axis_forward": "-Y",
+        "axis_up": "Z",
+        "use_space_transform": True,
+        "bake_space_transform": False,
+        "use_mesh_modifiers": True,
+        "mesh_smooth_type": "EDGE",
+        "use_tspace": False,
+        "add_leaf_bones": False,
+        "primary_bone_axis": "X",
+        "secondary_bone_axis": "Y",
+        "use_armature_deform_only": True,
+        "armature_nodetype": "ROOT",
+        "bake_anim": False,
+        "path_mode": "AUTO",
+        "embed_textures": False,
+    },
+}
 GENITAL_BONES = ("GenBase", "GenScrot", "Gen01", "Gen02", "Gen03", "Gen04")
 
 HUMANOID_54_BONES = (
@@ -318,10 +377,7 @@ def main():
         if body_group:
             body_m = _join_mesh_objects(body_group, "Body")
             if body_m and body_m.data.shape_keys:
-                bpy.ops.object.select_all(action="DESELECT")
-                body_m.select_set(True)
-                bpy.context.view_layer.objects.active = body_m
-                bpy.ops.object.shape_key_remove(all=True)
+                body_m.shape_key_clear()
             consolidated.append(body_m)
         if head_group:
             consolidated.append(_join_mesh_objects(head_group, "Head"))
@@ -348,15 +404,12 @@ def main():
     for obj in [armature, *meshes]:
         obj.select_set(True)
     bpy.context.view_layer.objects.active = armature
+    export_flags = dict(PROFILE_EXPORT_FLAGS.get(args.profile, PROFILE_EXPORT_FLAGS["vrchat"]))
     bpy.ops.export_scene.fbx(
-        filepath=str(output), use_selection=True, object_types={"ARMATURE", "MESH"},
-        apply_unit_scale=True, apply_scale_options="FBX_SCALE_ALL",
-        axis_forward="-Z", axis_up="Y", use_space_transform=True,
-        bake_space_transform=False, use_mesh_modifiers=True,
-        mesh_smooth_type="FACE", use_tspace=True, add_leaf_bones=False,
-        primary_bone_axis="Y", secondary_bone_axis="X",
-        use_armature_deform_only=True, armature_nodetype="NULL",
-        bake_anim=False, path_mode="COPY", embed_textures=True,
+        filepath=str(output),
+        use_selection=True,
+        object_types={"ARMATURE", "MESH"},
+        **export_flags,
     )
 
     is_vrchat = args.profile in ("vrchat", "vrchat-pc", "vrchat-mobile")
@@ -366,6 +419,7 @@ def main():
         "source": str(source),
         "output": str(output),
         "format": "FBX",
+        "export_flags": export_flags,
         "mesh_objects": len(meshes),
         "triangles": total_tris,
         "materials": len(total_mats),

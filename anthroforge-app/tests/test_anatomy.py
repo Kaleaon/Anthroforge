@@ -150,6 +150,21 @@ def test_unknown_genital_module_is_not_silently_ignored():
     assert any("unknown anatomy part" in error for error in report.errors)
 
 
+def test_unknown_non_genital_part_is_not_silently_ignored():
+    report = validate_character_anatomy(
+        [
+            {"slot": "head.horns", "part": "horns.missing.v1"},
+            {"slot": "teeth.arcade", "part": "teeth_arcade_universal"},
+        ],
+        AnatomyLibrary(),
+        adult_content_enabled=False,
+    )
+    assert report.ok is False
+    assert len(report.errors) == 2
+    assert any("horns.missing.v1" in error and "head.horns" in error for error in report.errors)
+    assert any("teeth_arcade_universal" in error and "teeth.arcade" in error for error in report.errors)
+
+
 def test_manifest_rejects_unknown_or_malformed_body_plans():
     data = genital_manifest()
     data["plan_fit"]["plans"] = ["plan.biped", {"not": "a plan"}]
