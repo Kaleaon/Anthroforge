@@ -64,17 +64,35 @@ _HEAD_INSTANCE_CACHE: dict[tuple, tuple[tuple[int, int], HeadInstanceField]] = {
 _HEAD_BINDING_CACHE: dict[str, tuple[BasePackage, dict[str, Any]]] = {}
 _REST_METRICS_CACHE: dict[tuple[int, int], dict[str, Any]] = {}
 _REPAIR_TOPO_CACHE: dict[tuple[int, int, int, int], dict[str, Any]] = {}
+_HEAD_GLB_MESH_CACHE: dict[tuple[str, int, int], tuple[np.ndarray, np.ndarray, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]]] = {}
+_UV_SPLIT_CACHE: dict[tuple[int, int, int], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
 _MAX_DERIVED_CACHE_ENTRIES = 64
 
 
 def _freeze_instance_field(fld: InstanceField) -> InstanceField:
-    fld.linear.setflags(write=False)
-    if fld.sag is not None:
-        fld.sag.setflags(write=False)
-    for _, _, seg_arr in fld.segments:
-        seg_arr.setflags(write=False)
-    for _, key_arr in fld.contact_keys:
-        key_arr.setflags(write=False)
+    fld._frozen = True
+    fld._linear_idx.setflags(write=False)
+    fld._linear_val.setflags(write=False)
+    if fld._sag_idx is not None:
+        fld._sag_idx.setflags(write=False)
+    if fld._sag_val is not None:
+        fld._sag_val.setflags(write=False)
+    for _, _, vi, vv in fld._segments_sparse:
+        vi.setflags(write=False)
+        vv.setflags(write=False)
+    for _, vi, vv in fld._contact_keys_sparse:
+        vi.setflags(write=False)
+        vv.setflags(write=False)
+    if fld._linear_dense is not None:
+        fld._linear_dense.setflags(write=False)
+    if fld._sag_dense is not None:
+        fld._sag_dense.setflags(write=False)
+    if fld._segments_dense is not None:
+        for _, _, seg_arr in fld._segments_dense:
+            seg_arr.setflags(write=False)
+    if fld._contact_keys_dense is not None:
+        for _, key_arr in fld._contact_keys_dense:
+            key_arr.setflags(write=False)
     return fld
 
 
@@ -84,24 +102,13 @@ def _freeze_head_instance_field(hfld: HeadInstanceField) -> HeadInstanceField:
     return hfld
 
 
-_HEAD_MESH_PREP_CACHE: dict[
-    tuple[int, int],
-    tuple[
-        np.ndarray,
-        np.ndarray,
-        np.ndarray,
-        np.ndarray,
-        np.ndarray,
-        list[float],
-        list[float],
-        list[float],
-        list[float],
-    ],
-] = {}
+_HEAD_MESH_PREP_CACHE: dict[tuple[str, tuple[int, ...], tuple[int, ...], bytes], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[float], list[float], list[float], list[float]]] = {}
+_HEAD_MESH_PREP_ID_CACHE: dict[tuple[str, int, int], tuple[np.ndarray, np.ndarray, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[float], list[float], list[float], list[float]]]] = {}
 _HEAD_SKIN_CACHE: dict[tuple[int, int], tuple[np.ndarray, np.ndarray]] = {}
 _UV_SEAM_SPLIT_CACHE: dict[
     tuple[int, int, int, int], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]
 ] = {}
+_UV_SEAM_SPLIT_ID_CACHE: dict[tuple[int, int, int, int], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
 _TANGENT_UV_CACHE: dict[
     tuple[int, int],
     tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray],
@@ -120,8 +127,10 @@ def clear_geometry_caches() -> None:
         _HEAD_INSTANCE_CACHE.clear()
         _HEAD_BINDING_CACHE.clear()
         _HEAD_MESH_PREP_CACHE.clear()
+        _HEAD_MESH_PREP_ID_CACHE.clear()
         _HEAD_SKIN_CACHE.clear()
         _UV_SEAM_SPLIT_CACHE.clear()
+        _UV_SEAM_SPLIT_ID_CACHE.clear()
         _TANGENT_UV_CACHE.clear()
         _SKIN_SEAM_CACHE.clear()
         _REST_METRICS_CACHE.clear()
@@ -331,93 +340,331 @@ def write_target(path: str | Path, delta: np.ndarray, note: str) -> int:
     return int(len(moved))
 
 
-@dataclass
-class InstanceField:
-    """A slider's field on one single-mesh base, ready to evaluate at any value."""
+RESIDUE_EPS_M = 1e-7  # 0.1 um solver residue threshold
 
-    slider_id: str
-    base_id: str
-    linear: np.ndarray                       # (n_verts, 3) metres
-    sag: np.ndarray | None = None            # gravity component, if coupled
-    gamma: float = 2.0
-    segments: tuple[tuple[float, float, np.ndarray], ...] = ()
-    contact_keys: tuple[tuple[float, np.ndarray], ...] = ()
-    max_value: float | None = None
 
-    def __post_init__(self) -> None:
-        self.linear = np.asarray(self.linear, dtype=np.float64)
-        if self.linear.ndim != 2 or self.linear.shape[1:] != (3,):
+def _validate_sparse_array(
+    slider_id: str,
+    name: str,
+    idx: np.ndarray,
+    val: np.ndarray,
+    n_verts: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    idx_arr = np.asarray(idx)
+    if idx_arr.ndim != 1 or not np.issubdtype(idx_arr.dtype, np.integer):
+        raise GeometryError(
+            f"slider {slider_id!r}: sparse {name} indices must be a 1-D integer array, got {idx_arr.shape}/{idx_arr.dtype}"
+        )
+    idx_arr = np.ascontiguousarray(idx_arr, dtype=np.intp)
+    val_arr = np.ascontiguousarray(val, dtype=np.float64)
+    if val_arr.ndim != 2 or val_arr.shape != (len(idx_arr), 3):
+        raise GeometryError(
+            f"slider {slider_id!r}: sparse {name} values must have shape ({len(idx_arr)}, 3), got {val_arr.shape}"
+        )
+    if not np.isfinite(val_arr).all():
+        raise GeometryError(f"slider {slider_id!r}: sparse {name} field contains non-finite values")
+    if len(idx_arr):
+        if int(idx_arr.min()) < 0 or int(idx_arr.max()) >= n_verts:
             raise GeometryError(
-                f"slider {self.slider_id!r}: linear field must have shape (N, 3), "
-                f"got {self.linear.shape}"
+                f"slider {slider_id!r}: sparse {name} vertex index outside [0, {n_verts})"
             )
-        if not np.isfinite(self.linear).all():
-            raise GeometryError(f"slider {self.slider_id!r}: linear field contains non-finite values")
-        if self.sag is not None:
-            self.sag = np.asarray(self.sag, dtype=np.float64)
-            if self.sag.shape != self.linear.shape:
+    return idx_arr, val_arr
+
+
+def _densify_sparse(idx: np.ndarray, val: np.ndarray, n_verts: int) -> np.ndarray:
+    out = np.zeros((n_verts, 3), dtype=np.float64)
+    if len(idx):
+        out[idx] = val
+    return out
+
+
+def _sparsify_dense(arr: np.ndarray, eps: float = 0.0) -> tuple[np.ndarray, np.ndarray]:
+    if eps > 0.0:
+        nz = np.flatnonzero(np.abs(arr).max(axis=1) > eps)
+    else:
+        nz = np.flatnonzero(np.any(arr != 0.0, axis=1))
+    idx_dtype = np.uint16 if len(arr) <= 65535 else np.uint32
+    idx = np.ascontiguousarray(nz, dtype=idx_dtype)
+    val = np.ascontiguousarray(arr[nz], dtype=np.float64)
+    return idx, val
+
+
+class InstanceField:
+    """A slider's field on one single-mesh base, ready to evaluate at any value.
+
+    Supports both sparse indexed storage (loaded from sparse ``.npz`` packs)
+    and dense ``(n_verts, 3)`` construction for full backward compatibility.
+    """
+
+    def __init__(
+        self,
+        slider_id: str,
+        base_id: str,
+        linear: np.ndarray | None = None,
+        sag: np.ndarray | None = None,
+        gamma: float = 2.0,
+        segments: tuple[tuple[float, float, np.ndarray], ...] = (),
+        contact_keys: tuple[tuple[float, np.ndarray], ...] = (),
+        max_value: float | None = None,
+        *,
+        n_verts: int | None = None,
+        linear_sparse: tuple[np.ndarray, np.ndarray] | None = None,
+        sag_sparse: tuple[np.ndarray, np.ndarray] | None = None,
+        segments_sparse: tuple[tuple[float, float, np.ndarray, np.ndarray], ...] = (),
+        contact_keys_sparse: tuple[tuple[float, np.ndarray, np.ndarray], ...] = (),
+    ) -> None:
+        self.slider_id = slider_id
+        self.base_id = base_id
+        self._linear_dense: np.ndarray | None = None
+        self._sag_dense: np.ndarray | None = None
+        self._segments_dense: tuple[tuple[float, float, np.ndarray], ...] | None = None
+        self._contact_keys_dense: tuple[tuple[float, np.ndarray], ...] | None = None
+        self._affected_vertices_cache: np.ndarray | None = None
+        self._frozen: bool = False
+
+        if linear_sparse is not None:
+            if n_verts is None or n_verts <= 0:
+                raise GeometryError(f"slider {self.slider_id!r}: sparse InstanceField requires positive n_verts")
+            self.n_verts = int(n_verts)
+            self._linear_idx, self._linear_val = _validate_sparse_array(
+                self.slider_id, "linear", linear_sparse[0], linear_sparse[1], self.n_verts
+            )
+            self.is_sparse = True
+        else:
+            if linear is None:
+                raise GeometryError(f"slider {self.slider_id!r}: linear field is required")
+            lin_arr = np.asarray(linear, dtype=np.float64)
+            if lin_arr.ndim != 2 or lin_arr.shape[1:] != (3,):
                 raise GeometryError(
-                    f"slider {self.slider_id!r}: sag field shape {self.sag.shape} "
-                    f"does not match linear field {self.linear.shape}"
+                    f"slider {self.slider_id!r}: linear field must have shape (N, 3), "
+                    f"got {lin_arr.shape}"
                 )
-            if not np.isfinite(self.sag).all():
+            if not np.isfinite(lin_arr).all():
+                raise GeometryError(f"slider {self.slider_id!r}: linear field contains non-finite values")
+            self.n_verts = int(lin_arr.shape[0])
+            self._linear_dense = lin_arr
+            self._linear_idx, self._linear_val = _sparsify_dense(lin_arr)
+            self.is_sparse = False
+
+        if sag_sparse is not None:
+            self._sag_idx, self._sag_val = _validate_sparse_array(
+                self.slider_id, "sag", sag_sparse[0], sag_sparse[1], self.n_verts
+            )
+            self._has_sag = True
+        elif sag is not None:
+            sag_arr = np.asarray(sag, dtype=np.float64)
+            if sag_arr.shape != (self.n_verts, 3):
+                raise GeometryError(
+                    f"slider {self.slider_id!r}: sag field shape {sag_arr.shape} "
+                    f"does not match linear field {(self.n_verts, 3)}"
+                )
+            if not np.isfinite(sag_arr).all():
                 raise GeometryError(f"slider {self.slider_id!r}: sag field contains non-finite values")
+            self._sag_dense = sag_arr
+            self._sag_idx, self._sag_val = _sparsify_dense(sag_arr)
+            self._has_sag = True
+        else:
+            self._sag_idx = None
+            self._sag_val = None
+            self._has_sag = False
+
         try:
-            self.gamma = float(self.gamma)
+            self.gamma = float(gamma)
         except (TypeError, ValueError) as exc:
             raise GeometryError(f"slider {self.slider_id!r}: gamma must be a finite positive number") from exc
         if not np.isfinite(self.gamma) or self.gamma <= 0:
             raise GeometryError(f"slider {self.slider_id!r}: gamma must be a finite positive number")
 
-        norm_segments: list[tuple[float, float, np.ndarray]] = []
+        norm_seg_sparse: list[tuple[float, float, np.ndarray, np.ndarray]] = []
+        norm_seg_dense: list[tuple[float, float, np.ndarray]] = []
         prev_to: float | None = None
-        for seg_from, seg_to, seg_delta in self.segments:
-            s0, s1 = float(seg_from), float(seg_to)
-            if not (np.isfinite(s0) and np.isfinite(s1)) or s1 <= s0:
-                raise GeometryError(
-                    f"slider {self.slider_id!r}: invalid segment span [{seg_from}, {seg_to}]"
+        if segments_sparse:
+            for seg_from, seg_to, sidx, sval in segments_sparse:
+                s0, s1 = float(seg_from), float(seg_to)
+                if not (np.isfinite(s0) and np.isfinite(s1)) or s1 <= s0:
+                    raise GeometryError(
+                        f"slider {self.slider_id!r}: invalid segment span [{seg_from}, {seg_to}]"
+                    )
+                if prev_to is not None and s0 != prev_to:
+                    raise GeometryError(
+                        f"slider {self.slider_id!r}: non-contiguous segment start {s0} after {prev_to}"
+                    )
+                vi, vv = _validate_sparse_array(
+                    self.slider_id, f"segment[{s0},{s1}]", sidx, sval, self.n_verts
                 )
-            if prev_to is not None and s0 != prev_to:
-                raise GeometryError(
-                    f"slider {self.slider_id!r}: non-contiguous segment start {s0} after {prev_to}"
-                )
-            arr = np.asarray(seg_delta, dtype=np.float64)
-            if arr.shape != self.linear.shape or not np.isfinite(arr).all():
-                raise GeometryError(
-                    f"slider {self.slider_id!r}: segment [{s0}, {s1}] field must be finite "
-                    f"with shape {self.linear.shape}, got {arr.shape}"
-                )
-            norm_segments.append((s0, s1, arr))
-            prev_to = s1
-        self.segments = tuple(norm_segments)
-
-        norm_keys: list[tuple[float, np.ndarray]] = []
-        prev_key = 0.0
-        for key_at, key_field in sorted(self.contact_keys, key=lambda item: float(item[0])):
-            k = float(key_at)
-            if not np.isfinite(k) or k <= prev_key:
-                raise GeometryError(
-                    f"slider {self.slider_id!r}: contact key_at must be strictly increasing "
-                    f"positive finite numbers, got {key_at}"
-                )
-            arr = np.asarray(key_field, dtype=np.float64)
-            if arr.shape != self.linear.shape or not np.isfinite(arr).all():
-                raise GeometryError(
-                    f"slider {self.slider_id!r}: contact key@{k} field must be finite "
-                    f"with shape {self.linear.shape}, got {arr.shape}"
-                )
-            norm_keys.append((k, arr))
-            prev_key = k
-        self.contact_keys = tuple(norm_keys)
-
-        if self.max_value is None:
-            self.max_value = self.segments[-1][1] if self.segments else 1.0
+                norm_seg_sparse.append((s0, s1, vi, vv))
+                prev_to = s1
         else:
-            self.max_value = float(self.max_value)
+            for seg_from, seg_to, seg_delta in segments:
+                s0, s1 = float(seg_from), float(seg_to)
+                if not (np.isfinite(s0) and np.isfinite(s1)) or s1 <= s0:
+                    raise GeometryError(
+                        f"slider {self.slider_id!r}: invalid segment span [{seg_from}, {seg_to}]"
+                    )
+                if prev_to is not None and s0 != prev_to:
+                    raise GeometryError(
+                        f"slider {self.slider_id!r}: non-contiguous segment start {s0} after {prev_to}"
+                    )
+                arr = np.asarray(seg_delta, dtype=np.float64)
+                if arr.shape != (self.n_verts, 3) or not np.isfinite(arr).all():
+                    raise GeometryError(
+                        f"slider {self.slider_id!r}: segment [{s0}, {s1}] field must be finite "
+                        f"with shape {(self.n_verts, 3)}, got {arr.shape}"
+                    )
+                vi, vv = _sparsify_dense(arr)
+                norm_seg_sparse.append((s0, s1, vi, vv))
+                norm_seg_dense.append((s0, s1, arr))
+                prev_to = s1
+            if norm_seg_dense:
+                self._segments_dense = tuple(norm_seg_dense)
+        self._segments_sparse: tuple[tuple[float, float, np.ndarray, np.ndarray], ...] = tuple(norm_seg_sparse)
+
+        norm_keys_sparse: list[tuple[float, np.ndarray, np.ndarray]] = []
+        norm_keys_dense: list[tuple[float, np.ndarray]] = []
+        prev_key = 0.0
+        if contact_keys_sparse:
+            for key_at, kidx, kval in sorted(contact_keys_sparse, key=lambda item: float(item[0])):
+                k = float(key_at)
+                if not np.isfinite(k) or k <= prev_key:
+                    raise GeometryError(
+                        f"slider {self.slider_id!r}: contact key_at must be strictly increasing "
+                        f"positive finite numbers, got {key_at}"
+                    )
+                vi, vv = _validate_sparse_array(
+                    self.slider_id, f"contact_key@{k}", kidx, kval, self.n_verts
+                )
+                norm_keys_sparse.append((k, vi, vv))
+                prev_key = k
+        else:
+            for key_at, key_field in sorted(contact_keys, key=lambda item: float(item[0])):
+                k = float(key_at)
+                if not np.isfinite(k) or k <= prev_key:
+                    raise GeometryError(
+                        f"slider {self.slider_id!r}: contact key_at must be strictly increasing "
+                        f"positive finite numbers, got {key_at}"
+                    )
+                arr = np.asarray(key_field, dtype=np.float64)
+                if arr.shape != (self.n_verts, 3) or not np.isfinite(arr).all():
+                    raise GeometryError(
+                        f"slider {self.slider_id!r}: contact key@{k} field must be finite "
+                        f"with shape {(self.n_verts, 3)}, got {arr.shape}"
+                    )
+                vi, vv = _sparsify_dense(arr)
+                norm_keys_sparse.append((k, vi, vv))
+                norm_keys_dense.append((k, arr))
+                prev_key = k
+            if norm_keys_dense:
+                self._contact_keys_dense = tuple(norm_keys_dense)
+        self._contact_keys_sparse: tuple[tuple[float, np.ndarray, np.ndarray], ...] = tuple(norm_keys_sparse)
+
+        if max_value is None:
+            self.max_value: float | None = self._segments_sparse[-1][1] if self._segments_sparse else 1.0
+        else:
+            self.max_value = float(max_value)
             if not np.isfinite(self.max_value) or self.max_value <= 0:
                 raise GeometryError(
                     f"slider {self.slider_id!r}: max_value must be a finite positive number"
                 )
+
+    @classmethod
+    def from_sparse(
+        cls,
+        slider_id: str,
+        base_id: str,
+        n_verts: int,
+        linear_idx: np.ndarray,
+        linear_val: np.ndarray,
+        *,
+        sag_idx: np.ndarray | None = None,
+        sag_val: np.ndarray | None = None,
+        gamma: float = 2.0,
+        segments_sparse: tuple[tuple[float, float, np.ndarray, np.ndarray], ...] = (),
+        contact_keys_sparse: tuple[tuple[float, np.ndarray, np.ndarray], ...] = (),
+        max_value: float | None = None,
+    ) -> "InstanceField":
+        return cls(
+            slider_id=slider_id,
+            base_id=base_id,
+            n_verts=n_verts,
+            linear_sparse=(linear_idx, linear_val),
+            sag_sparse=(sag_idx, sag_val) if sag_idx is not None and sag_val is not None else None,
+            gamma=gamma,
+            segments_sparse=segments_sparse,
+            contact_keys_sparse=contact_keys_sparse,
+            max_value=max_value,
+        )
+
+    @property
+    def linear(self) -> np.ndarray:
+        if self._linear_dense is None:
+            arr = _densify_sparse(self._linear_idx, self._linear_val, self.n_verts)
+            if self._frozen:
+                arr.setflags(write=False)
+            self._linear_dense = arr
+        return self._linear_dense
+
+    @property
+    def sag(self) -> np.ndarray | None:
+        if not self._has_sag:
+            return None
+        if self._sag_dense is None:
+            assert self._sag_idx is not None and self._sag_val is not None
+            arr = _densify_sparse(self._sag_idx, self._sag_val, self.n_verts)
+            if self._frozen:
+                arr.setflags(write=False)
+            self._sag_dense = arr
+        return self._sag_dense
+
+    @property
+    def has_sag(self) -> bool:
+        return self._has_sag
+
+    @property
+    def segments(self) -> tuple[tuple[float, float, np.ndarray], ...]:
+        if self._segments_dense is None:
+            segs: list[tuple[float, float, np.ndarray]] = []
+            for s0, s1, vi, vv in self._segments_sparse:
+                arr = _densify_sparse(vi, vv, self.n_verts)
+                if self._frozen:
+                    arr.setflags(write=False)
+                segs.append((s0, s1, arr))
+            self._segments_dense = tuple(segs)
+        return self._segments_dense
+
+    @property
+    def contact_keys(self) -> tuple[tuple[float, np.ndarray], ...]:
+        if self._contact_keys_dense is None:
+            keys: list[tuple[float, np.ndarray]] = []
+            for k, vi, vv in self._contact_keys_sparse:
+                arr = _densify_sparse(vi, vv, self.n_verts)
+                if self._frozen:
+                    arr.setflags(write=False)
+                keys.append((k, arr))
+            self._contact_keys_dense = tuple(keys)
+        return self._contact_keys_dense
+
+    @property
+    def affected_vertices(self) -> np.ndarray:
+        """Sorted unique vertex indices touched by any component of this field."""
+        if self._affected_vertices_cache is None:
+            parts: list[np.ndarray] = []
+            if len(self._linear_idx):
+                parts.append(self._linear_idx.astype(np.int32, copy=False))
+            if self._sag_idx is not None and len(self._sag_idx):
+                parts.append(self._sag_idx.astype(np.int32, copy=False))
+            for _, _, vi, _ in self._segments_sparse:
+                if len(vi):
+                    parts.append(vi.astype(np.int32, copy=False))
+            for _, vi, _ in self._contact_keys_sparse:
+                if len(vi):
+                    parts.append(vi.astype(np.int32, copy=False))
+            if not parts:
+                self._affected_vertices_cache = np.empty(0, dtype=np.int32)
+            elif len(parts) == 1:
+                self._affected_vertices_cache = parts[0]
+            else:
+                self._affected_vertices_cache = np.unique(np.concatenate(parts))
+        return self._affected_vertices_cache
 
     def clamp(self, value: float) -> tuple[float, str | None]:
         """Clamp ``value`` to this instance's last authored segment."""
@@ -435,32 +682,132 @@ class InstanceField:
             )
         return w, None
 
-    def _contact_at(self, w: float) -> np.ndarray:
-        """Piecewise-linear interpolation across total-field contact keys."""
-        if not self.contact_keys or w <= 0.0:
-            return np.zeros_like(self.linear)
-        k0, f0 = self.contact_keys[0]
+    def _add_indexed(
+        self,
+        out: np.ndarray,
+        idx: np.ndarray,
+        val: np.ndarray,
+        coeff: float,
+        per_vertex_scale: np.ndarray | None,
+    ) -> None:
+        if not len(idx) or abs(coeff) < 1e-18:
+            return
+        if per_vertex_scale is None:
+            out[idx] += coeff * val
+        else:
+            out[idx] += (coeff * per_vertex_scale[idx])[:, None] * val
+
+    def accumulate_into(
+        self,
+        out: np.ndarray,
+        value: float,
+        *,
+        scale: float = 1.0,
+        per_vertex_scale: np.ndarray | None = None,
+    ) -> np.ndarray:
+        """Apply ``scale * (w_base * linear + (w_base^gamma if w_base > 0) * sag + segments + contact)``
+        in-place into ``out`` using sparse indexed operations."""
+        if abs(scale) < 1e-18:
+            return out
+        w, _ = self.clamp(value)
+        if abs(w) < 1e-18:
+            return out
+        w_base = min(w, 1.0)
+        self._add_indexed(out, self._linear_idx, self._linear_val, scale * w_base, per_vertex_scale)
+        if self._has_sag and self._sag_idx is not None and self._sag_val is not None and w_base > 0.0:
+            sag_coeff = scale * (w_base ** self.gamma)
+            self._add_indexed(out, self._sag_idx, self._sag_val, sag_coeff, per_vertex_scale)
+        for seg_from, seg_to, vi, vv in self._segments_sparse:
+            if w > seg_from:
+                t = min(1.0, (w - seg_from) / (seg_to - seg_from))
+                self._add_indexed(out, vi, vv, scale * t, per_vertex_scale)
+        if self._contact_keys_sparse and w > 0.0:
+            k0, i0, v0 = self._contact_keys_sparse[0]
+            if w <= k0:
+                self._add_indexed(out, i0, v0, scale * (w / k0), per_vertex_scale)
+            else:
+                matched = False
+                for (ka, ia, va), (kb, ib, vb) in zip(
+                    self._contact_keys_sparse, self._contact_keys_sparse[1:]
+                ):
+                    if w <= kb:
+                        alpha = (w - ka) / (kb - ka)
+                        self._add_indexed(out, ia, va, scale * (1.0 - alpha), per_vertex_scale)
+                        self._add_indexed(out, ib, vb, scale * alpha, per_vertex_scale)
+                        matched = True
+                        break
+                if not matched:
+                    _, il, vl = self._contact_keys_sparse[-1]
+                    self._add_indexed(out, il, vl, scale, per_vertex_scale)
+        return out
+
+    def accumulate_diff_into(
+        self,
+        out: np.ndarray,
+        old_value: float,
+        new_value: float,
+        *,
+        scale: float = 1.0,
+        per_vertex_scale: np.ndarray | None = None,
+    ) -> np.ndarray:
+        """Apply ``scale * (at(new_value) - at(old_value))`` in-place in a single
+        sparse pass per component (avoiding double gather-scatter)."""
+        if abs(scale) < 1e-18:
+            return out
+        w_old, _ = self.clamp(old_value) if abs(old_value) >= 1e-18 else (0.0, None)
+        w_new, _ = self.clamp(new_value) if abs(new_value) >= 1e-18 else (0.0, None)
+        if abs(w_new - w_old) < 1e-18:
+            return out
+        wb_old = min(w_old, 1.0)
+        wb_new = min(w_new, 1.0)
+        d_lin = scale * (wb_new - wb_old)
+        if abs(d_lin) >= 1e-18:
+            self._add_indexed(out, self._linear_idx, self._linear_val, d_lin, per_vertex_scale)
+        if self._has_sag and self._sag_idx is not None and self._sag_val is not None:
+            s_old = (wb_old ** self.gamma) if wb_old > 0.0 else 0.0
+            s_new = (wb_new ** self.gamma) if wb_new > 0.0 else 0.0
+            d_sag = scale * (s_new - s_old)
+            if abs(d_sag) >= 1e-18:
+                self._add_indexed(out, self._sag_idx, self._sag_val, d_sag, per_vertex_scale)
+        for seg_from, seg_to, vi, vv in self._segments_sparse:
+            t_old = min(1.0, (w_old - seg_from) / (seg_to - seg_from)) if w_old > seg_from else 0.0
+            t_new = min(1.0, (w_new - seg_from) / (seg_to - seg_from)) if w_new > seg_from else 0.0
+            d_t = scale * (t_new - t_old)
+            if abs(d_t) >= 1e-18:
+                self._add_indexed(out, vi, vv, d_t, per_vertex_scale)
+        if self._contact_keys_sparse:
+            if w_old > 0.0:
+                self._accumulate_contact_only(out, w_old, -scale, per_vertex_scale)
+            if w_new > 0.0:
+                self._accumulate_contact_only(out, w_new, scale, per_vertex_scale)
+        return out
+
+    def _accumulate_contact_only(
+        self,
+        out: np.ndarray,
+        w: float,
+        scale: float,
+        per_vertex_scale: np.ndarray | None,
+    ) -> None:
+        k0, i0, v0 = self._contact_keys_sparse[0]
         if w <= k0:
-            return (w / k0) * f0
-        for (ka, fa), (kb, fb) in zip(self.contact_keys, self.contact_keys[1:]):
+            self._add_indexed(out, i0, v0, scale * (w / k0), per_vertex_scale)
+            return
+        for (ka, ia, va), (kb, ib, vb) in zip(
+            self._contact_keys_sparse, self._contact_keys_sparse[1:]
+        ):
             if w <= kb:
-                return fa + (fb - fa) * ((w - ka) / (kb - ka))
-        return self.contact_keys[-1][1].copy()
+                alpha = (w - ka) / (kb - ka)
+                self._add_indexed(out, ia, va, scale * (1.0 - alpha), per_vertex_scale)
+                self._add_indexed(out, ib, vb, scale * alpha, per_vertex_scale)
+                return
+        _, il, vl = self._contact_keys_sparse[-1]
+        self._add_indexed(out, il, vl, scale, per_vertex_scale)
 
     def at(self, value: float) -> np.ndarray:
         """The displacement field at slider value ``value``."""
-        w, _ = self.clamp(value)
-        w_base = min(w, 1.0)
-        disp = w_base * self.linear
-        if self.sag is not None and w_base > 0.0:
-            disp = disp + (w_base ** self.gamma) * self.sag
-        for seg_from, seg_to, seg_delta in self.segments:
-            if w > seg_from:
-                t = min(1.0, (w - seg_from) / (seg_to - seg_from))
-                disp = disp + t * seg_delta
-        if self.contact_keys and w > 0.0:
-            disp = disp + self._contact_at(w)
-        return disp
+        disp = np.zeros((self.n_verts, 3), dtype=np.float64)
+        return self.accumulate_into(disp, value)
 
 
 @dataclass
@@ -581,42 +928,79 @@ def load_instance(
                 return cached[1]
         try:
             with np.load(pack_path) as data:
-                contact_keys: list[tuple[float, np.ndarray]] = [
-                    (key_at, data[arr_key].astype(np.float64))
-                    for key_at, arr_key in contact_specs
-                ]
-                linear = data[linear_key].astype(np.float64)
-                sag = (
-                    data[sag_key].astype(np.float64)
-                    if sag_key
-                    else None
+                files = set(data.files)
+                is_sparse_pack = (
+                    f"{linear_key}__idx" in files and f"{linear_key}__val" in files
                 )
-                segments: list[tuple[float, float, np.ndarray]] = [
-                    (s_from, s_to, data[arr_key].astype(np.float64))
-                    for s_from, s_to, arr_key in seg_specs_key
-                ]
+                if is_sparse_pack:
+                    pack_n_verts = int(data["n_verts"]) if "n_verts" in files else n_verts
+                    if pack_n_verts != n_verts:
+                        raise GeometryError(
+                            f"slider {slider_id!r}: sparse instance pack vertex count {pack_n_verts} "
+                            f"does not match base vertex count {n_verts}"
+                        )
+
+                    def _read_sparse(key: str) -> tuple[np.ndarray, np.ndarray]:
+                        return data[f"{key}__idx"], data[f"{key}__val"].astype(np.float64)
+
+                    contact_keys_sp: list[tuple[float, np.ndarray, np.ndarray]] = [
+                        (key_at, *_read_sparse(arr_key))
+                        for key_at, arr_key in contact_specs
+                    ]
+                    lin_idx, lin_val = _read_sparse(linear_key)
+                    sag_idx, sag_val = _read_sparse(sag_key) if sag_key else (None, None)
+                    segments_sp: list[tuple[float, float, np.ndarray, np.ndarray]] = [
+                        (s_from, s_to, *_read_sparse(arr_key))
+                        for s_from, s_to, arr_key in seg_specs_key
+                    ]
+                    fld = InstanceField.from_sparse(
+                        slider_id=slider_id,
+                        base_id=base_id,
+                        n_verts=n_verts,
+                        linear_idx=lin_idx,
+                        linear_val=lin_val,
+                        sag_idx=sag_idx,
+                        sag_val=sag_val,
+                        gamma=gamma,
+                        segments_sparse=tuple(segments_sp),
+                        contact_keys_sparse=tuple(contact_keys_sp),
+                    )
+                else:
+                    contact_keys: list[tuple[float, np.ndarray]] = [
+                        (key_at, data[arr_key].astype(np.float64))
+                        for key_at, arr_key in contact_specs
+                    ]
+                    linear = data[linear_key].astype(np.float64)
+                    sag = (
+                        data[sag_key].astype(np.float64)
+                        if sag_key
+                        else None
+                    )
+                    segments: list[tuple[float, float, np.ndarray]] = [
+                        (s_from, s_to, data[arr_key].astype(np.float64))
+                        for s_from, s_to, arr_key in seg_specs_key
+                    ]
+                    if linear.shape != (n_verts, 3):
+                        raise GeometryError(
+                            f"slider {slider_id!r}: instance pack field shape {linear.shape} "
+                            f"does not match base vertex count {n_verts}"
+                        )
+                    fld = InstanceField(
+                        slider_id=slider_id,
+                        base_id=base_id,
+                        linear=linear,
+                        sag=sag,
+                        gamma=gamma,
+                        segments=tuple(segments),
+                        contact_keys=tuple(contact_keys),
+                    )
         except GeometryError:
             raise
         except (OSError, KeyError, ValueError) as exc:
             raise GeometryError(
                 f"slider {slider_id!r}: unreadable instance pack {pack_path} ({exc})"
             ) from exc
-        if linear.shape != (n_verts, 3):
-            raise GeometryError(
-                f"slider {slider_id!r}: instance pack field shape {linear.shape} "
-                f"does not match base vertex count {n_verts}"
-            )
-        fld = _freeze_instance_field(
-            InstanceField(
-                slider_id=slider_id,
-                base_id=base_id,
-                linear=linear,
-                sag=sag,
-                gamma=gamma,
-                segments=tuple(segments),
-                contact_keys=tuple(contact_keys),
-            )
-        )
+        fld = _freeze_instance_field(fld)
         with _CACHE_LOCK:
             _INSTANCE_CACHE[ckey] = (pack_sig, fld)
         return fld
@@ -1453,16 +1837,15 @@ def compose_body_fields(
 
         if stage == "base":
             for sid, val, fld in stage_instances.get("base", ()):
-                term = fld.at(val) * chest_mf
-                stage_inc = term if stage_inc is None else (stage_inc + term)
+                if stage_inc is None:
+                    stage_inc = np.zeros((base.n_verts, 3), dtype=np.float64)
+                fld.accumulate_into(stage_inc, val, scale=chest_mf)
 
         elif stage == "muscle_field":
             for sid, val, fld in stage_instances.get("muscle_field", ()):
-                term = fld.at(val) * mfac[:, None]
                 if stage_inc is None:
-                    stage_inc = term
-                else:
-                    stage_inc += term
+                    stage_inc = np.zeros((base.n_verts, 3), dtype=np.float64)
+                fld.accumulate_into(stage_inc, val, per_vertex_scale=mfac)
             # Activate summary body.muscle substrate when no explicit muscle-core morph is set
             raw_m = float(effective_sliders.get("body.muscle", 0.0))
             if abs(raw_m) >= 1e-12 and not has_explicit_muscle_core and base.muscle_substrate is not None:
@@ -1475,11 +1858,9 @@ def compose_body_fields(
 
         elif stage == "tissue_field":
             for sid, val, fld in stage_instances.get("tissue_field", ()):
-                term = fld.at(val) * rfac[:, None]
                 if stage_inc is None:
-                    stage_inc = term
-                else:
-                    stage_inc += term
+                    stage_inc = np.zeros((base.n_verts, 3), dtype=np.float64)
+                fld.accumulate_into(stage_inc, val, per_vertex_scale=rfac)
             # Activate regional tissue substrate when tissue.level > 0 and no explicit whole-body tissue morph overrides it
             if (
                 t_level > 1e-12
@@ -1764,7 +2145,10 @@ def compose_head_fields(
 
     # Fast path when no head sliders are active: exact rest meshes (0.0 m parity)
     if not applied:
-        rest_meshes = {name: mp.positions for name, mp in head_base.meshes.items()}
+        rest_meshes = {
+            name: (mp.positions if not mp.positions.flags.writeable else mp.positions.copy())
+            for name, mp in head_base.meshes.items()
+        }
         rest_degen = sum(
             get_rest_mesh_metrics(mp.positions, mp.triangles)["degen_count"]
             for mp in head_base.meshes.values()
@@ -2111,6 +2495,22 @@ def split_uv_seams(
         and not uv_triangles.flags.writeable
     )
     split_key = (id(triangles), id(uvs), id(uv_triangles), len(pos))
+    if can_cache_split:
+        with _CACHE_LOCK:
+            cached_id = _UV_SEAM_SPLIT_ID_CACHE.get(split_key)
+            if (
+                cached_id is not None
+                and cached_id[0] is triangles
+                and cached_id[1] is uvs
+                and cached_id[2] is uv_triangles
+            ):
+                _, _, _, w_v, wedge_uv_cached, wedge_tris_cached = cached_id
+                wedge_pos = np.ascontiguousarray(pos[w_v], dtype=np.float32)
+                wedge_nrm = np.ascontiguousarray(nrm[w_v], dtype=np.float32)
+                if return_vertex_map:
+                    return wedge_pos, wedge_nrm, wedge_uv_cached, wedge_tris_cached, w_v
+                return wedge_pos, wedge_nrm, wedge_uv_cached, wedge_tris_cached
+
     cached_split = None
     if can_cache_split:
         with _CACHE_LOCK:
@@ -2167,6 +2567,18 @@ def split_uv_seams(
 
     wedge_pos = np.ascontiguousarray(pos[w_v], dtype=np.float32)
     wedge_nrm = np.ascontiguousarray(nrm[w_v], dtype=np.float32)
+    if can_cache_split:
+        with _CACHE_LOCK:
+            if len(_UV_SEAM_SPLIT_ID_CACHE) >= _MAX_DERIVED_CACHE_ENTRIES:
+                _UV_SEAM_SPLIT_ID_CACHE.pop(next(iter(_UV_SEAM_SPLIT_ID_CACHE)))
+            _UV_SEAM_SPLIT_ID_CACHE[split_key] = (
+                triangles,
+                uvs,
+                uv_triangles,
+                w_v,
+                wedge_uv,
+                wedge_tris,
+            )
     if return_vertex_map:
         return wedge_pos, wedge_nrm, wedge_uv, wedge_tris, w_v
     return wedge_pos, wedge_nrm, wedge_uv, wedge_tris
@@ -2476,7 +2888,7 @@ def write_glb(
     head_mount: dict[str, Any] | None = None,
     extras: dict[str, Any] | None = None,
     skin: dict[str, Any] | None = None,
-    morph_targets: list[dict[str, Any]] | None = None,
+    morph_targets: list[dict[str, Any]] | list[tuple[str, np.ndarray]] | dict[str, np.ndarray] | None = None,
     morph_weights: list[float] | None = None,
     extra_primitives: list[dict[str, Any]] | None = None,
     colors: np.ndarray | None = None,
@@ -2490,8 +2902,10 @@ def write_glb(
     splitting, MikkTSpace ``TANGENT`` (``VEC4``) attributes, embedded PNG PBR
     textures and ``KHR_materials_*`` extensions, single-armature 36-bone glTF
     ``skins`` (``JOINTS_0``/``WEIGHTS_0``/``inverseBindMatrices``), float32
-    ``morph_targets`` (POSITION deltas + targetNames + weights), attached
-    modular ``extra_primitives``, multi-node ``head_meshes``, and optional
+    ``morph_targets`` (either ``list[dict]`` in glTF Y-up axes or
+    ``list[tuple[str, ndarray]]`` / ``dict[str, ndarray]`` in Frame-1 axes with
+    solver residue ``<= 1e-7 m`` zeroed before float32 cast), attached modular
+    ``extra_primitives``, multi-node ``head_meshes``, and optional
     ``asset.extras`` metadata (e.g. conformance and licence provenance).
     """
     import copy
@@ -2524,13 +2938,18 @@ def write_glb(
         p_uvs = p_dict.get("uvs")
         p_uv_tris = p_dict.get("uv_triangles")
         p_tangents = p_dict.get("tangents")
+        p_vmap = p_dict.get("vertex_map")
         auto_tan = bool(p_dict.get("compute_missing_tangents", compute_missing_tangents))
+        canon_v: np.ndarray | None = (
+            np.asarray(p_vmap, dtype=np.int64) if p_vmap is not None else None
+        )
         w_v: np.ndarray | None = None
 
         if p_uvs is not None and p_uv_tris is not None:
             pos_f32, vn_f32, uv_f32, idx_u32, w_v = split_uv_seams(
                 exp_pos, src_tris, p_uvs, p_uv_tris, normals=p_normals, return_vertex_map=True
             )
+            canon_v = canon_v[w_v] if canon_v is not None else w_v
         else:
             idx_u32 = np.ascontiguousarray(src_tris, dtype=np.uint32)
             if p_normals is not None:
@@ -2702,8 +3121,45 @@ def write_glb(
             "weights": w_f32,
             "targets": p_targets_out,
             "idx": idx_u32,
+            "canon_v": canon_v,
             "material": p_dict.get("material"),
         }
+
+    # Normalize Frame-1 (name, delta) / {name: delta} morph_targets into
+    # glTF Y-up float32 dict entries with solver dust <= RESIDUE_EPS_M zeroed.
+    norm_morph_dicts: list[dict[str, Any]] | None = None
+    if morph_targets is not None:
+        if isinstance(morph_targets, dict):
+            raw_pairs = list(morph_targets.items())
+            is_frame1_pairs = True
+        elif isinstance(morph_targets, list) and morph_targets and not isinstance(morph_targets[0], dict):
+            raw_pairs = list(morph_targets)
+            is_frame1_pairs = True
+        else:
+            raw_pairs = None
+            is_frame1_pairs = False
+
+        if is_frame1_pairs and raw_pairs is not None:
+            n_canon = int(np.asarray(positions).shape[0])
+            norm_morph_dicts = []
+            for tname, tdelta in raw_pairs:
+                d_arr = np.asarray(tdelta, dtype=np.float64)
+                if d_arr.shape != (n_canon, 3):
+                    raise GeometryError(
+                        f"write_glb (body): morph target {tname!r} shape {d_arr.shape} "
+                        f"does not match vertex count {n_canon}"
+                    )
+                if not np.isfinite(d_arr).all():
+                    raise GeometryError(
+                        f"write_glb (body): morph target {tname!r} contains non-finite values"
+                    )
+                d_conv = export_positions(d_arr)
+                # Zero solver dust <= 0.1 um before float32 cast for compact HTTP compression.
+                d_clean = np.where(np.abs(d_conv) <= RESIDUE_EPS_M, 0.0, d_conv)
+                d_f32 = np.ascontiguousarray(d_clean, dtype=np.float32)
+                norm_morph_dicts.append({"name": str(tname), "positions": d_f32})
+        else:
+            norm_morph_dicts = morph_targets  # type: ignore[assignment]
 
     body_joints = skin["joints_0"] if skin is not None else None
     body_weights = skin["weights_0"] if skin is not None else None
@@ -2711,7 +3167,22 @@ def write_glb(
     if primitives is not None:
         if not primitives:
             raise GeometryError("write_glb: primitives list cannot be empty")
-        prepared_prims = [_validate_and_prepare_prim(p) for p in primitives]
+        prepared_prims = []
+        for p in primitives:
+            if norm_morph_dicts and not p.get("morph_targets"):
+                p_vmap = p.get("vertex_map")
+                p_with_morphs = dict(p)
+                if p_vmap is not None:
+                    vmap_arr = np.asarray(p_vmap, dtype=np.int64)
+                    p_with_morphs["morph_targets"] = [
+                        {"name": mt["name"], "positions": mt["positions"][vmap_arr]}
+                        for mt in norm_morph_dicts
+                    ]
+                else:
+                    p_with_morphs["morph_targets"] = norm_morph_dicts
+                prepared_prims.append(_validate_and_prepare_prim(p_with_morphs))
+            else:
+                prepared_prims.append(_validate_and_prepare_prim(p))
     else:
         prepared_prims = [
             _validate_and_prepare_prim(
@@ -2725,7 +3196,7 @@ def write_glb(
                     "colors": colors,
                     "joints_0": body_joints,
                     "weights_0": body_weights,
-                    "morph_targets": morph_targets,
+                    "morph_targets": norm_morph_dicts,
                     "material": 0 if materials else None,
                     "compute_missing_tangents": compute_missing_tangents,
                     "convert_frame1": convert_frame1,
@@ -2764,6 +3235,7 @@ def write_glb(
         target: int | None = None,
         *,
         with_minmax: bool = False,
+        minmax: tuple[list[float], list[float]] | None = None,
     ) -> int:
         contig = np.ascontiguousarray(arr)
         raw_bytes = memoryview(contig).cast("B")
@@ -2774,7 +3246,10 @@ def write_glb(
             "count": int(contig.size if acc_type == "SCALAR" else len(contig)),
             "type": acc_type,
         }
-        if with_minmax:
+        if minmax is not None:
+            acc["min"] = minmax[0]
+            acc["max"] = minmax[1]
+        elif with_minmax:
             acc["min"] = contig.min(axis=0).tolist()
             acc["max"] = contig.max(axis=0).tolist()
         acc_idx = len(accessors)
@@ -2929,11 +3404,15 @@ def write_glb(
     first_targets = next((p["targets"] for p in prepared_prims if p["targets"]), None)
     if first_targets:
         target_names = [str(t.get("name", f"target_{i}")) for i, t in enumerate(first_targets)]
-        weights_list = (
-            [float(w) for w in morph_weights]
-            if morph_weights is not None
-            else [float(t.get("weight", 0.0)) for t in first_targets]
-        )
+        if morph_weights is not None:
+            if len(morph_weights) != len(first_targets):
+                raise GeometryError(
+                    f"write_glb (body): morph_weights length {len(morph_weights)} "
+                    f"does not match morph_targets count {len(first_targets)}"
+                )
+            weights_list = [float(w) for w in morph_weights]
+        else:
+            weights_list = [float(t.get("weight", 0.0)) for t in first_targets]
         body_mesh_entry["weights"] = weights_list
         body_mesh_entry["extras"] = {"targetNames": target_names}
 
@@ -3091,17 +3570,34 @@ def write_glb(
             else {}
         )
         for mname, (hpos, htris) in head_meshes.items():
-            can_cache_h = (
+            cached_h = None
+            can_cache_head_id = (
                 isinstance(hpos, np.ndarray)
                 and isinstance(htris, np.ndarray)
                 and not hpos.flags.writeable
                 and not htris.flags.writeable
             )
-            h_key = (id(hpos), id(htris))
-            cached_h = None
-            if can_cache_h:
+            if can_cache_head_id:
+                h_id_key = (mname, id(hpos), id(htris))
+                with _CACHE_LOCK:
+                    id_entry = _HEAD_MESH_PREP_ID_CACHE.get(h_id_key)
+                    if id_entry is not None and id_entry[0] is hpos and id_entry[1] is htris:
+                        cached_h = id_entry[2]
+            if cached_h is None:
+                hpos_c = np.ascontiguousarray(hpos)
+                htris_c = np.ascontiguousarray(htris)
+                h_digest = hashlib.blake2b(
+                    hpos_c.view(np.uint8), digest_size=16
+                )
+                h_digest.update(htris_c.view(np.uint8))
+                h_key = (mname, hpos_c.shape, htris_c.shape, h_digest.digest())
                 with _CACHE_LOCK:
                     cached_h = _HEAD_MESH_PREP_CACHE.get(h_key)
+                if cached_h is not None and can_cache_head_id:
+                    with _CACHE_LOCK:
+                        if len(_HEAD_MESH_PREP_ID_CACHE) >= 128:
+                            _HEAD_MESH_PREP_ID_CACHE.clear()
+                        _HEAD_MESH_PREP_ID_CACHE[h_id_key] = (hpos, htris, cached_h)
             if cached_h is not None:
                 h_pos, h_vn, h_uv, h_tan, h_idx, h_pos_min, h_pos_max, h_uv_min, h_uv_max = cached_h
             else:
@@ -3129,26 +3625,15 @@ def write_glb(
                 h_pos_max = h_pos.max(axis=0).tolist()
                 h_uv_min = h_uv.min(axis=0).tolist()
                 h_uv_max = h_uv.max(axis=0).tolist()
-                if can_cache_h:
-                    h_pos.setflags(write=False)
-                    h_vn.setflags(write=False)
-                    h_uv.setflags(write=False)
-                    h_tan.setflags(write=False)
-                    h_idx.setflags(write=False)
-                    with _CACHE_LOCK:
-                        if len(_HEAD_MESH_PREP_CACHE) > 128:
-                            _HEAD_MESH_PREP_CACHE.clear()
-                        _HEAD_MESH_PREP_CACHE[h_key] = (
-                            h_pos,
-                            h_vn,
-                            h_uv,
-                            h_tan,
-                            h_idx,
-                            h_pos_min,
-                            h_pos_max,
-                            h_uv_min,
-                            h_uv_max,
-                        )
+                packed_h = (h_pos, h_vn, h_uv, h_tan, h_idx, h_pos_min, h_pos_max, h_uv_min, h_uv_max)
+                with _CACHE_LOCK:
+                    if len(_HEAD_MESH_PREP_CACHE) >= 128:
+                        _HEAD_MESH_PREP_CACHE.clear()
+                    _HEAD_MESH_PREP_CACHE[h_key] = packed_h
+                    if can_cache_head_id:
+                        if len(_HEAD_MESH_PREP_ID_CACHE) >= 128:
+                            _HEAD_MESH_PREP_ID_CACHE.clear()
+                        _HEAD_MESH_PREP_ID_CACHE[h_id_key] = (hpos, htris, packed_h)
 
             h_pos_acc = _add_accessor(h_pos, 5126, "VEC3", 34962)
             accessors[h_pos_acc]["min"] = h_pos_min
