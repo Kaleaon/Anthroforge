@@ -45,6 +45,10 @@ def _freeze_base_package(pkg: BasePackage) -> BasePackage:
     for attr in (
         "uvs",
         "uv_triangles",
+        "uv_seam_map",
+        "mirror_partners",
+        "vertex_regions",
+        "face_group_ids",
         "macro_weights",
         "region_weights",
         "torso_h",
@@ -56,14 +60,8 @@ def _freeze_base_package(pkg: BasePackage) -> BasePackage:
         "tissue_lin",
         "tissue_sag",
         "posture_tilt",
-        "uvs",
-        "uv_triangles",
-        "mirror_partners",
-        "vertex_regions",
-        "face_group_ids",
-        "uv_seam_map",
     ):
-        _freeze_array(getattr(pkg, attr))
+        _freeze_array(getattr(pkg, attr, None))
     for mp in pkg.meshes.values():
         _freeze_array(mp.positions)
         _freeze_array(mp.triangles)

@@ -19,6 +19,7 @@ const AFVocabulary = require(path.join(ROOT, 'telegram-miniapp', 'vocabulary.js'
 const AFPresets = require(path.join(ROOT, 'telegram-miniapp', 'presets.js'));
 const AFRecord = require(path.join(ROOT, 'telegram-miniapp', 'record.js'));
 const AFSculpt = require(path.join(ROOT, 'telegram-miniapp', 'sculpt.js'));
+const AFPBRStudio = require(path.join(ROOT, 'telegram-miniapp', 'pbr_studio.js'));
 const AFAvatarPipeline = require(path.join(ROOT, 'telegram-miniapp', 'avatar_pipeline.js'));
 const AFStudioPBR = require(path.join(ROOT, 'telegram-miniapp', 'pbr-studio.js'));
 
@@ -94,10 +95,14 @@ assert.equal(canonical.sliders['body.build.muscle'], 0.5);
 assert.equal(canonical.sliders['body.himbo.legs_glutes'], 0.25);
 assert.equal(canonical.sliders['head.brow.projection'], 30);
 assert.deepEqual(canonical.identity.morphs, { height: 0.95, ears: 1.42 });
-assert.deepEqual(canonical.identity.sos, { length: 1.0, knot: 25 });
+assert.equal(canonical.identity.sos, undefined, 'SFW translateRecord must omit identity.sos by default');
 assert.deepEqual(canonical.identity.drivers, { jawOpen: 12 });
 assert.deepEqual(warnings, []);
 assert.equal(canonical.identity.base_body, 'max');
+
+const { record: canonicalAdult, warnings: adultWarnings } = AFVocabulary.translateRecord(web, { adultContentEnabled: true });
+assert.deepEqual(canonicalAdult.identity.sos, { length: 1.0, knot: 25 });
+assert.deepEqual(adultWarnings, []);
 
 // 7. 370-vertex head sculpt packs to 0.1 mm int16 deltas, stays < 4,096 chars,
 //    round-trips in JS, and decodes & validates in Python (core/sharecode.py).
@@ -252,18 +257,13 @@ function createMiniAppHarness() {
     }
     static Minimize(a, b) { return new Vector3(Math.min(a.x, b.x), Math.min(a.y, b.y), Math.min(a.z, b.z)); }
     static Maximize(a, b) { return new Vector3(Math.max(a.x, b.x), Math.max(a.y, b.y), Math.max(a.z, b.z)); }
-    normalize() {
-      const len = Math.hypot(this.x, this.y, this.z) || 1;
-      return new Vector3(this.x / len, this.y / len, this.z / len);
-    }
-    add(o) { return new Vector3(this.x + o.x, this.y + o.y, this.z + o.z); }
-    subtract(o) { return new Vector3(this.x - o.x, this.y - o.y, this.z - o.z); }
   }
   class Color3 {
     constructor(r = 0, g = 0, b = 0) { this.r = r; this.g = g; this.b = b; }
-    set(r, g, b) { this.r = r; this.g = g; this.b = b; return this; }
     clone() { return new Color3(this.r, this.g, this.b); }
     scale(s) { return new Color3(this.r * s, this.g * s, this.b * s); }
+    toLinearSpace() { return new Color3(this.r, this.g, this.b); }
+    static Black() { return new Color3(0, 0, 0); }
     static FromHexString() { return new Color3(0.8, 0.6, 0.4); }
     static Lerp(a, b, t) { return new Color3(a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t); }
   }
@@ -314,8 +314,6 @@ function createMiniAppHarness() {
       this._indices = Uint32Array.from(indices);
       this.metadata = null;
       this.disposed = false;
-      this.isVisible = true;
-      this.receiveShadows = false;
     }
     getVerticesData(kind) { return this._buffers[kind] ? Float32Array.from(this._buffers[kind]) : null; }
     setVerticesData(kind, data) { this._buffers[kind] = Float32Array.from(data); }
@@ -323,20 +321,6 @@ function createMiniAppHarness() {
     getIndices() { return this._indices; }
     setIndices(indices) { this._indices = Uint32Array.from(indices); }
     getTotalVertices() { return this._buffers.position.length / 3; }
-    getTotalIndices() { return this._indices.length; }
-    isVerticesDataPresent(kind) { return !!this._buffers[kind]; }
-    setBoundingInfo(bi) { this._boundingInfo = bi; }
-    getBoundingInfo() {
-      return this._boundingInfo || {
-        boundingBox: {
-          minimum: new Vector3(-1, -1, -1),
-          maximum: new Vector3(1, 1, 1),
-          minimumWorld: new Vector3(-1, -1, -1),
-          maximumWorld: new Vector3(1, 1, 1),
-        },
-      };
-    }
-    refreshBoundingInfo() {}
     bakeTransformIntoVertices(m) {
       const p = this._buffers.position;
       for (let i = 0; i < p.length; i += 3) {
@@ -345,63 +329,16 @@ function createMiniAppHarness() {
         p[i + 2] = p[i + 2] * m.sz + m.tz;
       }
     }
-    bakeCurrentTransformIntoVertices() {
-      this.bakeTransformIntoVertices(this.computeWorldMatrix());
-      this.position.set(0, 0, 0);
-      this.rotation.set(0, 0, 0);
-      this.scaling.set(1, 1, 1);
-    }
+    isDisposed() { return this.disposed; }
     dispose() { this.disposed = true; }
   }
-  MockMesh.FRONTSIDE = 0;
-  MockMesh.BACKSIDE = 1;
   MockMesh.DOUBLESIDE = 2;
-  MockMesh.MergeMeshes = (meshes, disposeSource) => {
-    const pos = [];
-    const nrm = [];
-    const uv = [];
-    const col = [];
-    const tan = [];
-    const mi = [];
-    const mw = [];
-    const idx = [];
-    let offset = 0;
-    for (const m of meshes) {
-      const mp = m.getVerticesData('position') || [];
-      const mn = m.getVerticesData('normal') || [];
-      const mu = m.getVerticesData('uv') || [];
-      const mc = m.getVerticesData('color') || [];
-      const mt = m.getVerticesData('tangent') || [];
-      const mmi = m.getVerticesData('mi') || [];
-      const mmw = m.getVerticesData('mw') || [];
-      const mind = m.getIndices() || [];
-      for (let i = 0; i < mp.length; i++) pos.push(mp[i]);
-      for (let i = 0; i < mn.length; i++) nrm.push(mn[i]);
-      for (let i = 0; i < mu.length; i++) uv.push(mu[i]);
-      for (let i = 0; i < mc.length; i++) col.push(mc[i]);
-      for (let i = 0; i < mt.length; i++) tan.push(mt[i]);
-      for (let i = 0; i < mmi.length; i++) mi.push(mmi[i]);
-      for (let i = 0; i < mmw.length; i++) mw.push(mmw[i]);
-      for (let i = 0; i < mind.length; i++) idx.push(mind[i] + offset);
-      offset += mp.length / 3;
-      if (disposeSource) m.dispose();
-    }
-    const merged = new MockMesh(meshes[0]?.name || 'merged', pos, idx);
-    if (nrm.length) merged.setVerticesData('normal', nrm);
-    if (uv.length) merged.setVerticesData('uv', uv);
-    if (col.length) merged.setVerticesData('color', col);
-    if (tan.length) merged.setVerticesData('tangent', tan);
-    if (mi.length) merged.setVerticesData('mi', mi);
-    if (mw.length) merged.setVerticesData('mw', mw);
-    return merged;
-  };
   class VertexData {
     applyToMesh(mesh) {
       if (this.positions) mesh.setVerticesData('position', this.positions);
       if (this.normals) mesh.setVerticesData('normal', this.normals);
       if (this.uvs) mesh.setVerticesData('uv', this.uvs);
       if (this.colors) mesh.setVerticesData('color', this.colors);
-      if (this.tangents) mesh.setVerticesData('tangent', this.tangents);
       if (this.indices) mesh.setIndices(this.indices);
     }
   }
@@ -423,82 +360,48 @@ function createMiniAppHarness() {
     for (let i = 0; i + 2 < verts; i++) idx.push(0, i + 1, i + 2);
     return new MockMesh(name, pos, idx);
   };
-  class MockTexture {
-    constructor() { this.uScale = 1; this.vScale = 1; this.level = 1; this.hasAlpha = false; this.wrapU = 1; this.wrapV = 1; }
-    dispose() {}
-  }
-  class MockPBRMaterial {
-    constructor(name) {
-      this.name = name;
-      this.albedoColor = new Color3(1, 1, 1);
-      this.emissiveColor = new Color3(0, 0, 0);
-      this.metallic = 0;
-      this.roughness = 0.5;
-      this.alpha = 1;
-      this.alphaCutOff = 0.4;
-      this.transparencyMode = 0;
-      this.backFaceCulling = true;
-      this.needDepthPrePass = false;
-      this.separateCullingPass = false;
-      this.useRoughnessFromMetallicTextureAlpha = false;
-      this.useRoughnessFromMetallicTextureGreen = true;
-      this.useMetallnessFromMetallicTextureBlue = true;
-      this.useAmbientOcclusionFromMetallicTextureRed = false;
-      this.clearCoat = { isEnabled: false, intensity: 0, roughness: 0, indexOfRefraction: 1.5, remapF0OnInterfaceChange: false };
-      this.sheen = { isEnabled: false, intensity: 0, roughness: 0.5, color: new Color3(1, 1, 1), albedoScaling: false };
-      this.anisotropy = { isEnabled: false, intensity: 0, angle: 0, legacy: false };
-      this.subSurface = { isRefractionEnabled: false, refractionIntensity: 0, indexOfRefraction: 1.5, tintColor: new Color3(1, 1, 1), isTranslucencyEnabled: false, translucencyIntensity: 0 };
-      this.metadata = {};
-    }
-    dispose() {}
-  }
-  MockPBRMaterial.PBRMATERIAL_OPAQUE = 0;
-  MockPBRMaterial.PBRMATERIAL_ALPHATEST = 1;
-  MockPBRMaterial.PBRMATERIAL_ALPHABLEND = 2;
-  const mockEngine = {
-    runRenderLoop() {},
-    resize() {},
-    setHardwareScalingLevel() {},
-    getCaps() { return { textureHalfFloatRender: false, textureFloatRender: false, maxAnisotropy: 1 }; },
-  };
   const BABYLON = {
     Vector3, Color3, Color4, Matrix, TransformNode,
     Quaternion: { Identity: () => ({}) },
     PointerEventTypes: { POINTERDOWN: 1, POINTERMOVE: 2, POINTERUP: 4 },
-    Constants: { TEXTUREFORMAT_RGBA: 5, TEXTURETYPE_UNSIGNED_BYTE: 0, TEXTURETYPE_FLOAT: 1, TEXTURE_TRILINEAR_SAMPLINGMODE: 3, TEXTURE_CLAMP_ADDRESSMODE: 0, TEXTURE_WRAP_ADDRESSMODE: 1 },
-    Texture: Object.assign(MockTexture, { TRILINEAR_SAMPLINGMODE: 3, BILINEAR_SAMPLINGMODE: 2, WRAP_ADDRESSMODE: 1, CLAMP_ADDRESSMODE: 0 }),
-    RawTexture: Object.assign(class extends MockTexture {}, { CreateRGBATexture: () => new MockTexture() }),
-    RawCubeTexture: class extends MockTexture { constructor() { super(); this.sphericalPolynomial = null; } },
-    SphericalHarmonics: class { addLight() {} convertIncidentRadianceToIrradiance() {} preScaleForRendering() {} },
-    SphericalPolynomial: { FromHarmonics: () => ({}) },
-    HDRFiltering: class { isReady() { return false; } prefilter(tex, cb) { if (cb) cb(); return Promise.resolve(tex); } },
-    ImageProcessingConfiguration: { TONEMAPPING_ACES: 1 },
-    BoundingInfo: class { constructor(min, max) { this.minimum = min; this.maximum = max; } },
-    ShadowGenerator: class { constructor() { this.usePercentageCloserFiltering = false; this.filteringQuality = 1; this.bias = 0; this.normalBias = 0; this.darkness = 0; } addShadowCaster() {} removeShadowCaster() {} getShadowMap() { return { renderList: [] }; } },
-    VertexBuffer: { PositionKind: 'position', NormalKind: 'normal', ColorKind: 'color', UVKind: 'uv', TangentKind: 'tangent', MatricesIndicesKind: 'mi', MatricesWeightsKind: 'mw' },
+    VertexBuffer: { PositionKind: 'position', NormalKind: 'normal', ColorKind: 'color', UVKind: 'uv', MatricesIndicesKind: 'mi', MatricesWeightsKind: 'mw' },
     Mesh: MockMesh,
     VertexData,
-    Engine: Object.assign(class { runRenderLoop() {} resize() {} setHardwareScalingLevel() {} getCaps() { return mockEngine.getCaps(); } }, { TEXTUREFORMAT_RGBA: 5, TEXTURETYPE_UNSIGNED_BYTE: 0, TEXTURETYPE_FLOAT: 1, TEXTURE_TRILINEAR_SAMPLINGMODE: 3 }),
+    Engine: Object.assign(
+      class { runRenderLoop() {} resize() {} setHardwareScalingLevel() {} },
+      { TEXTUREFORMAT_RGBA: 5, TEXTURETYPE_UNSIGNED_INT: 0 },
+    ),
     Scene: class {
-      constructor() {
-        this.onPointerObservable = { add() {} };
-        this.imageProcessingConfiguration = { toneMappingEnabled: false, toneMappingType: 0, exposure: 1, contrast: 1 };
-        this.environmentTexture = null;
-        this.environmentIntensity = 1;
-        this.meshes = [];
-        this.materials = [];
-      }
-      getEngine() { return mockEngine; }
+      constructor() { this.onPointerObservable = { add() {} }; }
       registerBeforeRender() {}
       render() {}
     },
     ArcRotateCamera: class { constructor() { this.target = new Vector3(); } attachControl() {} detachControl() {} },
     HemisphericLight: class { constructor() {} },
-    DirectionalLight: class { constructor() { this.position = new Vector3(); this.diffuse = new Color3(1, 1, 1); this.specular = new Color3(1, 1, 1); } },
-    PointLight: class { constructor() { this.position = new Vector3(); this.diffuse = new Color3(1, 1, 1); this.specular = new Color3(1, 1, 1); } },
-    GlowLayer: class { constructor() { this.intensity = 0; this.customEmissiveColorSelector = null; } },
-    PBRMaterial: MockPBRMaterial,
+    DirectionalLight: class { constructor() {} },
+    PointLight: class { constructor() {} },
+    GlowLayer: class { constructor() {} },
+    Texture: Object.assign(
+      class { constructor() {} },
+      { TRILINEAR_SAMPLINGMODE: 3, WRAP_ADDRESSMODE: 1 },
+    ),
+    RawTexture: class { constructor() {} },
+    RawCubeTexture: class { constructor() {} },
     StandardMaterial: class { constructor() { this.diffuseColor = new Color3(1, 1, 1); } },
+    PBRMaterial: Object.assign(
+      class {
+        constructor(name) {
+          this.name = name || '';
+          this.albedoColor = new Color3(1, 1, 1);
+          this.emissiveColor = new Color3(0, 0, 0);
+          this.sheen = { isEnabled: false, albedoScaling: false, intensity: 0, roughness: 0, color: new Color3(1, 1, 1) };
+          this.clearCoat = { isEnabled: false, intensity: 0, roughness: 0, indexOfRefraction: 1.5 };
+          this.anisotropy = { isEnabled: false, intensity: 0 };
+          this.subSurface = { isRefractionEnabled: false, indexOfRefraction: 1.5, refractionIntensity: 0 };
+        }
+      },
+      { PBRMATERIAL_ALPHABLEND: 2 },
+    ),
     FresnelParameters: class {},
     Skeleton: class {},
     Bone: class { linkTransformNode() {} updateMatrix() {} setRestMatrix() {} },
@@ -552,7 +455,7 @@ function createMiniAppHarness() {
   getEl('af-char-name').value = 'Harness Fox';
 
   const context = {
-    BABYLON, AFShareCode, AFVocabulary, AFPresets, AFRecord, AFSculpt, AFAvatarPipeline, AFStudioPBR,
+    BABYLON, AFShareCode, AFVocabulary, AFPresets, AFRecord, AFSculpt, AFPBRStudio, AFAvatarPipeline, AFStudioPBR,
     console, Math, Date, Number, String, Boolean, Object, Array, Set, Map,
     Float32Array, Uint8Array, Uint16Array, Uint32Array, Int8Array, Int32Array, DataView, ArrayBuffer,
     TextEncoder, TextDecoder, Blob, Response, CompressionStream, DecompressionStream,
@@ -749,10 +652,11 @@ const SPECIES_PRESETS = {
 };
 function makeMockState() {
   return {
+    adultContentEnabled: false,
     activeSpecies: 'fennec',
     baseBody: 'max',
     characterName: '',
-    equipped: { head: 'head_fennec', ears: 'ears_fennec', tail: 'tail_fennec' },
+    equipped: { head: 'head_fennec', ears: 'ears_fennec', tail: 'tail_fennec', pelvis: 'pelvis_smooth' },
     colors: { primary: '#e09f5a', secondary: '#fff3e0' },
     morphs: { height: 1.0, ears: 1.0, tail: 1.0 },
     bodyslide: { samson: 0, samuel: 0, samael: 0, glutes: 0, traps: 0, meaner: 0 },
@@ -826,9 +730,54 @@ assert.equal(v2Export.identity.source, 'web');
 assert.equal(v2Export.identity.base_body, 'maxwell');
 assert.deepEqual(v2Export.sliders, miniExport.sliders);
 assert.deepEqual(v2Export.identity.morphs, miniExport.identity.morphs);
-assert.deepEqual(v2Export.identity.sos, miniExport.identity.sos);
+assert.equal(miniExport.identity.sos, undefined, 'SFW save must omit identity.sos');
+assert.equal(v2Export.identity.sos, undefined, 'SFW re-export must omit identity.sos');
 assert.deepEqual(v2Export.identity.drivers, miniExport.identity.drivers);
 assert.deepEqual(v2Export.parts, miniExport.parts);
+
+// 13b. Opted-in adult save preserves identity.sos only when an adult pelvis part is active,
+//      and importing an adult share code while SFW mode is active equips pelvis_smooth + notifies.
+miniState.adultContentEnabled = true;
+miniState.equipped.pelvis = 'pelvis_smooth';
+const unusedAdultExport = miniHelper.buildRecord();
+assert.equal(unusedAdultExport.identity.sos, undefined, 'unused adult preference (smooth pelvis) must omit identity.sos');
+
+miniState.equipped.pelvis = 'pelvis_canine';
+miniState.sos.length = 1.35;
+miniState.sos.knot = 45;
+const adultExport = miniHelper.buildRecord();
+assert.deepEqual(adultExport.identity.sos, { length: 1.35, knot: 45 });
+assert.ok(adultExport.parts.some((p) => p.slot === 'pelvis' && p.part === 'pelvis_canine'));
+const adultCode = await AFShareCode.encodeShareCode(adultExport);
+
+// Import adult share code into SFW Desktop v2 state -> smooth pelvis fallback + toast notice.
+const sfwImportToasts = [];
+const sfwImportState = makeMockState();
+const sfwImportHelper = AFRecord.createRecordHelper({
+  state: sfwImportState,
+  source: 'web',
+  speciesPresets: SPECIES_PRESETS,
+  toast: (msg) => sfwImportToasts.push(msg),
+});
+const decodedAdult = await AFShareCode.decodeShareCode(adultCode);
+sfwImportHelper.applyRecord(decodedAdult);
+assert.equal(sfwImportState.equipped.pelvis, 'pelvis_smooth');
+assert.equal(sfwImportState.sos.length, 1.0, 'SFW import must not apply identity.sos');
+assert.equal(sfwImportState.sos.knot, 0, 'SFW import must not apply identity.sos');
+assert.ok(sfwImportToasts.some((t) => /SFW mode blocked adult anatomy/.test(t)), 'SFW import must notify user');
+
+// Import adult share code when adultContentEnabled is true -> equips pelvis_canine + restores sos.
+const adultImportState = makeMockState();
+adultImportState.adultContentEnabled = true;
+const adultImportHelper = AFRecord.createRecordHelper({
+  state: adultImportState,
+  source: 'web',
+  speciesPresets: SPECIES_PRESETS,
+});
+adultImportHelper.applyRecord(decodedAdult);
+assert.equal(adultImportState.equipped.pelvis, 'pelvis_canine');
+assert.equal(adultImportState.sos.length, 1.35);
+assert.equal(adultImportState.sos.knot, 45);
 
 // Canonical preset round-trip through AFRecord preserves preset id, name, head_sliders & label,
 // resets previously set bodyslide sliders to 0, and preserves all preset sliders.
@@ -922,7 +871,56 @@ for (const forbidden of ['AF_VOCABULARY', 'function decodeShareCode', 'AF_PRESET
   assert.ok(!v2Html.includes(forbidden), `v2 HTML must not contain inline ${forbidden}`);
 }
 
-// 16. Clean-default reset + full state round-trip (colors, finish, species, parts, sliders, drivers, bone poses)
+// 16. Mini App harness adult-gating, groin markers, and SFW pelvis skin weights.
+assert.equal(__AF.state.adultContentEnabled, false, 'Mini App must boot with adultContentEnabled=false');
+assert.equal(__AF.state.equipped.pelvis, 'pelvis_smooth');
+__AF.state.showSkeleton = true;
+__AF.setAdultContentEnabled(false, { persist: false, silent: true });
+const genVisualsSfw = __AF.boneVisuals.filter((v) => v.metadata && __AF.GENITAL_BONE_NAMES.has(v.metadata.boneName));
+assert.equal(genVisualsSfw.length, 6);
+assert.ok(genVisualsSfw.every((v) => v.isVisible === false), 'SFW mode must hide all 6 groin rig markers even when skeleton overlay is on');
+
+// Verify pelvisLoft has zero genital bone weights and normalized weights summing to 1.0.
+const pelvisMeshSfw = __AF.meshes.find((m) => m.name === 'pelvisLoft');
+assert.ok(pelvisMeshSfw, 'pelvisLoft mesh must exist');
+const pIndices = pelvisMeshSfw.metadata.matricesIndices;
+const pWeights = pelvisMeshSfw.metadata.matricesWeights;
+assert.ok(pIndices && pWeights);
+const sfwBoneLimit = __AF.BONE_HIERARCHY.length - __AF.GENITAL_BONE_NAMES.size;
+for (let v = 0; v < pIndices.length / 4; v++) {
+  let sum = 0;
+  for (let k = 0; k < 4; k++) {
+    const bi = pIndices[v * 4 + k];
+    const bw = pWeights[v * 4 + k];
+    const bDef = __AF.BONE_HIERARCHY[bi];
+    assert.ok(
+      bi < sfwBoneLimit && (!bDef || !__AF.GENITAL_BONE_NAMES.has(bDef.name)),
+      `SFW pelvisLoft vertex ${v} must not reference genital bone index ${bi}`
+    );
+    sum += bw;
+  }
+  assert.ok(Math.abs(sum - 1.0) < 1e-5, `SFW pelvisLoft vertex ${v} weights must be normalized (got ${sum})`);
+}
+
+// Attempting to equip adult pelvis in SFW mode is blocked.
+__AF.equipPart('pelvis_canine', 'pelvis');
+assert.equal(__AF.state.equipped.pelvis, 'pelvis_smooth');
+
+// Enabling adult preference reveals groin markers and allows equipping adult pelvis; disabling restores pelvis_smooth.
+__AF.setAdultContentEnabled(true, { persist: false, silent: true });
+assert.equal(__AF.state.adultContentEnabled, true);
+assert.ok(genVisualsSfw.every((v) => v.isVisible === true), 'Adult mode must reveal groin rig markers when skeleton overlay is on');
+__AF.equipPart('pelvis_canine', 'pelvis');
+assert.equal(__AF.state.equipped.pelvis, 'pelvis_canine');
+assert.equal(__AF.hasActiveAdultPelvis(), true);
+
+__AF.setAdultContentEnabled(false, { persist: false, silent: true });
+assert.equal(__AF.state.adultContentEnabled, false);
+assert.equal(__AF.state.equipped.pelvis, 'pelvis_smooth');
+assert.equal(__AF.hasActiveAdultPelvis(), false);
+assert.ok(genVisualsSfw.every((v) => v.isVisible === false), 'Disabling adult mode must re-hide groin rig markers');
+
+// 17. Clean-default reset + full state round-trip (colors, finish, species, parts, sliders, drivers, bone poses)
 //     and .afchar.json JSON text / file import without binary parser errors.
 const richState = {
   activeSpecies: 'dragon',
@@ -1020,7 +1018,7 @@ assert.equal(pyRichParsed.name, 'Ignis');
 assert.deepEqual(pyRichParsed.errors, []);
 assert.deepEqual(pyRichParsed.pose, richRecord.identity.pose);
 
-// 17. 35% of head vertices sculpted stays < 4,096 chars at 0.1 mm precision,
+// 18. 35% of head vertices sculpted stays < 4,096 chars at 0.1 mm precision,
 //     and dense full-head sculpts bypass 4,096-char Telegram limit on clipboard copy.
 const partial35 = new Array(360 * 3).fill(0);
 for (let v = 0; v < Math.floor(360 * 0.35); v++) {
@@ -1050,7 +1048,7 @@ assert.ok(denseClipboardCode.length > 4096, 'dense multi-mesh sculpt should exce
 const decodedDense = await AFShareCode.decodeShareCode(denseClipboardCode);
 assert.equal(decodedDense.identity.head_sculpt['head_wolf:denseMesh_0'].q, 1e-4);
 
-// 18. Bounded snapshot undo/redo (50-snapshot cap + gesture debounce + exact restore).
+// 19. Bounded snapshot undo/redo (50-snapshot cap + gesture debounce + exact restore).
 const histState = makeMockState();
 histState.manualBoneOffsets = { Chest: { rx: 0, ry: 0, rz: 0 } };
 let restoreCalls = 0;
@@ -1086,7 +1084,7 @@ assert.equal(histState.morphs.height, 1.0);
 hist.redo();
 assert.equal(histState.morphs.height, 1.20);
 
-// 19. Offline localStorage autosave saves & restores draft cleanly.
+// 20. Offline localStorage autosave saves & restores draft cleanly.
 const mockStore = new Map();
 const mockStorage = {
   getItem: (k) => (mockStore.has(k) ? mockStore.get(k) : null),
@@ -1113,7 +1111,7 @@ assert.equal(restoredDraft.name, 'Ignis');
 assert.equal(reloadState.characterName, 'Ignis');
 assert.deepEqual(reloadState.manualBoneOffsets.Head, { rx: 12, ry: -18, rz: 4 });
 
-// 20. Both HTML editors expose unified persistence, undo/redo, and external model staging controls.
+// 21. Both HTML editors expose unified persistence, undo/redo, and external model staging controls.
 for (const [label, htmlText] of [['Desktop v2', v2Html], ['Mini App', miniHtml]]) {
   for (const id of ['af-char-name', 'btn-copy-sharecode', 'btn-undo', 'btn-redo', 'external-model-bar', 'btn-toggle-external-overlay', 'btn-clear-external-glb', 'af-import-file']) {
     assert.ok(htmlText.includes(`id="${id}"`), `${label} HTML must contain #${id}`);
@@ -1121,7 +1119,7 @@ for (const [label, htmlText] of [['Desktop v2', v2Html], ['Mini App', miniHtml]]
   assert.match(htmlText, /id="file-import-glb"[^>]*accept="[^"]*\.afchar\.json/, `${label} file picker must accept .afchar.json`);
 }
 
-// 21. Legacy 2-sided DOUBLESIDE loft arrays (740-vert HIGH, 500-vert BASE, 210-vert mandible)
+// 22. Legacy 2-sided DOUBLESIDE loft arrays (740-vert HIGH, 500-vert BASE, 210-vert mandible)
 //     resample accurately onto welded single-shell lofts without ring/shell scrambling.
 {
   const legacy740 = new Array(2 * 10 * 37 * 3).fill(0);
@@ -1154,7 +1152,7 @@ for (const [label, htmlText] of [['Desktop v2', v2Html], ['Mini App', miniHtml]]
   assert.equal(weldedMandible[(1 * 20 + 5) * 3 + 2], 0.008);
 }
 
-// 22. Per-axis sculpt offsets clamp cleanly to signed Int16 [-3.2768 m, +3.2767 m] without throwing
+// 23. Per-axis sculpt offsets clamp cleanly to signed Int16 [-3.2768 m, +3.2767 m] without throwing
 //     and without degrading 0.1 mm quantization precision on normal vertices.
 {
   const extreme = new Array(360 * 3).fill(0);
