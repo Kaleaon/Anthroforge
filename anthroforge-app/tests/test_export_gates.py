@@ -141,6 +141,7 @@ def test_mcp_export_run_defaults_strict_and_enforces_licence_gate(tmp_path):
             "out": str(out_glb),
         },
     )
+    assert rejected["ok"] is False
     assert "error" in rejected
     assert rejected["error"]["code"] == LICENCE_TIER
     assert not out_glb.exists()

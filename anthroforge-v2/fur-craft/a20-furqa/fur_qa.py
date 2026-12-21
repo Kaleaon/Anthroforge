@@ -24,86 +24,23 @@ the product). Every gate reports PASS / WARN / FAIL with the measured value.
 import argparse
 import json
 import math
-import struct
+import sys
 from io import BytesIO
+from pathlib import Path
 
 import numpy as np
 
-# --------------------------------------------------------------------------
-# GLB loading (stdlib struct/json + numpy, same approach as validate_glb.py)
-# --------------------------------------------------------------------------
-COMP = {5120: (np.int8, 1), 5121: (np.uint8, 1), 5122: (np.int16, 2),
-        5123: (np.uint16, 2), 5125: (np.uint32, 4), 5126: (np.float32, 4)}
-NCOMP = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT4": 16}
-
-
-def load_glb(path):
-    data = open(path, "rb").read()
-    assert data[:4] == b"glTF", "not a GLB"
-    jlen = struct.unpack("<I", data[12:16])[0]
-    gltf = json.loads(data[20:20 + jlen])
-    off = 20 + jlen
-    blen = struct.unpack("<I", data[off:off + 4])[0]
-    binbuf = data[off + 8:off + 8 + blen]
-    return gltf, binbuf
-
-
-def read_accessor(gltf, binbuf, idx):
-    acc = gltf["accessors"][idx]
-    bv = gltf["bufferViews"][acc["bufferView"]]
-    dt, _ = COMP[acc["componentType"]]
-    n = NCOMP[acc["type"]]
-    start = bv.get("byteOffset", 0) + acc.get("byteOffset", 0)
-    stride = bv.get("byteStride")
-    count = acc["count"]
-    if stride and stride != np.dtype(dt).itemsize * n:
-        raw = np.lib.stride_tricks.as_strided(
-            np.frombuffer(binbuf, dtype=np.uint8, offset=start),
-            shape=(count, n), strides=(stride, np.dtype(dt).itemsize))
-        return np.array(raw, dtype=dt).astype(np.float64) if dt != np.uint8 else np.array(raw)
-    arr = np.frombuffer(binbuf, dtype=dt, count=count * n, offset=start)
-    return arr.reshape(count, n) if n > 1 else arr
-
-
-def node_world_matrices(gltf):
-    mats = {}
-
-    def local(node):
-        m = np.eye(4)
-        if "matrix" in node:
-            m = np.array(node["matrix"], dtype=np.float64).reshape(4, 4).T
-        else:
-            t = node.get("translation", [0, 0, 0])
-            r = node.get("rotation", [0, 0, 0, 1])
-            s = node.get("scale", [1, 1, 1])
-            x, y, z, w = r
-            R = np.array([
-                [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
-                [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
-                [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]],
-                dtype=np.float64)
-            m[:3, :3] = R @ np.diag(s)
-            m[:3, 3] = t
-        return m
-
-    def walk(nid, parent):
-        node = gltf["nodes"][nid]
-        m = parent @ local(node)
-        mats[nid] = m
-        for c in node.get("children", []):
-            walk(c, m)
-
-    for scene in gltf.get("scenes", [{"nodes": []}]):
-        for nid in scene.get("nodes", []):
-            walk(nid, np.eye(4))
-    return mats
+_QA_DIR = Path(__file__).resolve().parents[2] / "qa-gauntlet"
+if str(_QA_DIR) not in sys.path:
+    sys.path.insert(0, str(_QA_DIR))
+from validate_glb import parse_glb, read_accessor, read_buffer_view, world_matrices  # noqa: E402
 
 
 def load_fur_glb(path):
     """Return dict with world-space verts, tris, uv, per-tri material,
     embedded textures {material_name: PIL.Image or None}."""
-    gltf, binbuf = load_glb(path)
-    mats = node_world_matrices(gltf)
+    gltf, binbuf = parse_glb(path)
+    mats = world_matrices(gltf)
     verts, uvs, tris, tri_mat = [], [], [], []
     voff = 0
     mesh_nodes = {}
@@ -136,9 +73,7 @@ def load_fur_glb(path):
             ti = mat["pbrMetallicRoughness"]["baseColorTexture"]["index"]
             img_idx = gltf["textures"][ti]["source"]
             img = gltf["images"][img_idx]
-            bv = gltf["bufferViews"][img["bufferView"]]
-            start = bv.get("byteOffset", 0)
-            raw = binbuf[start:start + bv["byteLength"]]
+            raw = read_buffer_view(gltf, binbuf, img["bufferView"])
             from PIL import Image
             textures[name] = Image.open(BytesIO(raw)).convert("RGBA")
         except Exception:

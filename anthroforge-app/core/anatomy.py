@@ -462,7 +462,7 @@ def validate_character_anatomy(
     *,
     body_plan: str = "plan.biped",
     adult_content_enabled: bool = False,
-    strict_unknown: bool = False,
+    strict_unknown: bool = True,
 ) -> AnatomyValidation:
     """Validate equipped anatomy/hair parts against plan, socket, and adult-content settings.
 
@@ -494,7 +494,9 @@ def validate_character_anatomy(
         manifest = library.get(part_id)
         if manifest is None:
             if slot == GENITAL_SOCKET or strict_unknown:
-                result.errors.append(f"parts[{index}]: unknown anatomy part {part_id!r}")
+                result.errors.append(
+                    f"parts[{index}]: unknown anatomy part {part_id!r} for socket {slot!r}"
+                )
             else:
                 result.warnings.append(
                     f"parts[{index}]: part {part_id!r} on slot {slot!r} has no authored "

@@ -101,6 +101,65 @@ NON_BIPED_MARKERS = {
     "plan.quadruped_taur": ("BarrelRoot", "RearPelvis"),
     "plan.quadruped_feral": ("ForeHip_L", "HindHip_L"),
 }
+PROFILE_EXPORT_FLAGS = {
+    "vrchat": {
+        "apply_unit_scale": True,
+        "apply_scale_options": "FBX_SCALE_ALL",
+        "axis_forward": "-Z",
+        "axis_up": "Y",
+        "use_space_transform": True,
+        "bake_space_transform": False,
+        "use_mesh_modifiers": True,
+        "mesh_smooth_type": "FACE",
+        "use_tspace": True,
+        "add_leaf_bones": False,
+        "primary_bone_axis": "Y",
+        "secondary_bone_axis": "X",
+        "use_armature_deform_only": True,
+        "armature_nodetype": "NULL",
+        "bake_anim": False,
+        "path_mode": "COPY",
+        "embed_textures": True,
+    },
+    "unity": {
+        "apply_unit_scale": True,
+        "apply_scale_options": "FBX_SCALE_UNITS",
+        "axis_forward": "-Z",
+        "axis_up": "Y",
+        "use_space_transform": True,
+        "bake_space_transform": False,
+        "use_mesh_modifiers": True,
+        "mesh_smooth_type": "FACE",
+        "use_tspace": True,
+        "add_leaf_bones": False,
+        "primary_bone_axis": "Y",
+        "secondary_bone_axis": "X",
+        "use_armature_deform_only": True,
+        "armature_nodetype": "NULL",
+        "bake_anim": False,
+        "path_mode": "AUTO",
+        "embed_textures": False,
+    },
+    "unreal": {
+        "apply_unit_scale": True,
+        "apply_scale_options": "FBX_SCALE_NONE",
+        "axis_forward": "-Y",
+        "axis_up": "Z",
+        "use_space_transform": True,
+        "bake_space_transform": False,
+        "use_mesh_modifiers": True,
+        "mesh_smooth_type": "EDGE",
+        "use_tspace": False,
+        "add_leaf_bones": False,
+        "primary_bone_axis": "X",
+        "secondary_bone_axis": "Y",
+        "use_armature_deform_only": True,
+        "armature_nodetype": "ROOT",
+        "bake_anim": False,
+        "path_mode": "AUTO",
+        "embed_textures": False,
+    },
+}
 GENITAL_BONES = ("GenBase", "GenScrot", "Gen01", "Gen02", "Gen03", "Gen04")
 
 HUMANOID_54_BONES = (
@@ -181,6 +240,7 @@ def build_avatar_report(
     adult_content_enabled: bool = False,
     stripped_genital_bones: list[str] | None = None,
     genital_bones_present: list[str] | None = None,
+    export_flags: dict | None = None,
 ) -> dict:
     """Build the honest companion ``.avatar-report.json`` payload."""
     stripped_gen = list(stripped_genital_bones or [])
@@ -188,6 +248,11 @@ def build_avatar_report(
         sorted(final_names & set(GENITAL_BONES))
         if genital_bones_present is None
         else list(genital_bones_present)
+    )
+    resolved_export_flags = (
+        dict(export_flags)
+        if export_flags is not None
+        else dict(PROFILE_EXPORT_FLAGS.get(profile, PROFILE_EXPORT_FLAGS["vrchat"]))
     )
     if rig_mode == "generic":
         return {
@@ -198,6 +263,7 @@ def build_avatar_report(
             "source": str(source),
             "output": str(output),
             "format": "FBX",
+            "export_flags": resolved_export_flags,
             "mesh_objects": mesh_count,
             "triangles": total_tris,
             "materials": total_mats,
@@ -235,6 +301,7 @@ def build_avatar_report(
         "source": str(source),
         "output": str(output),
         "format": "FBX",
+        "export_flags": resolved_export_flags,
         "mesh_objects": mesh_count,
         "triangles": total_tris,
         "materials": total_mats,
@@ -488,10 +555,7 @@ def main():
         if body_group:
             body_m = _join_mesh_objects(body_group, "Body")
             if body_m and body_m.data.shape_keys:
-                bpy.ops.object.select_all(action="DESELECT")
-                body_m.select_set(True)
-                bpy.context.view_layer.objects.active = body_m
-                bpy.ops.object.shape_key_remove(all=True)
+                body_m.shape_key_clear()
             consolidated.append(body_m)
         if head_group:
             consolidated.append(_join_mesh_objects(head_group, "Head"))
@@ -518,15 +582,12 @@ def main():
     for obj in [armature, *meshes]:
         obj.select_set(True)
     bpy.context.view_layer.objects.active = armature
+    export_flags = dict(PROFILE_EXPORT_FLAGS.get(args.profile, PROFILE_EXPORT_FLAGS["vrchat"]))
     bpy.ops.export_scene.fbx(
-        filepath=str(output), use_selection=True, object_types={"ARMATURE", "MESH"},
-        apply_unit_scale=True, apply_scale_options="FBX_SCALE_ALL",
-        axis_forward="-Z", axis_up="Y", use_space_transform=True,
-        bake_space_transform=False, use_mesh_modifiers=True,
-        mesh_smooth_type="FACE", use_tspace=True, add_leaf_bones=False,
-        primary_bone_axis="Y", secondary_bone_axis="X",
-        use_armature_deform_only=True, armature_nodetype="NULL",
-        bake_anim=False, path_mode="COPY", embed_textures=True,
+        filepath=str(output),
+        use_selection=True,
+        object_types={"ARMATURE", "MESH"},
+        **export_flags,
     )
     report = build_avatar_report(
         profile=args.profile,
@@ -546,6 +607,7 @@ def main():
         adult_content_enabled=bool(args.adult_content),
         stripped_genital_bones=stripped_genital_bones,
         genital_bones_present=genital_present,
+        export_flags=export_flags,
     )
     report_path = output.with_suffix(output.suffix + ".avatar-report.json")
     report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
