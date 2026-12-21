@@ -389,6 +389,7 @@
       <div class="af-menu-popover af-menu-right">
         <button id="btn-undo" disabled class="px-2 py-1 rounded-md text-xs font-medium bg-slate-800/80 text-slate-200 border border-slate-700 hover:border-amber-400/50 disabled:opacity-40 disabled:cursor-not-allowed transition" title="Undo (Ctrl/Cmd+Z)">↩ Undo</button>
         <button id="btn-redo" disabled class="px-2 py-1 rounded-md text-xs font-medium bg-slate-800/80 text-slate-200 border border-slate-700 hover:border-amber-400/50 disabled:opacity-40 disabled:cursor-not-allowed transition" title="Redo (Ctrl/Cmd+Shift+Z)">↪ Redo</button>
+        <button id="btn-clear-draft" type="button" class="px-2 py-1 rounded-md text-xs font-medium bg-slate-800/80 text-rose-300 border border-rose-500/40 hover:bg-rose-500/30 transition" title="Clear local autosaved draft and reset character to default">🧹 Reset Draft</button>
         <button id="btn-import-glb" class="px-2.5 py-1 rounded-md text-xs font-medium bg-emerald-500/15 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-500/25 transition flex items-center gap-1" title="Open saved .afchar.json character or external .GLB/.GLTF 3D model">
           <span>📂 Open File</span>
         </button>
@@ -1107,6 +1108,7 @@
   <script src="../anthroforge-app/telegram-miniapp/presets.js"></script>
   <script src="../anthroforge-app/telegram-miniapp/canonical_morphs.js"></script>
   <script src="../anthroforge-app/telegram-miniapp/record.js"></script>
+  <script src="../anthroforge-app/telegram-miniapp/history.js"></script>
   <script src="../anthroforge-app/telegram-miniapp/avatar_pipeline.js"></script>
   <script src="../anthroforge-app/library/materials/studio_pbr.js"></script>
   <script>
@@ -1408,7 +1410,14 @@
         getRigNodes: () => rigNodes,
         boneHierarchy: BONE_HIERARCHY,
         onSelectBone: (boneName) => selectBoneInUI(boneName),
-        onToast: (msg) => showToast(msg)
+        onToast: (msg) => showToast(msg),
+        onStrokeCommit: (label) => {
+          if (window.AFHistoryManager) window.AFHistoryManager.commit(label || 'sculpt_stroke');
+          else if (typeof historyController !== 'undefined' && historyController) {
+            historyController.record(label || 'Sculpt stroke');
+            if (typeof autosaveController !== 'undefined' && autosaveController) autosaveController.scheduleSave();
+          }
+        }
       });
       return sculptController;
     }
@@ -1461,7 +1470,14 @@
           getRigNodes: () => rigNodes,
           boneHierarchy: BONE_HIERARCHY,
           onSelectBone: (boneName) => selectBoneInUI(boneName),
-          onToast: (msg) => showToast(msg)
+          onToast: (msg) => showToast(msg),
+          onStrokeCommit: (label) => {
+            if (window.AFHistoryManager) window.AFHistoryManager.commit(label || 'sculpt_stroke');
+            else if (typeof historyController !== 'undefined' && historyController) {
+              historyController.record(label || 'Sculpt stroke');
+              if (typeof autosaveController !== 'undefined' && autosaveController) autosaveController.scheduleSave();
+            }
+          }
         });
         const toolbarRoot = document.getElementById('sculpt-toolbar-root');
         if (toolbarRoot) sculptController.mountToolbar(toolbarRoot);
@@ -4245,8 +4261,10 @@
 
       const undoBtn = document.getElementById('btn-undo');
       const redoBtn = document.getElementById('btn-redo');
-      if (undoBtn) undoBtn.addEventListener('click', () => historyController.undo());
-      if (redoBtn) redoBtn.addEventListener('click', () => historyController.redo());
+      if (!window.AFHistoryManager) {
+        if (undoBtn) undoBtn.addEventListener('click', () => historyController.undo());
+        if (redoBtn) redoBtn.addEventListener('click', () => historyController.redo());
+      }
 
       const charNameInput = document.getElementById('af-char-name');
       if (charNameInput) {
@@ -4903,33 +4921,6 @@
       }
     }
 
-    const historyController = AFRecord.createHistoryController({
-      state,
-      getName: () => {
-        const el = document.getElementById('af-char-name');
-        return (el && el.value) || state.characterName || '';
-      },
-      setName: (name) => {
-        state.characterName = typeof name === 'string' ? name : '';
-        const el = document.getElementById('af-char-name');
-        if (el) el.value = state.characterName;
-      },
-      getCharacterId: () => recordHelper.getCharacterId(),
-      setCharacterId: (id) => recordHelper.setCharacterId(id),
-      onRestore: () => {
-        refreshAllStudioUI();
-        autosaveController.scheduleSave();
-      },
-      onChange: (info) => {
-        const u = document.getElementById('btn-undo');
-        const r = document.getElementById('btn-redo');
-        if (u) u.disabled = !info.canUndo;
-        if (r) r.disabled = !info.canRedo;
-      },
-      onUndoToast: (label) => showToast(`↩ Undid ${label || 'last edit'}`),
-      onRedoToast: (label) => showToast(`↪ Redid ${label || 'edit'}`)
-    });
-
     const recordHelper = AFRecord.createRecordHelper({
       state,
       source: 'web',
@@ -4954,10 +4945,134 @@
       }
     });
 
-    const autosaveController = AFRecord.createAutosaveController({
-      storageKey: 'anthroforge_autosave_desktop_v1',
-      buildRecord: (opts) => recordHelper.buildRecord(opts)
-    });
+    const historyManager = (typeof AFHistory !== 'undefined')
+      ? AFHistory.createHistoryManager({
+          state,
+          storageKey: 'anthroforge.draft.v2',
+          toast: showToast,
+          getName: () => {
+            const el = document.getElementById('af-char-name');
+            return (el && el.value) || state.characterName || '';
+          },
+          setName: (name) => {
+            state.characterName = typeof name === 'string' ? name : '';
+            const el = document.getElementById('af-char-name');
+            if (el) el.value = state.characterName;
+          },
+          buildRecord: (opts) => recordHelper.buildRecord(opts),
+          applyRecord: (rec, opts) => recordHelper.applyRecord(rec, opts),
+          onAfterRestore: () => {
+            refreshAllStudioUI();
+          },
+          onResetDefault: () => {
+            const def = SPECIES_PRESETS.fennec;
+            state.activeSpecies = 'fennec';
+            state.baseBody = def.baseBody || 'max';
+            state.highSubD = true;
+            state.characterName = '';
+            const el = document.getElementById('af-char-name');
+            if (el) el.value = '';
+            state.equipped = { ...def.equipped };
+            state.colors = { ...def.colors };
+            state.morphs = { ...def.morphs };
+            state.headShape = { width: 1.0, height: 1.0, muzzleWidth: 1.0, muzzleHeight: 1.0, jawWidth: 1.0, cheek: 1.0, brow: 1.0 };
+            state.headSculpt = {};
+            state.headSculptTiers = { high: {}, base: {} };
+            state.sculptUndo = [];
+            state.bodyslide = { samson: 0, samuel: 0, samael: 0, glutes: 25, traps: 15, meaner: 20 };
+            state.sos = { length: 1.0, girth: 1.0, knot: 25, lift: 0, curve: 12, scrot: 1.0 };
+            state.drivers = { jawOpen: 12, earPerk: 65, wingSpread: 70, tailCurl: 50 };
+            state.coreSliders = {};
+            BONE_HIERARCHY.forEach(b => { state.manualBoneOffsets[b.name] = { rx: 0, ry: 0, rz: 0 }; });
+            refreshAllStudioUI();
+          }
+        })
+      : null;
+    if (historyManager) window.AFHistoryManager = historyManager;
+
+    let pendingHistoryLabel = null;
+    let gestureCommitTimer = null;
+
+    const historyController = historyManager
+      ? {
+          record: (label) => {
+            if (gestureCommitTimer !== null) { clearTimeout(gestureCommitTimer); gestureCommitTimer = null; }
+            historyManager.commit('before_' + (label || 'edit'));
+            pendingHistoryLabel = label || 'edit';
+            Promise.resolve().then(() => {
+              if (pendingHistoryLabel) {
+                const lbl = pendingHistoryLabel;
+                pendingHistoryLabel = null;
+                historyManager.commit(lbl);
+              }
+            });
+          },
+          scheduleGesture: (label, delayMs) => {
+            if (gestureCommitTimer === null) historyManager.commit('before_' + (label || 'slider'));
+            if (gestureCommitTimer !== null) clearTimeout(gestureCommitTimer);
+            gestureCommitTimer = setTimeout(() => {
+              gestureCommitTimer = null;
+              historyManager.commit(label || 'slider');
+            }, typeof delayMs === 'number' ? delayMs : 350);
+          },
+          flushGesture: () => {
+            if (gestureCommitTimer !== null) {
+              clearTimeout(gestureCommitTimer);
+              gestureCommitTimer = null;
+              historyManager.commit('slider_flush');
+            }
+          },
+          undo: () => historyManager.undo(),
+          redo: () => historyManager.redo(),
+          bindShortcuts: () => {},
+          canUndo: () => historyManager.canUndo(),
+          canRedo: () => historyManager.canRedo(),
+          getCounts: () => historyManager.getCounts(),
+          clear: () => historyManager.seed('clear')
+        }
+      : AFRecord.createHistoryController({
+          state,
+          getName: () => {
+            const el = document.getElementById('af-char-name');
+            return (el && el.value) || state.characterName || '';
+          },
+          setName: (name) => {
+            state.characterName = typeof name === 'string' ? name : '';
+            const el = document.getElementById('af-char-name');
+            if (el) el.value = state.characterName;
+          },
+          getCharacterId: () => recordHelper.getCharacterId(),
+          setCharacterId: (id) => recordHelper.setCharacterId(id),
+          onRestore: () => {
+            refreshAllStudioUI();
+            autosaveController.scheduleSave();
+          },
+          onChange: (info) => {
+            const u = document.getElementById('btn-undo');
+            const r = document.getElementById('btn-redo');
+            if (u) u.disabled = !info.canUndo;
+            if (r) r.disabled = !info.canRedo;
+          },
+          onUndoToast: (label) => showToast(`↩ Undid ${label || 'last edit'}`),
+          onRedoToast: (label) => showToast(`↪ Redid ${label || 'edit'}`)
+        });
+
+    const autosaveController = historyManager
+      ? {
+          scheduleSave: () => {
+            const lbl = pendingHistoryLabel || 'edit';
+            pendingHistoryLabel = null;
+            if (!historyManager.commit(lbl)) historyManager.scheduleAutosave();
+          },
+          saveNow: () => historyManager.flushAutosave(),
+          loadDraft: () => null,
+          restoreDraft: () => historyManager.restoreDraft(),
+          clearDraft: () => historyManager.clearDraft()
+        }
+      : AFRecord.createAutosaveController({
+          storageKey: 'anthroforge_autosave_desktop_v1',
+          buildRecord: (opts) => recordHelper.buildRecord(opts)
+        });
 
     window.AFApplyRecord = recordHelper.applyRecord;
     window.AFBuildCode = buildShareCode;
@@ -5081,11 +5196,20 @@
       bindUIEvents();
       recordHelper.bindImportModal();
       if (canonicalMorphs) canonicalMorphs.mountPanel();
-      historyController.bindShortcuts(window);
-      initBabylon();
-      const restored = autosaveController.restoreDraft((rec, opts) => recordHelper.applyRecord(rec, opts));
-      if (restored) {
-        showToast(`💾 Restored local draft: ${restored.name || 'Unnamed'}`);
+      if (historyManager) {
+        initBabylon();
+        if (!historyManager.restoreDraft()) {
+          historyManager.seed('initial');
+        }
+        historyManager.bindToolbarAndShortcuts();
+        window.addEventListener('pagehide', () => historyManager.flushAutosave());
+      } else {
+        historyController.bindShortcuts(window);
+        initBabylon();
+        const restored = autosaveController.restoreDraft((rec, opts) => recordHelper.applyRecord(rec, opts));
+        if (restored) {
+          showToast(`💾 Restored local draft: ${restored.name || 'Unnamed'}`);
+        }
       }
       if (window.__afScheduleResize) window.__afScheduleResize(true);
     });

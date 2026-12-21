@@ -579,6 +579,7 @@
       <div class="af-menu-popover af-menu-right">
         <button id="btn-undo" disabled class="px-2 py-1 rounded-md text-xs font-medium bg-slate-800/80 text-slate-200 border border-slate-700 hover:border-amber-400/50 disabled:opacity-40 disabled:cursor-not-allowed transition" title="Undo (Ctrl/Cmd+Z)">↩ Undo</button>
         <button id="btn-redo" disabled class="px-2 py-1 rounded-md text-xs font-medium bg-slate-800/80 text-slate-200 border border-slate-700 hover:border-amber-400/50 disabled:opacity-40 disabled:cursor-not-allowed transition" title="Redo (Ctrl/Cmd+Shift+Z)">↪ Redo</button>
+        <button id="btn-clear-draft" type="button" class="px-2 py-1 rounded-md text-xs font-medium bg-slate-800/80 text-rose-300 border border-rose-500/40 hover:bg-rose-500/30 transition" title="Clear local autosaved draft and reset character to default">🧹 Reset Draft</button>
         <button id="btn-import-glb" class="px-2.5 py-1 rounded-md text-xs font-medium bg-emerald-500/15 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-500/25 transition flex items-center gap-1" title="Open saved .afchar.json character or external .GLB/.GLTF 3D model">
           <span>📂 Open File</span>
         </button>
@@ -1589,7 +1590,14 @@
       getRigNodes: () => rigNodes,
       boneHierarchy: BONE_HIERARCHY,
       onSelectBone: (boneName) => selectBoneInUI(boneName),
-      onToast: (msg) => showToast(msg)
+      onToast: (msg) => showToast(msg),
+      onStrokeCommit: (label) => {
+        if (window.AFHistoryManager) window.AFHistoryManager.commit(label || 'sculpt_stroke');
+        else if (window.__AFHistory) {
+          window.__AFHistory.record(label || 'Sculpt stroke');
+          if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
+        }
+      }
     });
 
     let resizeBound = false;
@@ -4314,8 +4322,10 @@
 
       const undoBtn = document.getElementById('btn-undo');
       const redoBtn = document.getElementById('btn-redo');
-      if (undoBtn) undoBtn.addEventListener('click', () => { if (window.__AFHistory) window.__AFHistory.undo(); });
-      if (redoBtn) redoBtn.addEventListener('click', () => { if (window.__AFHistory) window.__AFHistory.redo(); });
+      if (!window.AFHistoryManager) {
+        if (undoBtn) undoBtn.addEventListener('click', () => { if (window.__AFHistory) window.__AFHistory.undo(); });
+        if (redoBtn) redoBtn.addEventListener('click', () => { if (window.__AFHistory) window.__AFHistory.redo(); });
+      }
 
       const toggleOverlayBtn = document.getElementById('btn-toggle-external-overlay');
       if (toggleOverlayBtn) {
@@ -5040,6 +5050,7 @@
   <script src="presets.js"></script>
   <script src="canonical_morphs.js"></script>
   <script src="record.js"></script>
+  <script src="history.js"></script>
   <script>
     /* AnthroForge Mini App bridge: Telegram WebApp integration, character
        record builder, mobile panel collapsing, DPR cap. Outside Telegram
@@ -5105,32 +5116,6 @@
         toast('💾 Downloaded canonical .afchar.json (Core format)!');
       }
 
-      var historyController = AFRecord.createHistoryController({
-        state: state,
-        getName: function () {
-          var nameEl = document.getElementById('af-char-name');
-          return (nameEl && nameEl.value) || '';
-        },
-        setName: function (name) {
-          var nameEl = document.getElementById('af-char-name');
-          if (nameEl) nameEl.value = typeof name === 'string' ? name : '';
-        },
-        getCharacterId: function () { return recordHelper.getCharacterId(); },
-        setCharacterId: function (id) { recordHelper.setCharacterId(id); },
-        onRestore: function () {
-          refreshAllStudioUI();
-          autosaveController.scheduleSave();
-        },
-        onChange: function (info) {
-          var u = document.getElementById('btn-undo');
-          var r = document.getElementById('btn-redo');
-          if (u) u.disabled = !info.canUndo;
-          if (r) r.disabled = !info.canRedo;
-        },
-        onUndoToast: function (label) { toast('↩ Undid ' + (label || 'last edit')); },
-        onRedoToast: function (label) { toast('↪ Redid ' + (label || 'edit')); }
-      });
-
       var recordHelper = AFRecord.createRecordHelper({
         state: state,
         source: function () { return isInTelegram(getTg()) ? 'telegram-miniapp' : 'web'; },
@@ -5153,10 +5138,133 @@
         }
       });
 
-      var autosaveController = AFRecord.createAutosaveController({
-        storageKey: 'anthroforge_autosave_miniapp_v1',
-        buildRecord: function (opts) { return recordHelper.buildRecord(opts); }
-      });
+      var historyManager = (typeof AFHistory !== 'undefined')
+        ? AFHistory.createHistoryManager({
+            state: state,
+            storageKey: 'anthroforge.draft.miniapp',
+            toast: toast,
+            getName: function () {
+              var nameEl = document.getElementById('af-char-name');
+              return (nameEl && nameEl.value) || '';
+            },
+            setName: function (name) {
+              var nameEl = document.getElementById('af-char-name');
+              if (nameEl) nameEl.value = typeof name === 'string' ? name : '';
+            },
+            buildRecord: function (opts) { return recordHelper.buildRecord(opts); },
+            applyRecord: function (rec, opts) { return recordHelper.applyRecord(rec, opts); },
+            onAfterRestore: function () {
+              refreshAllStudioUI();
+            },
+            onResetDefault: function () {
+              var def = SPECIES_PRESETS.fennec;
+              state.activeSpecies = 'fennec';
+              state.baseBody = def.baseBody || 'max';
+              state.highSubD = true;
+              var nameEl = document.getElementById('af-char-name');
+              if (nameEl) nameEl.value = '';
+              state.equipped = Object.assign({}, def.equipped);
+              state.colors = Object.assign({}, def.colors);
+              state.morphs = Object.assign({}, def.morphs);
+              state.headShape = { width: 1.0, height: 1.0, muzzleWidth: 1.0, muzzleHeight: 1.0, jawWidth: 1.0, cheek: 1.0, brow: 1.0 };
+              state.headSculpt = {};
+              state.headSculptTiers = { high: {}, base: {} };
+              state.sculptUndo = [];
+              state.bodyslide = { samson: 0, samuel: 0, samael: 0, glutes: 25, traps: 15, meaner: 20 };
+              state.sos = { length: 1.0, girth: 1.0, knot: 25, lift: 0, curve: 12, scrot: 1.0 };
+              state.drivers = { jawOpen: 12, earPerk: 65, wingSpread: 70, tailCurl: 50 };
+              state.coreSliders = {};
+              if (typeof BONE_HIERARCHY !== 'undefined') {
+                BONE_HIERARCHY.forEach(function (b) { state.manualBoneOffsets[b.name] = { rx: 0, ry: 0, rz: 0 }; });
+              }
+              refreshAllStudioUI();
+            }
+          })
+        : null;
+      if (historyManager) window.AFHistoryManager = historyManager;
+
+      var pendingHistoryLabel = null;
+      var gestureCommitTimer = null;
+
+      var historyController = historyManager
+        ? {
+            record: function (label) {
+              if (gestureCommitTimer !== null) { clearTimeout(gestureCommitTimer); gestureCommitTimer = null; }
+              historyManager.commit('before_' + (label || 'edit'));
+              pendingHistoryLabel = label || 'edit';
+              Promise.resolve().then(function () {
+                if (pendingHistoryLabel) {
+                  var lbl = pendingHistoryLabel;
+                  pendingHistoryLabel = null;
+                  historyManager.commit(lbl);
+                }
+              });
+            },
+            scheduleGesture: function (label, delayMs) {
+              if (gestureCommitTimer === null) historyManager.commit('before_' + (label || 'slider'));
+              if (gestureCommitTimer !== null) clearTimeout(gestureCommitTimer);
+              gestureCommitTimer = setTimeout(function () {
+                gestureCommitTimer = null;
+                historyManager.commit(label || 'slider');
+              }, typeof delayMs === 'number' ? delayMs : 350);
+            },
+            flushGesture: function () {
+              if (gestureCommitTimer !== null) {
+                clearTimeout(gestureCommitTimer);
+                gestureCommitTimer = null;
+                historyManager.commit('slider_flush');
+              }
+            },
+            undo: function () { return historyManager.undo(); },
+            redo: function () { return historyManager.redo(); },
+            bindShortcuts: function () {},
+            canUndo: function () { return historyManager.canUndo(); },
+            canRedo: function () { return historyManager.canRedo(); },
+            getCounts: function () { return historyManager.getCounts(); },
+            clear: function () { historyManager.seed('clear'); }
+          }
+        : AFRecord.createHistoryController({
+            state: state,
+            getName: function () {
+              var nameEl = document.getElementById('af-char-name');
+              return (nameEl && nameEl.value) || '';
+            },
+            setName: function (name) {
+              var nameEl = document.getElementById('af-char-name');
+              if (nameEl) nameEl.value = typeof name === 'string' ? name : '';
+            },
+            getCharacterId: function () { return recordHelper.getCharacterId(); },
+            setCharacterId: function (id) { recordHelper.setCharacterId(id); },
+            onRestore: function () {
+              refreshAllStudioUI();
+              autosaveController.scheduleSave();
+            },
+            onChange: function (info) {
+              var u = document.getElementById('btn-undo');
+              var r = document.getElementById('btn-redo');
+              if (u) u.disabled = !info.canUndo;
+              if (r) r.disabled = !info.canRedo;
+            },
+            onUndoToast: function (label) { toast('↩ Undid ' + (label || 'last edit')); },
+            onRedoToast: function (label) { toast('↪ Redid ' + (label || 'edit')); }
+          });
+
+      var autosaveController = historyManager
+        ? {
+            scheduleSave: function () {
+              var lbl = pendingHistoryLabel || 'edit';
+              pendingHistoryLabel = null;
+              if (!historyManager.commit(lbl)) historyManager.scheduleAutosave();
+            },
+            saveNow: function () { return historyManager.flushAutosave(); },
+            loadDraft: function () { return null; },
+            restoreDraft: function () { return historyManager.restoreDraft(); },
+            clearDraft: function () { return historyManager.clearDraft(); }
+          }
+        : AFRecord.createAutosaveController({
+            storageKey: 'anthroforge_autosave_miniapp_v1',
+            buildRecord: function (opts) { return recordHelper.buildRecord(opts); }
+          });
 
       async function buildCode(options) {
         if (typeof window.flushPendingAvatarUpdates === 'function') window.flushPendingAvatarUpdates();
@@ -5258,6 +5366,7 @@
             tg.MainButton.onClick(async function () {
               try {
                 tg.MainButton.showProgress(false);
+                if (historyManager) historyManager.flushAutosave();
                 var code = await buildCode({ enforceTelegramLimit: true });
                 tg.MainButton.hideProgress();
                 tg.sendData(code); /* bot receives web_app_data, saves, replies */
@@ -5288,7 +5397,6 @@
         // Import AF1- / .afchar.json / preset (shared via AFRecord + AFShareCode.decodeShareCode).
         recordHelper.bindImportModal();
         if (canonicalMorphs) canonicalMorphs.mountPanel();
-        historyController.bindShortcuts(window);
         if (window.__AF) {
           window.__AF.history = historyController;
           window.__AF.autosave = autosaveController;
@@ -5296,9 +5404,18 @@
           window.__AF.clearExternalGlbModel = clearExternalGlbModel;
           window.__AF.updateExternalModelVisibility = updateExternalModelVisibility;
         }
-        var restored = autosaveController.restoreDraft(function (rec, opts) { return recordHelper.applyRecord(rec, opts); });
-        if (restored) {
-          toast('💾 Restored local draft: ' + (restored.name || 'Unnamed'));
+        if (historyManager) {
+          if (!historyManager.restoreDraft()) {
+            historyManager.seed('initial');
+          }
+          historyManager.bindToolbarAndShortcuts();
+          window.addEventListener('pagehide', function () { historyManager.flushAutosave(); });
+        } else {
+          historyController.bindShortcuts(window);
+          var restored = autosaveController.restoreDraft(function (rec, opts) { return recordHelper.applyRecord(rec, opts); });
+          if (restored) {
+            toast('💾 Restored local draft: ' + (restored.name || 'Unnamed'));
+          }
         }
 
         // Cap effective devicePixelRatio at 2 for mobile GPU perf.

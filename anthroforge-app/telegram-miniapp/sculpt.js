@@ -1155,6 +1155,12 @@
       };
     }
     if (!state.headSculpt || typeof state.headSculpt !== 'object') state.headSculpt = {};
+    if (!state.headSculptTiers || typeof state.headSculptTiers !== 'object') {
+      state.headSculptTiers = { high: {}, base: {} };
+    } else {
+      if (!state.headSculptTiers.high || typeof state.headSculptTiers.high !== 'object') state.headSculptTiers.high = {};
+      if (!state.headSculptTiers.base || typeof state.headSculptTiers.base !== 'object') state.headSculptTiers.base = {};
+    }
     if (typeof state.sculptEnabled !== 'boolean') state.sculptEnabled = false;
     state.sculptTool = resolveTool(state.sculptTool || 'clay_strips');
     if (typeof state.sculptRadius !== 'number') state.sculptRadius = 0.10;
@@ -1175,6 +1181,24 @@
     var boneHierarchy = config.boneHierarchy || [];
     var onSelectBone = config.onSelectBone || function () {};
     var onToast = config.onToast || function () {};
+    var onStrokeCommit = config.onStrokeCommit || function () {};
+
+    function getSubdTier() {
+      return state.highSubD ? 'high' : 'base';
+    }
+
+    function ensureHeadSculptTiers() {
+      if (!state.headSculptTiers || typeof state.headSculptTiers !== 'object') {
+        state.headSculptTiers = { high: {}, base: {} };
+      }
+      if (!state.headSculptTiers.high || typeof state.headSculptTiers.high !== 'object') {
+        state.headSculptTiers.high = {};
+      }
+      if (!state.headSculptTiers.base || typeof state.headSculptTiers.base !== 'object') {
+        state.headSculptTiers.base = {};
+      }
+      return state.headSculptTiers;
+    }
 
     var numBones = Math.max(1, boneHierarchy.length);
     var invBindMatrices = new Float32Array(numBones * 16);
@@ -1549,7 +1573,10 @@
         mesh.metadata.sculptKey = sculptKey;
         mesh.metadata.bindPositions = cache.basePositions;
 
-        var saved = state.headSculpt && state.headSculpt[sculptKey];
+        var tier = getSubdTier();
+        var tiers = ensureHeadSculptTiers();
+        var tierSaved = tiers[tier] && tiers[tier][sculptKey];
+        var saved = tierSaved || (state.headSculpt && state.headSculpt[sculptKey]);
         if (!saved && sculptKey !== mesh.name && state.headSculpt && state.headSculpt[mesh.name]) {
           saved = state.headSculpt[mesh.name];
         }
@@ -1577,6 +1604,7 @@
                 denseOffsets[u] = (positions[u] - cache.basePositions[u]) / hScale;
               }
               state.headSculpt[sculptKey] = denseOffsets;
+              tiers[tier][sculptKey] = new Float32Array(denseOffsets);
             }
             mesh.updateVerticesData(BABYLON.VertexBuffer.PositionKind, positions, true);
             computeNormalsInto(positions, cache.indices, cache.workNormals);
@@ -1641,6 +1669,9 @@
       var cache = mesh.metadata && mesh.metadata.sculptCache;
       var sculptKey = (mesh.metadata && mesh.metadata.sculptKey) || getSculptKey(mesh.name);
       var existingOffsets = state.headSculpt && state.headSculpt[sculptKey];
+      var tier = getSubdTier();
+      var tiers = ensureHeadSculptTiers();
+      var existingTierOffsets = tiers[tier] && tiers[tier][sculptKey];
       var clonedOffsets = null;
       if (existingOffsets) {
         if (ArrayBuffer.isView(existingOffsets)) {
@@ -1651,12 +1682,24 @@
           clonedOffsets = expandSavedOffsets(existingOffsets, pos.length);
         }
       }
+      var clonedTierOffsets = null;
+      if (existingTierOffsets) {
+        if (ArrayBuffer.isView(existingTierOffsets)) {
+          clonedTierOffsets = new Float32Array(existingTierOffsets);
+        } else if (Array.isArray(existingTierOffsets)) {
+          clonedTierOffsets = Float32Array.from(existingTierOffsets);
+        } else {
+          clonedTierOffsets = expandSavedOffsets(existingTierOffsets, pos.length);
+        }
+      }
       return {
         name: mesh.name,
         sculptKey: sculptKey,
+        tier: tier,
         mesh: mesh,
         positions: new Float32Array(pos),
         offsets: clonedOffsets,
+        tierOffsets: clonedTierOffsets,
         mask: cache && cache.sculptMask ? new Float32Array(cache.sculptMask) : null
       };
     }
@@ -1688,10 +1731,24 @@
             if (isFinite(restoredOffsets[k]) && Math.abs(restoredOffsets[k]) > SPARSE_DELTA_EPS) { hasAny = true; break; }
           }
         }
+        var tiers = ensureHeadSculptTiers();
+        var itemTier = item.tier || getSubdTier();
         if (hasAny) {
           state.headSculpt[sculptKey] = restoredOffsets;
         } else {
           delete state.headSculpt[sculptKey];
+        }
+        var restoredTierOffsets = item.tierOffsets ? new Float32Array(item.tierOffsets) : null;
+        var hasTierAny = false;
+        if (restoredTierOffsets) {
+          for (var tk = 0; tk < restoredTierOffsets.length; tk++) {
+            if (isFinite(restoredTierOffsets[tk]) && Math.abs(restoredTierOffsets[tk]) > SPARSE_DELTA_EPS) { hasTierAny = true; break; }
+          }
+        }
+        if (hasTierAny) {
+          tiers[itemTier][sculptKey] = restoredTierOffsets;
+        } else if (tiers[itemTier]) {
+          delete tiers[itemTier][sculptKey];
         }
 
         if (mesh) {
@@ -1751,6 +1808,7 @@
       if (snaps.length) {
         state.sculptUndo.push({ snapshots: snaps });
         if (state.sculptUndo.length > MAX_UNDO_STEPS) state.sculptUndo.shift();
+        onStrokeCommit('sculpt_clear_mask');
       }
       setStatusText('Cleared .sculpt_mask weights across facial meshes.');
     }
@@ -1773,14 +1831,22 @@
         state.sculptUndo.push({ snapshots: snaps });
         if (state.sculptUndo.length > MAX_UNDO_STEPS) state.sculptUndo.shift();
       }
+      var tiers = ensureHeadSculptTiers();
       if (state.equipped && state.equipped.head) {
         var activePrefix = state.equipped.head + ':';
         Object.keys(state.headSculpt || {}).forEach(function (k) {
           if (k.indexOf(activePrefix) === 0 || k.indexOf(':') < 0) delete state.headSculpt[k];
         });
+        ['high', 'base'].forEach(function (t) {
+          Object.keys(tiers[t] || {}).forEach(function (k) {
+            if (k.indexOf(activePrefix) === 0 || k.indexOf(':') < 0) delete tiers[t][k];
+          });
+        });
       } else {
         state.headSculpt = {};
+        state.headSculptTiers = { high: {}, base: {} };
       }
+      onStrokeCommit('sculpt_reset');
       setStatusText('Reset sculpted head offsets to base anatomy.');
     }
 
@@ -2136,6 +2202,9 @@
         var delta = (positions[oi] - cache.basePositions[oi]) / hScale;
         offsets[oi] = isFinite(delta) ? delta : 0;
       }
+      var activeTier = getSubdTier();
+      var tiersMap = ensureHeadSculptTiers();
+      tiersMap[activeTier][sculptKey] = new Float32Array(offsets);
 
       mesh.updateVerticesData(BABYLON.VertexBuffer.PositionKind, positions, true);
       computeNormalsInto(positions, cache.indices, cache.workNormals);
@@ -2259,7 +2328,8 @@
             applyBrushTick(moveHit);
           }
         } else if (pType === BABYLON.PointerEventTypes.POINTERUP || pType === BABYLON.PointerEventTypes.POINTERDOUBLETAP) {
-          if (strokeState.open) {
+          var wasOpen = strokeState.open;
+          if (wasOpen) {
             var camUp = getCamera ? getCamera() : null;
             var canvas = getCanvas ? getCanvas() : null;
             if (camUp && canvas) camUp.attachControl(canvas, true);
@@ -2268,6 +2338,9 @@
           strokeState.activeMesh = null;
           strokeState.prevBindPoint = null;
           strokeState.prevWorldPoint = null;
+          if (wasOpen) {
+            onStrokeCommit('sculpt_stroke');
+          }
         }
       });
     }
