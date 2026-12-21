@@ -338,6 +338,11 @@ _TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                     "default": True,
                     "description": "Include head internal anatomy layers in the exported GLB.",
                 },
+                "include_morph_targets": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Include unbaked active body slider morph targets in the exported GLB.",
+                },
                 "include_morphs": {
                     "type": ["boolean", "null"],
                     "description": "Include glTF morph targets in the exported GLB.",
@@ -804,6 +809,7 @@ def _export_run(arguments: dict[str, Any]) -> dict[str, Any]:
             body_plan=arguments.get("body_plan"),
             strict_parts=bool(arguments.get("strict_parts", True)),
             include_anatomy_layers=bool(arguments.get("include_anatomy_layers", True)),
+            include_morph_targets=bool(arguments.get("include_morph_targets", False)),
             include_morphs=(
                 bool(arguments["include_morphs"])
                 if "include_morphs" in arguments and arguments["include_morphs"] is not None
@@ -818,6 +824,7 @@ def _export_run(arguments: dict[str, Any]) -> dict[str, Any]:
         "character_id": report.character_id,
         "base_id": report.base_id,
         "head_base_id": report.head_base_id,
+        "export_scale": report.export_scale,
         "glb_path": report.glb_path,
         "stl_path": report.stl_path,
         "base_stl_path": report.base_stl_path,

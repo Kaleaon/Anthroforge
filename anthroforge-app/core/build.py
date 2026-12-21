@@ -52,6 +52,7 @@ from .character import Character
 from .errors import EXPORT_VALIDATION, LICENCE_TIER, GeometryError, LicenceError
 from .fur import FurLibrary
 from .geometry import (
+    _triangle_cross,
     build_gltf_material_spec,
     compute_vertex_normals,
     DEFAULT_FIELD_ORDER,
@@ -77,12 +78,15 @@ from .markings import bake_character_surface_maps, generate_eye_texture_png
 from .materials import MaterialRegistry, is_hex_color
 from .print_stl import build_print_stl, load_glb_meshes
 from .rig import (
+    CONTRACT_BONES,
+    RIG_PARENTS,
     RigSpec,
     assemble_part_primitives,
     clean_nondegenerate_triangles,
     compute_seam_unified_weights,
     frame1_delta_to_gltf_yup,
     frame1_to_gltf_yup,
+    reseat_joints,
 )
 from .sliders import (
     ClampWarning,
@@ -432,6 +436,7 @@ class BuildReport:
     new_degenerate_faces: int | None = None
     body_volume_m3: float | None = None
     nonfinite_vertices: int = 0
+    export_scale: float = 1.0
     export_format: str = "glb"
     print_profile: str | None = None
     material_ids: list[str] = field(default_factory=list)
@@ -589,6 +594,7 @@ def run_qa_gauntlet(
     *,
     role: str = "avatar",
     reference: str | Path | None = None,
+    strict_character: bool = False,
 ) -> dict | None:
     """Run the QA gauntlet on one GLB in process and return its verdict summary,
     or None when the gauntlet is not available on this machine."""
@@ -601,10 +607,12 @@ def run_qa_gauntlet(
         validator = _load_qa_validator(qa_script)
         if validator is None:
             return None
+        kwargs: dict[str, Any] = {"role": role}
         if reference is not None:
-            data = validator.validate(str(glb_path), role=role, reference=reference)
-        else:
-            data = validator.validate(str(glb_path), role=role)
+            kwargs["reference"] = reference
+        if strict_character:
+            kwargs["strict_character"] = True
+        data = validator.validate(str(glb_path), **kwargs)
     except Exception as exc:
         return {
             "error": f"{type(exc).__name__}: {exc}"[-500:],
@@ -1006,6 +1014,24 @@ def _resolve_head_sliders(
     return head_vals, preset_warnings
 
 
+def _resolve_export_scale(character: Character) -> float:
+    """Extract validated uniform export scale from ``character.species_preset``."""
+    sp = character.species_preset
+    if isinstance(sp, dict) and sp.get("export_scale") is not None:
+        try:
+            scale = float(sp["export_scale"])
+        except (TypeError, ValueError) as exc:
+            raise GeometryError(
+                f"character {character.id!r}: invalid export_scale {sp['export_scale']!r}"
+            ) from exc
+        if not np.isfinite(scale) or scale <= 0.0:
+            raise GeometryError(
+                f"character {character.id!r}: export_scale must be finite and > 0, got {scale!r}"
+            )
+        return scale
+    return 1.0
+
+
 def provenance_tier(provenance: dict[str, Any] | None) -> str:
     """Classify a slider record's provenance dict into a canonical tier:
     ``'study-only'``, ``'reference-only'``, ``'build'``, or ``'unknown'``."""
@@ -1209,6 +1235,7 @@ def build_character(
     strict_parts: bool = True,
     texture_size: int | None = None,
     include_anatomy_layers: bool = True,
+    include_morph_targets: bool = False,
     include_morphs: bool | None = None,
     profile: str = "glb",
 ) -> BuildReport:
@@ -1454,12 +1481,14 @@ def build_character(
     min_all_dot = float(dots.min()) if len(dots) else None
     if head_res is not None and min_all_dot is not None:
         min_all_dot = min(min_all_dot, head_res.min_surface_dot)
-    pos_yup = export_positions(positions)
+    pos_yup_unscaled = export_positions(positions)
+    # export_positions permutes (x, y, z) -> (x, z, y) with det = -1, so
+    # (P a) x (P b) = -P (a x b). Reuse body_def_cross for signed_volume & vertex normals.
     body_def_cross_yup = -body_def_cross[:, [0, 2, 1]]
     body_tris = base.triangles[base.body_face_mask]
     body_volume_m3 = (
         signed_volume(
-            pos_yup,
+            pos_yup_unscaled,
             body_tris,
             face_cross=body_def_cross_yup[base.body_face_mask],
         )
@@ -1489,7 +1518,7 @@ def build_character(
             ),
         )
 
-    # 4. Conformance Stamp, Credits File, & Skinned + PBR + Multi-Node GLB Export
+    # 4. Conformance Stamp, Credits File, & Skinned + PBR + Multi-Node Grounded & Scaled Y-Up GLB Export
     conformance = "broken" if geometry_broken else ("study" if prov.tier == "study" else "clean")
     base_attr, base_sa = is_attributed_licence(base.record.get("provenance") if isinstance(base.record, dict) else None)
     head_attr, head_sa = is_attributed_licence(
@@ -1521,15 +1550,82 @@ def build_character(
         "credits_file": credits_file.name if credits_file is not None else None,
     }
 
-    # Keep exact export_positions(positions) Y-up coordinates (pelvis near Y=0)
-    # and anchor the 36-bone rig root at y_offset=z_floor so body, head_mount,
-    # skeleton, and attached parts share one aligned coordinate frame.
-    z_slice = base.positions[:base.body_end, 2] if base.body_end > 0 else base.positions[:, 2]
-    z_floor = float(z_slice.min()) if len(z_slice) else 0.0
+    export_scale = _resolve_export_scale(character)
+    y_ground_shift = float(positions[:, 2].min()) if len(positions) else 0.0
+    pos_yup = pos_yup_unscaled.astype(np.float64, copy=True)
+    pos_yup[:, 1] -= y_ground_shift
+    if export_scale != 1.0:
+        pos_yup *= export_scale
 
-    rig, skin_dict, joints_0, weights_0 = _cached_rig_and_weights(base.positions, z_floor)
+    # When include_morph_targets=True, emit exact unbaked active body slider fields (fld.at(1.0)).
+    # Otherwise retain the default LIN/SAG morph targets scaled to export_scale.
+    if include_morph_targets:
+        morph_targets = []
+        morph_weights = []
+        for sid in sorted(effective.sliders):
+            if sid.startswith("head.") or abs(float(effective.sliders[sid])) < 1e-12:
+                continue
+            rec = library.sliders.find(sid)
+            inst = (rec.instances or {}).get(base.id) if rec else None
+            if inst is None:
+                continue
+            variant = belly_variant if sid == "body.belly.protrusion" else None
+            fld = _cached_build_load_instance(
+                sid,
+                inst,
+                base.id,
+                base.n_verts,
+                WORKSPACE_ROOT,
+                variant=variant,
+                source_verts=base.source_n_verts,
+            )
+            delta_yup = frame1_delta_to_gltf_yup(fld.at(1.0)) * export_scale
+            morph_targets.append({
+                "name": sid,
+                "positions": np.ascontiguousarray(delta_yup, dtype=np.float32),
+            })
+            morph_weights.append(0.0)
+    elif export_scale != 1.0 and morph_targets:
+        morph_targets = [
+            {
+                "name": mt["name"],
+                "positions": np.ascontiguousarray(mt["positions"] * np.float32(export_scale), dtype=np.float32),
+            }
+            for mt in morph_targets
+        ]
 
-    # Assemble validated character.parts onto the 36-bone rig
+    has_prebaked_rig = (
+        base.skin_joints is not None
+        and base.skin_weights is not None
+        and base.joint_landmark_indices is not None
+        and base.joint_landmark_offsets is not None
+    )
+    if has_prebaked_rig:
+        joint_positions_f1 = reseat_joints(
+            positions,
+            base.joint_landmark_indices,
+            base.joint_landmark_offsets,
+        )
+        jp_yup_unscaled = export_positions(joint_positions_f1).astype(np.float64)
+        jp_yup_unscaled[:, 1] -= y_ground_shift
+        rig_unscaled = RigSpec.from_world_positions(jp_yup_unscaled, height_scale=1.0)
+        if export_scale != 1.0:
+            rig = RigSpec.from_world_positions(jp_yup_unscaled * export_scale, height_scale=export_scale)
+        else:
+            rig = rig_unscaled
+        joints_0 = base.skin_joints.astype(np.uint16, copy=False)
+        weights_0 = base.skin_weights.astype(np.float32, copy=False)
+        skin_dict = rig.to_skin_dict(joints_0, weights_0)
+    else:
+        rig_unscaled, _, joints_0, weights_0 = _cached_rig_and_weights(base.positions, 0.0)
+        rig = (
+            RigSpec.canonical(height_scale=export_scale, y_offset=0.0)
+            if export_scale != 1.0
+            else rig_unscaled
+        )
+        skin_dict = rig.to_skin_dict(joints_0, weights_0)
+
+    # Assemble validated character.parts onto the grounded 36-bone rig (and apply export_scale)
     extra_primitives: list[dict[str, Any]] = []
     assembled_parts: list[dict[str, Any]] = []
     for resolved in anat.resolved_parts:
@@ -1539,7 +1635,10 @@ def build_character(
         mesh_paths = library.anatomy.resolve_mesh_paths(pid, slot=slot)
         if manifest is None or not mesh_paths:
             continue
-        part_prims = assemble_part_primitives(pid, slot, manifest, mesh_paths, rig)
+        part_prims = assemble_part_primitives(pid, slot, manifest, mesh_paths, rig_unscaled)
+        if export_scale != 1.0:
+            for pp in part_prims:
+                pp["positions"] = np.asarray(pp["positions"], dtype=np.float64) * export_scale
         extra_primitives.extend(part_prims)
         assembled_parts.append({
             "part": pid,
@@ -1559,7 +1658,20 @@ def build_character(
                 continue
             h_arr = mp.positions if head_is_neutral else head_res.meshes[mname]
             head_glb_meshes[mname] = (h_arr, mp.triangles)
-        head_mount = head_base.neck_mount
+        if head_base.neck_mount is not None:
+            hm = dict(head_base.neck_mount)
+            if "translation" in hm:
+                tx, ty_d, tz_h = (float(x) for x in hm["translation"])
+                hm["translation"] = [
+                    tx * export_scale,
+                    ty_d * export_scale,
+                    (tz_h - y_ground_shift) * export_scale,
+                ]
+            if "scale" in hm:
+                hm["scale"] = [float(x) * export_scale for x in hm["scale"]]
+            elif export_scale != 1.0:
+                hm["scale"] = [export_scale, export_scale, export_scale]
+            head_mount = hm
 
     export_pos = positions
     export_pos_yup = pos_yup
@@ -1572,7 +1684,12 @@ def build_character(
         )
         m_weights = _morph_weights_for_effective(m_targets, m_spec_map, effective.sliders)
         export_pos = base.positions
-        export_pos_yup = export_positions(base.positions)
+        base_y_ground = float(base.positions[:, 2].min()) if len(base.positions) else 0.0
+        export_pos_yup = export_positions(base.positions).astype(np.float64, copy=True)
+        export_pos_yup[:, 1] -= base_y_ground
+        if export_scale != 1.0:
+            export_pos_yup *= export_scale
+            m_targets = [(name, delta * export_scale) for name, delta in m_targets]
         prim_morph_targets = None
         glb_morph_targets = m_targets
         glb_morph_weights = m_weights
@@ -1674,7 +1791,7 @@ def build_character(
         if cand.is_file():
             ref_pkg = cand
     qa = (
-        run_qa_gauntlet(glb, reference=ref_pkg)
+        run_qa_gauntlet(glb, reference=ref_pkg, strict_character=True)
         if (run_qa and profile == "glb")
         else None
     )
@@ -1726,6 +1843,7 @@ def build_character(
         new_degenerate_faces=new_degenerate_faces,
         body_volume_m3=body_volume_m3,
         nonfinite_vertices=nonfinite_vertices,
+        export_scale=export_scale,
         export_format="glb",
         material_ids=material_ids,
         marking_layers=marking_layers,
