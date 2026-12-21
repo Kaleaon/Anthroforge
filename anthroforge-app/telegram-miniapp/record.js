@@ -164,6 +164,8 @@
     var storedSpeciesKey = null;
     var storedFur = {};
     var storedUnmappedSliders = null;
+    var storedCanonicalParts = [];
+    var lastWarnings = [];
     var lastAdultBlockNotice = null;
 
     function resetSection(target, source) {
@@ -204,6 +206,16 @@
             }
             return { slot: slot, part: partId };
           });
+      if (Array.isArray(storedCanonicalParts) && storedCanonicalParts.length) {
+        storedCanonicalParts.forEach(function (entry) {
+          var alreadyPresent = parts.some(function (p) {
+            return p && entry && p.slot === entry.slot && p.part === entry.part;
+          });
+          if (!alreadyPresent) {
+            parts.push(cloneJson(entry));
+          }
+        });
+      }
 
       var rawName = typeof opts.getName === 'function' ? opts.getName() : storedName;
       var name = (typeof rawName === 'string' && rawName.trim())
@@ -290,6 +302,7 @@
       if (record.version !== undefined && record.version !== 1) {
         throw new Error('unsupported character record version: ' + record.version);
       }
+      lastWarnings = [];
 
       var adultEnabled = !!(state.adultContentEnabled);
       var blockedAdultParts = [];
@@ -383,6 +396,7 @@
       // 3. Restore canonical sliders + bodyslide inverse mappings.
       var vocab = getVocabulary();
       var core = {};
+      var unknownImported = [];
       Object.keys(sliders).forEach(function (cid) {
         var inv = (vocab && typeof vocab.canonicalToWebSlider === 'function')
           ? vocab.canonicalToWebSlider(cid)
@@ -394,11 +408,23 @@
           } else {
             core[cid] = sliders[cid];
           }
+        } else if (vocab && typeof vocab.isCanonicalSlider === 'function' && !vocab.isCanonicalSlider(cid)) {
+          if (!storedUnmappedSliders) storedUnmappedSliders = {};
+          storedUnmappedSliders[cid] = sliders[cid];
+          unknownImported.push(cid);
         } else {
           core[cid] = sliders[cid];
         }
       });
       state.coreSliders = core;
+      if (unknownImported.length) {
+        var warnMsg = 'Quarantined ' + unknownImported.length +
+          ' unknown slider(s) under identity.unmapped_sliders: ' + unknownImported.join(', ');
+        lastWarnings.push(warnMsg);
+        if (!(applyOpts && applyOpts.silentToast) && typeof opts.toast === 'function') {
+          opts.toast('⚠️ ' + warnMsg);
+        }
+      }
 
       // 4. Restore base body, colors/finish, equipped parts, and bone poses.
       if (identity.base_body && VALID_BASE_BODIES.indexOf(identity.base_body) >= 0) {
@@ -412,6 +438,31 @@
       }
 
       var studioLoader = global.AFStudioLoader || null;
+      if (identity.equipped && typeof identity.equipped === 'object' && !Array.isArray(identity.equipped) && state.equipped) {
+        Object.keys(identity.equipped).forEach(function (slot) {
+          if (slot in state.equipped && typeof identity.equipped[slot] === 'string' && identity.equipped[slot]) {
+            var pid = identity.equipped[slot];
+            var isAdultSlotPart = (slot === 'pelvis' && isAdultPelvisPart(pid))
+              || (studioLoader && typeof studioLoader.isPartAdultOnly === 'function' && studioLoader.isPartAdultOnly(pid));
+            if (!adultEnabled && isAdultSlotPart) {
+              blockedAdultParts.push(pid);
+              state.equipped[slot] = SFW_PELVIS_PART;
+            } else {
+              state.equipped[slot] = pid;
+            }
+          }
+        });
+      }
+      storedCanonicalParts = [];
+      (record.parts || []).forEach(function (entry) {
+        if (!entry || typeof entry !== 'object') return;
+        var isWebSlot = vocab && typeof vocab.isWebEquippedSlot === 'function'
+          ? vocab.isWebEquippedSlot(entry.slot)
+          : (state.equipped && entry.slot in state.equipped);
+        if (!isWebSlot) {
+          storedCanonicalParts.push(cloneJson(entry));
+        }
+      });
       if (studioLoader && typeof studioLoader.restoreEquippedParts === 'function') {
         (record.parts || []).forEach(function (entry) {
           if (!entry || !entry.slot || !entry.part) return;
@@ -544,13 +595,24 @@
 
       function finishSuccess(record) {
         var label = record.name || 'character';
-        if (importStatus) {
-          importStatus.textContent = lastAdultBlockNotice
-            ? '✅ Imported ' + label + ' — ' + lastAdultBlockNotice
-            : '✅ Imported ' + label + ' — ' + Object.keys(record.sliders || {}).length + ' sliders.';
-        }
-        if (typeof toastFn === 'function') {
-          toastFn(lastAdultBlockNotice || ('✅ Imported ' + label));
+        var warnings = lastWarnings.slice();
+        if (warnings.length) {
+          var suffix = lastAdultBlockNotice ? ' (' + lastAdultBlockNotice + ')' : '';
+          if (importStatus) {
+            importStatus.textContent = '⚠️ Imported ' + label + ' with warning: ' + warnings.join('; ') + suffix;
+          }
+          if (typeof toastFn === 'function') toastFn('⚠️ Imported ' + label + ' — ' + warnings[0]);
+        } else if (lastAdultBlockNotice) {
+          if (importStatus) {
+            importStatus.textContent = '✅ Imported ' + label + ' — ' + lastAdultBlockNotice;
+          }
+          if (typeof toastFn === 'function') toastFn(lastAdultBlockNotice);
+        } else {
+          if (importStatus) {
+            importStatus.textContent = '✅ Imported ' + label +
+              ' — ' + Object.keys(record.sliders || {}).length + ' sliders.';
+          }
+          if (typeof toastFn === 'function') toastFn('✅ Imported ' + label);
         }
         if (importModal && importModal.classList) {
           setTimeout(function () { importModal.classList.add('hidden'); }, 900);
@@ -563,7 +625,7 @@
           var raw = ((importCode && importCode.value) || '').trim();
           if (!raw && importPreset && importPreset.value) raw = importPreset.value;
           if (!raw) throw new Error('paste a share code or pick a preset');
-          var record = await importText(raw);
+          var record = await importText(raw, { silentToast: true });
           return finishSuccess(record);
         } catch (err) {
           if (importStatus) {
@@ -618,6 +680,7 @@
       importFile: importFile,
       bindImportModal: bindImportModal,
       getCharacterId: function () { return charId; },
+      getLastWarnings: function () { return lastWarnings.slice(); },
       getLastAdultBlockNotice: function () { return lastAdultBlockNotice; },
       setCharacterId: function (id) {
         if (typeof id === 'string' && SAFE_CHAR_ID.test(id)) charId = id;

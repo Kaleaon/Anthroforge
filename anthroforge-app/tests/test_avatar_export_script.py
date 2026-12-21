@@ -19,7 +19,7 @@ def _constants():
         if isinstance(node, ast.Assign):
             for target in node.targets:
                 if isinstance(target, ast.Name) and target.id in {
-                    "BONE_RENAME", "REQUIRED_HUMANOID", "GENITAL_BONES",
+                    "BONE_RENAME", "REQUIRED_HUMANOID", "PROFILE_EXPORT_FLAGS", "GENITAL_BONES",
                 }:
                     found[target.id] = ast.literal_eval(node.value)
     return found
@@ -61,6 +61,22 @@ def test_humanoid_required_bones_have_unique_source_bones():
     # Unity Humanoid requires a unique transform for each mapped body bone.
     required_sources = [source for source, target in mapping.items() if target in required]
     assert len(required_sources) == len(set(required_sources))
+
+
+def test_profile_export_flags_are_distinct_across_vrchat_unity_and_unreal():
+    values = _constants()
+    profiles = values["PROFILE_EXPORT_FLAGS"]
+    assert set(profiles) == {"vrchat", "unity", "unreal"}
+    assert profiles["vrchat"] != profiles["unity"]
+    assert profiles["vrchat"] != profiles["unreal"]
+    assert profiles["unity"] != profiles["unreal"]
+    # Unreal uses Z-up + ROOT armature node; Unity/VRChat use Y-up + NULL armature node
+    assert profiles["unreal"]["axis_up"] == "Z"
+    assert profiles["unreal"]["armature_nodetype"] == "ROOT"
+    assert profiles["vrchat"]["axis_up"] == "Y"
+    assert profiles["vrchat"]["embed_textures"] is True
+    assert profiles["unity"]["axis_up"] == "Y"
+    assert profiles["unity"]["apply_scale_options"] == "FBX_SCALE_UNITS"
 
 
 def test_vrchat_export_does_not_claim_sdk_readiness():
@@ -447,6 +463,7 @@ def test_mcp_export_run_reports_rigged_and_warns_if_unskinned(tmp_path, monkeypa
             character_id="unskinned_test",
             base_id="test_base",
             head_base_id="test_head",
+            export_scale=1.0,
             glb_path=str(unskinned_out),
             stl_path=None,
             base_stl_path=None,
