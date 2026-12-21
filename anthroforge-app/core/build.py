@@ -185,7 +185,7 @@ _LIBRARY_CACHE: dict[str, _CachedLibraryEntry] = {}
 _LIBRARY_PATH_CACHE: dict[str, str] = {}
 _SKIN_WEIGHTS_CACHE: dict[tuple[int, float], tuple[RigSpec, dict[str, Any], np.ndarray, np.ndarray]] = {}
 _SUBMESH_TOPO_CACHE: dict[
-    tuple[int, int, str], tuple[np.ndarray, np.ndarray, np.ndarray]
+    tuple[int, int, str], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]
 ] = {}
 _MORPH_DELTA_YUP_CACHE: dict[int, np.ndarray] = {}
 _MORPH_SLICE_CACHE: dict[tuple[int, int], np.ndarray] = {}
@@ -433,6 +433,9 @@ class Library:
             _LIBRARY_CACHE.clear()
             _LIBRARY_PATH_CACHE.clear()
             _SUBMESH_TOPO_CACHE.clear()
+            _SKIN_WEIGHTS_CACHE.clear()
+            _MORPH_DELTA_YUP_CACHE.clear()
+            _MORPH_SLICE_CACHE.clear()
 
 
 @dataclass
@@ -700,12 +703,6 @@ def run_qa_gauntlet(
     return out
 
 
-_SUBMESH_TOPO_CACHE: dict[tuple[int, int, bytes], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
-
-
-_SUBMESH_TOPO_CACHE: dict[tuple[int, int, str], tuple[np.ndarray, np.ndarray, np.ndarray | None, np.ndarray, np.ndarray]] = {}
-
-
 def _extract_group_submesh(
     positions: np.ndarray,
     normals: np.ndarray,
@@ -727,21 +724,25 @@ def _extract_group_submesh(
     cached = None
     if can_cache:
         with _LIBRARY_CACHE_LOCK:
-            entry = _SUBMESH_TOPO_CACHE.get(key)
-            if entry is not None and entry[0] is triangles and entry[1] is uv_triangles:
-                cached = entry[2:]
+            cand = _SUBMESH_TOPO_CACHE.get(key)
+            if cand is not None and cand[0] is triangles and cand[1] is uv_triangles:
+                cached = cand
     if cached is not None:
-        sub_tris, sub_uv_tris, used_verts = cached
+        _, _, sub_tris, sub_uv_tris, used_verts = cached
     else:
         sub_tris_global = triangles[face_mask]
         sub_uv_tris = np.ascontiguousarray(uv_triangles[face_mask])
         n_verts = len(positions)
         used = np.zeros(n_verts, dtype=bool)
         used[sub_tris_global] = True
-        used_verts = np.flatnonzero(used)
-        remap = np.empty(n_verts, dtype=np.int64)
-        remap[used_verts] = np.arange(len(used_verts), dtype=np.int64)
-        sub_tris = np.ascontiguousarray(remap[sub_tris_global])
+        if used.all():
+            used_verts = np.arange(n_verts, dtype=np.int64)
+            sub_tris = np.ascontiguousarray(sub_tris_global)
+        else:
+            used_verts = np.flatnonzero(used)
+            remap = np.empty(n_verts, dtype=np.int64)
+            remap[used_verts] = np.arange(len(used_verts), dtype=np.int64)
+            sub_tris = np.ascontiguousarray(remap[sub_tris_global])
         if can_cache:
             sub_tris.setflags(write=False)
             sub_uv_tris.setflags(write=False)
@@ -749,13 +750,7 @@ def _extract_group_submesh(
             with _LIBRARY_CACHE_LOCK:
                 if len(_SUBMESH_TOPO_CACHE) >= 64:
                     _SUBMESH_TOPO_CACHE.pop(next(iter(_SUBMESH_TOPO_CACHE)))
-                _SUBMESH_TOPO_CACHE[key] = (
-                    triangles,
-                    uv_triangles,
-                    sub_tris,
-                    sub_uv_tris,
-                    used_verts,
-                )
+                _SUBMESH_TOPO_CACHE[key] = (triangles, uv_triangles, sub_tris, sub_uv_tris, used_verts)
     sub_pos = positions[used_verts]
     sub_nrm = normals[used_verts]
     return sub_pos, sub_nrm, sub_tris, sub_uv_tris, used_verts
