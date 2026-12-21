@@ -122,7 +122,7 @@ def test_all_15_canonical_presets_pass_evaluate_character():
     app_root = Path(__file__).resolve().parent.parent
     lib = Library.load(app_root / "library")
     presets = sorted((app_root / "library" / "presets").glob("*.afchar.json"))
-    assert len(presets) == 15
+    assert len(presets) == 18
     for path in presets:
         char = Character.load(path)
         report, _ = evaluate_character(char, lib)

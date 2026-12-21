@@ -57,6 +57,14 @@ class SpeciesProfileValidationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "integer from 1 to 4"):
                 validate(root)
 
+    def test_non_serpentine_species_support_plan_naga(self):
+        data = json.loads((ROOT / "species_profiles.v1.json").read_text(encoding="utf-8"))
+        by_id = {p["id"]: p for p in data["profiles"]}
+        self.assertIn("plan.naga", by_id["species.canid.wolf"]["supported_plans"])
+        self.assertIn("plan.naga", by_id["species.draconic.drake"]["supported_plans"])
+        summary = validate(ROOT)
+        self.assertEqual(summary["species_profiles"], 6)
+
 
 if __name__ == "__main__":
     unittest.main()

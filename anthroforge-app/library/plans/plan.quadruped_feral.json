@@ -1,0 +1,66 @@
+{
+  "format": "anthroforge.body-plan",
+  "version": 1,
+  "id": "plan.quadruped_feral",
+  "label": "Feral Quadruped",
+  "leg_count": 4,
+  "posture": "quadruped",
+  "root": {
+    "bone": "Pelvis",
+    "pelvis_role": "rear-pelvis",
+    "root_height_policy": "solve-from-leg-pairs",
+    "ground_contact": "four-contact"
+  },
+  "axial": {
+    "upright_chain": null,
+    "barrel_chain": ["Pelvis", "Spine1", "Chest", "Neck", "Head"],
+    "serpent_chain": null
+  },
+  "limb_sets": [
+    {
+      "role": "foreleg",
+      "side": "L/R",
+      "chain": "foreleg",
+      "length_scale_key": "plan.foreleg.length",
+      "contact": "paw_or_hoof"
+    },
+    {
+      "role": "hindleg",
+      "side": "L/R",
+      "chain": "hindleg",
+      "length_scale_key": "plan.hindleg.length",
+      "contact": "paw_or_hoof"
+    }
+  ],
+  "tail": {
+    "role": "appendage",
+    "chain": "tail",
+    "segments": "3-8"
+  },
+  "locomotion": {
+    "set": "quadruped",
+    "required": ["stand", "walk", "trot", "gallop", "turn", "lie"],
+    "layered": ["head-face", "wing"]
+  },
+  "sockets": {
+    "supported": [
+      "ear.L", "ear.R", "eye.L", "eye.R", "brow", "muzzle", "nose", "jaw",
+      "teeth.upper", "teeth.lower", "head.top", "hair", "neck.ruff", "back",
+      "wing.wither.L", "wing.wither.R", "leg.fore.L", "leg.fore.R",
+      "leg.hind.L", "leg.hind.R", "tail.base", "pelvis.genital",
+      "free.1", "free.2", "free.3", "free.4"
+    ],
+    "excluded_slots": ["armL", "armR", "arm.L", "arm.R"]
+  },
+  "slider_policy": {
+    "shared": ["head.*"],
+    "per_plan_instance": ["plan.foreleg.length", "plan.hindleg.length", "body.*"],
+    "unsupported": ["serpent.length", "serpent.girth"]
+  },
+  "export": {
+    "unity": "generic",
+    "unreal": "generic",
+    "vrchat": "generic",
+    "generic": "generic"
+  }
+}

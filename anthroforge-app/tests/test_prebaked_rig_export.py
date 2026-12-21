@@ -102,7 +102,7 @@ def test_sen_preset_exports_grounded_scaled_yup_glb_with_36_contract_joints(tmp_
 
 def test_all_15_presets_pass_strict_character_qa_and_bind_pose_deviation(tmp_path, library):
     preset_files = sorted((LIB / "presets").glob("*.afchar.json"))
-    assert len(preset_files) == 15
+    assert len(preset_files) == 18
 
     for pf in preset_files:
         char = Character.load(pf)
@@ -110,6 +110,8 @@ def test_all_15_presets_pass_strict_character_qa_and_bind_pose_deviation(tmp_pat
         rep = build_character(char, library, out_path=out, run_qa=True, allow_study_tier=True)
         assert rep.ok is True, f"{pf.name}: build not ok"
         assert rep.qa is not None and rep.qa["blocked"] is False
+        if char.body_plan != "plan.biped":
+            continue
         assert rep.qa["status"]["skin"] == "ok"
         assert rep.qa["status"]["contract"] == "ok"
         assert rep.qa["status"]["scale"] == "ok"

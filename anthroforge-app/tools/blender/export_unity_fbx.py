@@ -1,9 +1,16 @@
 #!/usr/bin/env python3
-"""Convert an AnthroForge skinned GLB/VRM into a Unity/VRChat-ready FBX.
+"""Convert an AnthroForge skinned GLB/VRM into a Unity/VRChat/Unreal-ready FBX.
 
 Run with Blender 5.2+ (native Blender 5.x APIs):
-  blender --background --python export_unity_fbx.py -- \\
+  blender --background --python export_unity_fbx.py -- \
       --input avatar.glb --output avatar_vrchat.fbx --profile vrchat-pc
+  blender --background --python export_unity_fbx.py -- \
+      --input naga.glb --output naga_generic.fbx --profile generic
+
+Supports both ``humanoid`` (biped Unity/VRChat Humanoid rename) and ``generic``
+(non-biped centaur, feral quadruped, and naga rigs preserved without fabricating
+fake humanoid limbs). In ``--rig-mode auto`` (the default), non-biped armatures
+automatically select the ``generic`` rig profile.
 
 Supports the unified 54-bone Unity/VRM Humanoid rig contract (including
 clavicles, LeftEye, RightEye, Jaw, and 30 articulated finger joints), strips
@@ -19,7 +26,10 @@ import json
 import sys
 from pathlib import Path
 
-import bpy
+try:
+    import bpy
+except ImportError:  # pragma: no cover - allows static/unit tests outside Blender
+    bpy = None
 
 # Legacy AnthroForge -> canonical Unity/VRM 54-Humanoid bone rename map.
 # Canonical joint names are preserved 1:1 when already present.
@@ -86,6 +96,11 @@ REQUIRED_HUMANOID = (
     "RightUpperArm", "RightLowerArm", "RightHand", "LeftUpperLeg", "LeftLowerLeg",
     "LeftFoot", "RightUpperLeg", "RightLowerLeg", "RightFoot",
 )
+NON_BIPED_MARKERS = {
+    "plan.naga": ("Serpent_1", "Serpent_2"),
+    "plan.quadruped_taur": ("BarrelRoot", "RearPelvis"),
+    "plan.quadruped_feral": ("ForeHip_L", "HindHip_L"),
+}
 PROFILE_EXPORT_FLAGS = {
     "vrchat": {
         "apply_unit_scale": True,
@@ -164,6 +179,155 @@ HUMANOID_54_BONES = (
     "RightRingProximal", "RightRingIntermediate", "RightRingDistal",
     "RightLittleProximal", "RightLittleIntermediate", "RightLittleDistal",
 )
+
+_BIPED_REQUIRED_SOURCES = {
+    source for source, target in BONE_RENAME.items() if target in REQUIRED_HUMANOID
+}
+
+def detect_body_plan(bone_names: set[str]) -> str:
+    """Infer the AnthroForge body plan from an armature's bone names."""
+    if any(b in bone_names for b in NON_BIPED_MARKERS["plan.naga"]):
+        return "plan.naga"
+    if any(b in bone_names for b in NON_BIPED_MARKERS["plan.quadruped_taur"]):
+        return "plan.quadruped_taur"
+    if any(b in bone_names for b in NON_BIPED_MARKERS["plan.quadruped_feral"]):
+        return "plan.quadruped_feral"
+    if set(REQUIRED_HUMANOID).issubset(bone_names) or _BIPED_REQUIRED_SOURCES.issubset(bone_names):
+        return "plan.biped"
+    return "plan.generic"
+
+
+def select_rig_mode(
+    bone_names: set[str],
+    *,
+    profile: str = "vrchat-pc",
+    rig_mode: str = "auto",
+) -> tuple[str, str]:
+    """Resolve ``(effective_rig_mode, detected_body_plan)``.
+
+    Non-biped skeletons (naga, feral quadruped, centaur taur) automatically
+    select ``generic`` when ``rig_mode == 'auto'`` so they export cleanly
+    without crashing on missing humanoid arms/legs.
+    """
+    detected_plan = detect_body_plan(bone_names)
+    if profile == "generic" or rig_mode == "generic":
+        return "generic", detected_plan
+    if rig_mode == "humanoid":
+        return "humanoid", detected_plan
+    # auto mode: humanoid only when the required biped bone set is present and
+    # no non-biped plan bones are present.
+    if detected_plan == "plan.biped":
+        return "humanoid", detected_plan
+    return "generic", detected_plan
+
+
+def build_avatar_report(
+    *,
+    profile: str,
+    rig_mode: str,
+    detected_plan: str,
+    source: Path,
+    output: Path,
+    mesh_count: int,
+    armature_name: str,
+    final_names: set[str],
+    missing_humanoid: list[str],
+    total_tris: int = 0,
+    total_mats: int = 0,
+    missing_54: list[str] | None = None,
+    head_morphs: int = 0,
+    body_morphs: int = 0,
+    adult_content_enabled: bool = False,
+    stripped_genital_bones: list[str] | None = None,
+    genital_bones_present: list[str] | None = None,
+    export_flags: dict | None = None,
+) -> dict:
+    """Build the honest companion ``.avatar-report.json`` payload."""
+    stripped_gen = list(stripped_genital_bones or [])
+    present_gen = (
+        sorted(final_names & set(GENITAL_BONES))
+        if genital_bones_present is None
+        else list(genital_bones_present)
+    )
+    resolved_export_flags = (
+        dict(export_flags)
+        if export_flags is not None
+        else dict(PROFILE_EXPORT_FLAGS.get(profile, PROFILE_EXPORT_FLAGS["vrchat"]))
+    )
+    if rig_mode == "generic":
+        return {
+            "schema": "anthroforge.avatar-export/v2",
+            "profile": profile,
+            "rig_profile": "generic",
+            "detected_body_plan": detected_plan,
+            "source": str(source),
+            "output": str(output),
+            "format": "FBX",
+            "export_flags": resolved_export_flags,
+            "mesh_objects": mesh_count,
+            "triangles": total_tris,
+            "materials": total_mats,
+            "armature": armature_name,
+            "bone_count": len(final_names),
+            "bone_names": sorted(final_names),
+            "required_humanoid_bones": [],
+            "missing_humanoid_bones": [],
+            "mapped_bones": {},
+            "adult_content_enabled": bool(adult_content_enabled),
+            "stripped_genital_bones": stripped_gen,
+            "genital_bones_present": present_gen,
+            "status": "fbx_written_generic_rig_import_validation_required",
+            "not_provided": [
+                "Unity Humanoid Avatar retargeting (non-biped Generic rig exported natively)",
+                "ground-contact runtime IK solver (bind pose is baked)",
+                "target-engine import and animation retarget validation",
+            ],
+            "warning": (
+                "Generic FBX generation succeeded with native AnthroForge bones; "
+                "import as a Generic rig in Unity or Skeletal Mesh in Unreal."
+            ),
+        }
+    is_vrchat = profile in ("vrchat", "vrchat-pc", "vrchat-mobile")
+    missing_54_list = (
+        sorted(set(HUMANOID_54_BONES) - final_names)
+        if missing_54 is None
+        else list(missing_54)
+    )
+    return {
+        "schema": "anthroforge.avatar-export/v2",
+        "profile": profile,
+        "rig_profile": "humanoid",
+        "detected_body_plan": detected_plan,
+        "source": str(source),
+        "output": str(output),
+        "format": "FBX",
+        "export_flags": resolved_export_flags,
+        "mesh_objects": mesh_count,
+        "triangles": total_tris,
+        "materials": total_mats,
+        "armature": armature_name,
+        "bone_count": len(final_names),
+        "humanoid_54_mapped": 54 - len(missing_54_list),
+        "missing_humanoid_54_bones": missing_54_list,
+        "required_humanoid_bones": list(REQUIRED_HUMANOID),
+        "missing_humanoid_bones": missing_humanoid,
+        "head_blendshapes": head_morphs,
+        "body_blendshapes": body_morphs,
+        "mapped_bones": BONE_RENAME,
+        "adult_content_enabled": bool(adult_content_enabled),
+        "stripped_genital_bones": stripped_gen,
+        "genital_bones_present": present_gen,
+        "status": "fbx_written_unity_import_validation_required",
+        "not_provided": (
+            [
+                "Unity Humanoid Avatar configuration",
+                "VRChat SDK build and performance validation",
+            ]
+            if is_vrchat
+            else ["target-engine import and retarget validation"]
+        ),
+        "warning": "FBX generation succeeded; direct VRChat server upload still requires the VRChat SDK in Unity.",
+    }
 
 
 def strip_genital_weights_on_mesh(
@@ -244,9 +408,10 @@ def parse_args(argv: list[str] | None = None):
     p.add_argument("--output", required=True, type=Path)
     p.add_argument(
         "--profile",
-        choices=("vrchat", "vrchat-pc", "vrchat-mobile", "unity", "unreal"),
+        choices=("vrchat", "vrchat-pc", "vrchat-mobile", "unity", "unreal", "generic"),
         default="vrchat-pc",
     )
+    p.add_argument("--rig-mode", choices=("auto", "humanoid", "generic"), default="auto")
     p.add_argument(
         "--adult-content",
         action="store_true",
@@ -293,9 +458,9 @@ def _limit_and_normalize_weights(mesh_obj):
 def _count_mesh_tris(mesh_obj) -> int:
     mesh_obj.data.calc_loop_triangles()
     return len(mesh_obj.data.loop_triangles)
-
-
 def main():
+    if bpy is None:
+        raise RuntimeError("export_unity_fbx.py must be executed inside Blender Python (bpy unavailable).")
     args = parse_args()
     source, output = args.input.expanduser().resolve(), args.output.expanduser().resolve()
     if not source.is_file():
@@ -322,32 +487,45 @@ def main():
     if not args.adult_content:
         stripped_genital_bones = strip_genital_bones_from_armature(armature, meshes, bpy_mod=bpy)
     source_names = {b.name for b in armature.data.bones}
-    active_renames = {
-        old: new for old, new in BONE_RENAME.items()
-        if old in source_names and old != new and new not in source_names
-    }
-    if active_renames:
-        for obj in meshes:
-            for old, new in active_renames.items():
-                group = obj.vertex_groups.get(old)
-                if group:
-                    group.name = new
-        for bone in armature.data.bones:
-            if bone.name in active_renames:
-                bone.name = "__AF_TMP__" + bone.name
-        for old, new in active_renames.items():
-            bone = armature.data.bones.get("__AF_TMP__" + old)
-            if bone:
-                bone.name = new
+    rig_mode, detected_plan = select_rig_mode(
+        source_names, profile=args.profile, rig_mode=args.rig_mode
+    )
 
-    final_names = {b.name for b in armature.data.bones}
-    genital_present = sorted(final_names & set(GENITAL_BONES))
-    if not args.adult_content and genital_present:
-        raise RuntimeError("SFW FBX export retained genital bones: " + ", ".join(genital_present))
-    missing_humanoid = sorted(set(REQUIRED_HUMANOID) - final_names)
-    if missing_humanoid:
-        raise RuntimeError("Unity Humanoid mapping incomplete: " + ", ".join(missing_humanoid))
-    missing_54 = sorted(set(HUMANOID_54_BONES) - final_names)
+    missing_humanoid: list[str] = []
+    missing_54: list[str] = []
+    if rig_mode == "humanoid":
+        active_renames = {
+            old: new for old, new in BONE_RENAME.items()
+            if old in source_names and old != new and new not in source_names
+        }
+        if active_renames:
+            for obj in meshes:
+                for old, new in active_renames.items():
+                    group = obj.vertex_groups.get(old)
+                    if group:
+                        group.name = new
+            for bone in armature.data.bones:
+                if bone.name in active_renames:
+                    bone.name = "__AF_TMP__" + bone.name
+            for old, new in active_renames.items():
+                bone = armature.data.bones.get("__AF_TMP__" + old)
+                if bone:
+                    bone.name = new
+
+        final_names = {b.name for b in armature.data.bones}
+        genital_present = sorted(final_names & set(GENITAL_BONES))
+        if not args.adult_content and genital_present:
+            raise RuntimeError("SFW FBX export retained genital bones: " + ", ".join(genital_present))
+        missing_humanoid = sorted(set(REQUIRED_HUMANOID) - final_names)
+        if missing_humanoid:
+            raise RuntimeError("Unity Humanoid mapping incomplete: " + ", ".join(missing_humanoid))
+        missing_54 = sorted(set(HUMANOID_54_BONES) - final_names)
+    else:
+        # Generic rig profile: preserve native non-biped hierarchy without fake limbs.
+        final_names = set(source_names)
+        genital_present = sorted(final_names & set(GENITAL_BONES))
+        if not args.adult_content and genital_present:
+            raise RuntimeError("SFW FBX export retained genital bones: " + ", ".join(genital_present))
 
     # 2. Consolidate meshes per target profile
     if args.profile == "vrchat-mobile":
@@ -411,44 +589,30 @@ def main():
         object_types={"ARMATURE", "MESH"},
         **export_flags,
     )
-
-    is_vrchat = args.profile in ("vrchat", "vrchat-pc", "vrchat-mobile")
-    report = {
-        "schema": "anthroforge.avatar-export/v2",
-        "profile": args.profile,
-        "source": str(source),
-        "output": str(output),
-        "format": "FBX",
-        "export_flags": export_flags,
-        "mesh_objects": len(meshes),
-        "triangles": total_tris,
-        "materials": len(total_mats),
-        "armature": armature.name,
-        "bone_count": len(final_names),
-        "humanoid_54_mapped": 54 - len(missing_54),
-        "missing_humanoid_54_bones": missing_54,
-        "required_humanoid_bones": list(REQUIRED_HUMANOID),
-        "missing_humanoid_bones": missing_humanoid,
-        "head_blendshapes": head_morphs,
-        "body_blendshapes": body_morphs,
-        "mapped_bones": BONE_RENAME,
-        "adult_content_enabled": bool(args.adult_content),
-        "stripped_genital_bones": stripped_genital_bones,
-        "genital_bones_present": genital_present,
-        "status": "fbx_written_unity_import_validation_required",
-        "not_provided": (
-            [
-                "Unity Humanoid Avatar configuration",
-                "VRChat SDK build and performance validation",
-            ]
-            if is_vrchat
-            else ["target-engine import and retarget validation"]
-        ),
-        "warning": "FBX generation succeeded; direct VRChat server upload still requires the VRChat SDK in Unity.",
-    }
+    report = build_avatar_report(
+        profile=args.profile,
+        rig_mode=rig_mode,
+        detected_plan=detected_plan,
+        source=source,
+        output=output,
+        mesh_count=len(meshes),
+        armature_name=armature.name,
+        final_names=final_names,
+        missing_humanoid=missing_humanoid,
+        total_tris=total_tris,
+        total_mats=len(total_mats),
+        missing_54=missing_54,
+        head_morphs=head_morphs,
+        body_morphs=body_morphs,
+        adult_content_enabled=bool(args.adult_content),
+        stripped_genital_bones=stripped_genital_bones,
+        genital_bones_present=genital_present,
+        export_flags=export_flags,
+    )
     report_path = output.with_suffix(output.suffix + ".avatar-report.json")
     report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-    print(json.dumps({"output": str(output), "report": str(report_path), "status": report["status"]}))
+    print(json.dumps({"output": str(output), "report": str(report_path), "status": report["status"], "rig_profile": rig_mode}))
+
 
 
 if __name__ == "__main__":

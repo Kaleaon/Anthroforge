@@ -51,6 +51,8 @@ def test_tool_discovery_exposes_only_live_tools():
         "character_save",
         "undo",
         "redo",
+        "plan_inspect",
+        "plan_switch",
     }
     live_tools = server.list_tools()
     names = {t["name"] for t in live_tools}
@@ -64,7 +66,7 @@ def test_tool_discovery_exposes_only_live_tools():
     assert all(t["status"] == "live" for t in described)
 
     full = server.describe_tools(include_stubs=True)
-    assert len(full) == 32
+    assert len(full) == 34  # 32 blueprint rows + plan_inspect & plan_switch
     assert {t["name"] for t in full if t["status"] == "live"} == expected_live
     assert set(server.MVP_TOOL_NAMES) <= set(server.TOOL_NAMES)
 
@@ -507,6 +509,8 @@ def test_stdio_transport_lists_and_calls_every_live_tool(tmp_path):
         "character_save",
         "undo",
         "redo",
+        "plan_inspect",
+        "plan_switch",
     }
 
     # 3. validate_character over stdio

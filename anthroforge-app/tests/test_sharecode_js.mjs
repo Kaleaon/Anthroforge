@@ -19,6 +19,7 @@ const AFVocabulary = require(path.join(ROOT, 'telegram-miniapp', 'vocabulary.js'
 const AFPresets = require(path.join(ROOT, 'telegram-miniapp', 'presets.js'));
 const AFRecord = require(path.join(ROOT, 'telegram-miniapp', 'record.js'));
 const AFSculpt = require(path.join(ROOT, 'telegram-miniapp', 'sculpt.js'));
+const AFPlanRigs = require(path.join(ROOT, 'telegram-miniapp', 'plan_rigs.js'));
 const AFPBRStudio = require(path.join(ROOT, 'telegram-miniapp', 'pbr_studio.js'));
 const AFAvatarPipeline = require(path.join(ROOT, 'telegram-miniapp', 'avatar_pipeline.js'));
 const AFStudioPBR = require(path.join(ROOT, 'telegram-miniapp', 'pbr-studio.js'));
@@ -455,7 +456,7 @@ function createMiniAppHarness() {
   getEl('af-char-name').value = 'Harness Fox';
 
   const context = {
-    BABYLON, AFShareCode, AFVocabulary, AFPresets, AFRecord, AFSculpt, AFPBRStudio, AFAvatarPipeline, AFStudioPBR,
+    BABYLON, AFShareCode, AFVocabulary, AFPresets, AFRecord, AFSculpt, AFPlanRigs, AFPBRStudio, AFAvatarPipeline, AFStudioPBR,
     console, Math, Date, Number, String, Boolean, Object, Array, Set, Map,
     Float32Array, Uint8Array, Uint16Array, Uint32Array, Int8Array, Int32Array, DataView, ArrayBuffer,
     TextEncoder, TextDecoder, Blob, Response, CompressionStream, DecompressionStream,
@@ -850,7 +851,7 @@ const miniHtmlPath = path.join(ROOT, 'telegram-miniapp', 'index.html');
 const v2Html = readFileSync(v2HtmlPath, 'utf8');
 const miniHtml = readFileSync(miniHtmlPath, 'utf8');
 
-for (const scriptName of ['sharecode.js', 'vocabulary.js', 'presets.js', 'record.js']) {
+for (const scriptName of ['sharecode.js', 'vocabulary.js', 'presets.js', 'record.js', 'plan_rigs.js']) {
   const canonicalPath = path.join(ROOT, 'telegram-miniapp', scriptName);
   assert.match(
     v2Html,
@@ -941,7 +942,43 @@ assert.equal(__AF.state.importedGlbMeshes.length, 0);
 assert.equal(mockImportedMesh.disposed, true);
 assert.equal(__AF.isStudioAvatarVisible(), true);
 
-// 20. Mini App harness adult-gating, groin markers, and SFW pelvis skin weights.
+// 20. Modular body-plan contract & sharecode round-trip in JS
+for (const plan of ['plan.biped', 'plan.quadruped_taur', 'plan.quadruped_feral', 'plan.naga']) {
+  for (const legStyle of ['plantigrade', 'digitigrade']) {
+    const planRec = {
+      ...record,
+      body_plan: plan,
+      leg_style: legStyle,
+      plan_sliders: {
+        'plan.quadruped_taur': { 'plan.foreleg.length': 1.15, 'plan.hindleg.length': 0.9 },
+        'plan.naga': { 'serpent.length': 1.3, 'serpent.girth': 1.1 },
+      },
+    };
+    const code = await AFShareCode.encodeShareCode(planRec);
+    const decoded = await AFShareCode.decodeShareCode(code);
+    assert.equal(decoded.body_plan, plan);
+    assert.equal(decoded.leg_style, legStyle);
+    assert.deepEqual(decoded.plan_sliders, planRec.plan_sliders);
+  }
+}
+const translatedPlan = AFVocabulary.translateRecord({
+  ...record,
+  body_plan: 'centaur',
+  leg_style: 'digitigrade',
+  sliders: { 'plan.foreleg.length': 1.18, 'serpent.length': 1.25 },
+});
+assert.equal(translatedPlan.record.body_plan, 'plan.quadruped_taur');
+assert.equal(translatedPlan.record.leg_style, 'digitigrade');
+assert.equal(translatedPlan.record.sliders['plan.foreleg.length'], 1.18);
+assert.equal(translatedPlan.record.sliders['serpent.length'], 1.25);
+
+assert.equal(AFPlanRigs.getRigHierarchy('plan.biped', 'plantigrade').length, 36);
+assert.equal(AFPlanRigs.getRigHierarchy('plan.biped', 'digitigrade').length, 38);
+assert.ok(AFPlanRigs.getRigHierarchy('plan.biped', 'digitigrade').some((b) => b.name === 'Hock_L'));
+assert.deepEqual(AFPlanRigs.getExcludedSlots('plan.quadruped_feral'), ['armL', 'armR']);
+assert.deepEqual(AFPlanRigs.getExcludedSlots('plan.naga'), ['legL', 'legR', 'tail']);
+
+// 21. Mini App harness adult-gating, groin markers, and SFW pelvis skin weights.
 assert.equal(__AF.state.adultContentEnabled, false, 'Mini App must boot with adultContentEnabled=false');
 assert.equal(__AF.state.equipped.pelvis, 'pelvis_smooth');
 __AF.state.showSkeleton = true;

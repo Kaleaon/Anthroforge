@@ -69,6 +69,9 @@ _TOOLS: list[tuple[int, str, bool]] = [
     (27, "validate_character", True),
     (28, "undo", False),
     (28, "redo", False),
+    # Body plans (BODY_PLANS.md §3.1 / §3.6)
+    (29, "plan_inspect", True),
+    (30, "plan_switch", True),
 ]
 
 TOOL_NAMES: list[str] = [name for _, name, _ in _TOOLS]
@@ -81,6 +84,8 @@ _LIVE_TOOLS = frozenset({
     "character_save",
     "undo",
     "redo",
+    "plan_inspect",
+    "plan_switch",
 })
 LIVE_TOOL_NAMES: list[str] = [name for _, name, _ in _TOOLS if name in _LIVE_TOOLS]
 _SESSIONS: dict[str, object] = {}
@@ -389,6 +394,66 @@ _TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                     "type": "boolean",
                     "default": True,
                     "description": "Include head meshes in STL export.",
+                },
+            },
+            "additionalProperties": False,
+        },
+    },
+    "plan_inspect": {
+        "description": (
+            "Inspect a body-plan contract record (plan.biped, plan.quadruped_taur, "
+            "plan.quadruped_feral, plan.naga) or list all available body plans."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "plan_id": {
+                    "type": "string",
+                    "description": "Body-plan identifier to inspect (e.g. 'plan.quadruped_taur').",
+                },
+                "body_plan": {
+                    "type": "string",
+                    "description": "Alias for plan_id.",
+                },
+                "character": {
+                    "type": "object",
+                    "description": "Optional inline character record whose body_plan will be inspected.",
+                },
+                "path": {
+                    "type": "string",
+                    "description": "Optional path to a .afchar.json file whose body_plan will be inspected.",
+                },
+            },
+            "additionalProperties": False,
+        },
+    },
+    "plan_switch": {
+        "description": (
+            "Switch a character record's body_plan and/or leg_style per BODY_PLANS.md §3.6, "
+            "saving/restoring per-plan sliders and moving incompatible parts to inventory."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "character": {
+                    "type": "object",
+                    "description": "Inline anthroforge.character JSON object.",
+                },
+                "path": {
+                    "type": "string",
+                    "description": "Path to a saved .afchar.json character file.",
+                },
+                "body_plan": {
+                    "type": "string",
+                    "description": "Target body plan (e.g. 'plan.quadruped_taur', 'plan.naga').",
+                },
+                "plan_id": {
+                    "type": "string",
+                    "description": "Alias for body_plan.",
+                },
+                "leg_style": {
+                    "type": ["string", "null"],
+                    "description": "Optional target leg style ('plantigrade' or 'digitigrade').",
                 },
             },
             "additionalProperties": False,
@@ -715,6 +780,8 @@ def _validate_character(arguments: dict[str, Any]) -> dict[str, Any]:
     )
     return {
         "ok": report.ok,
+        "body_plan": character.body_plan,
+        "leg_style": character.leg_style,
         "errors": report.errors,
         "warnings": _merge_warnings(report, effective),
         "effective_sliders": effective.sliders,
@@ -822,6 +889,8 @@ def _export_run(arguments: dict[str, Any]) -> dict[str, Any]:
         "format": export_format,
         "profile": report.print_profile,
         "character_id": report.character_id,
+        "body_plan": report.body_plan,
+        "leg_style": report.leg_style,
         "base_id": report.base_id,
         "head_base_id": report.head_base_id,
         "export_scale": report.export_scale,
@@ -897,6 +966,42 @@ def _sliders_set(arguments: dict) -> dict:
     }
 
 
+def _plan_inspect(arguments: dict) -> dict:
+    """#29: inspect a body plan record (or list all available plans)."""
+    from core.build import DEFAULT_LIBRARY
+    from core.plans import PlanRegistry
+
+    plans = PlanRegistry(DEFAULT_LIBRARY / "plans")
+    plan_id = arguments.get("plan_id") or arguments.get("body_plan")
+    if plan_id is None and ("character" in arguments or "path" in arguments):
+        plan_id = _character_from_args(arguments).body_plan
+    if plan_id is None:
+        return {
+            "ok": True,
+            "plans": [plans.get(pid).raw for pid in plans.ids()],
+        }
+    rec = plans.get(plan_id)
+    return {
+        "ok": True,
+        "plan": rec.raw,
+    }
+
+
+def _plan_switch(arguments: dict) -> dict:
+    """#30: switch a character record's body plan and/or leg style per BODY_PLANS.md §3.6."""
+    character = _character_from_args(arguments)
+    new_plan = arguments.get("body_plan") or arguments.get("plan_id")
+    if not new_plan:
+        raise ValueError("plan_switch needs a target 'body_plan' (or 'plan_id')")
+    leg_style = arguments.get("leg_style")
+    switch_report = character.switch_plan(new_plan, leg_style=leg_style)
+    return {
+        "ok": True,
+        "character": character.to_dict(),
+        "report": switch_report,
+    }
+
+
 def _character_save(arguments: dict) -> dict:
     """#3: atomically save a character record and append to its sidecar journal."""
     from core.character import Character
@@ -940,6 +1045,8 @@ def _redo(arguments: dict) -> dict:
 _HANDLERS = {
     "validate_character": _validate_character,
     "export_run": _export_run,
+    "plan_inspect": _plan_inspect,
+    "plan_switch": _plan_switch,
     "sliders_set": _sliders_set,
     "character_save": _character_save,
     "undo": _undo,

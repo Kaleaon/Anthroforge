@@ -1,0 +1,38 @@
+{
+  "id": "plan.hindleg.length",
+  "label": "Quadruped Hindleg Length",
+  "group": "plan/limbs",
+  "semantics": "Independent hindleg length scale for quadruped taur and feral body plans; drives rear pelvis height and barrel pitch without coupling to foreleg length (BODY_PLANS.md §3.4).",
+  "region": {
+    "landmarks": ["hind_hip", "hind_knee", "hind_hock", "hind_foot"],
+    "mask_rule": "quadruped hindleg pair"
+  },
+  "range": {
+    "min": 0.5,
+    "max": 1.5,
+    "default": 1.0,
+    "safe_min": 0.65,
+    "safe_max": 1.35,
+    "units": "scale",
+    "endpoint_anchor": "1.0 = neutral hindleg drop; 0.5..1.5 pitches barrel against foreleg length"
+  },
+  "symmetry": "bilateral_x",
+  "provenance": {
+    "licence": "CC0",
+    "method": "parametric_plan_rig",
+    "source": "anthroforge-v2/BODY_PLANS.md §3.4"
+  },
+  "instances": {},
+  "plan_instances": {
+    "plan.quadruped_taur": {
+      "kind": "procedural_limb_length",
+      "limb_role": "hindleg",
+      "base_drop_m": 0.96
+    },
+    "plan.quadruped_feral": {
+      "kind": "procedural_limb_length",
+      "limb_role": "hindleg",
+      "base_drop_m": 0.78
+    }
+  }
+}

@@ -48,7 +48,8 @@
       "supported_plans": [
         "plan.biped",
         "plan.quadruped_feral",
-        "plan.quadruped_taur"
+        "plan.quadruped_taur",
+        "plan.naga"
       ]
     },
     {
@@ -177,7 +178,8 @@
       "supported_plans": [
         "plan.biped",
         "plan.quadruped_feral",
-        "plan.quadruped_taur"
+        "plan.quadruped_taur",
+        "plan.naga"
       ]
     },
     {

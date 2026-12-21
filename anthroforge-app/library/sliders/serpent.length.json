@@ -1,0 +1,32 @@
+{
+  "id": "serpent.length",
+  "label": "Naga Serpent Column Length",
+  "group": "plan/serpent",
+  "semantics": "Total axial length multiplier of the segmented naga serpent lower body (BODY_PLANS.md §4.2).",
+  "region": {
+    "landmarks": ["pelvis_girdle", "serpent_mid", "serpent_tip"],
+    "mask_rule": "naga ventral serpent column"
+  },
+  "range": {
+    "min": 0.5,
+    "max": 2.0,
+    "default": 1.0,
+    "safe_min": 0.6,
+    "safe_max": 1.8,
+    "units": "scale",
+    "endpoint_anchor": "1.0 = 3.2 m baseline serpent column"
+  },
+  "symmetry": "medial",
+  "provenance": {
+    "licence": "CC0",
+    "method": "parametric_plan_rig",
+    "source": "anthroforge-v2/BODY_PLANS.md §4.2"
+  },
+  "instances": {},
+  "plan_instances": {
+    "plan.naga": {
+      "kind": "procedural_serpent_length",
+      "base_length_m": 3.2
+    }
+  }
+}
