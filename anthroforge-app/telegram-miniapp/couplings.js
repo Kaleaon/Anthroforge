@@ -1,17 +1,21 @@
-/* Pure JavaScript port of anthroforge-app/core/sliders.py coupling evaluator.
+/* Shared canonical coupling evaluator, provenance checker, and GLB morph weight
+ * calculator for AnthroForge web viewports.
  *
+ * Pure JavaScript port of anthroforge-app/core/sliders.py:evaluate_effective_vector().
  * Evaluates raw canonical slider vectors through the 4-stage pipeline
- * (authoring -> distribution -> muscle -> tissue) and all 8 declarative
- * coupling records from library/couplings/*.json without requiring a
- * Python server during interactive Studio sculpting (INTEGRATION.md §3).
+ * (authoring -> distribution -> muscle -> tissue) and all declarative coupling
+ * records from library/couplings/*.json without requiring a Python server during
+ * interactive Studio sculpting (INTEGRATION.md §3).
  *
- * Parity-verified against Python evaluate_effective_vector across all
- * canonical presets in tests/test_couplings_js.mjs.
+ * Classic IIFE + CommonJS module (works over file://, static HTTP, and Node tests).
+ * Parity-verified against Python evaluate_effective_vector across all canonical
+ * presets in tests/test_couplings_js.mjs.
  */
 (function (global) {
   'use strict';
 
   var PIPELINE_STAGES = ['authoring', 'distribution', 'muscle', 'tissue'];
+
   var TISSUE_KIND_ORDER = [
     'regional_tissue',
     'definition_attenuation',
@@ -21,10 +25,10 @@
   ];
 
   function interp(anchors, x) {
+    if (!anchors || !anchors.length) return 0.0;
     var pts = anchors
       .map(function (a) { return [Number(a[0]), Number(a[1])]; })
       .sort(function (a, b) { return a[0] - b[0]; });
-    if (!pts.length) return 0.0;
     var xv = Number(x);
     if (xv <= pts[0][0]) return pts[0][1];
     if (xv >= pts[pts.length - 1][0]) return pts[pts.length - 1][1];
@@ -39,12 +43,36 @@
     return pts[pts.length - 1][1];
   }
 
+  function indexSliders(sliderRegistry) {
+    var map = Object.create(null);
+    if (!sliderRegistry) return map;
+    if (Array.isArray(sliderRegistry)) {
+      for (var i = 0; i < sliderRegistry.length; i++) {
+        var rec = sliderRegistry[i];
+        if (rec && rec.id) map[rec.id] = rec;
+      }
+    } else if (typeof sliderRegistry === 'object') {
+      if (Array.isArray(sliderRegistry.sliders)) {
+        return indexSliders(sliderRegistry.sliders);
+      }
+      var keys = Object.keys(sliderRegistry);
+      for (var j = 0; j < keys.length; j++) {
+        map[keys[j]] = sliderRegistry[keys[j]];
+      }
+    }
+    return map;
+  }
+
   function normalizeSliderIndex(slidersInput) {
     var map = {};
     if (!slidersInput) return map;
-    var list = Array.isArray(slidersInput)
-      ? slidersInput
-      : Object.keys(slidersInput).map(function (k) { return slidersInput[k]; });
+    var raw = slidersInput;
+    if (!Array.isArray(raw) && typeof raw === 'object' && Array.isArray(raw.sliders)) {
+      raw = raw.sliders;
+    }
+    var list = Array.isArray(raw)
+      ? raw
+      : Object.keys(raw).map(function (k) { return raw[k]; });
     for (var i = 0; i < list.length; i++) {
       var s = list[i];
       if (!s || !s.id) continue;
@@ -62,7 +90,8 @@
         safe_max: rng.safe_max !== undefined && rng.safe_max !== null
           ? Number(rng.safe_max)
           : (s.safe_max !== undefined && s.safe_max !== null ? Number(s.safe_max) : null),
-        vocabulary_only: Boolean(s.vocabulary_only)
+        vocabulary_only: Boolean(s.vocabulary_only),
+        provenance: s.provenance || null
       };
     }
     return map;
@@ -74,32 +103,38 @@
 
   function clampSlider(rec, value) {
     var v = Number(value);
-    if (v < rec.min) {
+    if (!rec) return { applied: v, warnings: [] };
+    var rng = rec.range && typeof rec.range === 'object' ? rec.range : null;
+    var minV = rng && rng.min !== undefined ? Number(rng.min) : Number(rec.min !== undefined ? rec.min : (rec.range_min !== undefined ? rec.range_min : -1.0));
+    var maxV = rng && rng.max !== undefined ? Number(rng.max) : Number(rec.max !== undefined ? rec.max : (rec.range_max !== undefined ? rec.range_max : 1.0));
+    var safeMin = rng && rng.safe_min !== undefined ? rng.safe_min : (rec.safe_min !== undefined ? rec.safe_min : null);
+    var safeMax = rng && rng.safe_max !== undefined ? rng.safe_max : (rec.safe_max !== undefined ? rec.safe_max : null);
+    if (v < minV) {
       return {
-        applied: rec.min,
+        applied: minV,
         warnings: [{
           slider_id: rec.id,
           requested: v,
-          applied: rec.min,
+          applied: minV,
           kind: 'range',
-          message: rec.id + ': requested ' + fmtPyFloat(v) + ' is below range min ' + fmtPyFloat(rec.min) + '; clamped to ' + fmtPyFloat(rec.min)
+          message: rec.id + ': requested ' + fmtPyFloat(v) + ' is below range min ' + fmtPyFloat(minV) + '; clamped to ' + fmtPyFloat(minV)
         }]
       };
     }
-    if (v > rec.max) {
+    if (v > maxV) {
       return {
-        applied: rec.max,
+        applied: maxV,
         warnings: [{
           slider_id: rec.id,
           requested: v,
-          applied: rec.max,
+          applied: maxV,
           kind: 'range',
-          message: rec.id + ': requested ' + fmtPyFloat(v) + ' is above range max ' + fmtPyFloat(rec.max) + '; clamped to ' + fmtPyFloat(rec.max)
+          message: rec.id + ': requested ' + fmtPyFloat(v) + ' is above range max ' + fmtPyFloat(maxV) + '; clamped to ' + fmtPyFloat(maxV)
         }]
       };
     }
-    var lo = rec.safe_min === null ? rec.min : rec.safe_min;
-    var hi = rec.safe_max === null ? rec.max : rec.safe_max;
+    var lo = safeMin === null ? minV : Number(safeMin);
+    var hi = safeMax === null ? maxV : Number(safeMax);
     if (v < lo || v > hi) {
       return {
         applied: v,
@@ -362,14 +397,125 @@
     };
   }
 
+  function provenanceTier(prov) {
+    if (!prov || typeof prov !== 'object') return 'unknown';
+    var raw = String(prov.tier || prov.licence_tier || prov.licence || '').toLowerCase();
+    if (raw.indexOf('study') >= 0) return 'study-only';
+    if (raw.indexOf('reference') >= 0) return 'reference-only';
+    if (raw.indexOf('build') >= 0) return 'build';
+    return 'unknown';
+  }
+
+  function evaluateProvenance(sliderRegistry, activeSliders) {
+    var sliderMap = indexSliders(sliderRegistry);
+    var studyOnly = [];
+    var referenceOnly = [];
+    var buildSliders = [];
+    var unknownSliders = [];
+    var keys = Object.keys(activeSliders || {}).sort();
+    for (var i = 0; i < keys.length; i++) {
+      var sid = keys[i];
+      if (Math.abs(Number(activeSliders[sid])) < 1e-12) continue;
+      var rec = sliderMap[sid];
+      var tier = provenanceTier(rec ? rec.provenance : null);
+      if (tier === 'study-only') studyOnly.push(sid);
+      else if (tier === 'reference-only') referenceOnly.push(sid);
+      else if (tier === 'build') buildSliders.push(sid);
+      else unknownSliders.push(sid);
+    }
+    return {
+      clean_stamp_eligible: studyOnly.length === 0 && referenceOnly.length === 0,
+      study_only_sliders: studyOnly,
+      reference_only_sliders: referenceOnly,
+      build_sliders: buildSliders,
+      unknown_sliders: unknownSliders
+    };
+  }
+
   /**
-   * Compute Babylon MorphTarget influence map from effective canonical sliders
-   * for a base body's morph_targets descriptor (supports linear & LIN+SAG).
+   * Compute Babylon MorphTarget influences from effective canonical sliders.
+   *
+   * Supports both calling conventions:
+   *  1. Static web-bundle registry ({ target_names: [...], sliders: [...] })
+   *     -> returns { influences, applied, unapplied, warnings, provenance }
+   *  2. Static web-pack base morph_targets metadata map ({ [sid]: { mode, lin_target, sag_target, ... } })
+   *     -> returns flat { [targetName]: weight } map
    */
-  function computeMorphTargetInfluences(effectiveSliders, morphTargetsMeta, options) {
-    var influences = {};
+  function computeMorphTargetInfluences(effectiveSliders, metaOrRegistry, options) {
+    if (
+      metaOrRegistry &&
+      typeof metaOrRegistry === 'object' &&
+      (Array.isArray(metaOrRegistry.target_names) || Array.isArray(metaOrRegistry.sliders))
+    ) {
+      var bundleRegistry = metaOrRegistry;
+      var sliderMap = indexSliders(bundleRegistry);
+      var influences = {};
+      var applied = [];
+      var unapplied = [];
+      var clampWarnings = [];
+
+      var targetNames = Array.isArray(bundleRegistry.target_names)
+        ? bundleRegistry.target_names
+        : [];
+      for (var t = 0; t < targetNames.length; t++) {
+        influences[targetNames[t]] = 0.0;
+      }
+
+      var sids = Object.keys(effectiveSliders || {}).sort();
+      for (var i = 0; i < sids.length; i++) {
+        var sid = sids[i];
+        var val = Number(effectiveSliders[sid]);
+        if (!isFinite(val) || Math.abs(val) < 1e-12) continue;
+        var rec = sliderMap[sid];
+        var tspec = rec && rec.has_geometry && rec.targets ? rec.targets : null;
+        if (!tspec) {
+          unapplied.push(sid);
+          continue;
+        }
+        var maxV = Number(tspec.max_value || 1.0);
+        var w = val;
+        if (w > maxV) {
+          w = maxV;
+          clampWarnings.push({
+            slider_id: sid,
+            requested: val,
+            applied: maxV,
+            kind: 'range',
+            message: sid + ': requested ' + val + ' exceeds last authored segment ' + maxV + '; clamped to ' + maxV
+          });
+        }
+        if (tspec.kind === 'gravity_coupled') {
+          var wBase = Math.min(w, 1.0);
+          var gamma = Number(tspec.gamma || 2.0);
+          influences[tspec.linear_target] = wBase;
+          influences[tspec.sag_target] = wBase > 0.0 ? Math.pow(wBase, gamma) : 0.0;
+        } else {
+          var hasSegs = Array.isArray(tspec.segments) && tspec.segments.length > 0;
+          influences[tspec.target] = hasSegs ? Math.min(w, 1.0) : w;
+        }
+        if (Array.isArray(tspec.segments)) {
+          for (var j = 0; j < tspec.segments.length; j++) {
+            var seg = tspec.segments[j];
+            var s0 = Number(seg.from);
+            var s1 = Number(seg.to);
+            influences[seg.target] = w > s0 ? Math.min(1.0, Math.max(0.0, (w - s0) / (s1 - s0))) : 0.0;
+          }
+        }
+        applied.push(sid);
+      }
+
+      return {
+        influences: influences,
+        applied: applied,
+        unapplied: unapplied,
+        warnings: clampWarnings,
+        provenance: evaluateProvenance(sliderMap, effectiveSliders)
+      };
+    }
+
+    var flatInfluences = {};
     var opts = options || {};
-    var metaMap = morphTargetsMeta || {};
+    var metaMap = metaOrRegistry || {};
     Object.keys(metaMap).forEach(function (sid) {
       var meta = metaMap[sid];
       var w = Object.prototype.hasOwnProperty.call(effectiveSliders, sid)
@@ -382,20 +528,20 @@
         var activeLin = (variantKey && meta.variants && meta.variants[variantKey])
           ? meta.variants[variantKey]
           : meta.lin_target;
-        influences[meta.lin_target] = 0.0;
+        flatInfluences[meta.lin_target] = 0.0;
         if (meta.variants) {
           Object.keys(meta.variants).forEach(function (vk) {
-            influences[meta.variants[vk]] = 0.0;
+            flatInfluences[meta.variants[vk]] = 0.0;
           });
         }
-        influences[activeLin] = w;
+        flatInfluences[activeLin] = w;
         var gamma = meta.gamma !== undefined ? Number(meta.gamma) : 2.0;
-        influences[meta.sag_target] = w === 0.0 ? 0.0 : (w < 0 ? -1 : 1) * Math.pow(Math.abs(w), gamma);
+        flatInfluences[meta.sag_target] = w === 0.0 ? 0.0 : (w < 0 ? -1 : 1) * Math.pow(Math.abs(w), gamma);
       } else {
-        influences[meta.lin_target] = w;
+        flatInfluences[meta.lin_target] = w;
       }
     });
-    return influences;
+    return flatInfluences;
   }
 
   function isNonGeometricSlider(sliderId, baseId, bundle) {
@@ -443,12 +589,14 @@
   var api = {
     PIPELINE_STAGES: PIPELINE_STAGES,
     interp: interp,
-    clampSlider: clampSlider,
     normalizeSliderIndex: normalizeSliderIndex,
+    clampSlider: clampSlider,
     evaluateEffectiveVector: evaluateEffectiveVector,
     computeMorphTargetInfluences: computeMorphTargetInfluences,
     isNonGeometricSlider: isNonGeometricSlider,
-    classifySliders: classifySliders
+    classifySliders: classifySliders,
+    provenanceTier: provenanceTier,
+    evaluateProvenance: evaluateProvenance
   };
 
   global.AFCouplings = api;
