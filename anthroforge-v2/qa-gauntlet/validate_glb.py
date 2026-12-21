@@ -300,7 +300,9 @@ def _get_hm08_reference():
         nn0_yup = np.divide(
             nn0_yup, ln0_yup, out=np.zeros_like(nn0_yup), where=ln0_yup > 1e-12
         )
-        _HM08_REF_CACHE = (body_end, f0, f0[:, [0, 2, 1]], nn0, nn0_yup)
+        _HM08_REF_CACHE = (
+            body_end, f0, f0[:, [0, 2, 1]], nn0, nn0_yup,
+        )
     except Exception:
         _HM08_REF_CACHE = False
     return _HM08_REF_CACHE
