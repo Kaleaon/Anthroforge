@@ -4,6 +4,9 @@ The script runs inside Blender's Python, so the normal pytest environment
 checks its syntax and the mapping contract without importing bpy.
 """
 import ast
+import importlib.util
+import sys
+import types
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parents[1] / "tools" / "blender" / "export_unity_fbx.py"
@@ -15,9 +18,35 @@ def _constants():
     for node in tree.body:
         if isinstance(node, ast.Assign):
             for target in node.targets:
-                if isinstance(target, ast.Name) and target.id in {"BONE_RENAME", "REQUIRED_HUMANOID"}:
+                if isinstance(target, ast.Name) and target.id in {
+                    "BONE_RENAME", "REQUIRED_HUMANOID", "GENITAL_BONES",
+                }:
                     found[target.id] = ast.literal_eval(node.value)
     return found
+
+
+def _load_script_with_mock_bpy():
+    fake_bpy = types.ModuleType("bpy")
+    ops_obj = types.SimpleNamespace(
+        select_all=lambda action="DESELECT": None,
+        mode_set=lambda mode="OBJECT": None,
+    )
+    fake_bpy.ops = types.SimpleNamespace(object=ops_obj)
+    fake_bpy.context = types.SimpleNamespace(
+        view_layer=types.SimpleNamespace(objects=types.SimpleNamespace(active=None))
+    )
+    prev = sys.modules.get("bpy")
+    sys.modules["bpy"] = fake_bpy
+    try:
+        spec = importlib.util.spec_from_file_location("export_unity_fbx_test", SCRIPT)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod, fake_bpy
+    finally:
+        if prev is None:
+            sys.modules.pop("bpy", None)
+        else:
+            sys.modules["bpy"] = prev
 
 
 def test_blender_export_script_is_valid_python():
@@ -44,10 +73,8 @@ def test_vrchat_export_does_not_claim_sdk_readiness():
 # End-to-end contract tests against validate_glb.py and export_unity_fbx.py
 # ---------------------------------------------------------------------------
 
-import importlib.util
 import json
 import struct
-import sys
 from types import SimpleNamespace
 
 import numpy as np
@@ -183,20 +210,31 @@ class _NamedCollection(list):
                 return item
         return None
 
+    def new(self, name: str):
+        item = SimpleNamespace(name=name, index=len(self), add=lambda *a, **kw: None)
+        self.append(item)
+        return item
+
 
 class _FakeObject:
     def __init__(self, name: str, obj_type: str, *, bones: list[str] | None = None, vgroups: list[str] | None = None):
         self.name = name
         self.type = obj_type
         self.selected = False
+        bone_coll = _NamedCollection([SimpleNamespace(name=b) for b in (bones or [])])
         self.data = SimpleNamespace(
-            bones=_NamedCollection([SimpleNamespace(name=b) for b in (bones or [])]),
+            bones=bone_coll,
+            edit_bones=bone_coll,
+            vertices=[],
             materials=[],
             shape_keys=None,
             loop_triangles=[0, 1, 2, 3],
             calc_loop_triangles=lambda: None,
         )
-        self.vertex_groups = _NamedCollection([SimpleNamespace(name=g) for g in (vgroups or [])])
+        self.vertex_groups = _NamedCollection([
+            SimpleNamespace(name=g, index=i, add=lambda *a, **kw: None)
+            for i, g in enumerate(vgroups or [])
+        ])
 
     def select_set(self, state: bool):
         self.selected = bool(state)
@@ -242,6 +280,7 @@ def _make_fake_bpy(export_mod):
             object=SimpleNamespace(
                 select_all=select_all,
                 delete=delete,
+                mode_set=lambda mode="OBJECT": None,
                 vertex_group_limit_total=lambda **kwargs: None,
                 vertex_group_normalize_all=lambda **kwargs: None,
             ),
@@ -280,7 +319,10 @@ def test_canonical_36_bone_glb_passes_validate_glb_and_unity_fbx(tmp_path, monke
     report = json.loads(out_fbx.with_suffix(".fbx.avatar-report.json").read_text(encoding="utf-8"))
     assert report["missing_humanoid_bones"] == []
     assert report["legacy_bone_prefix_stripped"] is False
-    assert report["bone_count"] == 36
+    assert report["adult_content_enabled"] is False
+    assert set(report["stripped_genital_bones"]) == set(export_mod.GENITAL_BONES)
+    assert report["genital_bones_present"] == []
+    assert report["bone_count"] == 36 - len(export_mod.GENITAL_BONES)
 
     armature = next(o for o in scene_objects if o.type == "ARMATURE")
     mesh = next(o for o in scene_objects if o.type == "MESH")
@@ -307,7 +349,10 @@ def test_legacy_bone_prefixed_glb_rejected_by_qa_but_normalized_by_fbx_sidecar(t
     monkeypatch.setattr(export_mod, "bpy", fake_bpy)
     monkeypatch.setattr(
         sys, "argv",
-        ["blender", "--", "--input", str(glb_path), "--output", str(out_fbx), "--profile", "vrchat"],
+        [
+            "blender", "--", "--input", str(glb_path), "--output", str(out_fbx),
+            "--profile", "vrchat", "--adult-content",
+        ],
     )
     export_mod.main()
 
@@ -316,6 +361,7 @@ def test_legacy_bone_prefixed_glb_rejected_by_qa_but_normalized_by_fbx_sidecar(t
     report = json.loads(out_fbx.with_suffix(".fbx.avatar-report.json").read_text(encoding="utf-8"))
     assert report["missing_humanoid_bones"] == []
     assert report["legacy_bone_prefix_stripped"] is True
+    assert report["adult_content_enabled"] is True
     assert report["bone_count"] == 36
 
     armature = next(o for o in scene_objects if o.type == "ARMATURE")
@@ -402,6 +448,10 @@ def test_mcp_export_run_reports_rigged_and_warns_if_unskinned(tmp_path, monkeypa
             base_id="test_base",
             head_base_id="test_head",
             glb_path=str(unskinned_out),
+            stl_path=None,
+            base_stl_path=None,
+            print_profile=None,
+            print_qa=None,
             conformance="clean",
             licence_tier="clean",
             credits_path=None,
@@ -420,6 +470,7 @@ def test_mcp_export_run_reports_rigged_and_warns_if_unskinned(tmp_path, monkeypa
             derived={},
             warnings=[],
             qa=None,
+            identity={},
         )
 
     monkeypatch.setattr(core_build, "build_character", _fake_unskinned_build)
@@ -450,3 +501,87 @@ def test_web_exporters_emit_canonical_transform_nodes_and_preserve_joint_markers
     pipeline_js = (REPO_ROOT / "anthroforge-app" / "telegram-miniapp" / "avatar_pipeline.js").read_text(encoding="utf-8")
     assert "Joints carry forbidden bone_ prefix" in pipeline_js
 
+
+def test_adult_content_flag_defaults_to_false():
+    mod, _ = _load_script_with_mock_bpy()
+    args = mod.parse_args(["--input", "in.glb", "--output", "out.fbx"])
+    assert args.adult_content is False
+    adult_args = mod.parse_args(["--input", "in.glb", "--output", "out.fbx", "--adult-content"])
+    assert adult_args.adult_content is True
+
+
+def test_sfw_strip_removes_genital_bones_and_normalizes_pelvis_weights():
+    mod, fake_bpy = _load_script_with_mock_bpy()
+
+    class MockVG:
+        def __init__(self, name, index, store):
+            self.name = name
+            self.index = index
+            self._store = store
+
+        def add(self, indices, weight, mode):
+            assert mode == "ADD"
+            for vi in indices:
+                v = self._store[vi]
+                for g in v.groups:
+                    if g.group == self.index:
+                        g.weight += weight
+                        return
+                v.groups.append(types.SimpleNamespace(group=self.index, weight=weight))
+
+    class MockVGCollection(list):
+        def __init__(self, verts):
+            super().__init__()
+            self._verts = verts
+
+        def get(self, name):
+            return next((g for g in self if g.name == name), None)
+
+        def new(self, name):
+            vg = MockVG(name, len(self), self._verts)
+            self.append(vg)
+            return vg
+
+        def remove(self, vg):
+            removed_idx = vg.index
+            super().remove(vg)
+            for v in self._verts:
+                v.groups = [g for g in v.groups if g.group != removed_idx]
+
+    v0 = types.SimpleNamespace(
+        index=0,
+        groups=[
+            types.SimpleNamespace(group=0, weight=0.6),
+            types.SimpleNamespace(group=1, weight=0.3),
+            types.SimpleNamespace(group=2, weight=0.1),
+        ],
+    )
+    vgs = MockVGCollection([v0])
+    vgs.new("Pelvis")    # idx 0
+    vgs.new("GenBase")   # idx 1
+    vgs.new("GenScrot")  # idx 2
+    mesh = types.SimpleNamespace(
+        vertex_groups=vgs,
+        data=types.SimpleNamespace(vertices=[v0]),
+    )
+
+    class MockBoneMap(list):
+        def get(self, name):
+            return next((b for b in self if b.name == name), None)
+
+    bone_names = ["Root", "Pelvis", "Spine1", *mod.GENITAL_BONES]
+    bones = MockBoneMap(types.SimpleNamespace(name=n) for n in bone_names)
+    armature = types.SimpleNamespace(
+        name="Armature",
+        select_set=lambda _v: None,
+        data=types.SimpleNamespace(bones=bones, edit_bones=bones),
+    )
+
+    stripped = mod.strip_genital_bones_from_armature(armature, [mesh], bpy_mod=fake_bpy)
+    assert set(stripped) == set(mod.GENITAL_BONES)
+    remaining_bones = {b.name for b in armature.data.bones}
+    assert not (remaining_bones & set(mod.GENITAL_BONES))
+    assert remaining_bones == {"Root", "Pelvis", "Spine1"}
+    assert [g.name for g in mesh.vertex_groups] == ["Pelvis"]
+    assert len(v0.groups) == 1
+    assert abs(v0.groups[0].weight - 1.0) < 1e-9
