@@ -574,6 +574,7 @@
     <!-- Action Toolbar (Inline on wide desktop, compact menu below 1280px) -->
     <div class="af-menu-wrap" id="menu-actions">
       <input type="file" id="file-import-glb" accept=".glb,.gltf,.obj,.json,.afchar.json" class="hidden" />
+      <input type="file" id="file-import-json" accept=".json,.afchar.json" class="hidden" />
       <button type="button" data-menu-toggle="menu-actions" class="af-menu-trigger px-2.5 py-1 rounded-md text-xs font-medium bg-slate-800 text-slate-200 border border-slate-700 hover:border-amber-400/50 transition">
         <span>⚙️ Actions</span><span>▾</span>
       </button>
@@ -581,8 +582,11 @@
         <button id="btn-undo" disabled class="px-2 py-1 rounded-md text-xs font-medium bg-slate-800/80 text-slate-200 border border-slate-700 hover:border-amber-400/50 disabled:opacity-40 disabled:cursor-not-allowed transition" title="Undo (Ctrl/Cmd+Z)">↩ Undo</button>
         <button id="btn-redo" disabled class="px-2 py-1 rounded-md text-xs font-medium bg-slate-800/80 text-slate-200 border border-slate-700 hover:border-amber-400/50 disabled:opacity-40 disabled:cursor-not-allowed transition" title="Redo (Ctrl/Cmd+Shift+Z)">↪ Redo</button>
         <button id="btn-clear-draft" type="button" class="px-2 py-1 rounded-md text-xs font-medium bg-slate-800/80 text-rose-300 border border-rose-500/40 hover:bg-rose-500/30 transition" title="Clear local autosaved draft and reset character to default">🧹 Reset Draft</button>
-        <button id="btn-import-glb" class="px-2.5 py-1 rounded-md text-xs font-medium bg-emerald-500/15 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-500/25 transition flex items-center gap-1" title="Open saved .afchar.json character or external .GLB/.GLTF 3D model">
+        <button id="btn-import-glb" class="px-2.5 py-1 rounded-md text-xs font-medium bg-emerald-500/15 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-500/25 transition flex items-center gap-1" title="Open saved .afchar.json character or external .GLB/.GLTF/.OBJ 3D model">
           <span>📂 Open File</span>
+        </button>
+        <button id="btn-import-json" class="px-2.5 py-1 rounded-md text-xs font-medium bg-slate-800 text-slate-200 border border-slate-700 hover:border-emerald-400/50 transition" title="Load a saved .afchar.json character file">
+          Load .afchar.json
         </button>
         <button id="btn-clear-glb" class="hidden px-2.5 py-1 rounded-md text-xs font-medium bg-rose-500/15 text-rose-300 border border-rose-500/40 hover:bg-rose-500/25 transition flex items-center gap-1" title="Clear imported .GLB preview and restore studio avatar">
           <span>✕ Clear .GLB</span>
@@ -804,27 +808,6 @@
         <button id="btn-import-sharecode" type="button"
                 class="w-full py-2 rounded-md text-sm font-semibold bg-slate-800 text-slate-100 border border-slate-600 hover:border-cyan-400/60 transition">📥 Import AF1- / Preset</button>
         <p id="af-save-hint" class="text-[11px] text-slate-400">In Telegram, the big <b>Save character</b> button sends your character to the bot chat as a share code. Anywhere else, copy the code here.</p>
-        <div id="af-import-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
-          <div class="w-full max-w-md bg-slate-900 border border-slate-700 rounded-lg p-4 space-y-3">
-            <h3 class="text-sm font-bold text-amber-400">Import character</h3>
-            <label class="block text-xs text-slate-300">Open saved .afchar.json file
-              <input id="af-import-file" type="file" accept=".afchar.json,.json" class="mt-1 block w-full text-xs text-slate-300 file:mr-2 file:py-1 file:px-2.5 file:rounded file:border-0 file:text-xs file:font-semibold file:bg-slate-800 file:text-cyan-300 hover:file:bg-slate-700" />
-            </label>
-            <label class="block text-xs text-slate-300">Canonical preset
-              <select id="af-import-preset" class="mt-1 w-full bg-slate-950 border border-slate-700 rounded-md px-2 py-1.5 text-xs text-slate-100 outline-none">
-                <option value="">— pick a preset —</option>
-              </select>
-            </label>
-            <label class="block text-xs text-slate-300">…or paste an AF1- share code or .afchar.json text
-              <textarea id="af-import-code" rows="3" placeholder="AF1-… or { &quot;format&quot;: &quot;anthroforge.character&quot;, … }" class="mt-1 w-full bg-slate-950 border border-slate-700 rounded-md px-2 py-1.5 text-xs font-mono-code text-slate-100 outline-none"></textarea>
-            </label>
-            <p id="af-import-status" class="text-[11px] text-slate-400"></p>
-            <div class="flex gap-2">
-              <button id="af-import-go" type="button" class="flex-1 py-2 rounded-md text-sm font-semibold bg-amber-500 text-slate-950">Import</button>
-              <button id="af-import-cancel" type="button" class="flex-1 py-2 rounded-md text-sm font-semibold bg-slate-800 text-slate-100 border border-slate-600">Cancel</button>
-            </div>
-          </div>
-        </div>
       </div>
       <!-- Right Panel Mode Tabs -->
       <div class="grid grid-cols-3 border-b border-slate-800/80 p-1.5 gap-1 bg-[#060a12]/60 shrink-0">
@@ -1253,6 +1236,49 @@
   <div id="toast-box" class="fixed bottom-14 left-1/2 -translate-x-1/2 glass-panel border border-amber-400/60 px-4 py-2 rounded-full text-xs font-medium text-amber-200 shadow-2xl opacity-0 pointer-events-none transition-opacity duration-300 z-50 flex items-center gap-2.5">
     <span id="toast-message">Equipped part!</span>
     <button id="toast-action" type="button" class="hidden px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-500 text-slate-950 hover:bg-amber-400 transition">Undo</button>
+  </div>
+
+  <!-- Import AF1- / .afchar.json / Preset + Per-Layer Remix modal -->
+  <div id="af-import-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4" style="position:fixed;inset:0;z-index:50;align-items:center;justify-content:center;padding:16px;background:rgba(2,6,23,0.82);backdrop-filter:blur(4px);">
+    <div class="w-full max-w-md rounded-lg p-4 space-y-3" style="width:100%;max-width:460px;background:#0f172a;border:1px solid #334155;max-height:90vh;overflow-y:auto;box-shadow:0 24px 48px rgba(0,0,0,0.65);">
+      <h3 class="text-sm font-bold text-amber-400">Import / Remix character</h3>
+      <label class="block text-xs text-slate-300">Canonical preset (15)
+        <select id="af-import-preset" class="mt-1 w-full bg-slate-950 border border-slate-700 rounded-md px-2 py-1.5 text-xs text-slate-100 outline-none">
+          <option value="">— pick a preset —</option>
+        </select>
+      </label>
+      <label class="block text-xs text-slate-300">…or load a .afchar.json file
+        <input id="af-import-file" type="file" accept=".json,.afchar.json" class="mt-1 w-full text-xs text-slate-300" />
+      </label>
+      <label class="block text-xs text-slate-300">…or paste an AF1- share code
+        <textarea id="af-import-code" rows="3" placeholder="AF1-…" class="mt-1 w-full bg-slate-950 border border-slate-700 rounded-md px-2 py-1.5 text-xs font-mono-code text-slate-100 outline-none"></textarea>
+      </label>
+      <div class="rounded-md p-2 space-y-1.5" style="background:#020617;border:1px solid #1e293b;">
+        <div class="flex items-center justify-between">
+          <span class="text-[11px] font-semibold text-cyan-300">Layers to import</span>
+          <div class="flex gap-1.5 text-[10px]">
+            <button id="af-layer-all" type="button" class="text-amber-300 hover:underline">All</button>
+            <span class="text-slate-600">·</span>
+            <button id="af-layer-none" type="button" class="text-slate-400 hover:underline">None</button>
+          </div>
+        </div>
+        <div class="grid grid-cols-3 gap-1.5 text-xs text-slate-200">
+          <label class="flex items-center gap-1 cursor-pointer"><input id="af-layer-species" type="checkbox" checked class="accent-amber-400" /> Species</label>
+          <label class="flex items-center gap-1 cursor-pointer"><input id="af-layer-body" type="checkbox" checked class="accent-amber-400" /> Body</label>
+          <label class="flex items-center gap-1 cursor-pointer"><input id="af-layer-head" type="checkbox" checked class="accent-amber-400" /> Head</label>
+          <label class="flex items-center gap-1 cursor-pointer"><input id="af-layer-pose" type="checkbox" checked class="accent-amber-400" /> Pose</label>
+          <label class="flex items-center gap-1 cursor-pointer"><input id="af-layer-parts" type="checkbox" checked class="accent-amber-400" /> Parts</label>
+          <label class="flex items-center gap-1 cursor-pointer"><input id="af-layer-colors" type="checkbox" checked class="accent-amber-400" /> Colors</label>
+        </div>
+      </div>
+      <pre id="af-import-diff" class="text-[11px] rounded p-2 text-slate-300 font-mono-code" style="background:#020617;border:1px solid #1e293b;white-space:pre-wrap;max-height:96px;overflow-y:auto;">Select a preset, paste AF1-, or choose .afchar.json to preview layer diff.</pre>
+      <p id="af-import-warnings" class="text-[11px] text-amber-300"></p>
+      <p id="af-import-status" class="text-[11px] text-slate-400"></p>
+      <div class="flex gap-2">
+        <button id="af-import-go" type="button" class="flex-1 py-2 rounded-md text-sm font-semibold bg-amber-500 text-slate-950">Import</button>
+        <button id="af-import-cancel" type="button" class="flex-1 py-2 rounded-md text-sm font-semibold bg-slate-800 text-slate-100 border border-slate-600">Cancel</button>
+      </div>
+    </div>
   </div>
 
   <!-- Unified Social-VR & VRM Export Modal -->
@@ -4273,6 +4299,24 @@
       document.getElementById('val-sos-curve').textContent = `${state.sos.curve}°`;
       document.getElementById('rng-sos-scrot').value = state.sos.scrot;
       document.getElementById('val-sos-scrot').textContent = state.sos.scrot.toFixed(2) + 'x';
+      // Sync pose drivers, species buttons, and bone inspector
+      [
+        { id: 'jaw-open', key: 'jawOpen' },
+        { id: 'ear-perk', key: 'earPerk' },
+        { id: 'wing-spread', key: 'wingSpread' },
+        { id: 'tail-curl', key: 'tailCurl' }
+      ].forEach(d => {
+        const rng = document.getElementById('rng-' + d.id);
+        const val = document.getElementById('val-' + d.id);
+        if (rng && state.drivers && d.key in state.drivers) rng.value = state.drivers[d.key];
+        if (val && state.drivers && d.key in state.drivers) val.textContent = `${state.drivers[d.key]}%`;
+      });
+      document.querySelectorAll('.species-btn').forEach(btn => {
+        const isCurrent = btn.dataset.species === state.activeSpecies;
+        btn.className = isCurrent
+          ? 'species-btn px-2.5 py-1 rounded-md text-xs font-medium bg-amber-500/20 text-amber-300 border border-amber-400/50 hover:bg-amber-500/30 transition'
+          : 'species-btn px-2.5 py-1 rounded-md text-xs font-medium bg-slate-800/80 text-slate-300 border border-slate-700 hover:border-amber-400/40 transition';
+      });
       if (state.selectedBone && document.getElementById('sel-bone')) {
         selectBoneInUI(state.selectedBone);
       }
@@ -4382,6 +4426,21 @@
         clearExternalBtn.addEventListener('click', clearExternalGlbModel);
       }
 
+      async function handleImportedFile(file) {
+        if (!file) return;
+        if (typeof AFRecord !== 'undefined' && AFRecord.isCharacterFile(file)) {
+          if (typeof window.__AFImportCharacterFile === 'function') {
+            await window.__AFImportCharacterFile(file);
+            return;
+          }
+          if (typeof window.AFImportJsonFile === 'function') {
+            await window.AFImportJsonFile(file);
+            return;
+          }
+        }
+        importExternalGlbFile(file);
+      }
+
       const fileInput = document.getElementById('file-import-glb');
       document.getElementById('btn-import-glb').addEventListener('click', () => {
         fileInput.click();
@@ -4392,10 +4451,22 @@
       }
       fileInput.addEventListener('change', (e) => {
         if (e.target.files && e.target.files[0]) {
-          importExternalGlbFile(e.target.files[0]);
+          handleImportedFile(e.target.files[0]);
           e.target.value = '';
         }
       });
+
+      const jsonInput = document.getElementById('file-import-json');
+      const jsonBtn = document.getElementById('btn-import-json');
+      if (jsonBtn && jsonInput) {
+        jsonBtn.addEventListener('click', () => jsonInput.click());
+        jsonInput.addEventListener('change', (e) => {
+          if (e.target.files && e.target.files[0]) {
+            handleImportedFile(e.target.files[0]);
+            e.target.value = '';
+          }
+        });
+      }
 
       document.querySelectorAll('.cat-tab').forEach(tab => {
         tab.addEventListener('click', () => {
@@ -4428,7 +4499,7 @@
         e.preventDefault();
         banner.classList.add('hidden');
         if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-          importExternalGlbFile(e.dataTransfer.files[0]);
+          handleImportedFile(e.dataTransfer.files[0]);
           return;
         }
         const partId = e.dataTransfer.getData('text/plain') || state.draggedPartId;
@@ -5276,6 +5347,7 @@
         state: state,
         source: function () { return isInTelegram(getTg()) ? 'telegram-miniapp' : 'web'; },
         speciesPresets: SPECIES_PRESETS,
+        partCatalog: PART_CATALOG,
         getName: function () {
           var nameEl = document.getElementById('af-char-name');
           return (nameEl && nameEl.value.trim()) || 'Unnamed';
@@ -5436,10 +5508,12 @@
 
       async function buildCode(options) {
         if (typeof window.flushPendingAvatarUpdates === 'function') window.flushPendingAvatarUpdates();
-        var opts = options || {};
-        var maxChars = typeof opts.maxChars === 'number'
-          ? opts.maxChars
-          : (opts.enforceTelegramLimit === true ? TELEGRAM_SEND_DATA_LIMIT : null);
+        var opts = (options && typeof options === 'object') ? options : {};
+        var maxChars = (typeof options === 'number' && options > 0)
+          ? options
+          : (typeof opts.maxChars === 'number'
+              ? opts.maxChars
+              : (opts.enforceTelegramLimit === true ? TELEGRAM_SEND_DATA_LIMIT : null));
         if (maxChars === null) {
           var fullRecord = validateBuiltRecord(recordHelper.buildRecord({ step: 1e-4, maxChars: 1000000 }));
           return await AFShareCode.encodeShareCode(fullRecord);
@@ -5458,6 +5532,7 @@
 
       window.AFApplyRecord = recordHelper.applyRecord;
       window.AFBuildCode = buildCode;
+      window.AFImportJsonFile = recordHelper.importJsonFile;
       window.__AFHistory = historyController;
       window.__AFAutosave = autosaveController;
       window.__AFDownloadJson = downloadAfcharJson;

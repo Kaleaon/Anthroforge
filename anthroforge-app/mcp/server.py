@@ -75,6 +75,10 @@ TOOL_NAMES: list[str] = [name for _, name, _ in _TOOLS]
 MVP_TOOL_NAMES: list[str] = [name for _, name, mvp in _TOOLS if mvp]
 
 _LIVE_TOOLS = frozenset({
+    "character_load",
+    "character_share_code",
+    "preset_apply",
+    "blend_set",
     "validate_character",
     "export_run",
     "sliders_set",
@@ -86,6 +90,139 @@ LIVE_TOOL_NAMES: list[str] = [name for _, name, _ in _TOOLS if name in _LIVE_TOO
 _SESSIONS: dict[str, object] = {}
 
 _TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
+    "character_load": {
+        "description": (
+            "Load or decode a character from an inline JSON object, .afchar.json path, "
+            "preset_id, or AF1- share code and return the normalized record, summary, "
+            "validation errors, and warnings."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "character": {
+                    "type": ["object", "string"],
+                    "description": "Inline character object, AF1- share code, preset_id, or file path.",
+                },
+                "path": {
+                    "type": "string",
+                    "description": "Path to a saved .afchar.json character file.",
+                },
+                "share_code": {
+                    "type": "string",
+                    "description": "Portable AF1- share code.",
+                },
+                "preset_id": {
+                    "type": "string",
+                    "description": "Canonical preset identifier (e.g. 'sen', 'chr_preset_brand').",
+                },
+            },
+            "additionalProperties": False,
+        },
+    },
+    "character_share_code": {
+        "description": "Encode a character record into its portable AF1- share code.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "character": {
+                    "type": ["object", "string"],
+                    "description": "Inline character object, AF1- share code, preset_id, or file path.",
+                },
+                "path": {
+                    "type": "string",
+                    "description": "Path to a saved .afchar.json character file.",
+                },
+                "share_code": {
+                    "type": "string",
+                    "description": "Portable AF1- share code.",
+                },
+                "preset_id": {
+                    "type": "string",
+                    "description": "Canonical preset identifier.",
+                },
+            },
+            "additionalProperties": False,
+        },
+    },
+    "preset_apply": {
+        "description": (
+            "Merge a canonical preset into a character with optional weight (0..1) "
+            "and section filtering (species, body, head, sliders, pose, parts, fur, colors)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "character": {
+                    "type": ["object", "string"],
+                    "description": "Inline character object, AF1- share code, preset_id, or file path.",
+                },
+                "path": {
+                    "type": "string",
+                    "description": "Path to a saved .afchar.json character file.",
+                },
+                "share_code": {
+                    "type": "string",
+                    "description": "Portable AF1- share code.",
+                },
+                "preset_id": {
+                    "type": "string",
+                    "description": "Preset identifier or path to apply.",
+                },
+                "weight": {
+                    "type": "number",
+                    "default": 1.0,
+                    "description": "Blend weight in [0, 1].",
+                },
+                "sections": {
+                    "type": ["array", "null"],
+                    "items": {"type": "string"},
+                    "description": "Optional subset of sections to merge.",
+                },
+            },
+            "required": ["preset_id"],
+            "additionalProperties": False,
+        },
+    },
+    "blend_set": {
+        "description": (
+            "Apply a body_composition triangle blend or weighted species_poles blend "
+            "onto a character and return updated sliders, effective sliders, and derived metrics."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "character": {
+                    "type": ["object", "string"],
+                    "description": "Inline character object, AF1- share code, preset_id, or file path.",
+                },
+                "path": {
+                    "type": "string",
+                    "description": "Path to a saved .afchar.json character file.",
+                },
+                "share_code": {
+                    "type": "string",
+                    "description": "Portable AF1- share code.",
+                },
+                "space": {
+                    "type": "string",
+                    "enum": ["body_composition", "species_poles"],
+                    "description": "Blend space name.",
+                },
+                "point": {
+                    "type": ["array", "null"],
+                    "items": {"type": "number"},
+                    "description": "2D point [muscle, chubby] for body_composition.",
+                },
+                "weights": {
+                    "type": ["object", "null"],
+                    "additionalProperties": {"type": "number"},
+                    "description": "Named pole weights for body_composition or species_poles.",
+                },
+            },
+            "required": ["space"],
+            "additionalProperties": False,
+        },
+    },
     "character_save": {
         "description": (
             "Atomically save a character record to a .afchar.json file and "
@@ -617,11 +754,47 @@ class _ToolInputError(ValueError):
         self.suggestion = suggestion
 
 
+def _presets_dir() -> Path:
+    from core.build import DEFAULT_LIBRARY
+    return DEFAULT_LIBRARY / "presets"
+
+
+def _resolve_preset(preset_id: str):
+    from core.character import Character
+
+    if not isinstance(preset_id, str) or not preset_id.strip():
+        raise _ToolInputError("preset_id must be a non-empty string", details={"parameter": "preset_id"})
+    raw = preset_id.strip()
+    p = Path(raw)
+    if p.is_file():
+        return Character.load(p)
+    presets_dir = _presets_dir()
+    stem = raw.removeprefix("chr_preset_").removesuffix(".afchar.json")
+    candidate = presets_dir / f"{stem}.afchar.json"
+    if candidate.is_file():
+        return Character.load(candidate)
+    raise _ToolInputError(f"unknown preset_id: {preset_id!r}", details={"parameter": "preset_id"})
+
+
 def _character_from_args(arguments: dict[str, Any]):
+    from core import sharecode
     from core.character import Character
 
     if "character" in arguments:
-        return Character.from_dict(arguments["character"])
+        val = arguments["character"]
+        if isinstance(val, dict):
+            return Character.from_dict(val)
+        if isinstance(val, str):
+            s = val.strip()
+            if s.startswith("AF1-"):
+                return sharecode.decode(s)
+            p = Path(s)
+            if p.is_file():
+                return Character.load(p)
+            return _resolve_preset(s)
+        raise ValueError("'character' must be a character dict, AF1- share code, preset id, or file path")
+    if "share_code" in arguments:
+        return sharecode.decode(arguments["share_code"])
     if "path" in arguments:
         raw_path = arguments["path"]
         if not isinstance(raw_path, str) or not raw_path.strip():
@@ -631,11 +804,119 @@ def _character_from_args(arguments: dict[str, Any]):
                 suggestion="Provide a valid path to an .afchar.json file or pass an inline 'character' object.",
             )
         return Character.load(raw_path)
+    if "preset_id" in arguments:
+        return _resolve_preset(arguments["preset_id"])
     raise _ToolInputError(
-        "Tool arguments require either a 'character' object or a 'path' to a saved .afchar.json file.",
-        details={"required_one_of": ["character", "path"]},
-        suggestion="Pass 'character' (inline JSON record) or 'path' (path to an .afchar.json file).",
+        "Tool arguments require a 'character' object, 'share_code', 'preset_id', or a 'path' to a saved .afchar.json file.",
+        details={"required_one_of": ["character", "share_code", "preset_id", "path"]},
+        suggestion="Pass 'character' (inline JSON record), 'share_code', 'preset_id', or 'path' (path to an .afchar.json file).",
     )
+
+
+def _character_load(arguments: dict[str, Any]) -> dict[str, Any]:
+    """#2: load/decode a character from path, dict, preset id, or AF1- share code."""
+    from core.build import Library, _merge_warnings, evaluate_character
+
+    character = _character_from_args(arguments)
+    library = Library.load()
+    report, effective = evaluate_character(character, library)
+    species = (character.species_preset or {}).get("preset") \
+        or (character.species_preset or {}).get("preset_id") \
+        or (character.species_preset or {}).get("species") \
+        or character.identity.get("species")
+    return {
+        "ok": report.ok,
+        "character": character.to_dict(),
+        "summary": {
+            "id": character.id,
+            "name": character.name,
+            "base": dict(character.base),
+            "species": species,
+            "sliders_count": len(character.sliders),
+            "parts_count": len(character.parts),
+        },
+        "errors": report.errors,
+        "warnings": _merge_warnings(report, effective),
+    }
+
+
+def _character_share_code(arguments: dict[str, Any]) -> dict[str, Any]:
+    """#4: encode a character record into its portable AF1- share code."""
+    from core import sharecode
+
+    character = _character_from_args(arguments)
+    code = sharecode.encode(character)
+    return {
+        "character_id": character.id,
+        "share_code": code,
+        "length": len(code),
+    }
+
+
+def _preset_apply(arguments: dict[str, Any]) -> dict[str, Any]:
+    """#9: merge a preset into a character with optional weight (0..1) and sections."""
+    from core.build import Library, _merge_warnings, evaluate_character
+
+    character = _character_from_args(arguments)
+    preset_id = arguments.get("preset_id")
+    if not preset_id:
+        raise _ToolInputError("preset_apply needs a 'preset_id'", details={"parameter": "preset_id"})
+    preset = _resolve_preset(preset_id)
+    weight = arguments.get("weight", 1.0)
+    sections = arguments.get("sections")
+    diff = character.merge_sections(preset, sections=sections, weight=weight)
+    library = Library.load()
+    report, effective = evaluate_character(character, library)
+    return {
+        "ok": report.ok,
+        "preset_id": preset.id,
+        "character": character.to_dict(),
+        "diff": diff,
+        "errors": report.errors,
+        "warnings": _merge_warnings(report, effective),
+    }
+
+
+def _blend_set(arguments: dict[str, Any]) -> dict[str, Any]:
+    """#10: apply body_composition triangle or species_poles blend onto a character."""
+    from core.build import Library, _merge_warnings, evaluate_character
+    from core.character import blend_body_composition, blend_species_poles
+
+    character = _character_from_args(arguments)
+    space = arguments.get("space")
+    if space == "body_composition":
+        result = blend_body_composition(
+            character,
+            point=arguments.get("point"),
+            weights=arguments.get("weights"),
+        )
+    elif space == "species_poles":
+        weights = arguments.get("weights")
+        if not isinstance(weights, dict) or not weights:
+            raise _ToolInputError(
+                "species_poles blend needs a non-empty 'weights' mapping",
+                details={"parameter": "weights"},
+            )
+        poles = {pid: _resolve_preset(pid) for pid in weights}
+        result = blend_species_poles(character, weights=weights, poles=poles)
+    else:
+        raise _ToolInputError(
+            f"unsupported blend space {space!r} (expected 'body_composition' or 'species_poles')",
+            details={"parameter": "space"},
+        )
+    library = Library.load()
+    report, effective = evaluate_character(character, library)
+    return {
+        "ok": report.ok,
+        "space": space,
+        "blend": result,
+        "character": character.to_dict(),
+        "sliders": dict(character.sliders),
+        "effective_sliders": effective.sliders,
+        "derived": effective.derived,
+        "errors": report.errors,
+        "warnings": _merge_warnings(report, effective),
+    }
 
 
 def _resolve_export_destination(arguments: dict[str, Any]) -> str:
@@ -938,6 +1219,10 @@ def _redo(arguments: dict) -> dict:
 
 
 _HANDLERS = {
+    "character_load": _character_load,
+    "character_share_code": _character_share_code,
+    "preset_apply": _preset_apply,
+    "blend_set": _blend_set,
     "validate_character": _validate_character,
     "export_run": _export_run,
     "sliders_set": _sliders_set,
