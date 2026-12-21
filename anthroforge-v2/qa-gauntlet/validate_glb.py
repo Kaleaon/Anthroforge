@@ -369,6 +369,9 @@ def _get_hm08_trimmed_reference(base_id):
     gate instead of flagging untouched MakeHuman finger/toe creases."""
     if base_id in _HM08_TRIMMED_REF_CACHE:
         return _HM08_TRIMMED_REF_CACHE[base_id]
+    if not base_id or "/" in base_id or "\\" in base_id or ".." in base_id:
+        _HM08_TRIMMED_REF_CACHE[base_id] = False
+        return False
     pkg = os.path.join(
         os.path.dirname(os.path.abspath(__file__)),
         "..", "..", "anthroforge-app", "library", "bases", f"{base_id}.npz",
@@ -1229,13 +1232,8 @@ def validate(path, role="avatar", reference=None, strict_character=False):
                 or (is_combined_avatar and "__" in str(label))
                 or ("__" in str(label) and not str(label).endswith("__body"))
             )
-            is_trimmed_hm08_body = str(label) in (
-                "makehuman_hm08__body",
-                "makehuman_hm08_masculine__body",
-            )
             if not is_sharp_subpart:
-                if not is_trimmed_hm08_body:
-                    welded_exterior_folds += w_rep["exterior_folds_below_0.01"]
+                welded_exterior_folds += w_rep["exterior_folds_below_0.01"]
                 welded_non_manifold_edges += w_rep["non_manifold_edges"]
                 if w_rep["min_exterior_dot"] is not None:
                     min_exterior_dot = (

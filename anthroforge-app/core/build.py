@@ -558,11 +558,13 @@ def evaluate_character(
 
 
 def _merge_warnings(report, effective) -> list[str]:
-    """Merge validation, translation, and coupling clamp/advisory warning messages."""
-    return [
-        w.message if hasattr(w, "message") else str(w)
-        for w in (*report.warnings, *effective.warnings)
-    ]
+    """Merge validation, translation, and coupling clamp/advisory warning messages, deduplicated in order."""
+    return list(
+        dict.fromkeys(
+            w.message if hasattr(w, "message") else str(w)
+            for w in (*report.warnings, *effective.warnings)
+        )
+    )
 
 
 def _load_qa_validator(script_path: Path) -> ModuleType | None:
@@ -1806,7 +1808,9 @@ def build_character(
             code=EXPORT_VALIDATION,
             recovery="Inspect QA status or pass allow_broken=True to keep diagnostic output.",
         )
-    warnings = _merge_warnings(report, effective) + instance_warnings + preset_head_warnings
+    warnings = list(dict.fromkeys(
+        _merge_warnings(report, effective) + instance_warnings + preset_head_warnings
+    ))
     if unapplied:
         warnings.append(
             f"{len(unapplied)} active slider(s) have no geometry instance on "
