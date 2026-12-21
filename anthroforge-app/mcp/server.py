@@ -74,11 +74,94 @@ _TOOLS: list[tuple[int, str, bool]] = [
 TOOL_NAMES: list[str] = [name for _, name, _ in _TOOLS]
 MVP_TOOL_NAMES: list[str] = [name for _, name, mvp in _TOOLS if mvp]
 
-_LIVE_TOOLS = frozenset({"validate_character", "export_run", "sliders_set"})
+_LIVE_TOOLS = frozenset({
+    "validate_character",
+    "export_run",
+    "sliders_set",
+    "character_save",
+    "undo",
+    "redo",
+})
 LIVE_TOOL_NAMES: list[str] = [name for _, name, _ in _TOOLS if name in _LIVE_TOOLS]
 _SESSIONS: dict[str, object] = {}
 
 _TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
+    "character_save": {
+        "description": (
+            "Atomically save a character record to a .afchar.json file and "
+            "append a commit entry to its sidecar journal for persistent undo/redo."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "Destination path for the .afchar.json character file.",
+                },
+                "character": {
+                    "type": "object",
+                    "description": "Inline anthroforge.character JSON object to save.",
+                },
+                "source_path": {
+                    "type": "string",
+                    "description": "Path to an existing .afchar.json file to load and save to 'path'.",
+                },
+                "label": {
+                    "type": "string",
+                    "default": "character_save",
+                    "description": "Optional journal commit label.",
+                },
+            },
+            "required": ["path"],
+            "additionalProperties": False,
+        },
+    },
+    "undo": {
+        "description": (
+            "Walk backward in a character file's persistent sidecar journal "
+            "and atomically restore the previous character state."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "Path to the .afchar.json character file.",
+                },
+                "steps": {
+                    "type": "integer",
+                    "default": 1,
+                    "minimum": 1,
+                    "description": "Number of undo steps to walk backward.",
+                },
+            },
+            "required": ["path"],
+            "additionalProperties": False,
+        },
+    },
+    "redo": {
+        "description": (
+            "Walk forward in a character file's persistent sidecar journal "
+            "and atomically restore the next character state."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "Path to the .afchar.json character file.",
+                },
+                "steps": {
+                    "type": "integer",
+                    "default": 1,
+                    "minimum": 1,
+                    "description": "Number of redo steps to walk forward.",
+                },
+            },
+            "required": ["path"],
+            "additionalProperties": False,
+        },
+    },
     "sliders_set": {
         "description": (
             "Incrementally update sliders in a stateful CharacterSession and "
@@ -580,10 +663,53 @@ def _sliders_set(arguments: dict) -> dict:
     }
 
 
+def _character_save(arguments: dict) -> dict:
+    """#3: atomically save a character record and append to its sidecar journal."""
+    from core.character import Character
+    from core.journal import save_character_with_journal
+
+    path = arguments.get("path")
+    if not path:
+        raise ValueError("character_save needs a 'path' to save the character record")
+    if "character" in arguments:
+        character = Character.from_dict(arguments["character"])
+    elif "source_path" in arguments:
+        character = Character.load(arguments["source_path"])
+    else:
+        raise ValueError("character_save needs a 'character' record or 'source_path'")
+    label = str(arguments.get("label") or "character_save")
+    return save_character_with_journal(character, Path(path), label=label)
+
+
+def _undo(arguments: dict) -> dict:
+    """#28: walk backward in a character's persistent sidecar journal."""
+    from core.journal import undo_character
+
+    path = arguments.get("path")
+    if not path:
+        raise ValueError("undo needs a 'path' to a character record")
+    steps = arguments.get("steps", 1)
+    return undo_character(Path(path), steps=steps)
+
+
+def _redo(arguments: dict) -> dict:
+    """#28: walk forward in a character's persistent sidecar journal."""
+    from core.journal import redo_character
+
+    path = arguments.get("path")
+    if not path:
+        raise ValueError("redo needs a 'path' to a character record")
+    steps = arguments.get("steps", 1)
+    return redo_character(Path(path), steps=steps)
+
+
 _HANDLERS = {
     "validate_character": _validate_character,
     "export_run": _export_run,
     "sliders_set": _sliders_set,
+    "character_save": _character_save,
+    "undo": _undo,
+    "redo": _redo,
 }
 
 
