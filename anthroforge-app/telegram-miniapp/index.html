@@ -2119,6 +2119,29 @@
       sculptController.undoStroke();
     }
 
+    function stripDegenerateTriangles(mesh) {
+      const pos = mesh.getVerticesData(BABYLON.VertexBuffer.PositionKind);
+      const idx = mesh.getIndices();
+      if (!pos || !idx || idx.length < 3) return;
+      const clean = [];
+      for (let t = 0; t + 2 < idx.length; t += 3) {
+        const i0 = idx[t], i1 = idx[t + 1], i2 = idx[t + 2];
+        if (i0 === i1 || i1 === i2 || i2 === i0) continue;
+        const p0 = i0 * 3, p1 = i1 * 3, p2 = i2 * 3;
+        const e1x = pos[p1] - pos[p0], e1y = pos[p1 + 1] - pos[p0 + 1], e1z = pos[p1 + 2] - pos[p0 + 2];
+        const e2x = pos[p2] - pos[p0], e2y = pos[p2 + 1] - pos[p0 + 1], e2z = pos[p2 + 2] - pos[p0 + 2];
+        const cx = e1y * e2z - e1z * e2y;
+        const cy = e1z * e2x - e1x * e2z;
+        const cz = e1x * e2y - e1y * e2x;
+        const area2 = cx * cx + cy * cy + cz * cz;
+        if (!Number.isFinite(area2) || area2 <= 1e-24) continue;
+        clean.push(i0, i1, i2);
+      }
+      if (clean.length !== idx.length && clean.length >= 3) {
+        mesh.setIndices(clean);
+      }
+    }
+
     const ALL_AVATAR_SLOTS = ['torso', 'pelvis', 'head', 'ears', 'armL', 'armR', 'legL', 'legR', 'wings', 'tail'];
     let currentBuildSlot = null;
 
@@ -2147,6 +2170,7 @@
         : null;
       mesh.parent = null;
       mesh.bakeTransformIntoVertices(bindWorld);
+      stripDegenerateTriangles(mesh);
       mesh.position.setAll(0);
       mesh.rotation.setAll(0);
       mesh.scaling.setAll(1);
@@ -2215,6 +2239,28 @@
           yOff += (m.addY ?? 0);
         }
         ring.push(new BABYLON.Vector3(center.x + x, center.y + yOff, center.z + z));
+      }
+      return ring;
+    }
+
+    function makeAnatomicalRingXY(center, rx, ry, steps, modFn) {
+      const ring = [];
+      for (let i = 0; i < steps; i++) {
+        const theta = (i / steps) * Math.PI * 2;
+        const cosT = Math.cos(theta);
+        const sinT = Math.sin(theta);
+        let x = cosT * rx;
+        let y = sinT * ry;
+        let zOff = 0;
+        if (modFn) {
+          const m = modFn(theta, cosT, sinT);
+          x *= (m.scaleX ?? 1);
+          y *= (m.scaleY ?? 1);
+          x += (m.addX ?? 0);
+          y += (m.addY ?? 0);
+          zOff += (m.addZ ?? 0);
+        }
+        ring.push(new BABYLON.Vector3(center.x + x, center.y + y, center.z + zOff));
       }
       return ring;
     }
@@ -2800,28 +2846,10 @@
       });
 
       // Outer Dermal Sheath Base weighted to GenBase (XY cross-sections along +Z)
-      const makeAxialRingZ = (center, rx, ry, ringSteps, modFn) => {
-        const ring = [];
-        for (let i = 0; i < ringSteps; i++) {
-          const theta = (i / ringSteps) * Math.PI * 2;
-          const cosT = Math.cos(theta);
-          const sinT = Math.sin(theta);
-          let x = cosT * rx;
-          let y = sinT * ry;
-          if (modFn) {
-            const m = modFn(theta, cosT, sinT);
-            x += (m.addX ?? 0);
-            y += (m.addY ?? 0);
-          }
-          ring.push(new BABYLON.Vector3(center.x + x, center.y + y, center.z));
-        }
-        return ring;
-      };
-
       const sheathRings = [
-        makeAxialRingZ(new BABYLON.Vector3(0, 0, -0.01), 0.048 * girth, 0.048 * girth, 18),
-        makeAxialRingZ(new BABYLON.Vector3(0, 0.005, 0.035), 0.042 * girth, 0.042 * girth, 18),
-        makeAxialRingZ(new BABYLON.Vector3(0, 0.005, 0.055), 0.032 * girth, 0.032 * girth, 18)
+        makeAnatomicalRingXY(new BABYLON.Vector3(0, 0, -0.01), 0.048 * girth, 0.048 * girth, 18),
+        makeAnatomicalRingXY(new BABYLON.Vector3(0, 0.005, 0.035), 0.042 * girth, 0.042 * girth, 18),
+        makeAnatomicalRingXY(new BABYLON.Vector3(0, 0.005, 0.055), 0.032 * girth, 0.032 * girth, 18)
       ];
       createOrganicLoftMesh('sosSheathLoft', sheathRings, 'GenBase', {
         material: materials.organicSkin, smoothPasses: 1
@@ -2859,7 +2887,7 @@
 
           const r = Math.max(0.004, rProfile);
           const cz = uLocal * 0.055 * len;
-          segRings.push(makeAxialRingZ(
+          segRings.push(makeAnatomicalRingXY(
             new BABYLON.Vector3(0, 0, cz),
             r,
             r * 1.05,
@@ -3474,7 +3502,7 @@
             attachPartMesh(fingerTube, b2, materials.claws);
           });
           const patagium = BABYLON.MeshBuilder.CreateRibbon('patagium_' + sideKey, {
-            pathArray: webPaths, sideOrientation: BABYLON.Mesh.DOUBLESIDE
+            pathArray: webPaths, sideOrientation: BABYLON.Mesh.FRONTSIDE
           }, scene);
           attachPartMesh(patagium, b2, materials.wingMembrane);
         } else {
@@ -3548,7 +3576,7 @@
           const cz = -uLocal * 0.33 * tScale;
           const cy = Math.sin(uGlobal * Math.PI * 1.5) * 0.02;
 
-          rings.push(makeAnatomicalRing(
+          rings.push(makeAnatomicalRingXY(
             new BABYLON.Vector3(0, cy, cz),
             r,
             r,

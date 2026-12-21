@@ -64,6 +64,19 @@ _HEAD_INSTANCE_CACHE: dict[tuple, tuple[tuple[int, int], HeadInstanceField]] = {
 _HEAD_BINDING_CACHE: dict[str, tuple[BasePackage, dict[str, Any]]] = {}
 _REST_METRICS_CACHE: dict[tuple[int, int], dict[str, Any]] = {}
 _REPAIR_TOPO_CACHE: dict[tuple[int, int, int, int], dict[str, Any]] = {}
+_UV_SEAM_CACHE: dict[tuple[int, int, int], tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+_HEAD_GLB_PREP_CACHE: dict[
+    tuple[int, int, int],
+    tuple[
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        tuple[list[float], list[float]],
+        tuple[list[float], list[float]],
+    ],
+] = {}
 _TANGENT_UV_CACHE: dict[tuple[int, int], dict[str, Any]] = {}
 _RESOLVED_PATH_CACHE: dict[tuple[str, str], Path] = {}
 _MAX_DERIVED_CACHE_ENTRIES = 64
@@ -102,8 +115,35 @@ def _freeze_head_instance_field(hfld: HeadInstanceField) -> HeadInstanceField:
     return hfld
 
 
-_HEAD_MESH_PREP_CACHE: dict[tuple[str, tuple[int, ...], tuple[int, ...], bytes], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[float], list[float], list[float], list[float]]] = {}
-_HEAD_MESH_PREP_ID_CACHE: dict[tuple[str, int, int], tuple[np.ndarray, np.ndarray, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[float], list[float], list[float], list[float]]]] = {}
+_HEAD_MESH_PREP_CACHE: dict[
+    tuple[str, tuple[int, ...], tuple[int, ...], tuple[int, ...], bytes],
+    tuple[
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        tuple[list[float], list[float]],
+        tuple[list[float], list[float]],
+    ],
+] = {}
+_HEAD_MESH_PREP_ID_CACHE: dict[
+    tuple[str, int, int, int],
+    tuple[
+        np.ndarray,
+        np.ndarray,
+        np.ndarray | None,
+        tuple[
+            np.ndarray,
+            np.ndarray,
+            np.ndarray,
+            np.ndarray,
+            np.ndarray,
+            tuple[list[float], list[float]],
+            tuple[list[float], list[float]],
+        ],
+    ],
+] = {}
 _HEAD_SKIN_CACHE: dict[tuple[int, int], tuple[np.ndarray, np.ndarray]] = {}
 _UV_SEAM_SPLIT_CACHE: dict[
     tuple[int, int, int, int], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]
@@ -130,6 +170,8 @@ def clear_geometry_caches() -> None:
         _SKIN_SEAM_CACHE.clear()
         _REST_METRICS_CACHE.clear()
         _REPAIR_TOPO_CACHE.clear()
+        _UV_SEAM_CACHE.clear()
+        _HEAD_GLB_PREP_CACHE.clear()
         _MORPH_TARGET_CACHE.clear()
         _RESOLVED_PATH_CACHE.clear()
 
@@ -2383,6 +2425,29 @@ def compose_head_fields(
 # Single-Node & Multi-Node GLB Export (Requirement 8)
 # ---------------------------------------------------------------------------
 
+def generate_cylindrical_uvs(positions: np.ndarray) -> np.ndarray:
+    """Compute deterministic normalized cylindrical UVs in [0, 1] from glTF
+    Y-up positions ``(N, 3)`` as a fallback when explicit UVs are not supplied."""
+    pos = np.asarray(positions, dtype=np.float64)
+    if pos.ndim != 2 or pos.shape[1:] != (3,) or not len(pos):
+        raise GeometryError(
+            f"generate_cylindrical_uvs: positions must have non-empty shape (N, 3), got {pos.shape}"
+        )
+    center_xz = 0.5 * (pos[:, [0, 2]].min(axis=0) + pos[:, [0, 2]].max(axis=0))
+    dx = pos[:, 0] - center_xz[0]
+    dz = pos[:, 2] - center_xz[1]
+    u = (np.arctan2(dx, dz) / (2.0 * np.pi) + 0.5) % 1.0
+    y_min = float(pos[:, 1].min())
+    y_span = float(pos[:, 1].max() - y_min)
+    if y_span > 1e-8:
+        v = (pos[:, 1] - y_min) / y_span
+    else:
+        x_min = float(pos[:, 0].min())
+        x_span = float(pos[:, 0].max() - x_min)
+        v = (pos[:, 0] - x_min) / x_span if x_span > 1e-8 else np.zeros(len(pos), dtype=np.float64)
+    return np.ascontiguousarray(np.stack([u, v], axis=1), dtype=np.float32)
+
+
 def compute_vertex_normals(
     positions: np.ndarray,
     triangles: np.ndarray,
@@ -2851,8 +2916,9 @@ def _validate_and_prepare_mesh(
     triangles: np.ndarray,
     *,
     coord_mode: str = "frame1",
+    uvs: np.ndarray | None = None,
     normals: np.ndarray | None = None,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     source_positions, source_triangles = _validate_mesh_arrays(
         positions,
         triangles,
@@ -2880,6 +2946,19 @@ def _validate_and_prepare_mesh(
             f"write_glb ({name}): vertex positions contain non-finite values (NaN or infinity) — "
             "refusing to write an invalid GLB"
         )
+    n_v = len(pos)
+    if uvs is not None:
+        uv_arr = np.ascontiguousarray(uvs, dtype=np.float32)
+        if uv_arr.ndim != 2 or uv_arr.shape != (n_v, 2):
+            raise GeometryError(
+                f"write_glb ({name}): uvs must have shape ({n_v}, 2), got {uv_arr.shape}"
+            )
+        if not np.isfinite(uv_arr).all():
+            raise GeometryError(
+                f"write_glb ({name}): uvs contain non-finite values (NaN or infinity)"
+            )
+    else:
+        uv_arr = generate_cylindrical_uvs(pos)
     if normals is not None:
         nrm_arr = np.asarray(normals, dtype=np.float64)
         if nrm_arr.ndim != 2 or nrm_arr.shape != pos.shape:
@@ -2891,9 +2970,7 @@ def _validate_and_prepare_mesh(
                 f"write_glb ({name}): normals contain non-finite values"
             )
         vn = np.ascontiguousarray(nrm_arr, dtype=np.float32)
-        return pos, vn, idx
-
-    n_v = len(pos)
+        return pos, vn, uv_arr, idx
     i0, i1, i2 = idx[:, 0], idx[:, 1], idx[:, 2]
     v0 = pos[i0]
     fn = _cross3(pos[i1] - v0, pos[i2] - v0)
@@ -2908,7 +2985,7 @@ def _validate_and_prepare_mesh(
             + np.bincount(i2, weights=nc, minlength=n_v)
         )
     vn = _unit_rows(vn).astype(np.float32)
-    return pos, vn, idx
+    return pos, vn, uv_arr, idx
 
 
 def _pack_glb_prefix(gltf: dict[str, Any], bin_byte_length: int) -> bytes:
@@ -2950,7 +3027,7 @@ def write_glb(
     materials: list[dict] | None = None,
     primitives: list[dict] | None = None,
     compute_missing_tangents: bool = True,
-    head_meshes: dict[str, tuple[np.ndarray, np.ndarray]] | None = None,
+    head_meshes: dict[str, tuple[np.ndarray, ...]] | None = None,
     head_mount: dict[str, Any] | None = None,
     extras: dict[str, Any] | None = None,
     skin: dict[str, Any] | None = None,
@@ -2970,11 +3047,14 @@ def write_glb(
     """Write a self-contained binary glTF 2.0 (GLB) file.
 
     Backward-compatible with ``write_glb(path, positions, triangles)`` (writes
-    ``POSITION``, ``NORMAL``, and ``uint32`` ``indices``). Supports UV seam
+    ``POSITION``, ``NORMAL``, ``TEXCOORD_0`` via cylindrical fallback when
+    ``uvs`` is ``None``, and ``uint32`` ``indices``). Supports UV seam
     splitting, MikkTSpace ``TANGENT`` (``VEC4``) attributes, embedded PNG PBR
-    textures and ``KHR_materials_*`` extensions, single-armature 36-bone glTF
-    ``skins`` (via ``skin`` dict or ``skin_joints``/``skin_weights``/
-    ``joint_positions``/``joint_names``/``joint_parents``), float32
+    textures and ratified ``KHR_materials_*`` extensions (stripping
+    ``KHR_materials_anisotropy`` when ``TANGENT`` or ``normalTexture`` is
+    missing), single-armature 36-bone glTF ``skins`` (via ``skin`` dict or
+    ``skin_joints``/``skin_weights``/``joint_positions``/``joint_names``/
+    ``joint_parents``), float32
     ``morph_targets`` (either ``list[dict]`` in glTF Y-up axes or
     ``list[tuple[str, ndarray]]`` / ``dict[str, ndarray]`` in Frame-1 axes with
     solver residue ``<= 1e-7 m`` zeroed before float32 cast), attached modular
@@ -3125,9 +3205,13 @@ def write_glb(
 
             if p_uvs is not None:
                 uv_arr = np.asarray(p_uvs, dtype=np.float64)
-                if uv_arr.shape != (len(pos_f32), 2) or not np.isfinite(uv_arr).all():
+                if uv_arr.ndim != 2 or uv_arr.shape != (len(pos_f32), 2):
                     raise GeometryError(
-                        f"write_glb: per-vertex uvs must be finite with shape ({len(pos_f32)}, 2)"
+                        f"write_glb: per-vertex uvs must have shape ({len(pos_f32)}, 2), got {uv_arr.shape}"
+                    )
+                if not np.isfinite(uv_arr).all():
+                    raise GeometryError(
+                        "write_glb: per-vertex uvs contain non-finite values (NaN or infinity)"
                     )
                 if uv_arr.min() < -1e-6 or uv_arr.max() > 1.0 + 1e-6:
                     raise GeometryError(
@@ -3136,7 +3220,7 @@ def write_glb(
                     )
                 uv_f32 = np.ascontiguousarray(np.clip(uv_arr, 0.0, 1.0), dtype=np.float32)
             else:
-                uv_f32 = None
+                uv_f32 = generate_cylindrical_uvs(pos_f32)
 
         if p_tangents is not None:
             tan_f32 = np.ascontiguousarray(p_tangents, dtype=np.float32)
@@ -3760,20 +3844,31 @@ def write_glb(
             if skin is not None
             else {}
         )
-        for mname, (hpos, htris) in head_meshes.items():
+        for mname, entry in head_meshes.items():
+            if len(entry) == 3:
+                hpos, htris, huvs = entry
+            else:
+                hpos, htris = entry
+                huvs = None
             cached_h = None
             can_cache_head_id = (
                 isinstance(hpos, np.ndarray)
                 and isinstance(htris, np.ndarray)
                 and not hpos.flags.writeable
                 and not htris.flags.writeable
+                and (huvs is None or (isinstance(huvs, np.ndarray) and not huvs.flags.writeable))
             )
+            h_id_key = (mname, id(hpos), id(htris), id(huvs) if huvs is not None else 0)
             if can_cache_head_id:
-                h_id_key = (mname, id(hpos), id(htris))
                 with _CACHE_LOCK:
                     id_entry = _HEAD_MESH_PREP_ID_CACHE.get(h_id_key)
-                    if id_entry is not None and id_entry[0] is hpos and id_entry[1] is htris:
-                        cached_h = id_entry[2]
+                    if (
+                        id_entry is not None
+                        and id_entry[0] is hpos
+                        and id_entry[1] is htris
+                        and id_entry[2] is huvs
+                    ):
+                        cached_h = id_entry[3]
             if cached_h is None:
                 hpos_c = np.ascontiguousarray(hpos)
                 htris_c = np.ascontiguousarray(htris)
@@ -3781,31 +3876,41 @@ def write_glb(
                     hpos_c.view(np.uint8), digest_size=16
                 )
                 h_digest.update(htris_c.view(np.uint8))
-                h_key = (mname, hpos_c.shape, htris_c.shape, h_digest.digest())
+                huvs_shape: tuple[int, ...] = ()
+                if huvs is not None:
+                    huvs_c = np.ascontiguousarray(huvs)
+                    h_digest.update(b"uv")
+                    h_digest.update(huvs_c.view(np.uint8))
+                    huvs_shape = huvs_c.shape
+                h_key = (mname, hpos_c.shape, htris_c.shape, huvs_shape, h_digest.digest())
                 with _CACHE_LOCK:
                     cached_h = _HEAD_MESH_PREP_CACHE.get(h_key)
                 if cached_h is not None and can_cache_head_id:
                     with _CACHE_LOCK:
                         if len(_HEAD_MESH_PREP_ID_CACHE) >= 128:
                             _HEAD_MESH_PREP_ID_CACHE.clear()
-                        _HEAD_MESH_PREP_ID_CACHE[h_id_key] = (hpos, htris, cached_h)
+                        _HEAD_MESH_PREP_ID_CACHE[h_id_key] = (hpos, htris, huvs, cached_h)
             if cached_h is not None:
-                h_pos, h_vn, h_uv, h_tan, h_idx, h_pos_min, h_pos_max, h_uv_min, h_uv_max = cached_h
+                h_pos, h_vn, h_uv, h_tan, h_idx, h_pos_mm, h_uv_mm = cached_h
             else:
-                h_pos, h_vn, h_idx = _validate_and_prepare_mesh(
-                    mname, hpos, htris, coord_mode="blender_zup")
-                # Shared-texel cylindrical single-tile [0, 1] UVs + MikkTSpace tangents
-                ax = np.abs(h_pos[:, 0].astype(np.float64))
-                up = h_pos[:, 1].astype(np.float64)
-                fwd = h_pos[:, 2].astype(np.float64)
-                c_fwd = 0.5 * (float(fwd.min()) + float(fwd.max()))
-                theta = np.arctan2(ax, fwd - c_fwd) / np.pi
-                v_span = max(float(up.max() - up.min()), 1e-8)
-                h_uv = np.clip(
-                    np.stack([0.02 + 0.96 * theta, 0.02 + 0.96 * (up - up.min()) / v_span], axis=1),
-                    0.0,
-                    1.0,
-                ).astype(np.float32)
+                h_pos, h_vn, h_uv_prepared, h_idx = _validate_and_prepare_mesh(
+                    mname, hpos, htris, coord_mode="blender_zup", uvs=huvs,
+                )
+                if huvs is not None:
+                    h_uv = np.clip(h_uv_prepared, 0.0, 1.0).astype(np.float32)
+                else:
+                    # Shared-texel cylindrical single-tile [0, 1] UVs + MikkTSpace tangents
+                    ax = np.abs(h_pos[:, 0].astype(np.float64))
+                    up = h_pos[:, 1].astype(np.float64)
+                    fwd = h_pos[:, 2].astype(np.float64)
+                    c_fwd = 0.5 * (float(fwd.min()) + float(fwd.max()))
+                    theta = np.arctan2(ax, fwd - c_fwd) / np.pi
+                    v_span = max(float(up.max() - up.min()), 1e-8)
+                    h_uv = np.clip(
+                        np.stack([0.02 + 0.96 * theta, 0.02 + 0.96 * (up - up.min()) / v_span], axis=1),
+                        0.0,
+                        1.0,
+                    ).astype(np.float32)
                 h_tan = compute_tangents(
                     h_pos.astype(np.float64),
                     h_vn.astype(np.float64),
@@ -3817,11 +3922,11 @@ def write_glb(
                 h_uv = np.ascontiguousarray(h_uv)
                 h_tan = np.ascontiguousarray(h_tan)
                 h_idx = np.ascontiguousarray(h_idx.ravel())
-                h_pos_min = h_pos.min(axis=0).tolist()
-                h_pos_max = h_pos.max(axis=0).tolist()
-                h_uv_min = h_uv.min(axis=0).tolist()
-                h_uv_max = h_uv.max(axis=0).tolist()
-                packed_h = (h_pos, h_vn, h_uv, h_tan, h_idx, h_pos_min, h_pos_max, h_uv_min, h_uv_max)
+                h_pos_mm = (h_pos.min(axis=0).tolist(), h_pos.max(axis=0).tolist())
+                h_uv_mm = (h_uv.min(axis=0).tolist(), h_uv.max(axis=0).tolist())
+                for _a in (h_pos, h_vn, h_uv, h_tan, h_idx):
+                    _a.setflags(write=False)
+                packed_h = (h_pos, h_vn, h_uv, h_tan, h_idx, h_pos_mm, h_uv_mm)
                 with _CACHE_LOCK:
                     if len(_HEAD_MESH_PREP_CACHE) >= 128:
                         _HEAD_MESH_PREP_CACHE.clear()
@@ -3829,21 +3934,13 @@ def write_glb(
                     if can_cache_head_id:
                         if len(_HEAD_MESH_PREP_ID_CACHE) >= 128:
                             _HEAD_MESH_PREP_ID_CACHE.clear()
-                        _HEAD_MESH_PREP_ID_CACHE[h_id_key] = (hpos, htris, packed_h)
+                        _HEAD_MESH_PREP_ID_CACHE[h_id_key] = (hpos, htris, huvs, packed_h)
 
-            h_pos_acc = _add_accessor(h_pos, 5126, "VEC3", 34962)
-            accessors[h_pos_acc]["min"] = h_pos_min
-            accessors[h_pos_acc]["max"] = h_pos_max
-            h_nrm_acc = _add_accessor(h_vn, 5126, "VEC3", 34962)
-            h_uv_acc = _add_accessor(h_uv, 5126, "VEC2", 34962)
-            accessors[h_uv_acc]["min"] = h_uv_min
-            accessors[h_uv_acc]["max"] = h_uv_max
-            h_tan_acc = _add_accessor(h_tan, 5126, "VEC4", 34962)
             h_attrs: dict[str, int] = {
-                "POSITION": h_pos_acc,
-                "NORMAL": h_nrm_acc,
-                "TEXCOORD_0": h_uv_acc,
-                "TANGENT": h_tan_acc,
+                "POSITION": _add_accessor(h_pos, 5126, "VEC3", 34962, with_minmax=True, precomputed_minmax=h_pos_mm),
+                "NORMAL": _add_accessor(h_vn, 5126, "VEC3", 34962),
+                "TEXCOORD_0": _add_accessor(h_uv, 5126, "VEC2", 34962, with_minmax=True, precomputed_minmax=h_uv_mm),
+                "TANGENT": _add_accessor(h_tan, 5126, "VEC4", 34962),
             }
             if skin is not None:
                 if mname in ("Jaw", "TeethLower", "Tongue", "SkullMandible") and "Jaw" in bone_idx_by_name:

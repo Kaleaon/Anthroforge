@@ -42,11 +42,10 @@ def _freeze_base_package(pkg: BasePackage) -> BasePackage:
     """Mark all NumPy arrays owned by a cached BasePackage read-only."""
     _freeze_array(pkg.positions)
     _freeze_array(pkg.triangles)
-    _freeze_array(pkg.uvs)
-    _freeze_array(pkg.uv_triangles)
     for attr in (
         "uvs",
         "uv_triangles",
+        "uv_seam_map",
         "mirror_partners",
         "vertex_regions",
         "face_group_ids",
@@ -72,6 +71,7 @@ def _freeze_base_package(pkg: BasePackage) -> BasePackage:
         _freeze_array(mp.positions)
         _freeze_array(mp.triangles)
         _freeze_array(mp.edges)
+        _freeze_array(mp.uvs)
     for gmap in pkg.vertex_groups.values():
         for arr in gmap.values():
             _freeze_array(arr)
@@ -119,6 +119,7 @@ class MeshPart:
     triangles: np.ndarray      # (n_tris, 3) int64
     edges: np.ndarray          # (n_edges, 2) int32
     role: str = "surface"      # "surface" | "part" | "anatomy"
+    uvs: np.ndarray | None = None  # (n_verts, 2) float32, [0, 1]
 
     @property
     def n_verts(self) -> int:
@@ -162,6 +163,7 @@ class BasePackage:
     tissue_lin: np.ndarray | None = None             # (n_verts, 3) float64
     tissue_sag: np.ndarray | None = None             # (n_verts, 3) float64
     posture_tilt: np.ndarray | None = None           # (n_verts, 3) float64
+    uv_seam_map: np.ndarray | None = None            # optional (n_seams, 2) int32
 
     # Prebaked 36-bone skin weights and joint re-seating landmarks
     skin_joints: np.ndarray | None = None            # (n_verts, 4) uint8
@@ -371,6 +373,7 @@ class BaseRegistry:
                 tissue_lin = opt_arr("tissue_lin", np.float64)
                 tissue_sag = opt_arr("tissue_sag", np.float64)
                 posture_tilt = opt_arr("posture_tilt", np.float64)
+                uv_seam_map = opt_arr("uv_seam_map", np.int32)
                 skin_joints = opt_arr("skin_joints", np.uint8)
                 skin_weights = opt_arr("skin_weights", np.float32)
                 joint_landmark_indices = opt_arr("joint_landmark_indices", np.int32)
@@ -388,12 +391,14 @@ class BaseRegistry:
                         medges = data[medges_key].astype(np.int32)
                     else:
                         medges = np.zeros((0, 2), dtype=np.int32)
+                    muvs = opt_arr(f"mesh__{mname}__uvs", np.float32)
                     meshes[mname] = MeshPart(
                         name=mname,
                         positions=mpos,
                         triangles=mtris,
                         edges=medges,
                         role=mrole,
+                        uvs=muvs,
                     )
 
                 layer_maps: dict[str, np.ndarray] = {}
@@ -422,10 +427,19 @@ class BaseRegistry:
                 f"base {rid!r}: source_verts ({source_n_verts}) cannot be smaller "
                 f"than package vertex count ({len(positions)})"
             )
-        if (uvs is None) != (uv_triangles is None):
+        if uv_triangles is not None and uvs is None:
             raise BaseRecordError(
                 f"base {rid!r}: uvs and uv_triangles must both be present or both absent"
             )
+        if uvs is not None and uv_triangles is None:
+            if (
+                uvs.ndim != 2
+                or uvs.shape != (len(positions), 2)
+                or not np.isfinite(uvs).all()
+            ):
+                raise BaseRecordError(
+                    f"base {rid!r}: uvs without uv_triangles must be finite with shape ({len(positions)}, 2)"
+                )
         if uvs is not None and uv_triangles is not None:
             if uvs.ndim != 2 or uvs.shape[1] != 2 or not np.isfinite(uvs).all():
                 raise BaseRecordError(f"base {rid!r}: invalid uvs array shape/finiteness")
@@ -483,6 +497,7 @@ class BaseRegistry:
             tissue_lin=tissue_lin,
             tissue_sag=tissue_sag,
             posture_tilt=posture_tilt,
+            uv_seam_map=uv_seam_map,
             skin_joints=skin_joints,
             skin_weights=skin_weights,
             joint_landmark_indices=joint_landmark_indices,

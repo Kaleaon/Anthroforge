@@ -676,6 +676,10 @@ def run_qa_gauntlet(
         "negative_volume_components": neg_vol_comps,
         "winding_conflicts": data.get("winding_conflicts"),
         "signed_volume_m3": data.get("signed_volume_m3"),
+        "primitives_with_texcoord0": data.get("primitives_with_texcoord0"),
+        "primitives_with_nonzero_texcoord0": data.get("primitives_with_nonzero_texcoord0"),
+        "texcoord0_present": data.get("texcoord0_present"),
+        "texcoord0_nonzero": data.get("texcoord0_nonzero"),
         "blocked": blocked,
     }
     if reference is not None:
@@ -1648,7 +1652,7 @@ def build_character(
             "mesh_files": [p.name for p in mesh_paths],
         })
 
-    head_glb_meshes: dict[str, tuple[np.ndarray, np.ndarray]] | None = None
+    head_glb_meshes: dict[str, tuple[np.ndarray, ...]] | None = None
     head_mount = None
     if head_res is not None and head_base is not None:
         head_glb_meshes = {}
@@ -1657,7 +1661,11 @@ def build_character(
             if mp.role == "anatomy" and not include_anatomy_layers:
                 continue
             h_arr = mp.positions if head_is_neutral else head_res.meshes[mname]
-            head_glb_meshes[mname] = (h_arr, mp.triangles)
+            head_glb_meshes[mname] = (
+                (h_arr, mp.triangles, mp.uvs)
+                if mp.uvs is not None
+                else (h_arr, mp.triangles)
+            )
         if head_base.neck_mount is not None:
             hm = dict(head_base.neck_mount)
             if "translation" in hm:
@@ -1764,6 +1772,7 @@ def build_character(
                 out_path,
                 export_pos_yup,
                 export_tris,
+                uvs=base.uvs,
                 skin=skin_dict,
                 morph_targets=glb_morph_targets,
                 morph_weights=glb_morph_weights,

@@ -1444,7 +1444,7 @@ def export_avatar_package(
     body_triangles: np.ndarray,
     *,
     profile: str = "vrchat-pc",
-    head_meshes_zup: dict[str, tuple[np.ndarray, np.ndarray]] | None = None,
+    head_meshes_zup: dict[str, tuple[np.ndarray, ...]] | None = None,
     head_mount: dict[str, Any] | None = None,
     character_name: str = "AnthroForge Avatar",
     block_on_failure: bool = True,
@@ -1468,7 +1468,12 @@ def export_avatar_package(
         else:
             h_trans = np.zeros(3, dtype=np.float64)
 
-        for mname, (hpos, htris) in head_meshes_zup.items():
+        for mname, entry in head_meshes_zup.items():
+            if len(entry) == 3:
+                hpos, htris, huvs = entry
+            else:
+                hpos, htris = entry
+                huvs = None
             # Skip internal anatomy underlayers for social-VR/VRM exports
             if mname in ("Skull", "Muscles", "SkullMandible"):
                 continue
@@ -1482,11 +1487,15 @@ def export_avatar_package(
                 rgba = [0.95, 0.93, 0.88, 1.0]
             else:
                 rgba = [0.62, 0.58, 0.55, 1.0]
+            if huvs is not None and len(huvs) == len(gp):
+                uv_arr = np.asarray(huvs, dtype=np.float32)
+            else:
+                uv_arr = np.full((len(gp), 2), 0.75, dtype=np.float32)
             head_parts.append({
                 "positions": gp,
                 "triangles": np.asarray(htris, dtype=np.uint32),
                 "colors": np.tile(np.array(rgba, dtype=np.float32), (len(gp), 1)),
-                "uvs": np.full((len(gp), 2), 0.75, dtype=np.float32),
+                "uvs": uv_arr,
             })
 
     merged_head = merge_mesh_parts(head_parts) if head_parts else None
