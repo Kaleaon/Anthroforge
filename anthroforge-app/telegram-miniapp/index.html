@@ -548,9 +548,9 @@
       <div class="af-brand-text">
         <div class="flex items-center gap-2">
           <h1 class="text-sm font-bold tracking-wider uppercase bg-gradient-to-r from-amber-300 via-amber-400 to-cyan-300 bg-clip-text text-transparent truncate">AnthroForge <span class="text-cyan-300">v2</span></h1>
-          <span class="af-wide-only text-[10px] font-mono-code px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">LBS WEIGHTS + SOS/SAM v4.0</span>
+          <span class="af-wide-only text-[10px] font-mono-code px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">LBS WEIGHTS + BODYSLIDE v4.0</span>
         </div>
-        <p class="af-wide-only text-[11px] text-slate-400">4-Bone Linear Blend Skinning • BodySlide OSD Morphs • XPMSE/SoS 32-Bone Chain</p>
+        <p class="af-wide-only text-[11px] text-slate-400">4-Bone Linear Blend Skinning • BodySlide OSD Morphs • 30-Bone Bento Rig</p>
       </div>
     </div>
 
@@ -640,7 +640,7 @@
         <button data-cat="legs" class="cat-tab px-2.5 py-1 rounded text-xs font-medium bg-slate-800/90 text-slate-300 hover:text-white shrink-0">Legs &amp; Paws</button>
         <button data-cat="wings" class="cat-tab px-2.5 py-1 rounded text-xs font-medium bg-slate-800/90 text-slate-300 hover:text-white shrink-0">Wings</button>
         <button data-cat="tail" class="cat-tab px-2.5 py-1 rounded text-xs font-medium bg-slate-800/90 text-slate-300 hover:text-white shrink-0">Tails</button>
-        <button data-cat="pelvis" class="cat-tab px-2.5 py-1 rounded text-xs font-medium bg-slate-800/90 text-slate-300 hover:text-white shrink-0">Pelvic / SoS</button>
+        <button id="cat-tab-pelvis" data-cat="pelvis" class="cat-tab hidden px-2.5 py-1 rounded text-xs font-medium bg-slate-800/90 text-slate-300 hover:text-white shrink-0">Pelvic / SoS</button>
       </div>
 
       <!-- Draggable / Tappable Part Cards Grid -->
@@ -652,7 +652,7 @@
       <div id="af-socket-bar" class="p-2 border-t border-slate-800/90 bg-[#060a12]/90 shrink-0">
         <div class="flex items-center justify-between gap-2 mb-1.5">
           <span id="sockets-helper-label" class="text-[10px] font-mono-code uppercase tracking-wider text-cyan-400 truncate">Active Rig Sockets (Drop / Click)</span>
-          <span id="poly-counter" class="text-[10px] font-mono-code text-emerald-400 shrink-0">36 Bones • 19.8k Verts</span>
+          <span id="poly-counter" class="text-[10px] font-mono-code text-emerald-400 shrink-0">30 Bones • 19.8k Verts</span>
         </div>
         <div id="socket-dropzones" class="grid grid-cols-5 gap-1 text-[10px] custom-scroll">
           <!-- Populated dynamically by JS -->
@@ -1086,8 +1086,22 @@
           </div>
         </div>
 
+        <!-- Adult Anatomy Visibility & Export Preference (Off by default per ANATOMY_SYSTEM.md) -->
+        <div id="adult-pref-panel" class="bg-slate-900/80 border border-slate-700/80 rounded-lg p-2.5 space-y-1.5">
+          <div class="flex items-center justify-between gap-2">
+            <label for="chk-adult-content" class="flex items-center gap-2 text-xs font-semibold text-slate-200 cursor-pointer">
+              <input type="checkbox" id="chk-adult-content" class="rounded text-amber-500 focus:ring-0" />
+              <span>Optional Adult Anatomy</span>
+            </label>
+            <span id="badge-adult-mode" class="text-[9px] font-mono-code px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">SFW</span>
+          </div>
+          <p class="text-[10px] text-slate-400 leading-snug">
+            Controls studio visibility and optional genital rig export only — this preference does not verify age.
+          </p>
+        </div>
+
         <!-- Section C: SoS / XPMSE 6-Bone Genital & Pelvic Chain Sliders (GenBase, GenScrot, Gen01-04) -->
-        <div class="bg-slate-900/80 border border-amber-500/30 rounded-lg p-2.5 space-y-2">
+        <div id="sos-controls-panel" class="hidden bg-slate-900/80 border border-amber-500/30 rounded-lg p-2.5 space-y-2">
           <div class="flex items-center justify-between">
             <h3 class="text-xs font-bold uppercase tracking-wider text-amber-400">SoS / XPMSE Pelvic Chain Sliders</h3>
             <span class="text-[9px] font-mono-code text-amber-300">GenBase + Gen01..04</span>
@@ -1363,10 +1377,10 @@
 
       // PELVIC / SOS ANATOMY ADDONS (BodySlide Zap / Addon System + XPMSE 6-Bone Chain)
       { id: 'pelvis_smooth', slot: 'pelvis', category: 'pelvis', name: 'Smooth Null Pelvis', species: 'Universal', badge: 'SFW Default', desc: 'Clean anatomical pelvic floor with zeroed external addon geometry', icon: '🛡️' },
-      { id: 'pelvis_bulge', slot: 'pelvis', category: 'pelvis', name: 'Athletic Briefs Contour', species: 'Universal', badge: 'SAM Bulge', desc: 'Contoured pelvic bulge weighted to GenBase & GenScrot nodes', icon: '🩲' },
-      { id: 'pelvis_canine', slot: 'pelvis', category: 'pelvis', name: 'Canid/Vulpine Sheath & Knot', species: 'Wolf/Fennec', badge: 'SoS 6-Bone', desc: 'Rigged across GenBase, GenScrot & Gen01–Gen04 with knot swell & curve sliders', icon: '🐺' },
-      { id: 'pelvis_draconic', slot: 'pelvis', category: 'pelvis', name: 'Draconic Tapered Ridge Addon', species: 'Dragon', badge: 'SoS 6-Bone', desc: 'Ribbed draconic anatomical loft rigged to Gen01–Gen04 with dorsal crest', icon: '🐉' },
-      { id: 'pelvis_equine', slot: 'pelvis', category: 'pelvis', name: 'Flared Medial Ring Addon', species: 'Hybrid', badge: 'SoS 6-Bone', desc: 'Flared anatomical loft with medial ring & full Gen01–Gen04 pitch/curve rigging', icon: '⚡' }
+      { id: 'pelvis_bulge', slot: 'pelvis', category: 'pelvis', adultOnly: true, name: 'Athletic Briefs Contour', species: 'Universal', badge: 'SAM Bulge', desc: 'Contoured pelvic bulge weighted to GenBase & GenScrot nodes', icon: '🩲' },
+      { id: 'pelvis_canine', slot: 'pelvis', category: 'pelvis', adultOnly: true, name: 'Canid/Vulpine Sheath & Knot', species: 'Wolf/Fennec', badge: 'SoS 6-Bone', desc: 'Rigged across GenBase, GenScrot & Gen01–Gen04 with knot swell & curve sliders', icon: '🐺' },
+      { id: 'pelvis_draconic', slot: 'pelvis', category: 'pelvis', adultOnly: true, name: 'Draconic Tapered Ridge Addon', species: 'Dragon', badge: 'SoS 6-Bone', desc: 'Ribbed draconic anatomical loft rigged to Gen01–Gen04 with dorsal crest', icon: '🐉' },
+      { id: 'pelvis_equine', slot: 'pelvis', category: 'pelvis', adultOnly: true, name: 'Flared Medial Ring Addon', species: 'Hybrid', badge: 'SoS 6-Bone', desc: 'Flared anatomical loft with medial ring & full Gen01–Gen04 pitch/curve rigging', icon: '⚡' }
     ];
 
     const SPECIES_PRESETS = {
@@ -1454,7 +1468,36 @@
     // ============================================================================
     // 2. APPLICATION STATE (INCLUDING BODYSLIDE .OSD & SOS/XPMSE SLIDERS)
     // ============================================================================
+    const ADULT_PREF_STORAGE_KEY = 'anthroforge.adultContentEnabled';
+    const GENITAL_BONE_NAMES = new Set(['GenBase', 'GenScrot', 'Gen01', 'Gen02', 'Gen03', 'Gen04']);
+
+    function loadAdultContentPreference() {
+      try {
+        if (typeof localStorage !== 'undefined') {
+          return localStorage.getItem(ADULT_PREF_STORAGE_KEY) === 'true';
+        }
+      } catch (_) {}
+      return false;
+    }
+
+    function saveAdultContentPreference(enabled) {
+      try {
+        if (typeof localStorage !== 'undefined') {
+          localStorage.setItem(ADULT_PREF_STORAGE_KEY, enabled ? 'true' : 'false');
+        }
+      } catch (_) {}
+    }
+
+    function isAdultPelvisPart(partId) {
+      return typeof partId === 'string' && partId.length > 0 && partId !== 'pelvis_smooth';
+    }
+
+    function hasActiveAdultPelvis() {
+      return !!(state.adultContentEnabled && isAdultPelvisPart(state.equipped && state.equipped.pelvis));
+    }
+
     const state = {
+      adultContentEnabled: loadAdultContentPreference(),
       activeSpecies: 'fennec',
       baseBody: 'max',
       highSubD: true,
@@ -1673,10 +1716,12 @@
       }
 
       // v2 verification handle (console / automated checks)
-      window.__AF = { state, rigNodes, BONE_HIERARCHY, sculpt: sculptController, AFSculpt,
+      window.__AF = { state, rigNodes, BONE_HIERARCHY, GENITAL_BONE_NAMES, sculpt: sculptController, AFSculpt,
         sculptHeadAt, pushSculptUndo, undoSculptStroke, rebuildAvatarGeometry, applySpeciesPreset,
+        setAdultContentEnabled, hasActiveAdultPelvis, equipPart,
         materials, shellFur: shellFurManager, applyLightingPreset,
         get glowLayer() { return glowLayer; },
+        get boneVisuals() { return boneVisuals; },
         get skeleton() { return avatarSkeleton; },
         get bones() { return avatarBones; },
         get meshes() { return avatarMeshGroup; },
@@ -1881,7 +1926,12 @@
       }
       (childrenOf[canonPrimary] || []).forEach(c => candidateNames.add(c));
       let candidateBones = boneWorldPositions.filter(bw => bw.idx !== 0 && candidateNames.has(bw.name));
-      if (candidateBones.length === 0) candidateBones = boneWorldPositions.slice(1); // unknown primary: fall back to all bones, as before
+      if (!hasActiveAdultPelvis()) {
+        candidateBones = candidateBones.filter(bw => !GENITAL_BONE_NAMES.has(bw.name));
+      }
+      if (candidateBones.length === 0) {
+        candidateBones = boneWorldPositions.slice(1).filter(bw => hasActiveAdultPelvis() || !GENITAL_BONE_NAMES.has(bw.name));
+      }
 
       // Sigma is in world metres, and the whole bind pose scales with
       // state.morphs.height (Root scaling) — scale the falloff with
@@ -2355,7 +2405,9 @@
         if (slot === 'torso') {
           buildTorsoGeometry(state.equipped.torso, base, { samsonBoost, samuelBelly, samaelLean, gluteBoost });
         } else if (slot === 'pelvis') {
-          buildPelvicSoSGeometry(state.equipped.pelvis);
+          if (hasActiveAdultPelvis()) {
+            buildPelvicSoSGeometry(state.equipped.pelvis);
+          }
         } else if (slot === 'head') {
           buildHeadGeometry(state.equipped.head);
         } else if (slot === 'ears') {
@@ -3511,17 +3563,23 @@
       });
       const el = document.getElementById('poly-counter');
       if (el) {
-        el.textContent = `${BONE_HIERARCHY.length} Bones • ${(totalVerts / 1000).toFixed(1)}k Verts • Skinned`;
+        const activeBoneCount = hasActiveAdultPelvis()
+          ? BONE_HIERARCHY.length
+          : (BONE_HIERARCHY.length - GENITAL_BONE_NAMES.size);
+        el.textContent = `${activeBoneCount} Bones • ${(totalVerts / 1000).toFixed(1)}k Verts • Skinned`;
       }
     }
 
     function updateBoneOverlayVisibility() {
+      const showAdultBones = !!state.adultContentEnabled;
       const hasWings = state.equipped.wings && state.equipped.wings !== 'wing_none';
       const showProcedural = state.importedGlbMeshes.length === 0 || state.externalOverlayMode;
       boneVisuals.forEach(v => {
+        const boneName = v.metadata && v.metadata.boneName;
+        const isGenBone = !!(boneName && GENITAL_BONE_NAMES.has(boneName));
         const isWingJoint = v.name && v.name.startsWith('joint_Wing_');
-        v.isVisible = state.showSkeleton && showProcedural && (!isWingJoint || hasWings);
-        if (v.metadata && v.metadata.boneName === state.selectedBone) {
+        v.isVisible = state.showSkeleton && showProcedural && (!isGenBone || showAdultBones) && (!isWingJoint || hasWings);
+        if (boneName === state.selectedBone) {
           v.scaling.setAll(1.65);
         } else {
           v.scaling.setAll(1.0);
@@ -3784,8 +3842,13 @@
     function _applyEquipPartCore(partId, targetSlotKey = null) {
       const part = PART_CATALOG.find(p => p.id === partId);
       if (!part) return;
+      if (part.adultOnly && !state.adultContentEnabled) {
+        showToast('🛡️ Enable Optional Adult Anatomy in Morphs to equip this part');
+        return;
+      }
       if (window.__AFHistory) window.__AFHistory.record(`Equip ${part.name}`);
 
+      const prevAdultPelvis = hasActiveAdultPelvis();
       let changedSlots = [];
       if (part.slot === 'arm') {
         if (state.symmetry || !targetSlotKey || targetSlotKey === 'arm') {
@@ -3825,6 +3888,16 @@
 
       flushPendingAvatarUpdates();
       rebuildAvatarSlots(changedSlots, { updateRigPose: part.slot === 'leg' });
+      if (part.slot === 'pelvis' && hasActiveAdultPelvis() !== prevAdultPelvis) {
+        avatarMeshGroup.forEach(m => {
+          if (m.metadata && m.metadata.boneName) {
+            computeMeshSkinWeights(m, m.metadata.boneName);
+          }
+        });
+        if (state.showWeightHeatmap) {
+          refreshSkinWeightHeatmapView();
+        }
+      }
       if (part.slot === 'wings') {
         updateMaterialsFromState();
       }
@@ -3894,7 +3967,10 @@
       grid.innerHTML = '';
       const touch = isTouchLayout();
 
-      const filtered = PART_CATALOG.filter(p => state.activeCategory === 'all' || p.category === state.activeCategory);
+      const filtered = PART_CATALOG.filter(p =>
+        (state.adultContentEnabled || !p.adultOnly) &&
+        (state.activeCategory === 'all' || p.category === state.activeCategory)
+      );
       filtered.forEach(part => {
         const equipped = isPartEquipped(part);
         const card = document.createElement('div');
@@ -3940,7 +4016,7 @@
       const container = document.getElementById('socket-dropzones');
       container.innerHTML = '';
 
-      SOCKET_LABELS.forEach(sock => {
+      SOCKET_LABELS.filter(sock => state.adultContentEnabled || sock.key !== 'pelvis').forEach(sock => {
         const equippedId = state.equipped[sock.key];
         const part = PART_CATALOG.find(p => p.id === equippedId);
         const isSelected = state.selectedSocketKey === sock.key;
@@ -3992,8 +4068,14 @@
       const tree = document.getElementById('bone-tree-list');
       sel.innerHTML = '';
       tree.innerHTML = '';
+      if (!state.adultContentEnabled && GENITAL_BONE_NAMES.has(state.selectedBone)) {
+        state.selectedBone = 'Pelvis';
+      }
 
-      BONE_HIERARCHY.forEach((b, idx) => {
+      const visibleBones = state.adultContentEnabled
+        ? BONE_HIERARCHY
+        : BONE_HIERARCHY.filter(b => !GENITAL_BONE_NAMES.has(b.name));
+      visibleBones.forEach((b, idx) => {
         const opt = document.createElement('option');
         opt.value = b.name;
         opt.textContent = `${idx.toString().padStart(2, '0')} — ${b.name} ${b.parent ? '(← ' + b.parent + ')' : '(ROOT)'}`;
@@ -4055,7 +4137,10 @@
       if (window.__AFHistory) window.__AFHistory.record(`Preset: ${preset.label}`);
       state.activeSpecies = speciesKey;
       state.baseBody = preset.baseBody || 'max';
-      state.equipped = { ...preset.equipped, pelvis: (!state.adultContentEnabled && window.AFStudioLoader && AFStudioLoader.isPartAdultOnly(state.equipped.pelvis)) ? 'pelvis_smooth' : (state.equipped.pelvis || 'pelvis_smooth') };
+      const keepPelvis = state.adultContentEnabled
+        ? (state.equipped.pelvis || 'pelvis_smooth')
+        : 'pelvis_smooth';
+      state.equipped = { ...preset.equipped, pelvis: keepPelvis };
       state.colors = { ...preset.colors };
       state.morphs = { ...preset.morphs };
       if (window.AFStudioLoader) AFStudioLoader.applySpeciesAccessories(speciesKey);
@@ -4146,7 +4231,70 @@
       sculptController.syncToolbarUI();
     }
 
+    function syncAdultContentUI() {
+      const enabled = !!state.adultContentEnabled;
+      const chk = document.getElementById('chk-adult-content');
+      if (chk) chk.checked = enabled;
+      const badge = document.getElementById('badge-adult-mode');
+      if (badge) {
+        badge.textContent = enabled ? 'ADULT' : 'SFW';
+        badge.className = enabled
+          ? 'text-[9px] font-mono-code px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30'
+          : 'text-[9px] font-mono-code px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30';
+      }
+      const sosPanel = document.getElementById('sos-controls-panel');
+      if (sosPanel) sosPanel.classList.toggle('hidden', !enabled);
+      const pelvisTab = document.getElementById('cat-tab-pelvis');
+      if (pelvisTab) pelvisTab.classList.toggle('hidden', !enabled);
+      if (window.AFStudioLoader && typeof window.AFStudioLoader.syncAdultGateUI === 'function') {
+        window.AFStudioLoader.syncAdultGateUI();
+      }
+    }
+
+    function setAdultContentEnabled(enabled, options = {}) {
+      const next = !!enabled;
+      const persist = options.persist !== false;
+      const silent = !!options.silent;
+      state.adultContentEnabled = next;
+      if (persist) saveAdultContentPreference(next);
+
+      if (!next) {
+        if (isAdultPelvisPart(state.equipped.pelvis)) {
+          state.equipped.pelvis = 'pelvis_smooth';
+        }
+        if (state.activeCategory === 'pelvis') {
+          state.activeCategory = 'all';
+          document.querySelectorAll('.cat-tab').forEach(t => {
+            t.className = t.dataset.cat === state.activeCategory
+              ? 'cat-tab px-2.5 py-1 rounded text-xs font-medium bg-amber-500 text-slate-950 shrink-0'
+              : 'cat-tab px-2.5 py-1 rounded text-xs font-medium bg-slate-800/90 text-slate-300 hover:text-white shrink-0';
+          });
+        }
+        if (GENITAL_BONE_NAMES.has(state.selectedBone)) {
+          state.selectedBone = 'Pelvis';
+        }
+      }
+
+      syncAdultContentUI();
+      initBoneInspectorUI();
+      renderPartsGrid();
+      renderSocketDropzones();
+      syncControlsFromState();
+      rebuildAvatarGeometry();
+      if (!silent) {
+        showToast(next
+          ? '🔓 Optional adult anatomy enabled (saved locally)'
+          : '🛡️ SFW mode enabled — smooth pelvis restored');
+      }
+    }
+
     function bindUIEvents() {
+      const adultChk = document.getElementById('chk-adult-content');
+      if (adultChk) {
+        adultChk.addEventListener('change', (e) => {
+          setAdultContentEnabled(e.target.checked);
+        });
+      }
       document.querySelectorAll('.species-btn').forEach(btn => {
         btn.addEventListener('click', () => applySpeciesPreset(btn.dataset.species));
       });
@@ -4592,9 +4740,13 @@
       function compileAndRenderExportProfile(profile) {
         if (typeof flushPendingAvatarUpdates === 'function') flushPendingAvatarUpdates();
         activeExportProfile = profile;
+        const includeAdultRig = hasActiveAdultPelvis();
+        const exportHierarchy = includeAdultRig
+          ? BONE_HIERARCHY
+          : BONE_HIERARCHY.filter(b => !GENITAL_BONE_NAMES.has(b.name));
         const compiled = AFAvatarPipeline.compileAvatarBinary(
-          avatarMeshGroup, rigNodes, BONE_HIERARCHY,
-          { profile, title: `AnthroForge ${state.activeSpecies || 'Avatar'}` }
+          avatarMeshGroup, rigNodes, exportHierarchy,
+          { profile, title: `AnthroForge ${state.activeSpecies || 'Avatar'}`, includeAdultRig }
         );
         lastCompiledExport = compiled;
         window.__lastExportReport = compiled.report;
@@ -4872,6 +5024,7 @@
 
     window.addEventListener('DOMContentLoaded', () => {
       initResponsiveDrawersMenusAndScroll();
+      syncAdultContentUI();
       initBoneInspectorUI();
       updateBaseBodyButtons();
       renderPartsGrid();

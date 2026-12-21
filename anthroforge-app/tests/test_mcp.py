@@ -295,7 +295,7 @@ def test_web_saved_character_validates_and_exports_preserving_identity(tmp_path)
     assert report.identity["base_body"] == "bara"
     assert report.identity["base_head"] == "web_v2"
     assert report.identity["morphs"] == {"height": 1.08}
-    assert report.identity["sos"] == {"length": 1.1}
+    assert "sos" not in report.identity
     assert report.identity["drivers"] == {"jawOpen": 10}
     assert report.identity["unmapped_sliders"] == {"bodyslide.custom_unmapped": 7}
 
