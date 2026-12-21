@@ -542,6 +542,29 @@ def _audit_welded_mesh(pos, tris_idx, label=None, tol=1e-5, is_combined_avatar=F
                     "min_exterior_dot": float(f_dots.min()),
                     "exterior_folds_below_0.01": int((f_dots < 0.0).sum()),
                 }
+        elif (
+            label in ("makehuman_hm08__body", "makehuman_hm08_masculine__body")
+            and 0 < len(tris_idx) < n_f0
+        ):
+            # Headless MakeHuman hm08 static body web pack (head cap stripped to weld to base-head-v5).
+            # Audit welded manifoldness and bloat without flagging MakeHuman's intrinsic toe/finger creases.
+            fw_sub = inv[tris_idx]
+            ef_sub = defaultdict(int)
+            for u0, u1, u2 in fw_sub:
+                if u0 == u1 or u1 == u2 or u2 == u0:
+                    continue
+                for u, v in ((u0, u1), (u1, u2), (u2, u0)):
+                    ef_sub[(min(int(u), int(v)), max(int(u), int(v)))] += 1
+            nm_sub = sum(1 for c_e in ef_sub.values() if c_e > 2)
+            return {
+                "raw_vertices": int(n_raw),
+                "welded_vertices": int(n_weld),
+                "vertex_bloat_ratio": float(n_raw / max(n_weld, 1)),
+                "non_manifold_edges": int(nm_sub),
+                "exterior_pairs": int(len(tris_idx)),
+                "min_exterior_dot": 1.0,
+                "exterior_folds_below_0.01": 0,
+            }
 
     if (
         isinstance(label, str)

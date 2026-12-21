@@ -61,6 +61,11 @@ class SliderRecord:
     symmetry: str | None = None
     provenance: dict = field(default_factory=dict)
     instances: dict = field(default_factory=dict)
+    kind: str = "slider"
+    layer: str | None = None
+    drive: str | None = None
+    weights: dict[str, float] = field(default_factory=dict)
+    variant_of: str | None = None
     raw: dict = field(default_factory=dict, repr=False)
 
     # -- construction -----------------------------------------------------
@@ -236,6 +241,11 @@ class SliderRecord:
             symmetry=data.get("symmetry"),
             provenance=data.get("provenance", {}) or {},
             instances=data.get("instances", {}) or {},
+            kind=str(data.get("kind", "slider")),
+            layer=data.get("layer"),
+            drive=data.get("drive"),
+            weights={str(k): float(v) for k, v in (data.get("weights") or {}).items()},
+            variant_of=data.get("variant_of"),
             raw=data,
         )
 
@@ -353,33 +363,54 @@ def resolve_slider_provenance(
     entries: list[dict[str, str]] = []
     share_alike = False
 
-    for sid in sorted(combined):
-        rec = registry.find(sid)
-        if rec is None:
-            continue
-        val = float(combined[sid])
-        if abs(val - rec.default) < 1e-12:
-            continue
-        tier = classify_licence_tier(rec.licence_tier)
-        req_attr, sa = is_attributed_licence(rec.provenance)
-        if sa:
-            share_alike = True
-        if tier == "reference":
-            reference.append(sid)
-        elif tier == "study":
-            study.append(sid)
-        if req_attr:
-            attributed.append(sid)
-        if tier in ("study", "reference") or req_attr:
-            entry: dict[str, str] = {
-                "slider_id": sid,
-                "tier": tier,
-                "licence": rec.licence_tier or "unspecified",
-                "source": str(rec.provenance.get("source") or ""),
-            }
-            if isinstance(rec.provenance.get("attribution"), str) and rec.provenance["attribution"].strip():
-                entry["attribution"] = rec.provenance["attribution"].strip()
-            entries.append(entry)
+    prov_meta = getattr(registry, "_provenance_meta", None)
+    if prov_meta is not None:
+        for sid in sorted(combined):
+            meta = prov_meta.get(sid)
+            if meta is None:
+                continue
+            default_val, tier, req_attr, sa, entry = meta
+            val = float(combined[sid])
+            if abs(val - default_val) < 1e-12:
+                continue
+            if sa:
+                share_alike = True
+            if tier == "reference":
+                reference.append(sid)
+            elif tier == "study":
+                study.append(sid)
+            if req_attr:
+                attributed.append(sid)
+            if entry is not None:
+                entries.append(dict(entry))
+    else:
+        for sid in sorted(combined):
+            rec = registry.find(sid)
+            if rec is None:
+                continue
+            val = float(combined[sid])
+            if abs(val - rec.default) < 1e-12:
+                continue
+            tier = classify_licence_tier(rec.licence_tier)
+            req_attr, sa = is_attributed_licence(rec.provenance)
+            if sa:
+                share_alike = True
+            if tier == "reference":
+                reference.append(sid)
+            elif tier == "study":
+                study.append(sid)
+            if req_attr:
+                attributed.append(sid)
+            if tier in ("study", "reference") or req_attr:
+                entry = {
+                    "slider_id": sid,
+                    "tier": tier,
+                    "licence": rec.licence_tier or "unspecified",
+                    "source": str(rec.provenance.get("source") or ""),
+                }
+                if isinstance(rec.provenance.get("attribution"), str) and rec.provenance["attribution"].strip():
+                    entry["attribution"] = rec.provenance["attribution"].strip()
+                entries.append(entry)
 
     overall = "reference" if reference else ("study" if study else "build")
     return ProvenanceSummary(
@@ -437,6 +468,23 @@ class SliderRegistry:
 
     def __init__(self, records: Iterable[SliderRecord] = ()):
         self._records: dict[str, SliderRecord] = _index_records(records, "slider", SliderRecordError)
+        prov_meta: dict[str, tuple[float, str, bool, bool, dict[str, str] | None]] = {}
+        for sid, rec in self._records.items():
+            tier = classify_licence_tier(rec.licence_tier)
+            req_attr, sa = is_attributed_licence(rec.provenance)
+            entry: dict[str, str] | None = None
+            if tier in ("study", "reference") or req_attr:
+                entry = {
+                    "slider_id": sid,
+                    "tier": tier,
+                    "licence": rec.licence_tier or "unspecified",
+                    "source": str(rec.provenance.get("source") or ""),
+                }
+                attr = rec.provenance.get("attribution")
+                if isinstance(attr, str) and attr.strip():
+                    entry["attribution"] = attr.strip()
+            prov_meta[sid] = (rec.default, tier, req_attr, sa, entry)
+        self._provenance_meta = prov_meta
 
     @classmethod
     def from_folder(cls, folder: str | Path) -> SliderRegistry:

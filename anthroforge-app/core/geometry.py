@@ -18,6 +18,7 @@ throat, and ears.
 
 from __future__ import annotations
 
+import hashlib
 import json as _json
 import os
 import stat
@@ -64,6 +65,11 @@ _HEAD_INSTANCE_CACHE: dict[tuple, tuple[tuple[int, int], HeadInstanceField]] = {
 _HEAD_BINDING_CACHE: dict[str, tuple[BasePackage, dict[str, Any]]] = {}
 _REST_METRICS_CACHE: dict[tuple[int, int], dict[str, Any]] = {}
 _REPAIR_TOPO_CACHE: dict[tuple[int, int, int, int], dict[str, Any]] = {}
+_UV_SEAM_CACHE: dict[tuple[int, int, int, int], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
+_HEAD_MESH_PREP_ID_CACHE: dict[tuple[str, int, int], tuple[np.ndarray, np.ndarray, tuple]] = {}
+_MORPH_DELTA_CACHE: dict[int, tuple[np.ndarray, tuple[int, int], bytes, list[float], list[float]]] = {}
+_HEAD_GLB_MESH_CACHE: dict[tuple[str, int, int], tuple[np.ndarray, np.ndarray, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]]] = {}
+_UV_SPLIT_CACHE: dict[tuple[int, int, int], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
 _TANGENT_UV_CACHE: dict[tuple[int, int], dict[str, Any]] = {}
 _RESOLVED_PATH_CACHE: dict[tuple[str, str], Path] = {}
 _MAX_DERIVED_CACHE_ENTRIES = 64
@@ -102,8 +108,7 @@ def _freeze_head_instance_field(hfld: HeadInstanceField) -> HeadInstanceField:
     return hfld
 
 
-_HEAD_MESH_PREP_CACHE: dict[tuple[str, tuple[int, ...], tuple[int, ...], bytes], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[float], list[float], list[float], list[float]]] = {}
-_HEAD_MESH_PREP_ID_CACHE: dict[tuple[str, int, int], tuple[np.ndarray, np.ndarray, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[float], list[float], list[float], list[float]]]] = {}
+_HEAD_MESH_PREP_CACHE: dict[tuple[str, tuple[int, ...], tuple[int, ...], bytes], tuple] = {}
 _HEAD_SKIN_CACHE: dict[tuple[int, int], tuple[np.ndarray, np.ndarray]] = {}
 _UV_SEAM_SPLIT_CACHE: dict[
     tuple[int, int, int, int], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]
@@ -121,8 +126,8 @@ def clear_geometry_caches() -> None:
         _INSTANCE_CACHE.clear()
         _HEAD_INSTANCE_CACHE.clear()
         _HEAD_BINDING_CACHE.clear()
-        _HEAD_MESH_PREP_CACHE.clear()
         _HEAD_MESH_PREP_ID_CACHE.clear()
+        _HEAD_MESH_PREP_CACHE.clear()
         _HEAD_SKIN_CACHE.clear()
         _UV_SEAM_SPLIT_CACHE.clear()
         _UV_SEAM_SPLIT_ID_CACHE.clear()
@@ -130,8 +135,10 @@ def clear_geometry_caches() -> None:
         _SKIN_SEAM_CACHE.clear()
         _REST_METRICS_CACHE.clear()
         _REPAIR_TOPO_CACHE.clear()
-        _MORPH_TARGET_CACHE.clear()
         _RESOLVED_PATH_CACHE.clear()
+        _UV_SEAM_CACHE.clear()
+        _MORPH_DELTA_CACHE.clear()
+        _MORPH_TARGET_CACHE.clear()
 
 
 def _cross3(a: np.ndarray, b: np.ndarray) -> np.ndarray:
@@ -807,13 +814,14 @@ class InstanceField:
 
 @dataclass
 class HeadInstanceField:
-    """A layered multi-mesh slider field on ``base-head-v5``."""
+    """A layered multi-mesh slider field or pose record on ``base-head-v5``."""
 
     slider_id: str
     base_id: str
     layer: str                               # "bone" | "muscle" | "tissue"
     unit_scale: float
     mesh_deltas: dict[str, np.ndarray]       # mesh_name -> (n_verts, 3) float64
+    pose: dict[str, Any] | None = None
 
     def weight_for(self, value: float) -> float:
         w = float(value)
@@ -1104,19 +1112,42 @@ def load_head_instance(
     head_base: BasePackage,
     workspace_root: str | Path,
 ) -> HeadInstanceField:
-    """Load a multi-mesh layered head slider instance (.npz) onto ``head_base``."""
+    """Load a multi-mesh layered head slider instance (.npz and/or pose) onto ``head_base``."""
     root = Path(workspace_root)
-    if not isinstance(instance, dict) or "arrays" not in instance:
+    if not isinstance(instance, dict) or ("arrays" not in instance and "pose" not in instance):
         raise GeometryError(
-            f"slider {slider_id!r}: head instance on {head_base.id!r} requires 'arrays'"
+            f"slider {slider_id!r}: head instance on {head_base.id!r} requires 'arrays' or 'pose'"
         )
-    arrays = instance["arrays"]
-    pack_path, pack_sig = _resolve_and_stat(root, arrays["pack"], slider_id)
     layer = str(instance.get("layer", "bone"))
     if layer not in ("bone", "muscle", "tissue"):
         raise GeometryError(f"slider {slider_id!r}: invalid head layer {layer!r}")
+    pose = dict(instance["pose"]) if isinstance(instance.get("pose"), dict) else None
+
+    if "arrays" not in instance:
+        pose_sig = (0, 0)
+        ckey = ("head_pose", slider_id, head_base.id, layer, repr(pose))
+        with _CACHE_LOCK:
+            cached = _HEAD_INSTANCE_CACHE.get(ckey)
+            if cached is not None and cached[0] == pose_sig:
+                return cached[1]
+        hfld = _freeze_head_instance_field(
+            HeadInstanceField(
+                slider_id=slider_id,
+                base_id=head_base.id,
+                layer=layer,
+                unit_scale=float(instance.get("unit_scale", 100.0)),
+                mesh_deltas={},
+                pose=pose,
+            )
+        )
+        with _CACHE_LOCK:
+            _HEAD_INSTANCE_CACHE[ckey] = (pose_sig, hfld)
+        return hfld
+
+    arrays = instance["arrays"]
+    pack_path, pack_sig = _resolve_and_stat(root, arrays["pack"], slider_id)
     mesh_names = tuple(arrays.get("meshes", ()))
-    ckey = ("head", str(pack_path), slider_id, head_base.id, layer, mesh_names)
+    ckey = ("head", str(pack_path), slider_id, head_base.id, layer, mesh_names, repr(pose))
     with _CACHE_LOCK:
         cached = _HEAD_INSTANCE_CACHE.get(ckey)
         if cached is not None and cached[0] == pack_sig:
@@ -1152,6 +1183,7 @@ def load_head_instance(
             layer=layer,
             unit_scale=unit_scale,
             mesh_deltas=mesh_deltas,
+            pose=pose,
         )
     )
     with _CACHE_LOCK:
@@ -1790,7 +1822,7 @@ def compose_body_fields(
     instance_warnings: list[str] = []
 
     for sid in sorted(effective_sliders):
-        if sid.startswith("head."):
+        if sid.startswith(("head.", "expr.")):
             continue
         val = float(effective_sliders[sid])
         if abs(val) < 1e-12:
@@ -2107,15 +2139,29 @@ class HeadCompositionResult:
     new_degenerate_faces: int
 
 
+def _rot_xyz_deg(rx_deg: float, ry_deg: float, rz_deg: float) -> np.ndarray:
+    """Intrinsic XYZ Euler rotation matrix in float64 (Blender Z-up frame)."""
+    rx, ry, rz = np.deg2rad([rx_deg, ry_deg, rz_deg])
+    cx, sx = float(np.cos(rx)), float(np.sin(rx))
+    cy, sy = float(np.cos(ry)), float(np.sin(ry))
+    cz, sz = float(np.cos(rz)), float(np.sin(rz))
+    Rx = np.array([[1.0, 0.0, 0.0], [0.0, cx, -sx], [0.0, sx, cx]], dtype=np.float64)
+    Ry = np.array([[cy, 0.0, sy], [0.0, 1.0, 0.0], [-sy, 0.0, cy]], dtype=np.float64)
+    Rz = np.array([[cz, -sz, 0.0], [sz, cz, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+    return Rz @ Ry @ Rx
+
+
 def compose_head_fields(
     head_base: BasePackage,
     head_slider_values: dict[str, float],
     slider_registry: Any,
     workspace_root: str | Path,
+    *,
+    expr_slider_values: dict[str, float] | None = None,
 ) -> HeadCompositionResult:
-    """Compose bone -> muscle -> tissue head slider fields on ``base-head-v5``,
-    propagate forward thickness offsets, re-seat eyes/teeth/parts, and run
-    float64 fold repair."""
+    """Compose bone -> muscle -> tissue head slider fields and FACS expression
+    deltas/poses on ``base-head-v5``, propagate forward thickness offsets,
+    re-seat eyes/teeth/parts, and run float64 fold repair."""
     applied: list[str] = []
     unapplied: list[str] = []
 
@@ -2124,9 +2170,16 @@ def compose_head_fields(
         "muscle": [],
         "tissue": [],
     }
+    pose_entries: list[tuple[float, dict[str, Any]]] = []
 
-    for sid in sorted(head_slider_values):
-        val = float(head_slider_values[sid])
+    combined_values: dict[str, float] = dict(head_slider_values)
+    if expr_slider_values:
+        for sid, val in expr_slider_values.items():
+            if abs(float(val)) >= 1e-12:
+                combined_values[sid] = float(val)
+
+    for sid in sorted(combined_values):
+        val = float(combined_values[sid])
         if abs(val) < 1e-12:
             continue
         rec = slider_registry.find(sid)
@@ -2135,7 +2188,11 @@ def compose_head_fields(
             unapplied.append(sid)
             continue
         hfld = load_head_instance(sid, inst, head_base, workspace_root)
-        by_layer[hfld.layer].append((hfld.weight_for(val), hfld))
+        w = hfld.weight_for(val)
+        if hfld.mesh_deltas:
+            by_layer[hfld.layer].append((w, hfld))
+        if hfld.pose:
+            pose_entries.append((w, hfld.pose))
         applied.append(sid)
 
     # Fast path when no head sliders are active: exact rest meshes (0.0 m parity)
@@ -2193,15 +2250,22 @@ def compose_head_fields(
         if "Ear_R" in md:
             d_er += w * md["Ear_R"]
 
-    # Stage 2: Muscle layer
+    # Stage 2: Muscle layer (never deforms Skull or SkullMandible)
     d_mu_own = np.zeros_like(mu_rest)
     d_th_muscle = np.zeros_like(th_rest)
+    d_jw_muscle = np.zeros_like(jw_rest)
     for w, hfld in by_layer["muscle"]:
         md = hfld.mesh_deltas
         if "Muscles" in md:
             d_mu_own += w * md["Muscles"]
         if "TissueHead" in md:
             d_th_muscle += w * md["TissueHead"]
+        if "Jaw" in md:
+            d_jw_muscle += w * md["Jaw"]
+        if "Ear_L" in md:
+            d_el += w * md["Ear_L"]
+        if "Ear_R" in md:
+            d_er += w * md["Ear_R"]
 
     # Stage 3: Forward reconstruction (Skull/Muscles -> TissueHead, SkullMandible -> Jaw) + Tissue layer
     sk_pos = sk_rest + d_sk
@@ -2260,7 +2324,7 @@ def compose_head_fields(
         edges=head_base.meshes["Muscles"].edges,
     ) + mu_rest
 
-    jw_total_inc = (skm_pos + head_base.layer_maps["mandible_to_jaw_offset"] - jw_rest) + d_jw_bone_res + d_jw_tissue
+    jw_total_inc = (skm_pos + head_base.layer_maps["mandible_to_jaw_offset"] - jw_rest) + d_jw_bone_res + d_jw_muscle + d_jw_tissue
     jw_repaired_inc = repair_inc(
         jw_rest,
         None,
@@ -2334,6 +2398,52 @@ def compose_head_fields(
     deformed["NeckSocket"] = head_base.meshes["NeckSocket"].positions.copy()
     deformed["NeckSocketDisc"] = head_base.meshes["NeckSocketDisc"].positions.copy()
 
+    # Stage 4: Rigid FACS Pose Records (Jaw hinge/slide, Ear pinna rotation, Eyelid closure)
+    if pose_entries:
+        jaw_rx = 0.0
+        jaw_tr = np.zeros(3, dtype=np.float64)
+        ear_rx = 0.0
+        ear_ry = 0.0
+        ear_rz = 0.0
+        lid_rx = 0.0
+        for w, pspec in pose_entries:
+            tgt = pspec.get("target")
+            if tgt == "jaw":
+                jaw_rx += w * float(pspec.get("rot_x_deg", 0.0))
+                if "translate" in pspec:
+                    jaw_tr += w * np.asarray(pspec["translate"], dtype=np.float64)
+            elif tgt == "ears":
+                ear_rx += w * float(pspec.get("rot_x_deg", 0.0))
+                ear_ry += w * float(pspec.get("rot_y_deg", 0.0))
+                ear_rz += w * float(pspec.get("rot_z_deg", 0.0))
+            elif tgt == "eyelids":
+                lid_rx += w * float(pspec.get("rot_x_deg", 0.0))
+
+        if abs(jaw_rx) > 1e-9 or np.linalg.norm(jaw_tr) > 1e-12:
+            hinge = head_base.layer_maps["jaw_hinge"]
+            R_jaw = _rot_xyz_deg(jaw_rx, 0.0, 0.0)
+            for mname in ("Jaw", "SkullMandible", "TeethLower", "Tongue"):
+                deformed[mname] = (deformed[mname] - hinge) @ R_jaw.T + hinge + jaw_tr
+
+        if abs(ear_rx) > 1e-9 or abs(ear_ry) > 1e-9 or abs(ear_rz) > 1e-9:
+            eb_l_idx = head_base.vertex_groups["Ear_L"]["EarBase_L"]
+            eb_r_idx = head_base.vertex_groups["Ear_R"]["EarBase_R"]
+            piv_l = deformed["Ear_L"][eb_l_idx].mean(axis=0)
+            piv_r = deformed["Ear_R"][eb_r_idx].mean(axis=0)
+            R_el = _rot_xyz_deg(ear_rx, ear_ry, ear_rz)
+            R_er = _rot_xyz_deg(ear_rx, -ear_ry, -ear_rz)
+            deformed["Ear_L"] = (deformed["Ear_L"] - piv_l) @ R_el.T + piv_l
+            deformed["Ear_R"] = (deformed["Ear_R"] - piv_r) @ R_er.T + piv_r
+
+        if abs(lid_rx) > 1e-9:
+            R_lid = _rot_xyz_deg(lid_rx, 0.0, 0.0)
+            c_l = eye_c_l + dc_l
+            c_r = eye_c_r + dc_r
+            for mname in ("Eyelid_L", "LidMargin_L"):
+                deformed[mname] = (deformed[mname] - c_l) @ R_lid.T + c_l
+            for mname in ("Eyelid_R", "LidMargin_R"):
+                deformed[mname] = (deformed[mname] - c_r) @ R_lid.T + c_r
+
     # Audit fold gate & degenerate triangles across head meshes
     flips_surface = 0
     flips_all = 0
@@ -2401,13 +2511,13 @@ def compute_vertex_normals(
     if not np.isfinite(pos).all():
         raise GeometryError("compute_vertex_normals: positions contain non-finite values")
 
+    n_v = len(pos)
     i0, i1, i2 = tris[:, 0], tris[:, 1], tris[:, 2]
     if face_cross is not None:
         fn = np.asarray(face_cross, dtype=np.float64)
     else:
         v0 = pos[i0]
         fn = _cross3(pos[i1] - v0, pos[i2] - v0)
-    n_v = len(pos)
     vn = np.empty((n_v, 3), dtype=np.float64)
     for c in range(3):
         nc = fn[:, c]
@@ -2911,6 +3021,48 @@ def _validate_and_prepare_mesh(
     return pos, vn, idx
 
 
+def build_head_morph_targets(
+    head_base: BasePackage,
+    slider_registry: Any,
+    workspace_root: str | Path,
+    *,
+    target_ids: tuple[str, ...] | None = None,
+) -> dict[str, list[tuple[str, np.ndarray]]]:
+    """Build named glTF morph target delta lists (in Blender Z-up metres,
+    converted to glTF by ``write_glb``) for blink and FACS expression sliders."""
+    if target_ids is None:
+        target_ids = (
+            "expr.lid.blink",
+            "expr.brow.inner_raise",
+            "expr.brow.outer_raise",
+            "expr.brow.lower",
+            "expr.lid.raise",
+            "expr.lid.tighten",
+            "expr.cheek.raise",
+            "expr.nose.wrinkle",
+            "expr.lip.lift",
+            "expr.muzzle.whisker_pad",
+            "expr.lip.corner_pull",
+            "expr.lip.corner_depress",
+            "expr.lip.pucker",
+            "expr.lip.tighten",
+            "expr.lip.stretch",
+            "expr.chin.raise",
+            "expr.lip.lower_depress",
+        )
+    per_mesh: dict[str, list[tuple[str, np.ndarray]]] = {}
+    for sid in target_ids:
+        rec = slider_registry.find(sid)
+        inst = (rec.instances or {}).get(head_base.id) if rec else None
+        if inst is None or "arrays" not in inst:
+            continue
+        hfld = load_head_instance(sid, inst, head_base, workspace_root)
+        for mname in ("TissueHead", "Jaw", "Ear_L", "Ear_R"):
+            if mname in hfld.mesh_deltas:
+                per_mesh.setdefault(mname, []).append((sid, hfld.mesh_deltas[mname]))
+    return per_mesh
+
+
 def _pack_glb_prefix(gltf: dict[str, Any], bin_byte_length: int) -> bytes:
     """Build the 4-byte-aligned GLB v2 header, JSON chunk, and BIN chunk header."""
     raw_json = _json.dumps(gltf, separators=(",", ":")).encode("utf-8")
@@ -2952,6 +3104,7 @@ def write_glb(
     compute_missing_tangents: bool = True,
     head_meshes: dict[str, tuple[np.ndarray, np.ndarray]] | None = None,
     head_mount: dict[str, Any] | None = None,
+    head_morph_targets: dict[str, list[tuple[str, np.ndarray]]] | None = None,
     extras: dict[str, Any] | None = None,
     skin: dict[str, Any] | None = None,
     skin_joints: np.ndarray | None = None,
@@ -2979,11 +3132,12 @@ def write_glb(
     ``list[tuple[str, ndarray]]`` / ``dict[str, ndarray]`` in Frame-1 axes with
     solver residue ``<= 1e-7 m`` zeroed before float32 cast), attached modular
     ``extra_primitives``, grounding (``ground=True``), uniform metric scaling
-    (``export_scale``), multi-node ``head_meshes``, and optional
-    ``asset.extras`` metadata (e.g. conformance and licence provenance).
-    Optional keyword-only overrides ``normals``, ``material``, ``node_name``,
-    ``mesh_name``, and ``generator`` customize primary mesh metadata without
-    changing default output.
+    (``export_scale``), multi-node ``head_meshes`` with optional glTF 2.0
+    named ``head_morph_targets`` (``targets``, ``weights``,
+    ``extras.targetNames``), and optional ``asset.extras`` metadata (e.g.
+    conformance and licence provenance). Optional keyword-only overrides
+    ``normals``, ``material``, ``node_name``, ``mesh_name``, and ``generator``
+    customize primary mesh metadata without changing default output.
     """
     import copy
     import hashlib
@@ -3790,7 +3944,20 @@ def write_glb(
                             _HEAD_MESH_PREP_ID_CACHE.clear()
                         _HEAD_MESH_PREP_ID_CACHE[h_id_key] = (hpos, htris, cached_h)
             if cached_h is not None:
-                h_pos, h_vn, h_uv, h_tan, h_idx, h_pos_min, h_pos_max, h_uv_min, h_uv_max = cached_h
+                (
+                    h_pos_shape,
+                    h_n_verts,
+                    h_n_idx,
+                    h_pos_bytes,
+                    h_pos_min,
+                    h_pos_max,
+                    h_vn_bytes,
+                    h_uv_bytes,
+                    h_uv_min,
+                    h_uv_max,
+                    h_tan_bytes,
+                    h_idx_bytes,
+                ) = cached_h
             else:
                 h_pos, h_vn, h_idx = _validate_and_prepare_mesh(
                     mname, hpos, htris, coord_mode="blender_zup")
@@ -3817,11 +3984,32 @@ def write_glb(
                 h_uv = np.ascontiguousarray(h_uv)
                 h_tan = np.ascontiguousarray(h_tan)
                 h_idx = np.ascontiguousarray(h_idx.ravel())
+                h_pos_shape = h_pos.shape
+                h_n_verts = int(len(h_pos))
+                h_n_idx = int(h_idx.size)
+                h_pos_bytes = h_pos.tobytes()
                 h_pos_min = h_pos.min(axis=0).tolist()
                 h_pos_max = h_pos.max(axis=0).tolist()
+                h_vn_bytes = h_vn.tobytes()
+                h_uv_bytes = h_uv.tobytes()
                 h_uv_min = h_uv.min(axis=0).tolist()
                 h_uv_max = h_uv.max(axis=0).tolist()
-                packed_h = (h_pos, h_vn, h_uv, h_tan, h_idx, h_pos_min, h_pos_max, h_uv_min, h_uv_max)
+                h_tan_bytes = h_tan.tobytes()
+                h_idx_bytes = h_idx.ravel().tobytes()
+                packed_h = (
+                    h_pos_shape,
+                    h_n_verts,
+                    h_n_idx,
+                    h_pos_bytes,
+                    h_pos_min,
+                    h_pos_max,
+                    h_vn_bytes,
+                    h_uv_bytes,
+                    h_uv_min,
+                    h_uv_max,
+                    h_tan_bytes,
+                    h_idx_bytes,
+                )
                 with _CACHE_LOCK:
                     if len(_HEAD_MESH_PREP_CACHE) >= 128:
                         _HEAD_MESH_PREP_CACHE.clear()
@@ -3831,19 +4019,55 @@ def write_glb(
                             _HEAD_MESH_PREP_ID_CACHE.clear()
                         _HEAD_MESH_PREP_ID_CACHE[h_id_key] = (hpos, htris, packed_h)
 
-            h_pos_acc = _add_accessor(h_pos, 5126, "VEC3", 34962)
-            accessors[h_pos_acc]["min"] = h_pos_min
-            accessors[h_pos_acc]["max"] = h_pos_max
-            h_nrm_acc = _add_accessor(h_vn, 5126, "VEC3", 34962)
-            h_uv_acc = _add_accessor(h_uv, 5126, "VEC2", 34962)
-            accessors[h_uv_acc]["min"] = h_uv_min
-            accessors[h_uv_acc]["max"] = h_uv_max
-            h_tan_acc = _add_accessor(h_tan, 5126, "VEC4", 34962)
+            bv_hp = _add_buffer_view(h_pos_bytes, target=34962)
+            acc_hp = len(accessors)
+            accessors.append({
+                "bufferView": bv_hp,
+                "componentType": 5126,
+                "count": h_n_verts,
+                "type": "VEC3",
+                "min": h_pos_min,
+                "max": h_pos_max,
+            })
+            bv_hn = _add_buffer_view(h_vn_bytes, target=34962)
+            acc_hn = len(accessors)
+            accessors.append({
+                "bufferView": bv_hn,
+                "componentType": 5126,
+                "count": h_n_verts,
+                "type": "VEC3",
+            })
+            bv_hu = _add_buffer_view(h_uv_bytes, target=34962)
+            acc_hu = len(accessors)
+            accessors.append({
+                "bufferView": bv_hu,
+                "componentType": 5126,
+                "count": h_n_verts,
+                "type": "VEC2",
+                "min": h_uv_min,
+                "max": h_uv_max,
+            })
+            bv_ht = _add_buffer_view(h_tan_bytes, target=34962)
+            acc_ht = len(accessors)
+            accessors.append({
+                "bufferView": bv_ht,
+                "componentType": 5126,
+                "count": h_n_verts,
+                "type": "VEC4",
+            })
+            bv_hi = _add_buffer_view(h_idx_bytes, target=34963)
+            acc_hi = len(accessors)
+            accessors.append({
+                "bufferView": bv_hi,
+                "componentType": 5125,
+                "count": h_n_idx,
+                "type": "SCALAR",
+            })
             h_attrs: dict[str, int] = {
-                "POSITION": h_pos_acc,
-                "NORMAL": h_nrm_acc,
-                "TEXCOORD_0": h_uv_acc,
-                "TANGENT": h_tan_acc,
+                "POSITION": acc_hp,
+                "NORMAL": acc_hn,
+                "TEXCOORD_0": acc_hu,
+                "TANGENT": acc_ht,
             }
             if skin is not None:
                 if mname in ("Jaw", "TeethLower", "Tongue", "SkullMandible") and "Jaw" in bone_idx_by_name:
@@ -3854,15 +4078,15 @@ def write_glb(
                     b_i = bone_idx_by_name["Ear_R"]
                 else:
                     b_i = bone_idx_by_name.get("Head", 0)
-                skin_key = (len(h_pos), b_i)
+                skin_key = (h_n_verts, b_i)
                 with _CACHE_LOCK:
                     cached_skin = _HEAD_SKIN_CACHE.get(skin_key)
                 if cached_skin is not None:
                     hj, hw = cached_skin
                 else:
-                    hj = np.zeros((len(h_pos), 4), dtype=np.uint16)
+                    hj = np.zeros((h_n_verts, 4), dtype=np.uint16)
                     hj[:, 0] = b_i
-                    hw = np.zeros((len(h_pos), 4), dtype=np.float32)
+                    hw = np.zeros((h_n_verts, 4), dtype=np.float32)
                     hw[:, 0] = 1.0
                     hj.setflags(write=False)
                     hw.setflags(write=False)
@@ -3872,13 +4096,69 @@ def write_glb(
                         _HEAD_SKIN_CACHE[skin_key] = (hj, hw)
                 h_attrs["JOINTS_0"] = _add_accessor(hj, 5123, "VEC4", 34962)
                 h_attrs["WEIGHTS_0"] = _add_accessor(hw, 5126, "VEC4", 34962)
-            h_prim = {
+            h_prim: dict[str, Any] = {
                 "attributes": h_attrs,
-                "indices": _add_accessor(h_idx, 5125, "SCALAR", 34963),
+                "indices": acc_hi,
                 "mode": 4,
                 "material": 0,
             }
-            meshes.append({"name": mname, "primitives": [h_prim]})
+            h_mesh_obj: dict[str, Any] = {"name": mname, "primitives": [h_prim]}
+            m_targets = head_morph_targets.get(mname) if head_morph_targets else None
+            if m_targets:
+                targets_list: list[dict[str, int]] = []
+                target_names: list[str] = []
+                for tname, tdelta in m_targets:
+                    m_cacheable = isinstance(tdelta, np.ndarray) and not tdelta.flags.writeable
+                    m_entry = None
+                    if m_cacheable:
+                        with _CACHE_LOCK:
+                            mcached = _MORPH_DELTA_CACHE.get(id(tdelta))
+                        if mcached is not None and mcached[0] is tdelta:
+                            m_entry = mcached
+                    if m_entry is not None:
+                        _, d_shape, d_bytes, d_min, d_max = m_entry
+                        if d_shape != h_pos_shape:
+                            continue
+                        bv_t = _add_buffer_view(d_bytes, target=34962)
+                        acc_t = len(accessors)
+                        accessors.append({
+                            "bufferView": bv_t,
+                            "componentType": 5126,
+                            "count": int(d_shape[0]),
+                            "type": "VEC3",
+                            "min": d_min,
+                            "max": d_max,
+                        })
+                    else:
+                        d_conv = export_head_positions(np.asarray(tdelta, dtype=np.float64))
+                        d_f32 = np.ascontiguousarray(d_conv, dtype=np.float32)
+                        if d_f32.shape != h_pos_shape or not np.isfinite(d_f32).all():
+                            continue
+                        d_min = d_f32.min(axis=0).tolist()
+                        d_max = d_f32.max(axis=0).tolist()
+                        d_bytes = d_f32.tobytes()
+                        if m_cacheable:
+                            with _CACHE_LOCK:
+                                if len(_MORPH_DELTA_CACHE) >= 256:
+                                    _MORPH_DELTA_CACHE.clear()
+                                _MORPH_DELTA_CACHE[id(tdelta)] = (tdelta, d_f32.shape, d_bytes, d_min, d_max)
+                        bv_t = _add_buffer_view(d_bytes, target=34962)
+                        acc_t = len(accessors)
+                        accessors.append({
+                            "bufferView": bv_t,
+                            "componentType": 5126,
+                            "count": int(len(d_f32)),
+                            "type": "VEC3",
+                            "min": d_min,
+                            "max": d_max,
+                        })
+                    targets_list.append({"POSITION": acc_t})
+                    target_names.append(tname)
+                if targets_list:
+                    h_prim["targets"] = targets_list
+                    h_mesh_obj["weights"] = [0.0] * len(targets_list)
+                    h_mesh_obj["extras"] = {"targetNames": target_names}
+            meshes.append(h_mesh_obj)
             child_idx = len(nodes)
             child_node: dict[str, Any] = {"mesh": len(meshes) - 1, "name": mname}
             if skin is not None:

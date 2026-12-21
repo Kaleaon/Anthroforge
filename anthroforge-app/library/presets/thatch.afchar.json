@@ -68,7 +68,22 @@
     ],
     "head_sliders": {},
     "head_scale": "-100..+100 spec values, species-head-spec.md names ",
-    "head_note": "No head vector exists for this species in species-head-spec.md (no equine/avian/serval column); head_sliders is empty BY DESIGN and flagged in presets-titan-batch2.md section 9 - nothing was borrowed from another species."
+    "head_note": "No head vector exists for this species in species-head-spec.md (no equine/avian/serval column); head_sliders is empty BY DESIGN and flagged in presets-titan-batch2.md section 9 - nothing was borrowed from another species.",
+    "expression_gains": {
+      "channels": {
+        "brow": 1.0,
+        "lids": 1.2,
+        "snarl": 0.5,
+        "lips": 0.4,
+        "jaw": 0.8,
+        "ears": 1.1,
+        "whisker": 0.0
+      },
+      "exceptions": {},
+      "ceilings": {},
+      "flehmen": false,
+      "slow_blink_tempo": 0.6
+    }
   },
   "parts": [],
   "fur": {},
