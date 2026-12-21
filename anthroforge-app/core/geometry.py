@@ -106,11 +106,12 @@ def _freeze_head_instance_field(hfld: HeadInstanceField) -> HeadInstanceField:
     return hfld
 
 
-_HEAD_MESH_PREP_CACHE: dict[tuple[int, int], tuple] = {}
+_HEAD_MESH_PREP_CACHE: dict[tuple[str, tuple[int, ...], tuple[int, ...], bytes], tuple] = {}
 _HEAD_SKIN_CACHE: dict[tuple[int, int], tuple[np.ndarray, np.ndarray]] = {}
 _UV_SEAM_SPLIT_CACHE: dict[
     tuple[int, int, int, int], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]
 ] = {}
+_UV_SEAM_SPLIT_ID_CACHE: dict[tuple[int, int, int, int], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
 _TANGENT_UV_CACHE: dict[
     tuple[int, int],
     tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray],
@@ -132,6 +133,7 @@ def clear_geometry_caches() -> None:
         _HEAD_MESH_PREP_CACHE.clear()
         _HEAD_SKIN_CACHE.clear()
         _UV_SEAM_SPLIT_CACHE.clear()
+        _UV_SEAM_SPLIT_ID_CACHE.clear()
         _TANGENT_UV_CACHE.clear()
         _SKIN_SEAM_CACHE.clear()
         _REST_METRICS_CACHE.clear()
@@ -2601,6 +2603,22 @@ def split_uv_seams(
         and not uv_triangles.flags.writeable
     )
     split_key = (id(triangles), id(uvs), id(uv_triangles), len(pos))
+    if can_cache_split:
+        with _CACHE_LOCK:
+            cached_id = _UV_SEAM_SPLIT_ID_CACHE.get(split_key)
+            if (
+                cached_id is not None
+                and cached_id[0] is triangles
+                and cached_id[1] is uvs
+                and cached_id[2] is uv_triangles
+            ):
+                _, _, _, w_v, wedge_uv_cached, wedge_tris_cached = cached_id
+                wedge_pos = np.ascontiguousarray(pos[w_v], dtype=np.float32)
+                wedge_nrm = np.ascontiguousarray(nrm[w_v], dtype=np.float32)
+                if return_vertex_map:
+                    return wedge_pos, wedge_nrm, wedge_uv_cached, wedge_tris_cached, w_v
+                return wedge_pos, wedge_nrm, wedge_uv_cached, wedge_tris_cached
+
     cached_split = None
     if can_cache_split:
         with _CACHE_LOCK:
@@ -2642,7 +2660,6 @@ def split_uv_seams(
             w_v = w_v[order]
             w_uv = w_uv[order]
             inverse = remap[inverse]
-        wedge_uv = np.ascontiguousarray(uv[w_uv], dtype=np.float32)
         wedge_tris = np.ascontiguousarray(inverse.reshape(-1, 3), dtype=np.uint32)
         wedge_uv = np.ascontiguousarray(uv[w_uv], dtype=np.float32)
         if can_cache_split:
@@ -2657,6 +2674,18 @@ def split_uv_seams(
 
     wedge_pos = np.ascontiguousarray(pos[w_v], dtype=np.float32)
     wedge_nrm = np.ascontiguousarray(nrm[w_v], dtype=np.float32)
+    if can_cache_split:
+        with _CACHE_LOCK:
+            if len(_UV_SEAM_SPLIT_ID_CACHE) >= _MAX_DERIVED_CACHE_ENTRIES:
+                _UV_SEAM_SPLIT_ID_CACHE.pop(next(iter(_UV_SEAM_SPLIT_ID_CACHE)))
+            _UV_SEAM_SPLIT_ID_CACHE[split_key] = (
+                triangles,
+                uvs,
+                uv_triangles,
+                w_v,
+                wedge_uv,
+                wedge_tris,
+            )
     if return_vertex_map:
         return wedge_pos, wedge_nrm, wedge_uv, wedge_tris, w_v
     return wedge_pos, wedge_nrm, wedge_uv, wedge_tris
@@ -3358,6 +3387,7 @@ def write_glb(
         target: int | None = None,
         *,
         with_minmax: bool = False,
+        minmax: tuple[list[float], list[float]] | None = None,
     ) -> int:
         contig = np.ascontiguousarray(arr)
         raw_bytes = memoryview(contig).cast("B")
@@ -3368,7 +3398,10 @@ def write_glb(
             "count": int(contig.size if acc_type == "SCALAR" else len(contig)),
             "type": acc_type,
         }
-        if with_minmax:
+        if minmax is not None:
+            acc["min"] = minmax[0]
+            acc["max"] = minmax[1]
+        elif with_minmax:
             acc["min"] = contig.min(axis=0).tolist()
             acc["max"] = contig.max(axis=0).tolist()
         acc_idx = len(accessors)
@@ -3689,17 +3722,34 @@ def write_glb(
             else {}
         )
         for mname, (hpos, htris) in head_meshes.items():
-            can_cache_h = (
+            cached_h = None
+            can_cache_head_id = (
                 isinstance(hpos, np.ndarray)
                 and isinstance(htris, np.ndarray)
                 and not hpos.flags.writeable
                 and not htris.flags.writeable
             )
-            h_key = (id(hpos), id(htris))
-            cached_h = None
-            if can_cache_h:
+            if can_cache_head_id:
+                h_id_key = (mname, id(hpos), id(htris))
+                with _CACHE_LOCK:
+                    id_entry = _HEAD_MESH_PREP_ID_CACHE.get(h_id_key)
+                    if id_entry is not None and id_entry[0] is hpos and id_entry[1] is htris:
+                        cached_h = id_entry[2]
+            if cached_h is None:
+                hpos_c = np.ascontiguousarray(hpos)
+                htris_c = np.ascontiguousarray(htris)
+                h_digest = hashlib.blake2b(
+                    hpos_c.view(np.uint8), digest_size=16
+                )
+                h_digest.update(htris_c.view(np.uint8))
+                h_key = (mname, hpos_c.shape, htris_c.shape, h_digest.digest())
                 with _CACHE_LOCK:
                     cached_h = _HEAD_MESH_PREP_CACHE.get(h_key)
+                if cached_h is not None and can_cache_head_id:
+                    with _CACHE_LOCK:
+                        if len(_HEAD_MESH_PREP_ID_CACHE) >= 128:
+                            _HEAD_MESH_PREP_ID_CACHE.clear()
+                        _HEAD_MESH_PREP_ID_CACHE[h_id_key] = (hpos, htris, cached_h)
             if cached_h is not None:
                 (
                     h_pos_shape,
@@ -3748,24 +3798,28 @@ def write_glb(
                 h_uv_max = h_uv.max(axis=0).tolist()
                 h_tan_bytes = h_tan.tobytes()
                 h_idx_bytes = h_idx.ravel().tobytes()
-                if can_cache_h:
-                    with _CACHE_LOCK:
-                        if len(_HEAD_MESH_PREP_CACHE) > 128:
-                            _HEAD_MESH_PREP_CACHE.clear()
-                        _HEAD_MESH_PREP_CACHE[h_key] = (
-                            h_pos_shape,
-                            h_n_verts,
-                            h_n_idx,
-                            h_pos_bytes,
-                            h_pos_min,
-                            h_pos_max,
-                            h_vn_bytes,
-                            h_uv_bytes,
-                            h_uv_min,
-                            h_uv_max,
-                            h_tan_bytes,
-                            h_idx_bytes,
-                        )
+                packed_h = (
+                    h_pos_shape,
+                    h_n_verts,
+                    h_n_idx,
+                    h_pos_bytes,
+                    h_pos_min,
+                    h_pos_max,
+                    h_vn_bytes,
+                    h_uv_bytes,
+                    h_uv_min,
+                    h_uv_max,
+                    h_tan_bytes,
+                    h_idx_bytes,
+                )
+                with _CACHE_LOCK:
+                    if len(_HEAD_MESH_PREP_CACHE) >= 128:
+                        _HEAD_MESH_PREP_CACHE.clear()
+                    _HEAD_MESH_PREP_CACHE[h_key] = packed_h
+                    if can_cache_head_id:
+                        if len(_HEAD_MESH_PREP_ID_CACHE) >= 128:
+                            _HEAD_MESH_PREP_ID_CACHE.clear()
+                        _HEAD_MESH_PREP_ID_CACHE[h_id_key] = (hpos, htris, packed_h)
 
             bv_hp = _add_buffer_view(h_pos_bytes, target=34962)
             acc_hp = len(accessors)
