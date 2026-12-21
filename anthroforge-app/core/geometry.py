@@ -106,7 +106,7 @@ _HEAD_MESH_PREP_CACHE: dict[tuple[str, tuple[int, ...], tuple[int, ...], bytes],
 _HEAD_MESH_PREP_ID_CACHE: dict[tuple[str, int, int], tuple[np.ndarray, np.ndarray, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[float], list[float], list[float], list[float]]]] = {}
 _HEAD_SKIN_CACHE: dict[tuple[int, int], tuple[np.ndarray, np.ndarray]] = {}
 _UV_SEAM_SPLIT_CACHE: dict[
-    tuple[int, int, int, int], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]
+    tuple[int, int, int, int], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]
 ] = {}
 _UV_SEAM_SPLIT_ID_CACHE: dict[tuple[int, int, int, int], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
 _SKIN_SEAM_CACHE: dict[tuple[int, int, int], tuple[np.ndarray, np.ndarray]] = {}
@@ -185,8 +185,7 @@ def get_rest_mesh_metrics(positions: np.ndarray, triangles: np.ndarray) -> dict[
             and cached["triangles"] is triangles
         ):
             return cached
-    norms = face_normals(positions, triangles)
-    dmask = degenerate_face_mask(positions, triangles)
+    norms, dmask = face_normals_and_degeneracy(positions, triangles)
     u0 = np.minimum(triangles[:, [0, 1, 2]], triangles[:, [1, 2, 0]]).ravel()
     u1 = np.maximum(triangles[:, [0, 1, 2]], triangles[:, [1, 2, 0]]).ravel()
     valid = u0 != u1
@@ -838,7 +837,7 @@ def _resolve_and_stat(
                 f"(resolved to {p})"
             )
         with _CACHE_LOCK:
-            if len(_RESOLVED_PATH_CACHE) > 512:
+            if len(_RESOLVED_PATH_CACHE) >= 512:
                 _RESOLVED_PATH_CACHE.clear()
             _RESOLVED_PATH_CACHE[cache_key] = p
     try:
@@ -1194,9 +1193,37 @@ def _validate_mesh_arrays(
     return pos, tris
 
 
+def face_normals_and_degeneracy(
+    positions: np.ndarray,
+    triangles: np.ndarray,
+    *,
+    area_epsilon: float = 1e-12,
+    return_cross: bool = False,
+) -> tuple[np.ndarray, ...]:
+    """Compute float64 unit face normals and collapsed/non-finite face mask
+    in a single triangle-vertex gather pass."""
+    pos, tris = _validate_mesh_arrays(positions, triangles)
+    pos64 = np.asarray(pos, dtype=np.float64)
+    if len(tris) == 0:
+        empty_n = np.empty((0, 3), dtype=np.float64)
+        empty_m = np.empty((0,), dtype=np.bool_)
+        if return_cross:
+            return empty_n, empty_m, np.empty((0, 3), dtype=np.float64)
+        return empty_n, empty_m
+    v0 = pos64[tris[:, 0]]
+    cross = _cross3(pos64[tris[:, 1]] - v0, pos64[tris[:, 2]] - v0)
+    ln = np.sqrt(np.einsum("ij,ij->i", cross, cross))
+    normals = np.divide(cross, ln[:, None], out=np.zeros_like(cross), where=ln[:, None] > 0.0)
+    degen_mask = ~np.isfinite(ln) | (ln <= area_epsilon)
+    if return_cross:
+        return normals, degen_mask, cross
+    return normals, degen_mask
+
+
 def face_normals(positions: np.ndarray, triangles: np.ndarray) -> np.ndarray:
     """Unit face normals; degenerate faces get a zero normal."""
-    return _unit_rows(_triangle_cross(positions, triangles))
+    normals, _ = face_normals_and_degeneracy(positions, triangles)
+    return normals
 
 
 def vertex_normals(positions: np.ndarray, triangles: np.ndarray) -> np.ndarray:
@@ -1216,8 +1243,13 @@ def count_flips(
     positions: np.ndarray,
     triangles: np.ndarray,
     face_mask: np.ndarray | None = None,
+    *,
+    dots: np.ndarray | None = None,
 ) -> int:
     """Fold gate: faces whose normal flipped vs the base pose."""
+    if dots is not None:
+        sel = dots[face_mask] if face_mask is not None else dots
+        return int((sel < 0.0).sum())
     nb = get_rest_mesh_metrics(base_positions, triangles)["normals"]
     if face_mask is not None:
         tris = triangles[face_mask]
@@ -1226,8 +1258,8 @@ def count_flips(
         tris = triangles
     v0 = positions[tris[:, 0]]
     cross = _cross3(positions[tris[:, 1]] - v0, positions[tris[:, 2]] - v0)
-    dots = np.einsum("ij,ij->i", nb, cross)
-    return int((dots < 0.0).sum())
+    d = np.einsum("ij,ij->i", nb, cross)
+    return int((d < 0.0).sum())
 
 
 def degenerate_face_mask(
@@ -1237,10 +1269,8 @@ def degenerate_face_mask(
     area_epsilon: float = 1e-12,
 ) -> np.ndarray:
     """Return a per-face mask for collapsed or non-finite triangles."""
-    pos, tris = _validate_mesh_arrays(positions, triangles)
-    cross = _triangle_cross(pos, tris)
-    magnitude = np.sqrt(np.einsum("ij,ij->i", cross, cross))
-    return ~np.isfinite(magnitude) | (magnitude <= area_epsilon)
+    _, degen_mask = face_normals_and_degeneracy(positions, triangles, area_epsilon=area_epsilon)
+    return degen_mask
 
 
 def face_normals_and_degenerate_mask(
@@ -2383,10 +2413,55 @@ def compose_head_fields(
 # Single-Node & Multi-Node GLB Export (Requirement 8)
 # ---------------------------------------------------------------------------
 
+def _vertex_normals_from_face_normals(
+    n_verts: int,
+    triangles: np.ndarray,
+    face_normals_arr: np.ndarray,
+    *,
+    coord_mode: str = "frame1",
+    prefix: str = "write_glb: ",
+    zero_fallback: np.ndarray | None = None,
+) -> np.ndarray:
+    """Validate precomputed face normals, transform into glTF space, and
+    accumulate unit float32 per-vertex normals via ``np.bincount``."""
+    fn_src = np.asarray(face_normals_arr, dtype=np.float64)
+    if fn_src.shape != (len(triangles), 3):
+        raise GeometryError(
+            f"{prefix}face_normals must have shape ({len(triangles)}, 3), "
+            f"got {fn_src.shape}"
+        )
+    if not np.isfinite(fn_src).all():
+        raise GeometryError(f"{prefix}face_normals contain non-finite values")
+    if coord_mode == "frame1":
+        # export_positions swaps axes 1 and 2 (det = -1) without reversing triangles,
+        # so outward glTF normals negate the swapped Frame-1 normal: -S(n).
+        fn = -fn_src[:, [0, 2, 1]]
+    elif coord_mode == "blender_zup":
+        fn = np.stack([-fn_src[:, 0], fn_src[:, 2], fn_src[:, 1]], axis=1)
+    else:
+        fn = fn_src
+    i0, i1, i2 = triangles[:, 0], triangles[:, 1], triangles[:, 2]
+    vn = np.empty((n_verts, 3), dtype=np.float64)
+    for c in range(3):
+        nc = fn[:, c]
+        vn[:, c] = (
+            np.bincount(i0, weights=nc, minlength=n_verts)
+            + np.bincount(i1, weights=nc, minlength=n_verts)
+            + np.bincount(i2, weights=nc, minlength=n_verts)
+        )
+    if zero_fallback is not None:
+        ln = np.sqrt(np.einsum("ij,ij->i", vn, vn))[:, None]
+        unit = np.where(ln > 1e-12, vn / np.maximum(ln, 1e-12), zero_fallback)
+        return np.ascontiguousarray(unit, dtype=np.float32)
+    return np.ascontiguousarray(_unit_rows(vn), dtype=np.float32)
+
+
 def compute_vertex_normals(
     positions: np.ndarray,
     triangles: np.ndarray,
     *,
+    face_normals: np.ndarray | None = None,
+    coord_mode: str = "gltf",
     face_cross: np.ndarray | None = None,
 ) -> np.ndarray:
     """Compute unit per-vertex normals (float32) on welded canonical topology."""
@@ -2400,6 +2475,16 @@ def compute_vertex_normals(
         raise GeometryError("compute_vertex_normals: triangle index is outside the vertex array")
     if not np.isfinite(pos).all():
         raise GeometryError("compute_vertex_normals: positions contain non-finite values")
+
+    if face_normals is not None:
+        return _vertex_normals_from_face_normals(
+            len(pos),
+            tris,
+            face_normals,
+            coord_mode=coord_mode,
+            prefix="compute_vertex_normals: ",
+            zero_fallback=np.array([0.0, 1.0, 0.0]),
+        )
 
     i0, i1, i2 = tris[:, 0], tris[:, 1], tris[:, 2]
     if face_cross is not None:
@@ -2509,10 +2594,17 @@ def split_uv_seams(
     cached_split = None
     if can_cache_split:
         with _CACHE_LOCK:
-            cached_split = _UV_SEAM_SPLIT_CACHE.get(split_key)
+            uv_entry = _UV_SEAM_SPLIT_CACHE.get(split_key)
+            if (
+                uv_entry is not None
+                and uv_entry[0] is triangles
+                and uv_entry[1] is uvs
+                and uv_entry[2] is uv_triangles
+            ):
+                cached_split = uv_entry
 
     if cached_split is not None:
-        w_v, w_uv, wedge_tris, wedge_uv = cached_split
+        _, _, _, w_v, wedge_uv, wedge_tris = cached_split
     else:
         tris_i64 = tris.astype(np.int64, copy=False)
         uv_tris_i64 = uv_tris.astype(np.int64, copy=False)
@@ -2551,13 +2643,19 @@ def split_uv_seams(
         wedge_uv = np.ascontiguousarray(uv[w_uv], dtype=np.float32)
         if can_cache_split:
             w_v.setflags(write=False)
-            w_uv.setflags(write=False)
-            wedge_tris.setflags(write=False)
             wedge_uv.setflags(write=False)
+            wedge_tris.setflags(write=False)
             with _CACHE_LOCK:
-                if len(_UV_SEAM_SPLIT_CACHE) > 32:
-                    _UV_SEAM_SPLIT_CACHE.clear()
-                _UV_SEAM_SPLIT_CACHE[split_key] = (w_v, w_uv, wedge_tris, wedge_uv)
+                if len(_UV_SEAM_SPLIT_CACHE) >= _MAX_DERIVED_CACHE_ENTRIES:
+                    _UV_SEAM_SPLIT_CACHE.pop(next(iter(_UV_SEAM_SPLIT_CACHE)))
+                _UV_SEAM_SPLIT_CACHE[split_key] = (
+                    triangles,
+                    uvs,
+                    uv_triangles,
+                    w_v,
+                    wedge_uv,
+                    wedge_tris,
+                )
 
     wedge_pos = np.ascontiguousarray(pos[w_v], dtype=np.float32)
     wedge_nrm = np.ascontiguousarray(nrm[w_v], dtype=np.float32)
@@ -2851,6 +2949,7 @@ def _validate_and_prepare_mesh(
     triangles: np.ndarray,
     *,
     coord_mode: str = "frame1",
+    face_normals: np.ndarray | None = None,
     normals: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     source_positions, source_triangles = _validate_mesh_arrays(
@@ -2895,10 +2994,28 @@ def _validate_and_prepare_mesh(
 
     n_v = len(pos)
     i0, i1, i2 = idx[:, 0], idx[:, 1], idx[:, 2]
-    v0 = pos[i0]
-    fn = _cross3(pos[i1] - v0, pos[i2] - v0)
-    if not np.isfinite(fn).all():
-        raise GeometryError(f"write_glb ({name}): computed normals contain non-finite values")
+    if face_normals is not None:
+        fn_src = np.asarray(face_normals, dtype=np.float64)
+        if fn_src.shape != (len(source_triangles), 3):
+            raise GeometryError(
+                f"write_glb ({name}): face_normals must have shape ({len(source_triangles)}, 3), "
+                f"got {fn_src.shape}"
+            )
+        if not np.isfinite(fn_src).all():
+            raise GeometryError(f"write_glb ({name}): face_normals contain non-finite values")
+        if coord_mode == "frame1":
+            # export_positions swaps axes 1 and 2 (det = -1) without reversing triangles,
+            # so outward glTF normals negate the swapped Frame-1 normal: -S(n).
+            fn = -fn_src[:, [0, 2, 1]]
+        elif coord_mode == "blender_zup":
+            fn = np.stack([-fn_src[:, 0], fn_src[:, 2], fn_src[:, 1]], axis=1)
+        else:
+            fn = fn_src
+    else:
+        v0 = pos[i0]
+        fn = _cross3(pos[i1] - v0, pos[i2] - v0)
+        if not np.isfinite(fn).all():
+            raise GeometryError(f"write_glb ({name}): computed normals contain non-finite values")
     vn = np.empty((n_v, 3), dtype=np.float64)
     for c in range(3):
         nc = fn[:, c]
@@ -2939,6 +3056,7 @@ def write_glb(
     positions: np.ndarray,
     triangles: np.ndarray,
     *,
+    face_normals: np.ndarray | None = None,
     normals: np.ndarray | None = None,
     material: dict[str, Any] | None = None,
     node_name: str | None = None,
@@ -3090,6 +3208,7 @@ def write_glb(
 
         orig_n = len(pos_f32)
         p_normals = p_dict.get("normals")
+        p_face_normals = p_dict.get("face_normals")
         p_uvs = p_dict.get("uvs")
         p_uv_tris = p_dict.get("uv_triangles")
         p_tangents = p_dict.get("tangents")
@@ -3099,6 +3218,15 @@ def write_glb(
             np.asarray(p_vmap, dtype=np.int64) if p_vmap is not None else None
         )
         w_v: np.ndarray | None = None
+
+        if p_normals is None and p_face_normals is not None:
+            p_normals = _vertex_normals_from_face_normals(
+                len(pos_f32),
+                src_tris,
+                p_face_normals,
+                coord_mode="frame1",
+                prefix="write_glb: ",
+            )
 
         if p_uvs is not None and p_uv_tris is not None:
             pos_f32, vn_f32, uv_f32, idx_u32, w_v = split_uv_seams(
@@ -3116,7 +3244,7 @@ def write_glb(
                 if not np.isfinite(vn_f32).all():
                     raise GeometryError("write_glb: normals contain non-finite values")
             else:
-                nrm = np.ascontiguousarray(face_normals(pos_f32, idx_u32), dtype=np.float32)
+                nrm = np.ascontiguousarray(globals()["face_normals"](pos_f32, idx_u32), dtype=np.float32)
                 if not np.isfinite(nrm).all():
                     raise GeometryError("write_glb: computed normals contain non-finite values")
                 vn = np.zeros_like(pos_f32)
@@ -3371,6 +3499,7 @@ def write_glb(
                 {
                     "positions": positions,
                     "triangles": triangles,
+                    "face_normals": face_normals,
                     "normals": normals,
                     "uvs": uvs,
                     "uv_triangles": uv_triangles,
@@ -3821,6 +3950,8 @@ def write_glb(
                 h_pos_max = h_pos.max(axis=0).tolist()
                 h_uv_min = h_uv.min(axis=0).tolist()
                 h_uv_max = h_uv.max(axis=0).tolist()
+                for arr in (h_pos, h_vn, h_uv, h_tan, h_idx):
+                    arr.setflags(write=False)
                 packed_h = (h_pos, h_vn, h_uv, h_tan, h_idx, h_pos_min, h_pos_max, h_uv_min, h_uv_max)
                 with _CACHE_LOCK:
                     if len(_HEAD_MESH_PREP_CACHE) >= 128:

@@ -78,6 +78,8 @@ def _freeze_base_package(pkg: BasePackage) -> BasePackage:
     for arr in pkg.layer_maps.values():
         _freeze_array(arr)
     _freeze_array(pkg._body_face_mask_cache)
+    _freeze_array(pkg._face_normals_cache)
+    _freeze_array(pkg._degenerate_face_mask_cache)
     return pkg
 
 
@@ -194,6 +196,9 @@ class BasePackage:
         return bool(self.meshes)
 
     _body_face_mask_cache: np.ndarray | None = field(default=None, init=False, repr=False)
+    _face_normals_cache: np.ndarray | None = field(default=None, init=False, repr=False)
+    _degenerate_face_mask_cache: np.ndarray | None = field(default=None, init=False, repr=False)
+    _degenerate_faces_cache: int | None = field(default=None, init=False, repr=False)
 
     @property
     def body_face_mask(self) -> np.ndarray:
@@ -204,6 +209,38 @@ class BasePackage:
             mask.setflags(write=False)
             self._body_face_mask_cache = mask
         return self._body_face_mask_cache
+
+    def _ensure_face_invariants(self) -> None:
+        if self._face_normals_cache is None or self._degenerate_face_mask_cache is None:
+            from .geometry import face_normals_and_degeneracy
+
+            normals, degen_mask = face_normals_and_degeneracy(self.positions, self.triangles)
+            normals.setflags(write=False)
+            degen_mask.setflags(write=False)
+            self._face_normals_cache = normals
+            self._degenerate_face_mask_cache = degen_mask
+            self._degenerate_faces_cache = int(degen_mask.sum())
+
+    @property
+    def face_normals(self) -> np.ndarray:
+        """Cached read-only float64 unit face normals for the rest base mesh."""
+        self._ensure_face_invariants()
+        assert self._face_normals_cache is not None
+        return self._face_normals_cache
+
+    @property
+    def degenerate_face_mask(self) -> np.ndarray:
+        """Cached read-only mask of collapsed/non-finite faces in the rest base mesh."""
+        self._ensure_face_invariants()
+        assert self._degenerate_face_mask_cache is not None
+        return self._degenerate_face_mask_cache
+
+    @property
+    def degenerate_faces(self) -> int:
+        """Cached count of degenerate faces in the rest base mesh."""
+        self._ensure_face_invariants()
+        assert self._degenerate_faces_cache is not None
+        return self._degenerate_faces_cache
 
     def region_vertex_mask(self, region: str) -> np.ndarray:
         """Boolean vertex mask (n_verts,) for a canonical region name.
