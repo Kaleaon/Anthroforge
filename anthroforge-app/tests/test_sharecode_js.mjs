@@ -95,10 +95,14 @@ assert.equal(canonical.sliders['body.build.muscle'], 0.5);
 assert.equal(canonical.sliders['body.himbo.legs_glutes'], 0.25);
 assert.equal(canonical.sliders['head.brow.projection'], 30);
 assert.deepEqual(canonical.identity.morphs, { height: 0.95, ears: 1.42 });
-assert.deepEqual(canonical.identity.sos, { length: 1.0, knot: 25 });
+assert.equal(canonical.identity.sos, undefined, 'SFW translateRecord must omit identity.sos by default');
 assert.deepEqual(canonical.identity.drivers, { jawOpen: 12 });
 assert.deepEqual(warnings, []);
 assert.equal(canonical.identity.base_body, 'max');
+
+const { record: canonicalAdult, warnings: adultWarnings } = AFVocabulary.translateRecord(web, { adultContentEnabled: true });
+assert.deepEqual(canonicalAdult.identity.sos, { length: 1.0, knot: 25 });
+assert.deepEqual(adultWarnings, []);
 
 // 7. 370-vertex head sculpt packs to 0.1 mm int16 deltas, stays < 4,096 chars,
 //    round-trips in JS, and decodes & validates in Python (core/sharecode.py).
@@ -650,10 +654,11 @@ const SPECIES_PRESETS = {
 };
 function makeMockState() {
   return {
+    adultContentEnabled: false,
     activeSpecies: 'fennec',
     baseBody: 'max',
     characterName: '',
-    equipped: { head: 'head_fennec', ears: 'ears_fennec', tail: 'tail_fennec' },
+    equipped: { head: 'head_fennec', ears: 'ears_fennec', tail: 'tail_fennec', pelvis: 'pelvis_smooth' },
     colors: { primary: '#e09f5a', secondary: '#fff3e0' },
     morphs: { height: 1.0, ears: 1.0, tail: 1.0 },
     bodyslide: { samson: 0, samuel: 0, samael: 0, glutes: 0, traps: 0, meaner: 0 },
@@ -727,9 +732,54 @@ assert.equal(v2Export.identity.source, 'web');
 assert.equal(v2Export.identity.base_body, 'maxwell');
 assert.deepEqual(v2Export.sliders, miniExport.sliders);
 assert.deepEqual(v2Export.identity.morphs, miniExport.identity.morphs);
-assert.deepEqual(v2Export.identity.sos, miniExport.identity.sos);
+assert.equal(miniExport.identity.sos, undefined, 'SFW save must omit identity.sos');
+assert.equal(v2Export.identity.sos, undefined, 'SFW re-export must omit identity.sos');
 assert.deepEqual(v2Export.identity.drivers, miniExport.identity.drivers);
 assert.deepEqual(v2Export.parts, miniExport.parts);
+
+// 13b. Opted-in adult save preserves identity.sos only when an adult pelvis part is active,
+//      and importing an adult share code while SFW mode is active equips pelvis_smooth + notifies.
+miniState.adultContentEnabled = true;
+miniState.equipped.pelvis = 'pelvis_smooth';
+const unusedAdultExport = miniHelper.buildRecord();
+assert.equal(unusedAdultExport.identity.sos, undefined, 'unused adult preference (smooth pelvis) must omit identity.sos');
+
+miniState.equipped.pelvis = 'pelvis_canine';
+miniState.sos.length = 1.35;
+miniState.sos.knot = 45;
+const adultExport = miniHelper.buildRecord();
+assert.deepEqual(adultExport.identity.sos, { length: 1.35, knot: 45 });
+assert.ok(adultExport.parts.some((p) => p.slot === 'pelvis' && p.part === 'pelvis_canine'));
+const adultCode = await AFShareCode.encodeShareCode(adultExport);
+
+// Import adult share code into SFW Desktop v2 state -> smooth pelvis fallback + toast notice.
+const sfwImportToasts = [];
+const sfwImportState = makeMockState();
+const sfwImportHelper = AFRecord.createRecordHelper({
+  state: sfwImportState,
+  source: 'web',
+  speciesPresets: SPECIES_PRESETS,
+  toast: (msg) => sfwImportToasts.push(msg),
+});
+const decodedAdult = await AFShareCode.decodeShareCode(adultCode);
+sfwImportHelper.applyRecord(decodedAdult);
+assert.equal(sfwImportState.equipped.pelvis, 'pelvis_smooth');
+assert.equal(sfwImportState.sos.length, 1.0, 'SFW import must not apply identity.sos');
+assert.equal(sfwImportState.sos.knot, 0, 'SFW import must not apply identity.sos');
+assert.ok(sfwImportToasts.some((t) => /SFW mode blocked adult anatomy/.test(t)), 'SFW import must notify user');
+
+// Import adult share code when adultContentEnabled is true -> equips pelvis_canine + restores sos.
+const adultImportState = makeMockState();
+adultImportState.adultContentEnabled = true;
+const adultImportHelper = AFRecord.createRecordHelper({
+  state: adultImportState,
+  source: 'web',
+  speciesPresets: SPECIES_PRESETS,
+});
+adultImportHelper.applyRecord(decodedAdult);
+assert.equal(adultImportState.equipped.pelvis, 'pelvis_canine');
+assert.equal(adultImportState.sos.length, 1.35);
+assert.equal(adultImportState.sos.knot, 45);
 
 // Canonical preset round-trip through AFRecord preserves preset id, name, head_sliders & label,
 // resets previously set bodyslide sliders to 0, and preserves all preset sliders.
@@ -841,7 +891,56 @@ for (const forbidden of [
   assert.ok(!miniHtml.includes(forbidden), `Mini App HTML must not contain inline ${forbidden}`);
 }
 
-// 16. Clean-default reset + full state round-trip (colors, finish, species, parts, sliders, drivers, bone poses)
+// 16. Mini App harness adult-gating, groin markers, and SFW pelvis skin weights.
+assert.equal(__AF.state.adultContentEnabled, false, 'Mini App must boot with adultContentEnabled=false');
+assert.equal(__AF.state.equipped.pelvis, 'pelvis_smooth');
+__AF.state.showSkeleton = true;
+__AF.setAdultContentEnabled(false, { persist: false, silent: true });
+const genVisualsSfw = __AF.boneVisuals.filter((v) => v.metadata && __AF.GENITAL_BONE_NAMES.has(v.metadata.boneName));
+assert.equal(genVisualsSfw.length, 6);
+assert.ok(genVisualsSfw.every((v) => v.isVisible === false), 'SFW mode must hide all 6 groin rig markers even when skeleton overlay is on');
+
+// Verify pelvisLoft has zero genital bone weights and normalized weights summing to 1.0.
+const pelvisMeshSfw = __AF.meshes.find((m) => m.name === 'pelvisLoft');
+assert.ok(pelvisMeshSfw, 'pelvisLoft mesh must exist');
+const pIndices = pelvisMeshSfw.metadata.matricesIndices;
+const pWeights = pelvisMeshSfw.metadata.matricesWeights;
+assert.ok(pIndices && pWeights);
+const sfwBoneLimit = __AF.BONE_HIERARCHY.length - __AF.GENITAL_BONE_NAMES.size;
+for (let v = 0; v < pIndices.length / 4; v++) {
+  let sum = 0;
+  for (let k = 0; k < 4; k++) {
+    const bi = pIndices[v * 4 + k];
+    const bw = pWeights[v * 4 + k];
+    const bDef = __AF.BONE_HIERARCHY[bi];
+    assert.ok(
+      bi < sfwBoneLimit && (!bDef || !__AF.GENITAL_BONE_NAMES.has(bDef.name)),
+      `SFW pelvisLoft vertex ${v} must not reference genital bone index ${bi}`
+    );
+    sum += bw;
+  }
+  assert.ok(Math.abs(sum - 1.0) < 1e-5, `SFW pelvisLoft vertex ${v} weights must be normalized (got ${sum})`);
+}
+
+// Attempting to equip adult pelvis in SFW mode is blocked.
+__AF.equipPart('pelvis_canine', 'pelvis');
+assert.equal(__AF.state.equipped.pelvis, 'pelvis_smooth');
+
+// Enabling adult preference reveals groin markers and allows equipping adult pelvis; disabling restores pelvis_smooth.
+__AF.setAdultContentEnabled(true, { persist: false, silent: true });
+assert.equal(__AF.state.adultContentEnabled, true);
+assert.ok(genVisualsSfw.every((v) => v.isVisible === true), 'Adult mode must reveal groin rig markers when skeleton overlay is on');
+__AF.equipPart('pelvis_canine', 'pelvis');
+assert.equal(__AF.state.equipped.pelvis, 'pelvis_canine');
+assert.equal(__AF.hasActiveAdultPelvis(), true);
+
+__AF.setAdultContentEnabled(false, { persist: false, silent: true });
+assert.equal(__AF.state.adultContentEnabled, false);
+assert.equal(__AF.state.equipped.pelvis, 'pelvis_smooth');
+assert.equal(__AF.hasActiveAdultPelvis(), false);
+assert.ok(genVisualsSfw.every((v) => v.isVisible === false), 'Disabling adult mode must re-hide groin rig markers');
+
+// 17. Clean-default reset + full state round-trip (colors, finish, species, parts, sliders, drivers, bone poses)
 //     and .afchar.json JSON text / file import without binary parser errors.
 const richState = {
   activeSpecies: 'dragon',
@@ -939,7 +1038,7 @@ assert.equal(pyRichParsed.name, 'Ignis');
 assert.deepEqual(pyRichParsed.errors, []);
 assert.deepEqual(pyRichParsed.pose, richRecord.identity.pose);
 
-// 17. 35% of head vertices sculpted stays < 4,096 chars at 0.1 mm precision,
+// 18. 35% of head vertices sculpted stays < 4,096 chars at 0.1 mm precision,
 //     and dense full-head sculpts bypass 4,096-char Telegram limit on clipboard copy.
 const partial35 = new Array(360 * 3).fill(0);
 for (let v = 0; v < Math.floor(360 * 0.35); v++) {
@@ -969,7 +1068,7 @@ assert.ok(denseClipboardCode.length > 4096, 'dense multi-mesh sculpt should exce
 const decodedDense = await AFShareCode.decodeShareCode(denseClipboardCode);
 assert.equal(decodedDense.identity.head_sculpt['head_wolf:denseMesh_0'].q, 1e-4);
 
-// 18. Bounded snapshot undo/redo (50-snapshot cap + gesture debounce + exact restore).
+// 19. Bounded snapshot undo/redo (50-snapshot cap + gesture debounce + exact restore).
 const histState = makeMockState();
 histState.manualBoneOffsets = { Chest: { rx: 0, ry: 0, rz: 0 } };
 let restoreCalls = 0;
@@ -1005,7 +1104,7 @@ assert.equal(histState.morphs.height, 1.0);
 hist.redo();
 assert.equal(histState.morphs.height, 1.20);
 
-// 19. Offline localStorage autosave saves & restores draft cleanly.
+// 20. Offline localStorage autosave saves & restores draft cleanly.
 const mockStore = new Map();
 const mockStorage = {
   getItem: (k) => (mockStore.has(k) ? mockStore.get(k) : null),
@@ -1032,7 +1131,7 @@ assert.equal(restoredDraft.name, 'Ignis');
 assert.equal(reloadState.characterName, 'Ignis');
 assert.deepEqual(reloadState.manualBoneOffsets.Head, { rx: 12, ry: -18, rz: 4 });
 
-// 20. Both HTML editors expose unified persistence, undo/redo, and external model staging controls.
+// 21. Both HTML editors expose unified persistence, undo/redo, and external model staging controls.
 for (const [label, htmlText] of [['Desktop v2', v2Html], ['Mini App', miniHtml]]) {
   for (const id of ['af-char-name', 'btn-copy-sharecode', 'btn-undo', 'btn-redo', 'external-model-bar', 'btn-toggle-external-overlay', 'btn-clear-external-glb', 'af-import-file']) {
     assert.ok(htmlText.includes(`id="${id}"`), `${label} HTML must contain #${id}`);
@@ -1040,7 +1139,7 @@ for (const [label, htmlText] of [['Desktop v2', v2Html], ['Mini App', miniHtml]]
   assert.match(htmlText, /id="file-import-glb"[^>]*accept="[^"]*\.afchar\.json/, `${label} file picker must accept .afchar.json`);
 }
 
-// 21. Legacy 2-sided DOUBLESIDE loft arrays (740-vert HIGH, 500-vert BASE, 210-vert mandible)
+// 22. Legacy 2-sided DOUBLESIDE loft arrays (740-vert HIGH, 500-vert BASE, 210-vert mandible)
 //     resample accurately onto welded single-shell lofts without ring/shell scrambling.
 {
   const legacy740 = new Array(2 * 10 * 37 * 3).fill(0);
@@ -1073,7 +1172,7 @@ for (const [label, htmlText] of [['Desktop v2', v2Html], ['Mini App', miniHtml]]
   assert.equal(weldedMandible[(1 * 20 + 5) * 3 + 2], 0.008);
 }
 
-// 22. Per-axis sculpt offsets clamp cleanly to signed Int16 [-3.2768 m, +3.2767 m] without throwing
+// 23. Per-axis sculpt offsets clamp cleanly to signed Int16 [-3.2768 m, +3.2767 m] without throwing
 //     and without degrading 0.1 mm quantization precision on normal vertices.
 {
   const extreme = new Array(360 * 3).fill(0);

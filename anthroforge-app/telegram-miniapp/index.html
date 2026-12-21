@@ -16,6 +16,7 @@
   <script src="lib/babylonjs.loaders.min.js"></script>
   <script src="lib/babylonjs.serializers.min.js"></script>
   <script src="sculpt.js"></script>
+  <script src="print_stl.js"></script>
   <script src="shellfur.js"></script>
   <script src="pbr_studio.js"></script>
   <script src="avatar_pipeline.js"></script>
@@ -548,9 +549,9 @@
       <div class="af-brand-text">
         <div class="flex items-center gap-2">
           <h1 class="text-sm font-bold tracking-wider uppercase bg-gradient-to-r from-amber-300 via-amber-400 to-cyan-300 bg-clip-text text-transparent truncate">AnthroForge <span class="text-cyan-300">v2</span></h1>
-          <span class="af-wide-only text-[10px] font-mono-code px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">LBS WEIGHTS + SOS/SAM v4.0</span>
+          <span class="af-wide-only text-[10px] font-mono-code px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">LBS WEIGHTS + BODYSLIDE v4.0</span>
         </div>
-        <p class="af-wide-only text-[11px] text-slate-400">4-Bone Linear Blend Skinning • BodySlide OSD Morphs • XPMSE/SoS 32-Bone Chain</p>
+        <p class="af-wide-only text-[11px] text-slate-400">4-Bone Linear Blend Skinning • BodySlide OSD Morphs • 30-Bone Bento Rig</p>
       </div>
     </div>
 
@@ -579,6 +580,7 @@
       <div class="af-menu-popover af-menu-right">
         <button id="btn-undo" disabled class="px-2 py-1 rounded-md text-xs font-medium bg-slate-800/80 text-slate-200 border border-slate-700 hover:border-amber-400/50 disabled:opacity-40 disabled:cursor-not-allowed transition" title="Undo (Ctrl/Cmd+Z)">↩ Undo</button>
         <button id="btn-redo" disabled class="px-2 py-1 rounded-md text-xs font-medium bg-slate-800/80 text-slate-200 border border-slate-700 hover:border-amber-400/50 disabled:opacity-40 disabled:cursor-not-allowed transition" title="Redo (Ctrl/Cmd+Shift+Z)">↪ Redo</button>
+        <button id="btn-clear-draft" type="button" class="px-2 py-1 rounded-md text-xs font-medium bg-slate-800/80 text-rose-300 border border-rose-500/40 hover:bg-rose-500/30 transition" title="Clear local autosaved draft and reset character to default">🧹 Reset Draft</button>
         <button id="btn-import-glb" class="px-2.5 py-1 rounded-md text-xs font-medium bg-emerald-500/15 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-500/25 transition flex items-center gap-1" title="Open saved .afchar.json character or external .GLB/.GLTF 3D model">
           <span>📂 Open File</span>
         </button>
@@ -587,6 +589,9 @@
         </button>
         <button id="btn-export-glb" class="px-2.5 py-1 rounded-md text-xs font-semibold bg-gradient-to-r from-amber-500 to-amber-600 text-slate-950 hover:from-amber-400 hover:to-amber-500 transition shadow-md shadow-amber-500/10">
           Export Avatar
+        </button>
+        <button id="btn-export-stl" class="px-2.5 py-1 rounded-md text-xs font-semibold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-500/30 transition" title="Fuse posed avatar into a watertight millimetre .STL with Manifold CSG">
+          Export .STL
         </button>
         <button id="btn-export-json" class="px-2.5 py-1 rounded-md text-xs font-medium bg-slate-800 text-slate-200 border border-slate-700 hover:border-amber-400/50 transition">
           Save .afchar.json
@@ -640,7 +645,7 @@
         <button data-cat="legs" class="cat-tab px-2.5 py-1 rounded text-xs font-medium bg-slate-800/90 text-slate-300 hover:text-white shrink-0">Legs &amp; Paws</button>
         <button data-cat="wings" class="cat-tab px-2.5 py-1 rounded text-xs font-medium bg-slate-800/90 text-slate-300 hover:text-white shrink-0">Wings</button>
         <button data-cat="tail" class="cat-tab px-2.5 py-1 rounded text-xs font-medium bg-slate-800/90 text-slate-300 hover:text-white shrink-0">Tails</button>
-        <button data-cat="pelvis" class="cat-tab px-2.5 py-1 rounded text-xs font-medium bg-slate-800/90 text-slate-300 hover:text-white shrink-0">Pelvic / SoS</button>
+        <button id="cat-tab-pelvis" data-cat="pelvis" class="cat-tab hidden px-2.5 py-1 rounded text-xs font-medium bg-slate-800/90 text-slate-300 hover:text-white shrink-0">Pelvic / SoS</button>
       </div>
 
       <!-- Draggable / Tappable Part Cards Grid -->
@@ -652,7 +657,7 @@
       <div id="af-socket-bar" class="p-2 border-t border-slate-800/90 bg-[#060a12]/90 shrink-0">
         <div class="flex items-center justify-between gap-2 mb-1.5">
           <span id="sockets-helper-label" class="text-[10px] font-mono-code uppercase tracking-wider text-cyan-400 truncate">Active Rig Sockets (Drop / Click)</span>
-          <span id="poly-counter" class="text-[10px] font-mono-code text-emerald-400 shrink-0">36 Bones • 19.8k Verts</span>
+          <span id="poly-counter" class="text-[10px] font-mono-code text-emerald-400 shrink-0">30 Bones • 19.8k Verts</span>
         </div>
         <div id="socket-dropzones" class="grid grid-cols-5 gap-1 text-[10px] custom-scroll">
           <!-- Populated dynamically by JS -->
@@ -1086,8 +1091,22 @@
           </div>
         </div>
 
+        <!-- Adult Anatomy Visibility & Export Preference (Off by default per ANATOMY_SYSTEM.md) -->
+        <div id="adult-pref-panel" class="bg-slate-900/80 border border-slate-700/80 rounded-lg p-2.5 space-y-1.5">
+          <div class="flex items-center justify-between gap-2">
+            <label for="chk-adult-content" class="flex items-center gap-2 text-xs font-semibold text-slate-200 cursor-pointer">
+              <input type="checkbox" id="chk-adult-content" class="rounded text-amber-500 focus:ring-0" />
+              <span>Optional Adult Anatomy</span>
+            </label>
+            <span id="badge-adult-mode" class="text-[9px] font-mono-code px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">SFW</span>
+          </div>
+          <p class="text-[10px] text-slate-400 leading-snug">
+            Controls studio visibility and optional genital rig export only — this preference does not verify age.
+          </p>
+        </div>
+
         <!-- Section C: SoS / XPMSE 6-Bone Genital & Pelvic Chain Sliders (GenBase, GenScrot, Gen01-04) -->
-        <div class="bg-slate-900/80 border border-amber-500/30 rounded-lg p-2.5 space-y-2">
+        <div id="sos-controls-panel" class="hidden bg-slate-900/80 border border-amber-500/30 rounded-lg p-2.5 space-y-2">
           <div class="flex items-center justify-between">
             <h3 class="text-xs font-bold uppercase tracking-wider text-amber-400">SoS / XPMSE Pelvic Chain Sliders</h3>
             <span class="text-[9px] font-mono-code text-amber-300">GenBase + Gen01..04</span>
@@ -1300,6 +1319,7 @@
   <script src="presets.js"></script>
   <script src="canonical_morphs.js"></script>
   <script src="record.js"></script>
+  <script src="history.js"></script>
   <script>
     /* AnthroForge Mini App bridge: Telegram WebApp integration, character
        record builder, mobile panel collapsing, DPR cap. Outside Telegram
@@ -1366,32 +1386,6 @@
         toast('💾 Downloaded canonical .afchar.json (Core format)!');
       }
 
-      var historyController = AFRecord.createHistoryController({
-        state: studio.state,
-        getName: function () {
-          var nameEl = document.getElementById('af-char-name');
-          return (nameEl && nameEl.value) || '';
-        },
-        setName: function (name) {
-          var nameEl = document.getElementById('af-char-name');
-          if (nameEl) nameEl.value = typeof name === 'string' ? name : '';
-        },
-        getCharacterId: function () { return recordHelper.getCharacterId(); },
-        setCharacterId: function (id) { recordHelper.setCharacterId(id); },
-        onRestore: function () {
-          refreshAllStudioUI();
-          autosaveController.scheduleSave();
-        },
-        onChange: function (info) {
-          var u = document.getElementById('btn-undo');
-          var r = document.getElementById('btn-redo');
-          if (u) u.disabled = !info.canUndo;
-          if (r) r.disabled = !info.canRedo;
-        },
-        onUndoToast: function (label) { toast('↩ Undid ' + (label || 'last edit')); },
-        onRedoToast: function (label) { toast('↪ Redid ' + (label || 'edit')); }
-      });
-
       var recordHelper = AFRecord.createRecordHelper({
         state: studio.state,
         source: function () { return isInTelegram(getTg()) ? 'telegram-miniapp' : 'web'; },
@@ -1414,10 +1408,133 @@
         }
       });
 
-      var autosaveController = AFRecord.createAutosaveController({
-        storageKey: 'anthroforge_autosave_miniapp_v1',
-        buildRecord: function (opts) { return recordHelper.buildRecord(opts); }
-      });
+      var historyManager = (typeof AFHistory !== 'undefined')
+        ? AFHistory.createHistoryManager({
+            state: studio.state,
+            storageKey: 'anthroforge.draft.miniapp',
+            toast: toast,
+            getName: function () {
+              var nameEl = document.getElementById('af-char-name');
+              return (nameEl && nameEl.value) || '';
+            },
+            setName: function (name) {
+              var nameEl = document.getElementById('af-char-name');
+              if (nameEl) nameEl.value = typeof name === 'string' ? name : '';
+            },
+            buildRecord: function (opts) { return recordHelper.buildRecord(opts); },
+            applyRecord: function (rec, opts) { return recordHelper.applyRecord(rec, opts); },
+            onAfterRestore: function () {
+              refreshAllStudioUI();
+            },
+            onResetDefault: function () {
+              var def = studio.SPECIES_PRESETS.fennec;
+              studio.state.activeSpecies = 'fennec';
+              studio.state.baseBody = def.baseBody || 'max';
+              studio.state.highSubD = true;
+              var nameEl = document.getElementById('af-char-name');
+              if (nameEl) nameEl.value = '';
+              studio.state.equipped = Object.assign({}, def.equipped);
+              studio.state.colors = Object.assign({}, def.colors);
+              studio.state.morphs = Object.assign({}, def.morphs);
+              studio.state.headShape = { width: 1.0, height: 1.0, muzzleWidth: 1.0, muzzleHeight: 1.0, jawWidth: 1.0, cheek: 1.0, brow: 1.0 };
+              studio.state.headSculpt = {};
+              studio.state.headSculptTiers = { high: {}, base: {} };
+              studio.state.sculptUndo = [];
+              studio.state.bodyslide = { samson: 0, samuel: 0, samael: 0, glutes: 25, traps: 15, meaner: 20 };
+              studio.state.sos = { length: 1.0, girth: 1.0, knot: 25, lift: 0, curve: 12, scrot: 1.0 };
+              studio.state.drivers = { jawOpen: 12, earPerk: 65, wingSpread: 70, tailCurl: 50 };
+              studio.state.coreSliders = {};
+              if (studio.BONE_HIERARCHY) {
+                studio.BONE_HIERARCHY.forEach(function (b) { studio.state.manualBoneOffsets[b.name] = { rx: 0, ry: 0, rz: 0 }; });
+              }
+              refreshAllStudioUI();
+            }
+          })
+        : null;
+      if (historyManager) window.AFHistoryManager = historyManager;
+
+      var pendingHistoryLabel = null;
+      var gestureCommitTimer = null;
+
+      var historyController = historyManager
+        ? {
+            record: function (label) {
+              if (gestureCommitTimer !== null) { clearTimeout(gestureCommitTimer); gestureCommitTimer = null; }
+              historyManager.commit('before_' + (label || 'edit'));
+              pendingHistoryLabel = label || 'edit';
+              Promise.resolve().then(function () {
+                if (pendingHistoryLabel) {
+                  var lbl = pendingHistoryLabel;
+                  pendingHistoryLabel = null;
+                  historyManager.commit(lbl);
+                }
+              });
+            },
+            scheduleGesture: function (label, delayMs) {
+              if (gestureCommitTimer === null) historyManager.commit('before_' + (label || 'slider'));
+              if (gestureCommitTimer !== null) clearTimeout(gestureCommitTimer);
+              gestureCommitTimer = setTimeout(function () {
+                gestureCommitTimer = null;
+                historyManager.commit(label || 'slider');
+              }, typeof delayMs === 'number' ? delayMs : 350);
+            },
+            flushGesture: function () {
+              if (gestureCommitTimer !== null) {
+                clearTimeout(gestureCommitTimer);
+                gestureCommitTimer = null;
+                historyManager.commit('slider_flush');
+              }
+            },
+            undo: function () { return historyManager.undo(); },
+            redo: function () { return historyManager.redo(); },
+            bindShortcuts: function () {},
+            canUndo: function () { return historyManager.canUndo(); },
+            canRedo: function () { return historyManager.canRedo(); },
+            getCounts: function () { return historyManager.getCounts(); },
+            clear: function () { historyManager.seed('clear'); }
+          }
+        : AFRecord.createHistoryController({
+            state: studio.state,
+            getName: function () {
+              var nameEl = document.getElementById('af-char-name');
+              return (nameEl && nameEl.value) || '';
+            },
+            setName: function (name) {
+              var nameEl = document.getElementById('af-char-name');
+              if (nameEl) nameEl.value = typeof name === 'string' ? name : '';
+            },
+            getCharacterId: function () { return recordHelper.getCharacterId(); },
+            setCharacterId: function (id) { recordHelper.setCharacterId(id); },
+            onRestore: function () {
+              refreshAllStudioUI();
+              autosaveController.scheduleSave();
+            },
+            onChange: function (info) {
+              var u = document.getElementById('btn-undo');
+              var r = document.getElementById('btn-redo');
+              if (u) u.disabled = !info.canUndo;
+              if (r) r.disabled = !info.canRedo;
+            },
+            onUndoToast: function (label) { toast('↩ Undid ' + (label || 'last edit')); },
+            onRedoToast: function (label) { toast('↪ Redid ' + (label || 'edit')); }
+          });
+
+      var autosaveController = historyManager
+        ? {
+            scheduleSave: function () {
+              var lbl = pendingHistoryLabel || 'edit';
+              pendingHistoryLabel = null;
+              if (!historyManager.commit(lbl)) historyManager.scheduleAutosave();
+            },
+            saveNow: function () { return historyManager.flushAutosave(); },
+            loadDraft: function () { return null; },
+            restoreDraft: function () { return historyManager.restoreDraft(); },
+            clearDraft: function () { return historyManager.clearDraft(); }
+          }
+        : AFRecord.createAutosaveController({
+            storageKey: 'anthroforge_autosave_miniapp_v1',
+            buildRecord: function (opts) { return recordHelper.buildRecord(opts); }
+          });
 
       async function buildCode(options) {
         if (typeof window.flushPendingAvatarUpdates === 'function') window.flushPendingAvatarUpdates();
@@ -1520,6 +1637,7 @@
             tg.MainButton.onClick(async function () {
               try {
                 tg.MainButton.showProgress(false);
+                if (historyManager) historyManager.flushAutosave();
                 var code = await buildCode({ enforceTelegramLimit: true });
                 tg.MainButton.hideProgress();
                 tg.sendData(code); /* bot receives web_app_data, saves, replies */
@@ -1550,7 +1668,6 @@
         // Import AF1- / .afchar.json / preset (shared via AFRecord + AFShareCode.decodeShareCode).
         recordHelper.bindImportModal();
         if (canonicalMorphs) canonicalMorphs.mountPanel();
-        historyController.bindShortcuts(window);
         if (window.__AF) {
           window.__AF.history = historyController;
           window.__AF.autosave = autosaveController;
@@ -1558,9 +1675,18 @@
           window.__AF.clearExternalGlbModel = studio.clearExternalGlbModel;
           window.__AF.updateExternalModelVisibility = studio.updateExternalModelVisibility;
         }
-        var restored = autosaveController.restoreDraft(function (rec, opts) { return recordHelper.applyRecord(rec, opts); });
-        if (restored) {
-          toast('💾 Restored local draft: ' + (restored.name || 'Unnamed'));
+        if (historyManager) {
+          if (!historyManager.restoreDraft()) {
+            historyManager.seed('initial');
+          }
+          historyManager.bindToolbarAndShortcuts();
+          window.addEventListener('pagehide', function () { historyManager.flushAutosave(); });
+        } else {
+          historyController.bindShortcuts(window);
+          var restored = autosaveController.restoreDraft(function (rec, opts) { return recordHelper.applyRecord(rec, opts); });
+          if (restored) {
+            toast('💾 Restored local draft: ' + (restored.name || 'Unnamed'));
+          }
         }
 
         // Cap effective devicePixelRatio at 2 for mobile GPU perf.

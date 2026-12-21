@@ -101,10 +101,10 @@
 
       // PELVIC / SOS ANATOMY ADDONS (BodySlide Zap / Addon System + XPMSE 6-Bone Chain)
       { id: 'pelvis_smooth', slot: 'pelvis', category: 'pelvis', name: 'Smooth Null Pelvis', species: 'Universal', badge: 'SFW Default', desc: 'Clean anatomical pelvic floor with zeroed external addon geometry', icon: '🛡️' },
-      { id: 'pelvis_bulge', slot: 'pelvis', category: 'pelvis', name: 'Athletic Briefs Contour', species: 'Universal', badge: 'SAM Bulge', desc: 'Contoured pelvic bulge weighted to GenBase & GenScrot nodes', icon: '🩲' },
-      { id: 'pelvis_canine', slot: 'pelvis', category: 'pelvis', name: 'Canid/Vulpine Sheath & Knot', species: 'Wolf/Fennec', badge: 'SoS 6-Bone', desc: 'Rigged across GenBase, GenScrot & Gen01–Gen04 with knot swell & curve sliders', icon: '🐺' },
-      { id: 'pelvis_draconic', slot: 'pelvis', category: 'pelvis', name: 'Draconic Tapered Ridge Addon', species: 'Dragon', badge: 'SoS 6-Bone', desc: 'Ribbed draconic anatomical loft rigged to Gen01–Gen04 with dorsal crest', icon: '🐉' },
-      { id: 'pelvis_equine', slot: 'pelvis', category: 'pelvis', name: 'Flared Medial Ring Addon', species: 'Hybrid', badge: 'SoS 6-Bone', desc: 'Flared anatomical loft with medial ring & full Gen01–Gen04 pitch/curve rigging', icon: '⚡' }
+      { id: 'pelvis_bulge', slot: 'pelvis', category: 'pelvis', adultOnly: true, name: 'Athletic Briefs Contour', species: 'Universal', badge: 'SAM Bulge', desc: 'Contoured pelvic bulge weighted to GenBase & GenScrot nodes', icon: '🩲' },
+      { id: 'pelvis_canine', slot: 'pelvis', category: 'pelvis', adultOnly: true, name: 'Canid/Vulpine Sheath & Knot', species: 'Wolf/Fennec', badge: 'SoS 6-Bone', desc: 'Rigged across GenBase, GenScrot & Gen01–Gen04 with knot swell & curve sliders', icon: '🐺' },
+      { id: 'pelvis_draconic', slot: 'pelvis', category: 'pelvis', adultOnly: true, name: 'Draconic Tapered Ridge Addon', species: 'Dragon', badge: 'SoS 6-Bone', desc: 'Ribbed draconic anatomical loft rigged to Gen01–Gen04 with dorsal crest', icon: '🐉' },
+      { id: 'pelvis_equine', slot: 'pelvis', category: 'pelvis', adultOnly: true, name: 'Flared Medial Ring Addon', species: 'Hybrid', badge: 'SoS 6-Bone', desc: 'Flared anatomical loft with medial ring & full Gen01–Gen04 pitch/curve rigging', icon: '⚡' }
     ];
 
     const SPECIES_PRESETS = {
@@ -192,7 +192,36 @@
     // ============================================================================
     // 2. APPLICATION STATE (INCLUDING BODYSLIDE .OSD & SOS/XPMSE SLIDERS)
     // ============================================================================
+    const ADULT_PREF_STORAGE_KEY = 'anthroforge.adultContentEnabled';
+    const GENITAL_BONE_NAMES = new Set(['GenBase', 'GenScrot', 'Gen01', 'Gen02', 'Gen03', 'Gen04']);
+
+    function loadAdultContentPreference() {
+      try {
+        if (typeof localStorage !== 'undefined') {
+          return localStorage.getItem(ADULT_PREF_STORAGE_KEY) === 'true';
+        }
+      } catch (_) {}
+      return false;
+    }
+
+    function saveAdultContentPreference(enabled) {
+      try {
+        if (typeof localStorage !== 'undefined') {
+          localStorage.setItem(ADULT_PREF_STORAGE_KEY, enabled ? 'true' : 'false');
+        }
+      } catch (_) {}
+    }
+
+    function isAdultPelvisPart(partId) {
+      return typeof partId === 'string' && partId.length > 0 && partId !== 'pelvis_smooth';
+    }
+
+    function hasActiveAdultPelvis() {
+      return !!(state.adultContentEnabled && isAdultPelvisPart(state.equipped && state.equipped.pelvis));
+    }
+
     const state = {
+      adultContentEnabled: loadAdultContentPreference(),
       activeSpecies: 'fennec',
       baseBody: 'max',
       highSubD: true,
@@ -290,7 +319,14 @@
           getRigNodes: () => rigNodes,
           boneHierarchy: BONE_HIERARCHY,
           onSelectBone: (boneName) => selectBoneInUI(boneName),
-          onToast: (msg) => showToast(msg)
+          onToast: (msg) => showToast(msg),
+          onStrokeCommit: (label) => {
+            if (window.AFHistoryManager) window.AFHistoryManager.commit(label || 'sculpt_stroke');
+            else if (window.__AFHistory) {
+              window.__AFHistory.record(label || 'Sculpt stroke');
+              if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
+            }
+          }
         });
       }
       return sculptController;
@@ -428,11 +464,13 @@
 
       // v2 verification handle (console / automated checks)
       const debugHandle = {
-        state, rigNodes, BONE_HIERARCHY, materials, shellFur: shellFurManager, applyLightingPreset,
+        state, rigNodes, BONE_HIERARCHY, GENITAL_BONE_NAMES, materials, shellFur: shellFurManager, applyLightingPreset,
         sculpt: sculptController, AFSculpt,
         rebuildAvatarGeometry, applySpeciesPreset, importExternalGlbFile,
+        setAdultContentEnabled, hasActiveAdultPelvis, equipPart,
         clearExternalGlbModel, updateExternalModelVisibility,
         get glowLayer() { return glowLayer; },
+        get boneVisuals() { return boneVisuals; },
         get skeleton() { return avatarSkeleton; },
         get bones() { return avatarBones; },
         get meshes() { return avatarMeshGroup; },
@@ -647,7 +685,12 @@
       }
       (childrenOf[canonPrimary] || []).forEach(c => candidateNames.add(c));
       let candidateBones = boneWorldPositions.filter(bw => bw.idx !== 0 && candidateNames.has(bw.name));
-      if (candidateBones.length === 0) candidateBones = boneWorldPositions.slice(1); // unknown primary: fall back to all bones, as before
+      if (!hasActiveAdultPelvis()) {
+        candidateBones = candidateBones.filter(bw => !GENITAL_BONE_NAMES.has(bw.name));
+      }
+      if (candidateBones.length === 0) {
+        candidateBones = boneWorldPositions.slice(1).filter(bw => hasActiveAdultPelvis() || !GENITAL_BONE_NAMES.has(bw.name));
+      }
 
       // Sigma is in world metres, and the whole bind pose scales with
       // state.morphs.height (Root scaling) — scale the falloff with
@@ -1125,7 +1168,9 @@
         if (slot === 'torso') {
           buildTorsoGeometry(state.equipped.torso, base, { samsonBoost, samuelBelly, samaelLean, gluteBoost });
         } else if (slot === 'pelvis') {
-          buildPelvicSoSGeometry(state.equipped.pelvis);
+          if (hasActiveAdultPelvis()) {
+            buildPelvicSoSGeometry(state.equipped.pelvis);
+          }
         } else if (slot === 'head') {
           buildHeadGeometry(state.equipped.head);
         } else if (slot === 'ears') {
@@ -1311,7 +1356,10 @@
       });
       const el = document.getElementById('poly-counter');
       if (el) {
-        el.textContent = `${BONE_HIERARCHY.length} Bones • ${(totalVerts / 1000).toFixed(1)}k Verts • Skinned`;
+        const activeBoneCount = hasActiveAdultPelvis()
+          ? BONE_HIERARCHY.length
+          : (BONE_HIERARCHY.length - GENITAL_BONE_NAMES.size);
+        el.textContent = `${activeBoneCount} Bones • ${(totalVerts / 1000).toFixed(1)}k Verts • Skinned`;
       }
     }
 
@@ -1920,7 +1968,7 @@
         ));
       });
       createOrganicLoftMesh('upperArmLoft_' + sideKey, upperArmRings, 'Shoulder_' + sideKey, {
-        material: armMat, smoothPasses: 1
+        material: armMat, smoothPasses: 1, capEnds: true
       });
 
       const forearmRings = [];
@@ -1949,7 +1997,8 @@
       createOrganicLoftMesh('forearmLoft_' + sideKey, forearmRings, 'Elbow_' + sideKey, {
         tipAccentStart: 0.55,
         material: armMat,
-        smoothPasses: 1
+        smoothPasses: 1,
+        capEnds: true
       });
 
       if (isCyber) {
@@ -1969,7 +2018,8 @@
         new BABYLON.Vector3(s * 0.02, sl.y, 0.015), sl.rx, sl.rz, 18
       ));
       createOrganicLoftMesh('handPalmLoft_' + sideKey, palmRings, 'Wrist_' + sideKey, {
-        material: armId === 'arm_gryphon' ? materials.claws : materials.accent
+        material: armId === 'arm_gryphon' ? materials.claws : materials.accent,
+        capEnds: true
       });
 
       for (let d = 0; d < 4; d++) {
@@ -2044,7 +2094,8 @@
         maxZ: 0.14,
         ventralWidth: 0.12,
         material: legMat,
-        smoothPasses: 1
+        smoothPasses: 1,
+        capEnds: true
       });
 
       const calfRings = [];
@@ -2072,7 +2123,8 @@
       createOrganicLoftMesh('calfLoft_' + sideKey, calfRings, 'Knee_' + sideKey, {
         tipAccentStart: isDigi ? 0.70 : 0.55,
         material: legMat,
-        smoothPasses: 1
+        smoothPasses: 1,
+        capEnds: true
       });
 
       const hockRings = [];
@@ -2089,7 +2141,8 @@
       });
       createOrganicLoftMesh('tarsusLoft_' + sideKey, hockRings, 'Ankle_' + sideKey, {
         material: legId === 'leg_gryphon' ? materials.claws : materials.accent,
-        smoothPasses: 1
+        smoothPasses: 1,
+        capEnds: true
       });
 
       const footBase = BABYLON.MeshBuilder.CreateSphere('footCushion_' + sideKey, {
@@ -2268,7 +2321,8 @@
           tipAccentStart: segIdx === 2 ? 0.15 : 1.1,
           tipUseSecondary: isFennec,
           material: isCyber ? (segIdx === 2 ? materials.glow : materials.accent) : materials.organicSkin,
-          smoothPasses: 1
+          smoothPasses: 1,
+          capEnds: true
         });
       });
     }
@@ -2281,12 +2335,15 @@
     }
 
     function updateBoneOverlayVisibility() {
+      const showAdultBones = !!state.adultContentEnabled;
       const hasWings = state.equipped.wings && state.equipped.wings !== 'wing_none';
       const showProcedural = state.importedGlbMeshes.length === 0 || state.externalOverlayMode;
       boneVisuals.forEach(v => {
+        const boneName = v.metadata && v.metadata.boneName;
+        const isGenBone = !!(boneName && GENITAL_BONE_NAMES.has(boneName));
         const isWingJoint = v.name && v.name.startsWith('joint_Wing_');
-        v.isVisible = state.showSkeleton && showProcedural && (!isWingJoint || hasWings);
-        if (v.metadata && v.metadata.boneName === state.selectedBone) {
+        v.isVisible = state.showSkeleton && showProcedural && (!isGenBone || showAdultBones) && (!isWingJoint || hasWings);
+        if (boneName === state.selectedBone) {
           v.scaling.setAll(1.65);
         } else {
           v.scaling.setAll(1.0);
@@ -2630,8 +2687,13 @@
     function _applyEquipPartCore(partId, targetSlotKey = null) {
       const part = PART_CATALOG.find(p => p.id === partId);
       if (!part) return;
+      if (part.adultOnly && !state.adultContentEnabled) {
+        showToast('🛡️ Enable Optional Adult Anatomy in Morphs to equip this part');
+        return;
+      }
       if (window.__AFHistory) window.__AFHistory.record(`Equip ${part.name}`);
 
+      const prevAdultPelvis = hasActiveAdultPelvis();
       let changedSlots = [];
       if (part.slot === 'arm') {
         if (state.symmetry || !targetSlotKey || targetSlotKey === 'arm') {
@@ -2671,6 +2733,16 @@
 
       flushPendingAvatarUpdates();
       rebuildAvatarSlots(changedSlots, { updateRigPose: part.slot === 'leg' });
+      if (part.slot === 'pelvis' && hasActiveAdultPelvis() !== prevAdultPelvis) {
+        avatarMeshGroup.forEach(m => {
+          if (m.metadata && m.metadata.boneName) {
+            computeMeshSkinWeights(m, m.metadata.boneName);
+          }
+        });
+        if (state.showWeightHeatmap) {
+          refreshSkinWeightHeatmapView();
+        }
+      }
       if (part.slot === 'wings') {
         updateMaterialsFromState();
       }
@@ -2740,7 +2812,10 @@
       grid.innerHTML = '';
       const touch = isTouchLayout();
 
-      const filtered = PART_CATALOG.filter(p => state.activeCategory === 'all' || p.category === state.activeCategory);
+      const filtered = PART_CATALOG.filter(p =>
+        (state.adultContentEnabled || !p.adultOnly) &&
+        (state.activeCategory === 'all' || p.category === state.activeCategory)
+      );
       filtered.forEach(part => {
         const equipped = isPartEquipped(part);
         const card = document.createElement('div');
@@ -2786,7 +2861,7 @@
       const container = document.getElementById('socket-dropzones');
       container.innerHTML = '';
 
-      SOCKET_LABELS.forEach(sock => {
+      SOCKET_LABELS.filter(sock => state.adultContentEnabled || sock.key !== 'pelvis').forEach(sock => {
         const equippedId = state.equipped[sock.key];
         const part = PART_CATALOG.find(p => p.id === equippedId);
         const isSelected = state.selectedSocketKey === sock.key;
@@ -2838,8 +2913,14 @@
       const tree = document.getElementById('bone-tree-list');
       sel.innerHTML = '';
       tree.innerHTML = '';
+      if (!state.adultContentEnabled && GENITAL_BONE_NAMES.has(state.selectedBone)) {
+        state.selectedBone = 'Pelvis';
+      }
 
-      BONE_HIERARCHY.forEach((b, idx) => {
+      const visibleBones = state.adultContentEnabled
+        ? BONE_HIERARCHY
+        : BONE_HIERARCHY.filter(b => !GENITAL_BONE_NAMES.has(b.name));
+      visibleBones.forEach((b, idx) => {
         const opt = document.createElement('option');
         opt.value = b.name;
         opt.textContent = `${idx.toString().padStart(2, '0')} — ${b.name} ${b.parent ? '(← ' + b.parent + ')' : '(ROOT)'}`;
@@ -2902,7 +2983,10 @@
       state.activeSpecies = speciesKey;
       if (enableCharacterName) state.characterName = '';
       state.baseBody = preset.baseBody || 'max';
-      state.equipped = { ...preset.equipped, pelvis: (!state.adultContentEnabled && window.AFStudioLoader && window.AFStudioLoader.isPartAdultOnly(state.equipped.pelvis)) ? 'pelvis_smooth' : (state.equipped.pelvis || 'pelvis_smooth') };
+      const keepPelvis = state.adultContentEnabled
+        ? (state.equipped.pelvis || 'pelvis_smooth')
+        : 'pelvis_smooth';
+      state.equipped = { ...preset.equipped, pelvis: keepPelvis };
       state.colors = { ...preset.colors };
       state.morphs = { ...preset.morphs };
       if (window.AFStudioLoader) window.AFStudioLoader.applySpeciesAccessories(speciesKey);
@@ -2999,7 +3083,70 @@
       if (sculptController) sculptController.syncToolbarUI();
     }
 
+    function syncAdultContentUI() {
+      const enabled = !!state.adultContentEnabled;
+      const chk = document.getElementById('chk-adult-content');
+      if (chk) chk.checked = enabled;
+      const badge = document.getElementById('badge-adult-mode');
+      if (badge) {
+        badge.textContent = enabled ? 'ADULT' : 'SFW';
+        badge.className = enabled
+          ? 'text-[9px] font-mono-code px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30'
+          : 'text-[9px] font-mono-code px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30';
+      }
+      const sosPanel = document.getElementById('sos-controls-panel');
+      if (sosPanel) sosPanel.classList.toggle('hidden', !enabled);
+      const pelvisTab = document.getElementById('cat-tab-pelvis');
+      if (pelvisTab) pelvisTab.classList.toggle('hidden', !enabled);
+      if (window.AFStudioLoader && typeof window.AFStudioLoader.syncAdultGateUI === 'function') {
+        window.AFStudioLoader.syncAdultGateUI();
+      }
+    }
+
+    function setAdultContentEnabled(enabled, options = {}) {
+      const next = !!enabled;
+      const persist = options.persist !== false;
+      const silent = !!options.silent;
+      state.adultContentEnabled = next;
+      if (persist) saveAdultContentPreference(next);
+
+      if (!next) {
+        if (isAdultPelvisPart(state.equipped.pelvis)) {
+          state.equipped.pelvis = 'pelvis_smooth';
+        }
+        if (state.activeCategory === 'pelvis') {
+          state.activeCategory = 'all';
+          document.querySelectorAll('.cat-tab').forEach(t => {
+            t.className = t.dataset.cat === state.activeCategory
+              ? 'cat-tab px-2.5 py-1 rounded text-xs font-medium bg-amber-500 text-slate-950 shrink-0'
+              : 'cat-tab px-2.5 py-1 rounded text-xs font-medium bg-slate-800/90 text-slate-300 hover:text-white shrink-0';
+          });
+        }
+        if (GENITAL_BONE_NAMES.has(state.selectedBone)) {
+          state.selectedBone = 'Pelvis';
+        }
+      }
+
+      syncAdultContentUI();
+      initBoneInspectorUI();
+      renderPartsGrid();
+      renderSocketDropzones();
+      syncControlsFromState();
+      rebuildAvatarGeometry();
+      if (!silent) {
+        showToast(next
+          ? '🔓 Optional adult anatomy enabled (saved locally)'
+          : '🛡️ SFW mode enabled — smooth pelvis restored');
+      }
+    }
+
     function bindUIEvents() {
+      const adultChk = document.getElementById('chk-adult-content');
+      if (adultChk) {
+        adultChk.addEventListener('change', (e) => {
+          setAdultContentEnabled(e.target.checked);
+        });
+      }
       document.querySelectorAll('.species-btn').forEach(btn => {
         btn.addEventListener('click', () => applySpeciesPreset(btn.dataset.species));
       });
@@ -3019,8 +3166,10 @@
 
       const undoBtn = document.getElementById('btn-undo');
       const redoBtn = document.getElementById('btn-redo');
-      if (undoBtn) undoBtn.addEventListener('click', () => { if (window.__AFHistory) window.__AFHistory.undo(); });
-      if (redoBtn) redoBtn.addEventListener('click', () => { if (window.__AFHistory) window.__AFHistory.redo(); });
+      if (!window.AFHistoryManager) {
+        if (undoBtn) undoBtn.addEventListener('click', () => { if (window.__AFHistory) window.__AFHistory.undo(); });
+        if (redoBtn) redoBtn.addEventListener('click', () => { if (window.__AFHistory) window.__AFHistory.redo(); });
+      }
 
       const toggleOverlayBtn = document.getElementById('btn-toggle-external-overlay');
       if (toggleOverlayBtn) {
@@ -3455,9 +3604,13 @@
       function compileAndRenderExportProfile(profile) {
         if (typeof flushPendingAvatarUpdates === 'function') flushPendingAvatarUpdates();
         activeExportProfile = profile;
+        const includeAdultRig = hasActiveAdultPelvis();
+        const exportHierarchy = includeAdultRig
+          ? BONE_HIERARCHY
+          : BONE_HIERARCHY.filter(b => !GENITAL_BONE_NAMES.has(b.name));
         const compiled = AFAvatarPipeline.compileAvatarBinary(
-          avatarMeshGroup, rigNodes, BONE_HIERARCHY,
-          { profile, title: `AnthroForge ${state.activeSpecies || 'Avatar'}` }
+          avatarMeshGroup, rigNodes, exportHierarchy,
+          { profile, title: `AnthroForge ${state.activeSpecies || 'Avatar'}`, includeAdultRig }
         );
         lastCompiledExport = compiled;
         const report = compiled.report;
@@ -3595,6 +3748,127 @@
         URL.revokeObjectURL(url);
         showToast('💾 Downloaded canonical .afchar.json (Core format)!');
       });
+
+      // Print-ready Manifold CSG .STL export dialog & handler
+      const stlBtn = document.getElementById('btn-export-stl');
+      if (stlBtn && typeof AFPrintSTL !== 'undefined') {
+        const stlModal = document.createElement('div');
+        stlModal.id = 'stl-export-modal';
+        stlModal.style.cssText = 'display:none;position:fixed;inset:0;z-index:60;background:rgba(2,6,23,0.78);align-items:center;justify-content:center;padding:16px;';
+        stlModal.innerHTML = `
+          <div style="width:100%;max-width:460px;background:#0b1325;border:1px solid rgba(16,185,129,0.4);border-radius:12px;padding:16px;color:#e2e8f0;box-shadow:0 24px 60px rgba(0,0,0,0.6);">
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;">
+              <h2 style="font-size:14px;font-weight:700;color:#6ee7b7;margin:0;">Print-Ready .STL Export (Manifold CSG)</h2>
+              <button id="stl-modal-close" type="button" style="background:none;border:none;color:#94a3b8;font-size:16px;cursor:pointer;">✕</button>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:10px;font-size:12px;">
+              <label style="display:flex;flex-direction:column;gap:4px;">
+                <span style="color:#94a3b8;font-weight:600;">Scale Preset (millimetres)</span>
+                <select id="stl-profile-select" style="background:#0f172a;border:1px solid #334155;border-radius:6px;padding:6px 8px;color:#e2e8f0;">
+                  <option value="miniature_30mm">30 mm Miniature (Tabletop)</option>
+                  <option value="miniature_34mm">34 mm Miniature (Heroic)</option>
+                  <option value="wearable">Life-Size / Wearable (mm)</option>
+                </select>
+              </label>
+              <label style="display:flex;flex-direction:column;gap:4px;">
+                <span style="color:#94a3b8;font-weight:600;">Pedestal Base (25.4 mm / 1 in)</span>
+                <select id="stl-base-select" style="background:#0f172a;border:1px solid #334155;border-radius:6px;padding:6px 8px;color:#e2e8f0;">
+                  <option value="fused">Fused 25.4 mm Base (Single Solid)</option>
+                  <option value="separate">Separate 25.4 mm Base (2 Watertight STLs)</option>
+                  <option value="none">No Base (Character Only)</option>
+                </select>
+              </label>
+              <label style="display:flex;align-items:center;gap:8px;cursor:pointer;padding:6px 8px;background:#0f172a;border:1px solid #334155;border-radius:6px;">
+                <input id="stl-strength-toggle" type="checkbox" />
+                <span><strong>Strength Pass</strong> (explicitly thicken thin walls &amp; log modified regions)</span>
+              </label>
+              <div id="stl-qa-output" style="background:#060a12;border:1px solid #1e293b;border-radius:8px;padding:10px;font-family:'JetBrains Mono',monospace;font-size:11px;line-height:1.45;white-space:pre-wrap;max-height:185px;overflow-y:auto;color:#cbd5e1;">
+                Ready — click <strong>Fuse &amp; Download .STL</strong> to cap ribbons, run Manifold CSG union, and inspect print QA.
+              </div>
+              <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:4px;">
+                <button id="stl-btn-check" type="button" style="padding:7px 12px;border-radius:6px;font-size:12px;font-weight:600;background:#1e293b;color:#e2e8f0;border:1px solid #475569;cursor:pointer;">Run Print QA</button>
+                <button id="stl-btn-download" type="button" style="padding:7px 14px;border-radius:6px;font-size:12px;font-weight:700;background:#10b981;color:#020617;border:none;cursor:pointer;">Fuse &amp; Download .STL</button>
+              </div>
+            </div>
+          </div>`;
+        document.body.appendChild(stlModal);
+
+        const profileSel = document.getElementById('stl-profile-select');
+        const baseSel = document.getElementById('stl-base-select');
+        const strengthCb = document.getElementById('stl-strength-toggle');
+        const qaOut = document.getElementById('stl-qa-output');
+
+        profileSel.addEventListener('change', () => {
+          baseSel.value = profileSel.value === 'wearable' ? 'none' : 'fused';
+        });
+        stlBtn.addEventListener('click', () => { stlModal.style.display = 'flex'; });
+        document.getElementById('stl-modal-close').addEventListener('click', () => { stlModal.style.display = 'none'; });
+
+        async function runStlExport(shouldDownload) {
+          if (typeof BABYLON.STLExport === 'undefined' && onDemandBabylonPlugins) {
+            qaOut.textContent = '⏳ Loading Babylon.js STL serializer...';
+            try {
+              await ensureBabylonPlugin('serializers');
+            } catch (err) {
+              qaOut.textContent = `⚠️ Failed to load Babylon.js serializer: ${err.message || err}`;
+              return null;
+            }
+          }
+          if (typeof BABYLON.STLExport === 'undefined') {
+            qaOut.textContent = onDemandBabylonPlugins
+              ? '⚠️ BABYLON.STLExport serializer is unavailable; please retry.'
+              : '⚠️ BABYLON.STLExport serializer is still loading; please retry.';
+            return null;
+          }
+          qaOut.textContent = '⏳ Capping 22+ ribbon meshes, fusing Manifold CSG solid, and running print QA...';
+          try {
+            const allMeshes = [...avatarMeshGroup, ...(state.importedGlbMeshes || [])];
+            const res = await AFPrintSTL.buildAvatarSTL(BABYLON, scene, allMeshes, {
+              profile: profileSel.value,
+              baseMode: baseSel.value,
+              strengthPass: strengthCb.checked,
+              manifoldUrl: './lib/manifold.js',
+              fileName: `anthroforge_${(state.activeSpecies || 'avatar').replace(/[^a-z0-9_-]/gi, '_')}_${profileSel.value}`
+            });
+            window.__lastStlExportReport = res.qa;
+            const q = res.qa;
+            const lines = [
+              `${q.manifold ? '✅ MANIFOLD SOLID' : '⛔ NON-MANIFOLD'} • ${q.components} solid(s) • ${q.triangleCount.toLocaleString()}/${q.triangleCap.toLocaleString()} tris`,
+              `Edges: ${q.openBoundaryEdges} open • ${q.nonManifoldEdges} non-manifold • Vol: ${q.volumeMm3.toFixed(1)} mm³`,
+              `Size: ${q.dimensionsMm.map(v => v.toFixed(1)).join(' × ')} mm (char H: ${q.characterHeightMm.toFixed(2)} mm)`,
+              `Fused ${q.fusedPartCount} parts (${q.cappedMeshCount} ribbons capped) • ${(q.bytes / 1024).toFixed(0)} KB`,
+              `Strength pass: ${q.strengthPassApplied ? 'ON (' + q.strengthPassLog.length + ' regions logged)' : 'OFF (no silent edits)'}`
+            ];
+            if (q.baseQa) {
+              lines.push(`Separate Base STL: ${q.baseQa.manifold ? '✅' : '⛔'} ${q.baseQa.dimensionsMm.map(v => v.toFixed(1)).join(' × ')} mm`);
+            }
+            if (q.strengthPassLog.length) {
+              lines.push('Modified regions: ' + q.strengthPassLog.map(r => `${r.region}(+${r.addedThicknessMm}mm)`).join(', '));
+            }
+            if (q.thinWallWarnings.length) {
+              lines.push('⚠️ Thin-wall warnings: ' + q.thinWallWarnings.map(w => `${w.region} ${w.minThicknessMm}mm`).join(', '));
+            }
+            qaOut.textContent = lines.join('\n');
+            const statusEl = document.getElementById('status-text');
+            if (shouldDownload && !q.blocked) {
+              res.download();
+              if (statusEl) statusEl.textContent = `✅ Exported fused .STL (${q.profile}): ${q.triangleCount.toLocaleString()} tris • ${q.components} manifold solid`;
+              showToast(`✅ Downloaded watertight ${res.fileName}${res.baseFileName ? ' + ' + res.baseFileName : ''}`);
+            } else if (q.blocked) {
+              if (statusEl) statusEl.textContent = `⛔ STL blocked by print QA: ${q.errors.join('; ')}`;
+              showToast('⛔ STL export blocked — see print QA');
+            }
+            return res;
+          } catch (err) {
+            qaOut.textContent = `⛔ STL export error: ${err.message || err}`;
+            showToast('⛔ STL export error');
+            return null;
+          }
+        }
+
+        document.getElementById('stl-btn-check').addEventListener('click', () => runStlExport(false));
+        document.getElementById('stl-btn-download').addEventListener('click', () => runStlExport(true));
+      }
     }
 
     function initResponsiveDrawersAndMenus() {
@@ -3768,6 +4042,7 @@
     window.addEventListener('DOMContentLoaded', () => {
       initResponsiveDrawersAndMenus();
       ensureSculptController();
+      syncAdultContentUI();
       initBoneInspectorUI();
       updateBaseBodyButtons();
       renderPartsGrid();
