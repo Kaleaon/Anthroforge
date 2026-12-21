@@ -1,16 +1,19 @@
-import json, struct
-import numpy as np
-from PIL import Image
+import sys
 from io import BytesIO
 from pathlib import Path
 
-GLB = Path("/home/hatch/workspace/anthroforge-v2/fur-prototype/fur_cards_lod0.glb")
-data = GLB.read_bytes()
-assert data[:4] == b"glTF"
-jlen = struct.unpack("<I", data[12:16])[0]
-gltf = json.loads(data[20:20+jlen])
-bin_off = 20 + jlen + 8
-binchunk = data[bin_off:]
+import numpy as np
+from PIL import Image
+
+ROOT = Path(__file__).resolve().parents[3]
+FUR_PROTO = ROOT / "fur-prototype"
+_QA_DIR = ROOT / "qa-gauntlet"
+if str(_QA_DIR) not in sys.path:
+    sys.path.insert(0, str(_QA_DIR))
+from validate_glb import parse_glb, read_accessor, read_buffer_view  # noqa: E402
+
+GLB = FUR_PROTO / "fur_cards_lod0.glb"
+gltf, binchunk = parse_glb(GLB)
 
 print("materials:", [m.get("name") for m in gltf.get("materials", [])])
 print("images:", [(im.get("name"), im.get("mimeType"), im.get("bufferView")) for im in gltf.get("images", [])])
@@ -19,14 +22,9 @@ for mi, mesh in enumerate(gltf["meshes"]):
     for pi, prim in enumerate(mesh["primitives"]):
         print(f"mesh{mi} prim{pi}: material={prim.get('material')} attrs={list(prim['attributes'])}")
 
-def bv_bytes(bvi):
-    bv = gltf["bufferViews"][bvi]
-    off = bv.get("byteOffset", 0)
-    return binchunk[off:off+bv["byteLength"]]
-
 # extract embedded images
 for i, im in enumerate(gltf.get("images", [])):
-    raw = bv_bytes(im["bufferView"])
+    raw = read_buffer_view(gltf, binchunk, im["bufferView"])
     img = Image.open(BytesIO(raw)).convert("RGBA")
     img.save(f"/tmp/embedded_{i}.png")
     print(f"embedded image {i}: size={img.size}")
@@ -34,7 +32,7 @@ for i, im in enumerate(gltf.get("images", [])):
 # compare embedded vs standalone (flip test)
 for i, name in enumerate(("a", "b")):
     emb = np.asarray(Image.open(f"/tmp/embedded_{i}.png")).astype(int)
-    std = np.asarray(Image.open(f"/home/hatch/workspace/anthroforge-v2/fur-prototype/fur_card_texture_{name}.png").convert("RGBA")).astype(int)
+    std = np.asarray(Image.open(FUR_PROTO / f"fur_card_texture_{name}.png").convert("RGBA")).astype(int)
     if emb.shape != std.shape:
         print(name, "shape mismatch", emb.shape, std.shape); continue
     d_same = np.abs(emb - std).mean()
@@ -43,7 +41,7 @@ for i, name in enumerate(("a", "b")):
 
 # alpha coverage per row band -> which end is the root (roots = densest)
 for name in ("a", "b"):
-    img = Image.open(f"/home/hatch/workspace/anthroforge-v2/fur-prototype/fur_card_texture_{name}.png").convert("RGBA")
+    img = Image.open(FUR_PROTO / f"fur_card_texture_{name}.png").convert("RGBA")
     a = np.asarray(img)[:, :, 3].astype(float) / 255.0
     h = a.shape[0]
     bands = [a[int(h*f):int(h*(f+0.1))].mean() for f in np.arange(0, 1, 0.1)]
@@ -57,16 +55,7 @@ for name in ("a", "b"):
         print(f"   naive mip{lvl} coverage@0.5: {(cur >= 0.5).mean():.3f}")
 
 # UV ranges per primitive
-def acc_array(ai):
-    acc = gltf["accessors"][ai]
-    bv = gltf["bufferViews"][acc["bufferView"]]
-    off = bin_off + bv.get("byteOffset", 0) + acc.get("byteOffset", 0)
-    ncomp = {"SCALAR":1, "VEC2":2, "VEC3":3, "VEC4":4}[acc["type"]]
-    dt = {5126: np.float32, 5123: np.uint16, 5125: np.uint32}[acc["componentType"]]
-    arr = np.frombuffer(data, dtype=dt, count=acc["count"]*ncomp, offset=off).reshape(acc["count"], ncomp)
-    return arr
-
 for mi, mesh in enumerate(gltf["meshes"]):
     for pi, prim in enumerate(mesh["primitives"]):
-        uv = acc_array(prim["attributes"]["TEXCOORD_0"])
+        uv = read_accessor(gltf, binchunk, prim["attributes"]["TEXCOORD_0"])
         print(f"mesh{mi} prim{pi} mat={prim.get('material')} UV u[{uv[:,0].min():.3f},{uv[:,0].max():.3f}] v[{uv[:,1].min():.3f},{uv[:,1].max():.3f}] nverts={len(uv)}")
