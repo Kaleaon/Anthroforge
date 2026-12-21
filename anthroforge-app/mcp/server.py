@@ -455,6 +455,143 @@ def describe_tools(*, include_stubs: bool = False) -> list[dict[str, Any]]:
 
 
 # ---------------------------------------------------------------------------
+# Structured error envelopes (APP_BLUEPRINT §4.6 — no stack traces over wire)
+# ---------------------------------------------------------------------------
+
+def error_envelope(
+    code: str,
+    message: str,
+    *,
+    details: dict | None = None,
+    retryable: bool = False,
+    suggestion: str = "",
+) -> dict[str, Any]:
+    return {
+        "ok": False,
+        "error": {
+            "code": code,
+            "message": message,
+            "details": dict(details) if details is not None else {},
+            "retryable": bool(retryable),
+            "suggestion": suggestion,
+        },
+    }
+
+
+_error_envelope = error_envelope
+
+
+def _exception_to_envelope(tool_name: str, exc: Exception) -> dict:
+    from core.errors import (
+        LICENCE_TIER,
+        AnthroForgeError,
+        BaseRecordError,
+        GeometryError,
+        LicenceError,
+        SchemaError,
+        UnknownSliderError,
+        ValidationError,
+    )
+
+    if isinstance(exc, LicenceError):
+        return _error_envelope(
+            exc.code or LICENCE_TIER,
+            str(exc),
+            details={"tool": tool_name, "error_type": "LicenceError"},
+            retryable=False,
+            suggestion=(
+                exc.recovery
+                or "Remove study/reference-tier sliders or set allow_study_tier=true to opt in."
+            ),
+        )
+
+    if isinstance(exc, ValidationError):
+        errors = list(exc.report.errors) if getattr(exc, "report", None) else [str(exc)]
+        has_part_error = any(
+            "parts[" in err or "anatomy" in err or "pelvis.genital" in err or "body plan" in err
+            for err in errors
+        )
+        code = "EXPORT_VALIDATION" if tool_name == "export_run" else (
+            "PART_CONFLICT" if has_part_error else "BAD_INPUT"
+        )
+        return _error_envelope(
+            code,
+            str(exc),
+            details={"tool": tool_name, "errors": errors},
+            retryable=False,
+            suggestion="Fix the reported slider or anatomy part errors and re-run validate_character.",
+        )
+
+    if isinstance(exc, SchemaError):
+        code = "NOT_FOUND" if isinstance(exc.__cause__, FileNotFoundError) else "BAD_INPUT"
+        return _error_envelope(
+            code,
+            str(exc),
+            details={"tool": tool_name, "error_type": "SchemaError"},
+            retryable=False,
+            suggestion="Check the character record schema (format='anthroforge.character', version=1) and file path.",
+        )
+
+    if isinstance(exc, UnknownSliderError):
+        return _error_envelope(
+            "BAD_INPUT",
+            str(exc),
+            details={"tool": tool_name, "error_type": "UnknownSliderError"},
+            retryable=False,
+            suggestion="Use canonical slider IDs registered in library/sliders/.",
+        )
+
+    if isinstance(exc, GeometryError):
+        return _error_envelope(
+            "EXPORT_VALIDATION",
+            str(exc),
+            details={"tool": tool_name, "error_type": "GeometryError"},
+            retryable=False,
+            suggestion="Adjust extreme sliders or set strict=false to inspect geometry warnings.",
+        )
+
+    if isinstance(exc, (BaseRecordError, FileNotFoundError)):
+        return _error_envelope(
+            "NOT_FOUND",
+            str(exc),
+            details={"tool": tool_name, "error_type": type(exc).__name__},
+            retryable=False,
+            suggestion="Verify that the requested base, preset, or file path exists.",
+        )
+
+    if isinstance(exc, AnthroForgeError):
+        return _error_envelope(
+            "BAD_INPUT",
+            str(exc),
+            details={"tool": tool_name, "error_type": type(exc).__name__},
+            retryable=False,
+            suggestion="Check the input record and library definitions for malformed values.",
+        )
+
+    if isinstance(exc, ValueError):
+        suggestion = (
+            "Provide 'character' or 'path' plus an 'out' GLB destination path."
+            if tool_name == "export_run"
+            else "Provide either a 'character' record object or a 'path' to an .afchar.json file."
+        )
+        return _error_envelope(
+            "BAD_INPUT",
+            str(exc),
+            details={"tool": tool_name},
+            retryable=False,
+            suggestion=suggestion,
+        )
+
+    return _error_envelope(
+        "JOB_FAILED",
+        f"Tool {tool_name!r} failed: {exc}",
+        details={"tool": tool_name, "error_type": type(exc).__name__},
+        retryable=False,
+        suggestion="Verify the tool arguments and retry.",
+    )
+
+
+# ---------------------------------------------------------------------------
 # Live handlers — argument marshalling only; all logic is core.build.
 # ---------------------------------------------------------------------------
 
@@ -540,13 +677,22 @@ def _resolve_export_destination(arguments: dict[str, Any]) -> str:
 def _validate_character(arguments: dict[str, Any]) -> dict[str, Any]:
     """#27: validate a character (sliders + anatomy parts) + return its effective vector."""
     from core.anatomy import validate_character_anatomy
-    from core.build import Library, _character_body_plan, _merge_warnings, evaluate_character
+    from core.build import (
+        Library,
+        _character_adult_enabled,
+        _character_body_plan,
+        _merge_warnings,
+        evaluate_character,
+    )
 
     character = _character_from_args(arguments)
     library = Library.load_cached()
-    adult_enabled = bool(arguments.get("adult_content_enabled", False))
+    adult_arg = arguments.get("adult_content_enabled")
+    adult_enabled = _character_adult_enabled(
+        character, bool(adult_arg) if adult_arg is not None else None
+    )
     body_plan = arguments.get("body_plan")
-    strict_parts = bool(arguments.get("strict_parts", False))
+    strict_parts = bool(arguments.get("strict_parts", True))
     report, effective = evaluate_character(
         character,
         library,
@@ -622,6 +768,7 @@ def _export_run(arguments: dict[str, Any]) -> dict[str, Any]:
 
     character = _character_from_args(arguments)
     library = Library.load_cached()
+    adult_arg = arguments.get("adult_content_enabled")
     if export_format == "stl":
         report = export_character_stl(
             character,
@@ -653,8 +800,9 @@ def _export_run(arguments: dict[str, Any]) -> dict[str, Any]:
             allow_broken=bool(arguments.get("allow_broken", False)),
             allow_study_tier=bool(arguments.get("allow_study_tier", False)),
             run_qa=bool(arguments.get("run_qa", True)),
-            adult_content_enabled=bool(arguments.get("adult_content_enabled", False)),
+            adult_content_enabled=bool(adult_arg) if adult_arg is not None else None,
             body_plan=arguments.get("body_plan"),
+            strict_parts=bool(arguments.get("strict_parts", True)),
             include_anatomy_layers=bool(arguments.get("include_anatomy_layers", True)),
             include_morphs=(
                 bool(arguments["include_morphs"])

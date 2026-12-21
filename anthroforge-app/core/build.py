@@ -513,36 +513,41 @@ def _character_body_plan(character: Character, body_plan: str | None = None) -> 
     return "plan.biped"
 
 
+def _character_adult_enabled(
+    character: Character, adult_content_enabled: bool | None = None
+) -> bool:
+    if adult_content_enabled is not None:
+        return bool(adult_content_enabled)
+    raw = (character.identity or {}).get("adult_content_enabled", False)
+    return raw if isinstance(raw, bool) else False
+
+
 def evaluate_character(
     character: Character,
     library: Library,
     *,
-    adult_content_enabled: bool = False,
+    adult_content_enabled: bool | None = None,
     body_plan: str | None = None,
-    strict_parts: bool = False,
+    strict_parts: bool = True,
+    anatomy_library: AnatomyLibrary | None = None,
 ):
     """Vector + anatomy validation half of the pipeline: translate web vocabulary + validate + couple.
     Returns (ValidationReport, EffectiveVector)."""
     normalized, translation_warnings = normalize_character(character)
+    resolved_plan = _character_body_plan(normalized, body_plan)
+    resolved_adult = _character_adult_enabled(normalized, adult_content_enabled)
     report = normalized.validate(
         library.sliders,
+        anatomy_library=anatomy_library if anatomy_library is not None else library.anatomy,
+        body_plan=resolved_plan,
+        adult_content_enabled=resolved_adult,
+        strict_parts=strict_parts,
         materials=library.materials,
         fur=library.fur,
     )
     report.identity = dict(normalized.identity)
     if translation_warnings:
         report.warnings.extend(TranslationWarning(message=msg) for msg in translation_warnings)
-    resolved_plan = _character_body_plan(normalized, body_plan)
-    anat = validate_character_anatomy(
-        normalized.parts,
-        library.anatomy,
-        body_plan=resolved_plan,
-        adult_content_enabled=adult_content_enabled,
-        strict_unknown=strict_parts,
-    )
-    report.errors.extend(anat.errors)
-    for w in anat.warnings:
-        report.warnings.append(ClampWarning("anatomy_part", 0.0, 0.0, "anatomy", w))
     effective = normalized.effective_sliders(library.sliders, library.couplings)
     return report, effective
 
@@ -1199,8 +1204,9 @@ def build_character(
     allow_broken: bool = False,
     allow_study_tier: bool = False,
     run_qa: bool = True,
-    adult_content_enabled: bool = False,
+    adult_content_enabled: bool | None = None,
     body_plan: str | None = None,
+    strict_parts: bool = True,
     texture_size: int | None = None,
     include_anatomy_layers: bool = True,
     include_morphs: bool | None = None,
@@ -1232,12 +1238,13 @@ def build_character(
     validate_export_format(export_format, out_path, profile=profile)
     normalized, _ = normalize_character(character)
     resolved_plan = _character_body_plan(normalized, body_plan)
+    resolved_adult = _character_adult_enabled(normalized, adult_content_enabled)
     report, effective = evaluate_character(
         character,
         library,
-        adult_content_enabled=adult_content_enabled,
+        adult_content_enabled=resolved_adult,
         body_plan=resolved_plan,
-        strict_parts=strict,
+        strict_parts=strict_parts,
     )
     report.raise_if_errors()
     character = normalized
@@ -1282,8 +1289,8 @@ def build_character(
         character.parts,
         library.anatomy,
         body_plan=resolved_plan,
-        adult_content_enabled=adult_content_enabled,
-        strict_unknown=strict,
+        adult_content_enabled=resolved_adult,
+        strict_unknown=strict_parts,
     )
 
     # Read composition field_order & coupling parameters directly from library.couplings
@@ -1802,7 +1809,14 @@ def export_character_stl(
 ) -> BuildReport:
     """Evaluate a character, fuse body + head + equipped parts + optional pedestal
     into a single manifold solid via Manifold CSG, and write a binary STL."""
-    report, effective = evaluate_character(character, library)
+    eval_anatomy = library.anatomy
+    if parts_root is not None and Path(parts_root).is_dir():
+        extra_anat = AnatomyLibrary.from_folder(Path(parts_root))
+        eval_anatomy = AnatomyLibrary(
+            {**library.anatomy.parts, **extra_anat.parts},
+            manifest_paths={**library.anatomy.manifest_paths, **extra_anat.manifest_paths},
+        )
+    report, effective = evaluate_character(character, library, anatomy_library=eval_anatomy)
     report.raise_if_errors()
 
     comp_rec = library.couplings.find_kind("composition_order")
