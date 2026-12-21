@@ -77,11 +77,96 @@ _TOOLS: list[tuple[int, str, bool]] = [
 TOOL_NAMES: list[str] = [name for _, name, _ in _TOOLS]
 MVP_TOOL_NAMES: list[str] = [name for _, name, mvp in _TOOLS if mvp]
 
-_LIVE_TOOLS = frozenset({"validate_character", "export_run", "sliders_set", "plan_inspect", "plan_switch"})
+_LIVE_TOOLS = frozenset({
+    "validate_character",
+    "export_run",
+    "sliders_set",
+    "character_save",
+    "undo",
+    "redo",
+    "plan_inspect",
+    "plan_switch",
+})
 LIVE_TOOL_NAMES: list[str] = [name for _, name, _ in _TOOLS if name in _LIVE_TOOLS]
 _SESSIONS: dict[str, object] = {}
 
 _TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
+    "character_save": {
+        "description": (
+            "Atomically save a character record to a .afchar.json file and "
+            "append a commit entry to its sidecar journal for persistent undo/redo."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "Destination path for the .afchar.json character file.",
+                },
+                "character": {
+                    "type": "object",
+                    "description": "Inline anthroforge.character JSON object to save.",
+                },
+                "source_path": {
+                    "type": "string",
+                    "description": "Path to an existing .afchar.json file to load and save to 'path'.",
+                },
+                "label": {
+                    "type": "string",
+                    "default": "character_save",
+                    "description": "Optional journal commit label.",
+                },
+            },
+            "required": ["path"],
+            "additionalProperties": False,
+        },
+    },
+    "undo": {
+        "description": (
+            "Walk backward in a character file's persistent sidecar journal "
+            "and atomically restore the previous character state."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "Path to the .afchar.json character file.",
+                },
+                "steps": {
+                    "type": "integer",
+                    "default": 1,
+                    "minimum": 1,
+                    "description": "Number of undo steps to walk backward.",
+                },
+            },
+            "required": ["path"],
+            "additionalProperties": False,
+        },
+    },
+    "redo": {
+        "description": (
+            "Walk forward in a character file's persistent sidecar journal "
+            "and atomically restore the next character state."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "Path to the .afchar.json character file.",
+                },
+                "steps": {
+                    "type": "integer",
+                    "default": 1,
+                    "minimum": 1,
+                    "description": "Number of redo steps to walk forward.",
+                },
+            },
+            "required": ["path"],
+            "additionalProperties": False,
+        },
+    },
     "sliders_set": {
         "description": (
             "Incrementally update sliders in a stateful CharacterSession and "
@@ -202,13 +287,21 @@ _TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                 },
                 "format": {
                     "type": "string",
-                    "enum": ["glb", "vrm"],
+                    "enum": ["glb", "stl", "vrm"],
                     "default": "glb",
-                    "description": "Export format ('glb', or 'vrm' when profile='vrm').",
+                    "description": "Export format ('glb', 'stl', or 'vrm' when profile='vrm').",
                 },
                 "profile": {
                     "type": "string",
-                    "enum": ["glb", "vrchat-pc", "vrchat-mobile", "vrm"],
+                    "enum": [
+                        "glb",
+                        "vrchat-pc",
+                        "vrchat-mobile",
+                        "vrm",
+                        "miniature_30mm",
+                        "miniature_34mm",
+                        "wearable",
+                    ],
                     "default": "glb",
                     "description": "Target export profile.",
                 },
@@ -253,6 +346,49 @@ _TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                 "include_morphs": {
                     "type": ["boolean", "null"],
                     "description": "Include glTF morph targets in the exported GLB.",
+                },
+                "include_base": {
+                    "type": ["boolean", "null"],
+                    "description": "Include a pedestal base in STL export (defaults by print profile).",
+                },
+                "separate_base": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Export pedestal base as a separate watertight STL file.",
+                },
+                "base_out": {
+                    "type": ["string", "null"],
+                    "description": "Optional explicit path for the separate pedestal base STL.",
+                },
+                "base_diameter_mm": {
+                    "type": ["number", "null"],
+                    "description": "Optional pedestal base diameter in millimetres.",
+                },
+                "base_height_mm": {
+                    "type": ["number", "null"],
+                    "description": "Optional pedestal base height in millimetres.",
+                },
+                "strength_pass": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Explicit opt-in strength pass to thicken thin walls for STL printing.",
+                },
+                "min_wall_mm": {
+                    "type": ["number", "null"],
+                    "description": "Optional minimum wall thickness threshold in millimetres.",
+                },
+                "target_height_mm": {
+                    "type": ["number", "null"],
+                    "description": "Optional explicit target height in millimetres for STL export.",
+                },
+                "parts_root": {
+                    "type": ["string", "null"],
+                    "description": "Optional directory root for resolving socketed part manifests.",
+                },
+                "include_head": {
+                    "type": "boolean",
+                    "default": True,
+                    "description": "Include head meshes in STL export.",
                 },
             },
             "additionalProperties": False,
@@ -509,22 +645,31 @@ def _validate_character(arguments: dict[str, Any]) -> dict[str, Any]:
 
 def _export_run(arguments: dict[str, Any]) -> dict[str, Any]:
     """#20: evaluate a character onto its base, assemble validated parts,
-    export a 36-bone skinned GLB (or Social-VR/VRM package), and run the QA
-    gauntlet. Rejects unsupported formats before writing any file. Arguments:
-    'character' (record) or 'path' (.afchar.json), 'out' (or alias) destination
-    path, optional 'belly_variant' ('contact'), 'strict' (default true; fold gate
-    raises), 'allow_broken' (default false; diagnostic override),
-    'allow_study_tier' (default false; opt-in for study-only morphs),
-    'run_qa' (default true), 'profile' ('glb'|'vrchat-pc'|'vrchat-mobile'|'vrm')."""
+    route requested format (``glb``, ``stl``, or ``vrm``) and profile explicitly
+    (exporting a 36-bone skinned GLB/VRM/VRChat avatar or print-ready STL),
+    and run QA. Rejects unsupported formats before writing any file.
+    Arguments: 'character' (record) or 'path' (.afchar.json), 'out' (or alias)
+    destination path, optional 'format' ('glb'|'stl'|'vrm', default 'glb'),
+    'profile' ('glb'|'vrchat-pc'|'vrchat-mobile'|'vrm' for glb, or
+    'miniature_30mm'|'miniature_34mm'|'wearable' for stl), 'include_base',
+    'separate_base', 'base_out', 'base_diameter_mm', 'base_height_mm',
+    'strength_pass', 'min_wall_mm', 'target_height_mm', 'belly_variant',
+    'strict' (default true for glb; fold gate raises), 'allow_broken'
+    (default false; diagnostic override), 'allow_study_tier' (default false;
+    opt-in for study-only morphs), 'run_qa' (default true),
+    'adult_content_enabled', 'body_plan', 'include_anatomy_layers',
+    'include_morphs'."""
     from core.build import (
         Library,
         SUPPORTED_EXPORT_FORMATS,
         build_character,
+        export_character_stl,
         validate_export_format,
     )
 
     out = _resolve_export_destination(arguments)
-    profile = str(arguments.get("profile", "glb"))
+    raw_profile = arguments.get("profile")
+    profile = str(raw_profile) if raw_profile is not None else "glb"
     raw_format = arguments.get("format", "glb")
     try:
         export_format = validate_export_format(raw_format, out, profile=profile)
@@ -539,40 +684,64 @@ def _export_run(arguments: dict[str, Any]) -> dict[str, Any]:
                 "supported_formats": supported,
                 "reason": "unsupported_format",
             },
-            suggestion="Use format='glb' with a '.glb' output path (or profile='vrm' for '.vrm').",
+            suggestion="Use format='glb' ('.glb'), format='stl' ('.stl'), or profile='vrm' ('.vrm').",
         ) from exc
 
     character = _character_from_args(arguments)
     library = Library.load_cached()
-    report = build_character(
-        character,
-        library,
-        out_path=Path(out),
-        export_format=export_format,
-        belly_variant=arguments.get("belly_variant"),
-        strict=bool(arguments.get("strict", True)),
-        allow_broken=bool(arguments.get("allow_broken", False)),
-        allow_study_tier=bool(arguments.get("allow_study_tier", False)),
-        run_qa=bool(arguments.get("run_qa", True)),
-        adult_content_enabled=bool(arguments.get("adult_content_enabled", False)),
-        body_plan=arguments.get("body_plan"),
-        include_anatomy_layers=bool(arguments.get("include_anatomy_layers", True)),
-        include_morphs=(
-            bool(arguments["include_morphs"])
-            if "include_morphs" in arguments and arguments["include_morphs"] is not None
-            else None
-        ),
-        profile=str(arguments.get("profile", "glb")),
-    )
+    if export_format == "stl":
+        report = export_character_stl(
+            character,
+            library,
+            out_path=Path(out),
+            profile=raw_profile,
+            belly_variant=arguments.get("belly_variant"),
+            strict=bool(arguments.get("strict", False)),
+            include_base=arguments.get("include_base"),
+            separate_base=bool(arguments.get("separate_base", False)),
+            base_out_path=Path(arguments["base_out"]) if arguments.get("base_out") else None,
+            base_diameter_mm=arguments.get("base_diameter_mm"),
+            base_height_mm=arguments.get("base_height_mm"),
+            strength_pass=bool(arguments.get("strength_pass", False)),
+            min_wall_mm=arguments.get("min_wall_mm"),
+            target_height_mm=arguments.get("target_height_mm"),
+            parts_root=arguments.get("parts_root"),
+            part_meshes=arguments.get("part_meshes"),
+            include_head=bool(arguments.get("include_head", True)),
+        )
+    else:
+        report = build_character(
+            character,
+            library,
+            out_path=Path(out),
+            export_format=export_format,
+            belly_variant=arguments.get("belly_variant"),
+            strict=bool(arguments.get("strict", True)),
+            allow_broken=bool(arguments.get("allow_broken", False)),
+            allow_study_tier=bool(arguments.get("allow_study_tier", False)),
+            run_qa=bool(arguments.get("run_qa", True)),
+            adult_content_enabled=bool(arguments.get("adult_content_enabled", False)),
+            body_plan=arguments.get("body_plan"),
+            include_anatomy_layers=bool(arguments.get("include_anatomy_layers", True)),
+            include_morphs=(
+                bool(arguments["include_morphs"])
+                if "include_morphs" in arguments and arguments["include_morphs"] is not None
+                else None
+            ),
+            profile=profile,
+        )
     return {
         "ok": report.ok,
+        "format": export_format,
+        "profile": report.print_profile,
         "character_id": report.character_id,
         "body_plan": report.body_plan,
         "leg_style": report.leg_style,
         "base_id": report.base_id,
         "head_base_id": report.head_base_id,
-        "format": export_format,
         "glb_path": report.glb_path,
+        "stl_path": report.stl_path,
+        "base_stl_path": report.base_stl_path,
         "conformance": report.conformance,
         "licence_tier": report.licence_tier,
         "credits_path": report.credits_path,
@@ -591,6 +760,7 @@ def _export_run(arguments: dict[str, Any]) -> dict[str, Any]:
         "derived": report.derived,
         "warnings": report.warnings,
         "qa": report.qa,
+        "print_qa": report.print_qa,
         "identity": dict(report.identity),
     }
 
@@ -677,12 +847,55 @@ def _plan_switch(arguments: dict) -> dict:
     }
 
 
+def _character_save(arguments: dict) -> dict:
+    """#3: atomically save a character record and append to its sidecar journal."""
+    from core.character import Character
+    from core.journal import save_character_with_journal
+
+    path = arguments.get("path")
+    if not path:
+        raise ValueError("character_save needs a 'path' to save the character record")
+    if "character" in arguments:
+        character = Character.from_dict(arguments["character"])
+    elif "source_path" in arguments:
+        character = Character.load(arguments["source_path"])
+    else:
+        raise ValueError("character_save needs a 'character' record or 'source_path'")
+    label = str(arguments.get("label") or "character_save")
+    return save_character_with_journal(character, Path(path), label=label)
+
+
+def _undo(arguments: dict) -> dict:
+    """#28: walk backward in a character's persistent sidecar journal."""
+    from core.journal import undo_character
+
+    path = arguments.get("path")
+    if not path:
+        raise ValueError("undo needs a 'path' to a character record")
+    steps = arguments.get("steps", 1)
+    return undo_character(Path(path), steps=steps)
+
+
+def _redo(arguments: dict) -> dict:
+    """#28: walk forward in a character's persistent sidecar journal."""
+    from core.journal import redo_character
+
+    path = arguments.get("path")
+    if not path:
+        raise ValueError("redo needs a 'path' to a character record")
+    steps = arguments.get("steps", 1)
+    return redo_character(Path(path), steps=steps)
+
+
 _HANDLERS = {
     "validate_character": _validate_character,
     "export_run": _export_run,
     "plan_inspect": _plan_inspect,
     "plan_switch": _plan_switch,
     "sliders_set": _sliders_set,
+    "character_save": _character_save,
+    "undo": _undo,
+    "redo": _redo,
 }
 
 

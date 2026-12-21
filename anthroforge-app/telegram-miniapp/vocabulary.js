@@ -78,8 +78,11 @@
   // Translate a web-vocabulary record to canonical Core form.
   // Returns { record: <canonical record>, warnings: [<strings>] }.
   // The input record is never mutated. Already-canonical records pass
-  // through unchanged and un-warned.
-  function translateRecord(record) {
+  // through unchanged and un-warned. Adult sos.* sliders and
+  // identity.sos entries are omitted unless options.adultContentEnabled
+  // is true.
+  function translateRecord(record, options) {
+    var adultEnabled = !!(options && options.adultContentEnabled);
     var warnings = [];
     var out = {};
     var k;
@@ -134,6 +137,13 @@
         slidersOut[entry[0]] = value * entry[1];
         return;
       }
+      if (sid.indexOf('sos.') === 0) {
+        if (adultEnabled) {
+          if (!carried.sos) carried.sos = {};
+          carried.sos[sid.slice(4)] = value;
+        }
+        return;
+      }
       var isWeb = WEB_PREFIXES.some(function (p) { return sid.indexOf(p) === 0; });
       if (!isWeb) {
         // Already canonical (body.* / head.* / plan.* / serpent.* registry ids): pass through.
@@ -153,6 +163,9 @@
     });
     out.sliders = slidersOut;
 
+    if (!adultEnabled) {
+      delete identityOut.sos;
+    }
     Object.keys(carried).forEach(function (section) {
       var merged = identityOut[section] || {};
       var vals = carried[section];

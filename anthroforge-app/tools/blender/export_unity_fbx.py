@@ -101,6 +101,7 @@ NON_BIPED_MARKERS = {
     "plan.quadruped_taur": ("BarrelRoot", "RearPelvis"),
     "plan.quadruped_feral": ("ForeHip_L", "HindHip_L"),
 }
+GENITAL_BONES = ("GenBase", "GenScrot", "Gen01", "Gen02", "Gen03", "Gen04")
 
 HUMANOID_54_BONES = (
     "Hips", "Spine", "Chest", "Neck", "Head", "Jaw", "LeftEye", "RightEye",
@@ -123,7 +124,6 @@ HUMANOID_54_BONES = (
 _BIPED_REQUIRED_SOURCES = {
     source for source, target in BONE_RENAME.items() if target in REQUIRED_HUMANOID
 }
-
 
 def detect_body_plan(bone_names: set[str]) -> str:
     """Infer the AnthroForge body plan from an armature's bone names."""
@@ -178,8 +178,17 @@ def build_avatar_report(
     missing_54: list[str] | None = None,
     head_morphs: int = 0,
     body_morphs: int = 0,
+    adult_content_enabled: bool = False,
+    stripped_genital_bones: list[str] | None = None,
+    genital_bones_present: list[str] | None = None,
 ) -> dict:
     """Build the honest companion ``.avatar-report.json`` payload."""
+    stripped_gen = list(stripped_genital_bones or [])
+    present_gen = (
+        sorted(final_names & set(GENITAL_BONES))
+        if genital_bones_present is None
+        else list(genital_bones_present)
+    )
     if rig_mode == "generic":
         return {
             "schema": "anthroforge.avatar-export/v2",
@@ -198,6 +207,9 @@ def build_avatar_report(
             "required_humanoid_bones": [],
             "missing_humanoid_bones": [],
             "mapped_bones": {},
+            "adult_content_enabled": bool(adult_content_enabled),
+            "stripped_genital_bones": stripped_gen,
+            "genital_bones_present": present_gen,
             "status": "fbx_written_generic_rig_import_validation_required",
             "not_provided": [
                 "Unity Humanoid Avatar retargeting (non-biped Generic rig exported natively)",
@@ -235,6 +247,9 @@ def build_avatar_report(
         "head_blendshapes": head_morphs,
         "body_blendshapes": body_morphs,
         "mapped_bones": BONE_RENAME,
+        "adult_content_enabled": bool(adult_content_enabled),
+        "stripped_genital_bones": stripped_gen,
+        "genital_bones_present": present_gen,
         "status": "fbx_written_unity_import_validation_required",
         "not_provided": (
             [
@@ -248,7 +263,77 @@ def build_avatar_report(
     }
 
 
-def parse_args(argv=None):
+def strip_genital_weights_on_mesh(
+    obj,
+    genital_names: tuple[str, ...] = GENITAL_BONES,
+    fallback_group_name: str = "Pelvis",
+) -> list[str]:
+    """Transfer any genital vertex weights to Pelvis, remove genital groups, and normalize."""
+    genital_set = set(genital_names)
+    genital_groups = [vg for vg in list(obj.vertex_groups) if vg.name in genital_set]
+    if not genital_groups:
+        return []
+
+    genital_indices = {vg.index for vg in genital_groups}
+    fallback_group = obj.vertex_groups.get(fallback_group_name)
+    if fallback_group is None:
+        fallback_group = obj.vertex_groups.new(name=fallback_group_name)
+
+    mesh_data = obj.data
+    for vertex in mesh_data.vertices:
+        transfer = 0.0
+        for elem in vertex.groups:
+            if elem.group in genital_indices:
+                transfer += float(elem.weight)
+        if transfer > 0.0:
+            fallback_group.add([vertex.index], transfer, "ADD")
+
+    removed_names = sorted(vg.name for vg in genital_groups)
+    for vg in genital_groups:
+        obj.vertex_groups.remove(vg)
+
+    # Normalize remaining weights so smooth pelvis deformation stays unit-summed.
+    for vertex in mesh_data.vertices:
+        total = sum(float(elem.weight) for elem in vertex.groups)
+        if total > 0.0:
+            for elem in vertex.groups:
+                elem.weight = float(elem.weight) / total
+    return removed_names
+
+
+def strip_genital_bones_from_armature(
+    armature,
+    meshes,
+    *,
+    bpy_mod=None,
+    genital_names: tuple[str, ...] = GENITAL_BONES,
+) -> list[str]:
+    """Strip residual genital bones and vertex groups from SFW imports."""
+    bpy_ref = bpy_mod if bpy_mod is not None else bpy
+    genital_set = set(genital_names)
+    for obj in meshes:
+        strip_genital_weights_on_mesh(obj, genital_names=genital_names)
+
+    present = sorted(b.name for b in armature.data.bones if b.name in genital_set)
+    if not present:
+        return []
+
+    bpy_ref.ops.object.select_all(action="DESELECT")
+    armature.select_set(True)
+    bpy_ref.context.view_layer.objects.active = armature
+    bpy_ref.ops.object.mode_set(mode="EDIT")
+    try:
+        edit_bones = armature.data.edit_bones
+        for name in present:
+            eb = edit_bones.get(name)
+            if eb is not None:
+                edit_bones.remove(eb)
+    finally:
+        bpy_ref.ops.object.mode_set(mode="OBJECT")
+    return present
+
+
+def parse_args(argv: list[str] | None = None):
     if argv is None:
         argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
     p = argparse.ArgumentParser(description=__doc__)
@@ -260,6 +345,12 @@ def parse_args(argv=None):
         default="vrchat-pc",
     )
     p.add_argument("--rig-mode", choices=("auto", "humanoid", "generic"), default="auto")
+    p.add_argument(
+        "--adult-content",
+        action="store_true",
+        default=False,
+        help="Retain optional adult genital bones (default strips them for SFW exports).",
+    )
     return p.parse_args(argv)
 
 
@@ -322,9 +413,12 @@ def main():
     if not meshes:
         raise RuntimeError("GLB contains no mesh objects.")
     armature = armatures[0]
-
-    # 1. Strip any legacy 'bone_' prefix and normalize legacy names -> canonical 54-Humanoid
+    # 1. Strip any legacy 'bone_' prefix, strip residual genital bones on SFW exports,
+    #    and normalize legacy names -> canonical 54-Humanoid
     _strip_bone_prefix(armature, meshes)
+    stripped_genital_bones: list[str] = []
+    if not args.adult_content:
+        stripped_genital_bones = strip_genital_bones_from_armature(armature, meshes, bpy_mod=bpy)
     source_names = {b.name for b in armature.data.bones}
     rig_mode, detected_plan = select_rig_mode(
         source_names, profile=args.profile, rig_mode=args.rig_mode
@@ -352,6 +446,9 @@ def main():
                     bone.name = new
 
         final_names = {b.name for b in armature.data.bones}
+        genital_present = sorted(final_names & set(GENITAL_BONES))
+        if not args.adult_content and genital_present:
+            raise RuntimeError("SFW FBX export retained genital bones: " + ", ".join(genital_present))
         missing_humanoid = sorted(set(REQUIRED_HUMANOID) - final_names)
         if missing_humanoid:
             raise RuntimeError("Unity Humanoid mapping incomplete: " + ", ".join(missing_humanoid))
@@ -359,6 +456,9 @@ def main():
     else:
         # Generic rig profile: preserve native non-biped hierarchy without fake limbs.
         final_names = set(source_names)
+        genital_present = sorted(final_names & set(GENITAL_BONES))
+        if not args.adult_content and genital_present:
+            raise RuntimeError("SFW FBX export retained genital bones: " + ", ".join(genital_present))
 
     # 2. Consolidate meshes per target profile
     if args.profile == "vrchat-mobile":
@@ -443,6 +543,9 @@ def main():
         missing_54=missing_54,
         head_morphs=head_morphs,
         body_morphs=body_morphs,
+        adult_content_enabled=bool(args.adult_content),
+        stripped_genital_bones=stripped_genital_bones,
+        genital_bones_present=genital_present,
     )
     report_path = output.with_suffix(output.suffix + ".avatar-report.json")
     report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")

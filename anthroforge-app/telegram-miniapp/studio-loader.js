@@ -110,7 +110,7 @@
   ]);
 
   var ADULT_ONLY_PART_IDS = new Set([
-    'pelvis_canine', 'pelvis_draconic', 'pelvis_equine'
+    'pelvis_bulge', 'pelvis_canine', 'pelvis_draconic', 'pelvis_equine'
   ]);
 
   // Featured canonical coupled sliders exposed directly in Studio UI
@@ -305,7 +305,7 @@
 
     // Annotate every catalog part with authored vs preview scaffolding + adult gating
     ctx.PART_CATALOG.forEach(function (part) {
-      part.adultOnly = isPartAdultOnly(part.id);
+      part.adultOnly = !!(part.adultOnly || isPartAdultOnly(part.id));
       part.authoredPack = isPartAuthored(part.id);
       part.previewScaffolding = !part.authoredPack;
       if (!part._origBadge) part._origBadge = part.badge;
@@ -510,9 +510,9 @@
       }
     }
 
-    // 3. Inject Explicit 18+ Adult Content Gate in the Pelvic / SoS card
+    // 3. Inject Explicit 18+ Adult Content Gate in the Pelvic / SoS card (only if studio HTML does not already provide #chk-adult-content)
     var selPelvis = document.getElementById('sel-pelvis-addon');
-    if (selPelvis && !document.getElementById('af-adult-gate-banner')) {
+    if (selPelvis && !document.getElementById('af-adult-gate-banner') && !document.getElementById('chk-adult-content')) {
       var pelvisCard = selPelvis.closest('.rounded-lg') || selPelvis.parentElement;
       var gateDiv = document.createElement('div');
       gateDiv.id = 'af-adult-gate-banner';
