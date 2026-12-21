@@ -11,6 +11,7 @@ working tools to connected agents and hides unimplemented blueprint stubs.
 from __future__ import annotations
 
 import json
+import struct
 import sys
 from pathlib import Path
 from typing import Any, TextIO
@@ -727,6 +728,25 @@ def _validate_character(arguments: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _glb_is_rigged(glb_path: Path) -> bool:
+    """Return True if *glb_path* is a GLB containing at least one glTF skin."""
+    try:
+        with glb_path.open("rb") as fh:
+            header = fh.read(20)
+            if len(header) < 20:
+                return False
+            magic, _ver, _total, chunk_len, chunk_type = struct.unpack("<4sIII4s", header)
+            if magic != b"glTF" or chunk_type != b"JSON":
+                return False
+            gltf = json.loads(fh.read(chunk_len).decode("utf-8"))
+    except (OSError, struct.error, ValueError):
+        return False
+    extras = (gltf.get("asset") or {}).get("extras") or {}
+    if "rigged" in extras:
+        return bool(extras["rigged"])
+    return bool(gltf.get("skins"))
+
+
 def _export_run(arguments: dict[str, Any]) -> dict[str, Any]:
     """#20: evaluate a character onto its base, assemble validated parts,
     route requested format (``glb``, ``stl``, or ``vrm``) and profile explicitly
@@ -817,10 +837,20 @@ def _export_run(arguments: dict[str, Any]) -> dict[str, Any]:
             ),
             profile=profile,
         )
+    is_rigged = _glb_is_rigged(Path(report.glb_path)) if report.glb_path else False
+    warnings = list(report.warnings)
+    if export_format != "stl" and not is_rigged:
+        warnings.append(
+            "Core GLB export writes unskinned static geometry (asset.extras.rigged=false, 0 skins/joints). "
+            "It cannot be converted directly with tools/blender/export_unity_fbx.py for Unity/VRChat; "
+            "export a rigged 36-bone GLB from the web studio (anthroforge-v2/anthroforge_3d_pro_v2.html or "
+            "anthroforge-app/telegram-miniapp/index.html) or rig the mesh in Blender first."
+        )
     return {
         "ok": report.ok,
         "format": export_format,
         "profile": report.print_profile,
+        "rigged": is_rigged,
         "character_id": report.character_id,
         "base_id": report.base_id,
         "head_base_id": report.head_base_id,
@@ -844,7 +874,7 @@ def _export_run(arguments: dict[str, Any]) -> dict[str, Any]:
         "marking_layers": report.marking_layers,
         "embedded_textures": report.embedded_textures,
         "derived": report.derived,
-        "warnings": report.warnings,
+        "warnings": warnings,
         "qa": report.qa,
         "print_qa": report.print_qa,
         "identity": dict(report.identity),

@@ -4018,9 +4018,23 @@ def write_glb(
             head_root_node["children"].append(child_idx)
 
     bin_byte_length = offset
-    asset: dict[str, Any] = {"version": "2.0", "generator": generator}
+    is_rigged = bool(skins_json)
+    if is_rigged:
+        joint_count = len(skins_json[0].get("joints") or [])
+        rig_status = "skinned_36_bone" if joint_count == 36 else "skinned"
+    else:
+        rig_status = "unskinned_static_mesh"
+    asset_extras: dict[str, Any] = {
+        "rigged": is_rigged,
+        "rig_status": rig_status,
+    }
     if extras is not None:
-        asset["extras"] = dict(extras)
+        asset_extras.update(extras)
+    asset: dict[str, Any] = {
+        "version": "2.0",
+        "generator": generator,
+        "extras": asset_extras,
+    }
     gltf: dict[str, Any] = {
         "asset": asset,
         "scene": 0,
