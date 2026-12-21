@@ -48,6 +48,7 @@ def test_tool_discovery_exposes_only_live_tools():
         "validate_character",
         "export_run",
         "sliders_set",
+        "pose_set",
         "character_save",
         "undo",
         "redo",
@@ -64,7 +65,7 @@ def test_tool_discovery_exposes_only_live_tools():
     assert all(t["status"] == "live" for t in described)
 
     full = server.describe_tools(include_stubs=True)
-    assert len(full) == 32
+    assert len(full) == 33
     assert {t["name"] for t in full if t["status"] == "live"} == expected_live
     assert set(server.MVP_TOOL_NAMES) <= set(server.TOOL_NAMES)
 
@@ -145,6 +146,38 @@ def test_export_run_live(tmp_path):
     assert brand_res["ok"] is True
     assert brand_res["flips_body"] == 0
     assert brand_res["flips_all"] == 0
+
+
+def test_pose_set_live_and_all_15_presets_round_trip():
+    from core.character import Character
+    from core.sharecode import decode as decode_share_code
+
+    preset_files = sorted((APP / "library" / "presets").glob("*.afchar.json"))
+    assert len(preset_files) == 15
+    for pf in preset_files:
+        res = server.call_tool("pose_set", {
+            "path": str(pf),
+            "stance": "crouch",
+            "joints": {
+                "Shoulder_L": [20, -15, -10],
+                "Shoulder_R": [20, 15, 10],
+                "Chest": [0, 0, 0],  # should be sparsified away
+            },
+        })
+        assert res["ok"] is True
+        assert res["pose"] == {
+            "stance": "crouch",
+            "joints": {
+                "Shoulder_L": [20.0, -15.0, -10.0],
+                "Shoulder_R": [20.0, 15.0, 10.0],
+            },
+        }
+        code = res["share_code"]
+        assert code.startswith("AF1-")
+        assert len(code) <= 4096
+        decoded = decode_share_code(code)
+        assert decoded.pose == res["pose"]
+        assert Character.from_dict(res["character"]).pose == res["pose"]
 
 
 def test_character_save_undo_and_redo_live(tmp_path):
@@ -504,6 +537,7 @@ def test_stdio_transport_lists_and_calls_every_live_tool(tmp_path):
         "validate_character",
         "export_run",
         "sliders_set",
+        "pose_set",
         "character_save",
         "undo",
         "redo",

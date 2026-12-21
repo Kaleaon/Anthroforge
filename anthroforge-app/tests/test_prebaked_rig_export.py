@@ -92,7 +92,7 @@ def test_sen_preset_exports_grounded_scaled_yup_glb_with_36_contract_joints(tmp_
     assert full["skin"]["present"] is True
     assert full["skin"]["joint_count"] == 36
     assert full["skin"]["contract_matched"] == 36
-    assert full["skin"]["contract_full_match"] is True
+    assert full["skin"]["contract_core_match"] is True
 
     gltf, _ = v1.parse_glb(str(out))
     body_attrs = gltf["meshes"][0]["primitives"][0]["attributes"]

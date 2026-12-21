@@ -287,7 +287,7 @@ for (const relPath of [
   const initialMeshes = __AF.getAvatarMeshes();
   const headCount = initialMeshes.filter((m) => m.metadata?.slot === 'head').length;
   const nonHeadBefore = initialMeshes.filter((m) => m.metadata?.slot !== 'head');
-  assert.ok(headCount > 0 && nonHeadBefore.length === 58, `${relPath}: expected 58 non-head meshes, got ${nonHeadBefore.length}`);
+  assert.ok(headCount > 0 && nonHeadBefore.length === 60, `${relPath}: expected 60 non-head meshes, got ${nonHeadBefore.length}`);
 
   // 1. 60-event col-glow and col-claws drag: coalesced to 1 rAF, 0 disposals, 0 ColorKind writes
   resetStats();

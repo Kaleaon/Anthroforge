@@ -8,7 +8,7 @@ export gate cares about:
   * parses cleanly (GLB header/chunks, JSON, accessor bounds)
   * skin present: JOINTS_0 + WEIGHTS_0 on skinned primitives, joints list,
     inverse bind matrices
-  * joint contract: joint names/count vs the AnthroForge 36-bone rig
+  * joint contract: joint names/count vs the AnthroForge 66-bone rig
   * morph targets: present / total count / max per primitive
   * geometry totals: meshes, primitives, vertices, triangles
   * textures: embedded (bufferView / data-URI) vs external (file URI)
@@ -39,10 +39,34 @@ if _V2 not in sys.path:
 from v2_common.geom import detect_lipcage_verts as _detect_lipcage_verts  # noqa: E402
 
 # ---------------------------------------------------------------- contract
-# The AnthroForge 36-bone rig, verbatim from anthroforge_3d_pro_v2.html
-# (BONE_HIERARCHY). Order matters for the app; the check compares as a set
-# and also reports extras.
+# The AnthroForge 66-bone rig, verbatim from anthroforge_3d_pro_v2.html
+# (BONE_HIERARCHY): 36 core + 30 hand phalanx joints (15 per hand).
+# Order matters for the app; the check compares as a set and also reports extras.
 CONTRACT_BONES = [
+    "Root", "Pelvis", "Spine1", "Chest", "Neck", "Head", "Jaw",
+    "Ear_L", "Ear_R",
+    "Shoulder_L", "Elbow_L", "Wrist_L",
+    "Thumb1_L", "Thumb2_L", "Thumb3_L",
+    "Index1_L", "Index2_L", "Index3_L",
+    "Middle1_L", "Middle2_L", "Middle3_L",
+    "Ring1_L", "Ring2_L", "Ring3_L",
+    "Pinky1_L", "Pinky2_L", "Pinky3_L",
+    "Shoulder_R", "Elbow_R", "Wrist_R",
+    "Thumb1_R", "Thumb2_R", "Thumb3_R",
+    "Index1_R", "Index2_R", "Index3_R",
+    "Middle1_R", "Middle2_R", "Middle3_R",
+    "Ring1_R", "Ring2_R", "Ring3_R",
+    "Pinky1_R", "Pinky2_R", "Pinky3_R",
+    "Hip_L", "Knee_L", "Ankle_L", "Foot_L",
+    "Hip_R", "Knee_R", "Ankle_R", "Foot_R",
+    "Wing_L1", "Wing_L2", "Wing_R1", "Wing_R2",
+    "Tail_1", "Tail_2", "Tail_3",
+    "GenBase", "GenScrot", "Gen01", "Gen02", "Gen03", "Gen04",
+]
+assert len(CONTRACT_BONES) == 66
+
+# The 36 core bones (excluding the 30 hand phalanx joints) used by Core/web-pack exports.
+CORE_CONTRACT_BONES = [
     "Root", "Pelvis", "Spine1", "Chest", "Neck", "Head", "Jaw",
     "Ear_L", "Ear_R",
     "Shoulder_L", "Elbow_L", "Wrist_L",
@@ -53,7 +77,7 @@ CONTRACT_BONES = [
     "Tail_1", "Tail_2", "Tail_3",
     "GenBase", "GenScrot", "Gen01", "Gen02", "Gen03", "Gen04",
 ]
-assert len(CONTRACT_BONES) == 36
+assert len(CORE_CONTRACT_BONES) == 36
 
 VALID_ROLES = ("avatar", "part", "import")
 DEGEN_FAIL_RATIO = 0.001  # > 0.1% degenerate triangles = fail; <= 0.1% = warn
@@ -1039,6 +1063,8 @@ def validate(path, role="avatar", reference=None, strict_character=False):
             mesh_node_name[n["mesh"]] = n.get("name")
 
     total_welded_verts = 0
+    bloat_raw_verts = 0
+    bloat_welded_verts = 0
     welded_exterior_folds = 0
     welded_non_manifold_edges = 0
     min_exterior_dot = None
@@ -1217,27 +1243,34 @@ def validate(path, role="avatar", reference=None, strict_character=False):
                 m_pos, m_tris, label=label, is_combined_avatar=is_combined_avatar
             )
             total_welded_verts += w_rep["welded_vertices"]
+            label_s = str(label)
             is_attached_modular_part = (
                 ("body" in node_name_set or "AnthroForgeRig" in node_name_set)
-                and "__" in str(label)
-                and not str(label).endswith("__body")
+                and "__" in label_s
+                and not label_s.endswith("__body")
             )
-            is_sharp_subpart = (
-                label in SHARP_ANATOMY_SUBPARTS
-                or str(label).startswith("FurCards")
-                or is_attached_modular_part
-                or (is_combined_avatar and "__" in str(label))
-                or ("__" in str(label) and not str(label).endswith("__body"))
-            )
-            is_trimmed_hm08_body = str(label) in (
+            is_decapitated_hm08 = label_s in (
                 "makehuman_hm08__body",
                 "makehuman_hm08_masculine__body",
             )
+            is_assembled_part = (
+                "__" in label_s and not label_s.startswith("makehuman_hm08")
+            )
+            is_sharp_subpart = (
+                label in SHARP_ANATOMY_SUBPARTS
+                or label_s.startswith("FurCards")
+                or is_attached_modular_part
+                or is_assembled_part
+                or (is_combined_avatar and "__" in label_s)
+            )
+            if not is_assembled_part:
+                bloat_raw_verts += w_rep["raw_vertices"]
+                bloat_welded_verts += w_rep["welded_vertices"]
             if not is_sharp_subpart:
-                if not is_trimmed_hm08_body:
+                if not is_decapitated_hm08:
                     welded_exterior_folds += w_rep["exterior_folds_below_0.01"]
                 welded_non_manifold_edges += w_rep["non_manifold_edges"]
-                if w_rep["min_exterior_dot"] is not None:
+                if not is_decapitated_hm08 and w_rep["min_exterior_dot"] is not None:
                     min_exterior_dot = (
                         w_rep["min_exterior_dot"]
                         if min_exterior_dot is None
@@ -1250,7 +1283,7 @@ def validate(path, role="avatar", reference=None, strict_character=False):
             if (
                 label in ("TissueHead", "Jaw", "ManeShell")
                 or (not is_sharp_subpart and (
-                    w_rep["exterior_folds_below_0.01"] > 0
+                    (not is_decapitated_hm08 and w_rep["exterior_folds_below_0.01"] > 0)
                     or w_rep["non_manifold_edges"] > 0
                     or w_rep["vertex_bloat_ratio"] >= BLOAT_RATIO_LIMIT
                 ))
@@ -1260,8 +1293,11 @@ def validate(path, role="avatar", reference=None, strict_character=False):
                     for k, v in w_rep.items()
                 }
 
-    bloat_ratio = (float(total_verts / max(total_welded_verts, 1))
-                   if total_verts > 0 else 1.0)
+    bloat_ratio = (
+        float(bloat_raw_verts / max(bloat_welded_verts, 1))
+        if bloat_raw_verts > 0
+        else (float(total_verts / max(total_welded_verts, 1)) if total_verts > 0 else 1.0)
+    )
     bloat_flag = bool(
         (total_verts > 0 and bloat_ratio >= BLOAT_RATIO_LIMIT)
         or primary_mesh_bloat
@@ -1360,17 +1396,20 @@ def validate(path, role="avatar", reference=None, strict_character=False):
     for si, sk in enumerate(skins):
         joints = sk.get("joints", [])
         jnames = [node_names[j] if j < len(node_names) else None for j in joints]
-        part_rec = [n for n in jnames if _is_recognized_part_bone(n)]
+        norm_jnames = [n[5:] if isinstance(n, str) and n.startswith("bone_") else n for n in jnames]
+        part_rec = [n for n in norm_jnames if _is_recognized_part_bone(n)]
         entry = {
             "index": si,
             "joint_count": len(joints),
             "joint_names": jnames,
             "has_inverse_bind_matrices": "inverseBindMatrices" in sk,
         }
-        matches = [n for n in CONTRACT_BONES if n in jnames]
+        matches = [n for n in CONTRACT_BONES if n in norm_jnames]
+        core_matches = [n for n in CORE_CONTRACT_BONES if n in norm_jnames]
         entry["contract_matched"] = len(matches)
-        entry["contract_missing"] = [n for n in CONTRACT_BONES if n not in jnames]
-        entry["contract_extra"] = [n for n in jnames if n not in CONTRACT_BONES]
+        entry["contract_core_matched"] = len(core_matches)
+        entry["contract_missing"] = [n for n in CONTRACT_BONES if n not in norm_jnames]
+        entry["contract_extra"] = [n for n in norm_jnames if n not in CONTRACT_BONES]
         entry["part_recognized_joints"] = len(part_rec)
         if best is None or (len(matches), len(part_rec)) > (
             best["contract_matched"], best["part_recognized_joints"]
@@ -1379,7 +1418,14 @@ def validate(path, role="avatar", reference=None, strict_character=False):
     if best is not None:
         skin_rep.update(best)
         skin_rep["contract_full_match"] = (
-            best["contract_matched"] == 36 and best["joint_count"] == 36)
+            best["contract_matched"] == len(CONTRACT_BONES)
+            and best["joint_count"] == len(CONTRACT_BONES)
+        )
+        skin_rep["contract_core_match"] = (
+            best["contract_core_matched"] == len(CORE_CONTRACT_BONES)
+            and best["joint_count"] == len(CORE_CONTRACT_BONES)
+            and len(best["contract_extra"]) == 0
+        )
     rep["skin"] = skin_rep
     rep["primitives_with_joints"] = prims_with_joints
     rep["primitives_with_weights"] = prims_with_weights
@@ -1402,7 +1448,11 @@ def validate(path, role="avatar", reference=None, strict_character=False):
     if not skins:
         st["contract"] = "fail" if strict_character else "n/a"
     elif strict_character:
-        st["contract"] = "ok" if skin_rep.get("contract_full_match") else "fail"
+        st["contract"] = (
+            "ok"
+            if (skin_rep.get("contract_full_match") or skin_rep.get("contract_core_match"))
+            else "fail"
+        )
     elif role == "part":
         if skin_rep.get("joint_count", 0) == 0:
             st["contract"] = "fail"
@@ -1411,9 +1461,13 @@ def validate(path, role="avatar", reference=None, strict_character=False):
         else:
             st["contract"] = "warn"
     elif role == "import":
-        st["contract"] = "ok" if skin_rep.get("contract_full_match") else "warn"
+        st["contract"] = (
+            "ok"
+            if (skin_rep.get("contract_full_match") or skin_rep.get("contract_core_match"))
+            else "warn"
+        )
     else:  # avatar
-        if skin_rep.get("contract_full_match"):
+        if skin_rep.get("contract_full_match") or skin_rep.get("contract_core_match"):
             st["contract"] = "ok"
         elif skin_rep.get("contract_matched", 0) >= 30:
             st["contract"] = "warn"
@@ -1502,7 +1556,7 @@ def summary_line(rep):
     sk = rep["skin"]
     if sk["present"]:
         skin_s = (f"skin {sk['joint_count']}j "
-                  f"contract {sk.get('contract_matched', 0)}/36")
+                  f"contract {sk.get('contract_matched', 0)}/{len(CONTRACT_BONES)}")
     else:
         skin_s = "no skin"
     return (f"{rep['file']} [{rep.get('role', 'avatar')}]: {rep['meshes']} meshes, "

@@ -49,6 +49,36 @@ BONE_RENAME = {
     "Knee_R": "RightLowerLeg",
     "Ankle_R": "RightFoot",
     "Foot_R": "RightToes",
+    "Thumb1_L": "LeftThumbProximal",
+    "Thumb2_L": "LeftThumbIntermediate",
+    "Thumb3_L": "LeftThumbDistal",
+    "Index1_L": "LeftIndexProximal",
+    "Index2_L": "LeftIndexIntermediate",
+    "Index3_L": "LeftIndexDistal",
+    "Middle1_L": "LeftMiddleProximal",
+    "Middle2_L": "LeftMiddleIntermediate",
+    "Middle3_L": "LeftMiddleDistal",
+    "Ring1_L": "LeftRingProximal",
+    "Ring2_L": "LeftRingIntermediate",
+    "Ring3_L": "LeftRingDistal",
+    "Pinky1_L": "LeftLittleProximal",
+    "Pinky2_L": "LeftLittleIntermediate",
+    "Pinky3_L": "LeftLittleDistal",
+    "Thumb1_R": "RightThumbProximal",
+    "Thumb2_R": "RightThumbIntermediate",
+    "Thumb3_R": "RightThumbDistal",
+    "Index1_R": "RightIndexProximal",
+    "Index2_R": "RightIndexIntermediate",
+    "Index3_R": "RightIndexDistal",
+    "Middle1_R": "RightMiddleProximal",
+    "Middle2_R": "RightMiddleIntermediate",
+    "Middle3_R": "RightMiddleDistal",
+    "Ring1_R": "RightRingProximal",
+    "Ring2_R": "RightRingIntermediate",
+    "Ring3_R": "RightRingDistal",
+    "Pinky1_R": "RightLittleProximal",
+    "Pinky2_R": "RightLittleIntermediate",
+    "Pinky3_R": "RightLittleDistal",
     "LeftThumbProximal": "LeftThumbProximal",
     "LeftThumbIntermediate": "LeftThumbIntermediate",
     "LeftThumbDistal": "LeftThumbDistal",
@@ -80,7 +110,6 @@ BONE_RENAME = {
     "RightLittleIntermediate": "RightLittleIntermediate",
     "RightLittleDistal": "RightLittleDistal",
 }
-
 REQUIRED_HUMANOID = (
     "Hips", "Spine", "Head", "LeftUpperArm", "LeftLowerArm", "LeftHand",
     "RightUpperArm", "RightLowerArm", "RightHand", "LeftUpperLeg", "LeftLowerLeg",
@@ -339,7 +368,6 @@ def main():
             bone = armature.data.bones.get("__AF_TMP__" + old)
             if bone:
                 bone.name = new
-
     final_names = {b.name for b in armature.data.bones}
     genital_present = sorted(final_names & set(GENITAL_BONES))
     if not args.adult_content and genital_present:

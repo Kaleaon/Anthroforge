@@ -61,6 +61,7 @@ def _freeze_base_package(pkg: BasePackage) -> BasePackage:
         "tissue_lin",
         "tissue_sag",
         "posture_tilt",
+        "material_group_ids",
         "skin_joints",
         "skin_weights",
         "joint_landmark_indices",

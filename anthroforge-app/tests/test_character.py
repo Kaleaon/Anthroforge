@@ -73,6 +73,48 @@ def test_part_entry_missing_slot_rejected():
                              "parts": [{"part": "teeth_arcade_universal"}]})
 
 
+def test_pose_round_trip_sparse_and_validation(tmp_path):
+    char = sample_character()
+    char.pose = {
+        "stance": "combat",
+        "joints": {
+            "Shoulder_L": [15.0, -10.0, -20.0],
+            "Shoulder_R": [15.0, 10.0, 20.0],
+            "Index1_L": [45.0, 0.0, 0.0],
+        },
+    }
+    path = char.save(tmp_path / "posed_orc.afchar.json")
+    loaded = Character.load(path)
+    assert loaded.pose == char.pose
+    assert loaded.to_dict() == char.to_dict()
+
+    # Zero-only joints are dropped on load so pose.joints stays sparse.
+    sparse = Character.from_dict({
+        "format": "anthroforge.character",
+        "version": 1,
+        "pose": {
+            "stance": "stand",
+            "joints": {"Chest": [0, 0, 0], "Head": [10, -5, 0]},
+        },
+    })
+    assert sparse.pose == {"stance": "stand", "joints": {"Head": [10.0, -5.0, 0.0]}}
+
+    with pytest.raises(SchemaError, match="pose"):
+        Character.from_dict({"format": "anthroforge.character", "version": 1, "pose": "bad"})
+    with pytest.raises(SchemaError, match="pose.joints.Head"):
+        Character.from_dict({
+            "format": "anthroforge.character",
+            "version": 1,
+            "pose": {"stance": "stand", "joints": {"Head": [10, 20]}},
+        })
+    with pytest.raises(SchemaError, match="pose.stance"):
+        Character.from_dict({
+            "format": "anthroforge.character",
+            "version": 1,
+            "pose": {"stance": ""},
+        })
+
+
 def test_character_validate_checks_anatomy_parts_on_all_sockets(tmp_path):
     from pathlib import Path
     from core.anatomy import AnatomyLibrary
