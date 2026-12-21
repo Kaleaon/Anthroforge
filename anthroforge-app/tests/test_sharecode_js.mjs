@@ -747,7 +747,7 @@ miniState.sos.length = 1.35;
 miniState.sos.knot = 45;
 const adultExport = miniHelper.buildRecord();
 assert.deepEqual(adultExport.identity.sos, { length: 1.35, knot: 45 });
-assert.ok(adultExport.parts.some((p) => p.slot === 'pelvis' && p.part === 'pelvis_canine'));
+assert.equal(adultExport.identity.equipped.pelvis, 'pelvis_canine');
 const adultCode = await AFShareCode.encodeShareCode(adultExport);
 
 // Import adult share code into SFW Desktop v2 state -> smooth pelvis fallback + toast notice.
@@ -871,7 +871,77 @@ for (const forbidden of ['AF_VOCABULARY', 'function decodeShareCode', 'AF_PRESET
   assert.ok(!v2Html.includes(forbidden), `v2 HTML must not contain inline ${forbidden}`);
 }
 
-// 16. Mini App harness adult-gating, groin markers, and SFW pelvis skin weights.
+// 16. Web slots carry under identity.equipped while canonical parts stay in parts[].
+assert.deepEqual(canonical.parts, []);
+assert.deepEqual(canonical.identity.equipped, { head: 'head_fennec' });
+assert.deepEqual(miniExport.parts, []);
+assert.equal(miniExport.identity.equipped.head, 'head_wolf');
+assert.equal(v2State.equipped.head, 'head_wolf');
+
+// 17. Unknown imported sliders are quarantined under identity.unmapped_sliders with an inline warning.
+const unknownSliderRec = {
+  ...record,
+  name: 'Future Slider Fox',
+  sliders: {
+    'body.belly.protrusion': 0.4,
+    'body.future_custom_slider': 0.85,
+  },
+};
+const unknownSliderCode = await AFShareCode.encodeShareCode(unknownSliderRec);
+els['af-import-code'].value = unknownSliderCode;
+const quarantinedImport = await modalBinding.runImport();
+assert.equal(quarantinedImport.name, 'Future Slider Fox');
+assert.match(els['af-import-status'].textContent, /⚠️ Imported Future Slider Fox with warning:.*body\.future_custom_slider/);
+const afterQuarantine = v2Helper.buildRecord();
+assert.equal(afterQuarantine.sliders['body.future_custom_slider'], undefined);
+assert.equal(afterQuarantine.identity.unmapped_sliders['body.future_custom_slider'], 0.85);
+assert.equal(AFVocabulary.validateRecord(afterQuarantine).ok, true);
+
+// 18. AFBuildCode blocks unknown sliders inline before encode/sendData, and lifts 4096-char cap for clipboard copy.
+__AF.state.coreSliders['body.not_registered'] = 0.5;
+await assert.rejects(() => app.AFBuildCode(), /unknown slider id: 'body\.not_registered'/);
+delete __AF.state.coreSliders['body.not_registered'];
+
+// Large high-entropy multi-mesh sculpt (>4096 chars) succeeds in AFBuildCode() for clipboard copy.
+const hugeSculpt = {};
+let r2 = 1337;
+const nextR2 = () => { r2 = (r2 * 16807) % 2147483647; return (r2 / 2147483647) * 2 - 1; };
+for (let m = 0; m < 6; m++) {
+  const arr = new Array(500 * 3);
+  for (let i = 0; i < arr.length; i++) arr[i] = nextR2() * 0.25;
+  hugeSculpt[`head_fennec:mesh_${m}`] = arr;
+}
+__AF.state.equipped.head = 'head_fennec';
+__AF.state.headSculpt = hugeSculpt;
+const largeCopyCode = await app.AFBuildCode();
+assert.ok(largeCopyCode.length > 4096, `expected sculpted copy code > 4096 chars, got ${largeCopyCode.length}`);
+const decodedLarge = await AFShareCode.decodeShareCode(largeCopyCode);
+assert.equal(decodedLarge.format, 'anthroforge.character');
+__AF.state.headSculpt = {};
+
+// 19. External GLB preview hides studio avatar meshes and Clear .GLB restores them.
+assert.equal(__AF.isStudioAvatarVisible(), true);
+const mockImportedMesh = new app.BABYLON.Mesh('external_preview_mesh', [0, 0, 0, 1, 1, 0, 0, 2, 0], [0, 1, 2]);
+mockImportedMesh.getBoundingInfo = () => ({
+  boundingBox: {
+    minimumWorld: new app.BABYLON.Vector3(0, 0, 0),
+    maximumWorld: new app.BABYLON.Vector3(1, 2, 1),
+  },
+});
+app.BABYLON.SceneLoader = {
+  ImportMeshAsync: async () => ({ meshes: [mockImportedMesh] }),
+};
+__AF.importExternalGlbFile({ name: 'study_preview.glb' });
+await new Promise((resolve) => setTimeout(resolve, 10));
+assert.equal(__AF.state.importedGlbMeshes.length, 1);
+assert.equal(mockImportedMesh.metadata.importedPreview, true);
+assert.equal(__AF.isStudioAvatarVisible(), false);
+__AF.clearImportedGlbPreview();
+assert.equal(__AF.state.importedGlbMeshes.length, 0);
+assert.equal(mockImportedMesh.disposed, true);
+assert.equal(__AF.isStudioAvatarVisible(), true);
+
+// 20. Mini App harness adult-gating, groin markers, and SFW pelvis skin weights.
 assert.equal(__AF.state.adultContentEnabled, false, 'Mini App must boot with adultContentEnabled=false');
 assert.equal(__AF.state.equipped.pelvis, 'pelvis_smooth');
 __AF.state.showSkeleton = true;
@@ -920,7 +990,7 @@ assert.equal(__AF.state.equipped.pelvis, 'pelvis_smooth');
 assert.equal(__AF.hasActiveAdultPelvis(), false);
 assert.ok(genVisualsSfw.every((v) => v.isVisible === false), 'Disabling adult mode must re-hide groin rig markers');
 
-// 17. Clean-default reset + full state round-trip (colors, finish, species, parts, sliders, drivers, bone poses)
+// 21. Clean-default reset + full state round-trip (colors, finish, species, parts, sliders, drivers, bone poses)
 //     and .afchar.json JSON text / file import without binary parser errors.
 const richState = {
   activeSpecies: 'dragon',
@@ -1018,7 +1088,7 @@ assert.equal(pyRichParsed.name, 'Ignis');
 assert.deepEqual(pyRichParsed.errors, []);
 assert.deepEqual(pyRichParsed.pose, richRecord.identity.pose);
 
-// 18. 35% of head vertices sculpted stays < 4,096 chars at 0.1 mm precision,
+// 22. 35% of head vertices sculpted stays < 4,096 chars at 0.1 mm precision,
 //     and dense full-head sculpts bypass 4,096-char Telegram limit on clipboard copy.
 const partial35 = new Array(360 * 3).fill(0);
 for (let v = 0; v < Math.floor(360 * 0.35); v++) {
@@ -1047,8 +1117,9 @@ const denseClipboardCode = await app.AFBuildCode({ enforceTelegramLimit: false }
 assert.ok(denseClipboardCode.length > 4096, 'dense multi-mesh sculpt should exceed 4096 chars at 0.1 mm');
 const decodedDense = await AFShareCode.decodeShareCode(denseClipboardCode);
 assert.equal(decodedDense.identity.head_sculpt['head_wolf:denseMesh_0'].q, 1e-4);
+__AF.state.headSculpt = {};
 
-// 19. Bounded snapshot undo/redo (50-snapshot cap + gesture debounce + exact restore).
+// 23. Bounded snapshot undo/redo (50-snapshot cap + gesture debounce + exact restore).
 const histState = makeMockState();
 histState.manualBoneOffsets = { Chest: { rx: 0, ry: 0, rz: 0 } };
 let restoreCalls = 0;
@@ -1084,7 +1155,7 @@ assert.equal(histState.morphs.height, 1.0);
 hist.redo();
 assert.equal(histState.morphs.height, 1.20);
 
-// 20. Offline localStorage autosave saves & restores draft cleanly.
+// 24. Offline localStorage autosave saves & restores draft cleanly.
 const mockStore = new Map();
 const mockStorage = {
   getItem: (k) => (mockStore.has(k) ? mockStore.get(k) : null),
@@ -1111,7 +1182,7 @@ assert.equal(restoredDraft.name, 'Ignis');
 assert.equal(reloadState.characterName, 'Ignis');
 assert.deepEqual(reloadState.manualBoneOffsets.Head, { rx: 12, ry: -18, rz: 4 });
 
-// 21. Both HTML editors expose unified persistence, undo/redo, and external model staging controls.
+// 25. Both HTML editors expose unified persistence, undo/redo, and external model staging controls.
 for (const [label, htmlText] of [['Desktop v2', v2Html], ['Mini App', miniHtml]]) {
   for (const id of ['af-char-name', 'btn-copy-sharecode', 'btn-undo', 'btn-redo', 'external-model-bar', 'btn-toggle-external-overlay', 'btn-clear-external-glb', 'af-import-file']) {
     assert.ok(htmlText.includes(`id="${id}"`), `${label} HTML must contain #${id}`);
@@ -1119,7 +1190,7 @@ for (const [label, htmlText] of [['Desktop v2', v2Html], ['Mini App', miniHtml]]
   assert.match(htmlText, /id="file-import-glb"[^>]*accept="[^"]*\.afchar\.json/, `${label} file picker must accept .afchar.json`);
 }
 
-// 22. Legacy 2-sided DOUBLESIDE loft arrays (740-vert HIGH, 500-vert BASE, 210-vert mandible)
+// 26. Legacy 2-sided DOUBLESIDE loft arrays (740-vert HIGH, 500-vert BASE, 210-vert mandible)
 //     resample accurately onto welded single-shell lofts without ring/shell scrambling.
 {
   const legacy740 = new Array(2 * 10 * 37 * 3).fill(0);
@@ -1152,7 +1223,7 @@ for (const [label, htmlText] of [['Desktop v2', v2Html], ['Mini App', miniHtml]]
   assert.equal(weldedMandible[(1 * 20 + 5) * 3 + 2], 0.008);
 }
 
-// 23. Per-axis sculpt offsets clamp cleanly to signed Int16 [-3.2768 m, +3.2767 m] without throwing
+// 27. Per-axis sculpt offsets clamp cleanly to signed Int16 [-3.2768 m, +3.2767 m] without throwing
 //     and without degrading 0.1 mm quantization precision on normal vertices.
 {
   const extreme = new Array(360 * 3).fill(0);

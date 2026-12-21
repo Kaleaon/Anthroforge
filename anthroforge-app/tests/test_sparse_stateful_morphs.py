@@ -168,7 +168,10 @@ def test_character_session_matches_build_character_across_core_presets(tmp_path)
         rep = build_character(char, out_path=glb, library=lib, run_qa=False, allow_study_tier=True)
         sess = CharacterSession(char, library=lib)
         glb_pos = _read_glb_body_positions(glb).astype(np.float64)
-        sess_pos = export_positions(sess.positions)
+        sess_pos = export_positions(sess.positions).astype(np.float64, copy=True)
+        sess_pos[:, 1] -= float(sess.positions[:, 2].min())
+        if rep.export_scale != 1.0:
+            sess_pos *= rep.export_scale
         if sess.base.has_uvs and "body" in sess.base.face_group_names:
             used_v = np.unique(sess.base.triangles[sess.base.face_group_mask("body")].ravel())
             err = float(np.max(np.abs(sess_pos[used_v] - glb_pos[:len(used_v)])))
@@ -180,7 +183,7 @@ def test_character_session_matches_build_character_across_core_presets(tmp_path)
     # Also verify incremental stepping into sen.afchar.json
     sen = Character.load(presets_dir / "sen.afchar.json")
     sen_glb = tmp_path / "sen_ref.glb"
-    build_character(sen, out_path=sen_glb, library=lib, run_qa=False, allow_study_tier=True)
+    rep_sen = build_character(sen, out_path=sen_glb, library=lib, run_qa=False, allow_study_tier=True)
     empty_sen = Character.from_dict({
         "format": "anthroforge.character",
         "version": 1,
@@ -192,7 +195,10 @@ def test_character_session_matches_build_character_across_core_presets(tmp_path)
     for sid, val in sen.sliders.items():
         sess.set_sliders({sid: val})
     sen_glb_pos = _read_glb_body_positions(sen_glb).astype(np.float64)
-    sen_sess_pos = export_positions(sess.positions)
+    sen_sess_pos = export_positions(sess.positions).astype(np.float64, copy=True)
+    sen_sess_pos[:, 1] -= float(sess.positions[:, 2].min())
+    if rep_sen.export_scale != 1.0:
+        sen_sess_pos *= rep_sen.export_scale
     if sess.base.has_uvs and "body" in sess.base.face_group_names:
         used_v = np.unique(sess.base.triangles[sess.base.face_group_mask("body")].ravel())
         err = float(np.max(np.abs(sen_sess_pos[used_v] - sen_glb_pos[:len(used_v)])))

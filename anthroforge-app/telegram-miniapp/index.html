@@ -584,6 +584,9 @@
         <button id="btn-import-glb" class="px-2.5 py-1 rounded-md text-xs font-medium bg-emerald-500/15 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-500/25 transition flex items-center gap-1" title="Open saved .afchar.json character or external .GLB/.GLTF 3D model">
           <span>📂 Open File</span>
         </button>
+        <button id="btn-clear-glb" class="hidden px-2.5 py-1 rounded-md text-xs font-medium bg-rose-500/15 text-rose-300 border border-rose-500/40 hover:bg-rose-500/25 transition flex items-center gap-1" title="Clear imported .GLB preview and restore studio avatar">
+          <span>✕ Clear .GLB</span>
+        </button>
         <button id="btn-randomize" class="px-2.5 py-1 rounded-md text-xs font-medium bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 hover:bg-cyan-500/25 transition flex items-center gap-1" title="Randomize Hybrid Species">
           <span>🎲 Hybridize</span>
         </button>
@@ -1835,6 +1838,8 @@
       window.__AF = { state, rigNodes, BONE_HIERARCHY, GENITAL_BONE_NAMES, sculpt: sculptController, AFSculpt,
         sculptHeadAt, pushSculptUndo, undoSculptStroke, rebuildAvatarGeometry, applySpeciesPreset,
         updateRigAnimation, getMirrorBoneName, setBoneManualOffset,
+        importExternalGlbFile, clearImportedGlbPreview,
+        isStudioAvatarVisible: () => avatarMeshGroup.length > 0 && avatarMeshGroup.every(m => m.isVisible !== false),
         setAdultContentEnabled, hasActiveAdultPelvis, equipPart,
         materials, shellFur: shellFurManager, applyLightingPreset,
         get glowLayer() { return glowLayer; },
@@ -2427,7 +2432,12 @@
         onBeginHeadRebuild: () => sculptController.beginHeadRebuild(),
         onFinalizeHeadGeometry: () => sculptController.finalizeHeadGeometry(),
         getAvatarMeshes: () => avatarMeshGroup,
-        setAvatarMeshes: (next) => { avatarMeshGroup = next; },
+        setAvatarMeshes: (next) => {
+          avatarMeshGroup = next;
+          if (state.importedGlbMeshes.length > 0) {
+            setStudioAvatarVisible(false);
+          }
+        },
         attachPartMesh,
         refreshSkeletonBindPose,
         updateMaterialsFromState,
@@ -4036,6 +4046,8 @@
       updateBoneOverlayVisibility();
       const bar = document.getElementById('external-model-bar');
       if (bar) bar.classList.toggle('hidden', !hasExternal);
+      const clearBtn = document.getElementById('btn-clear-glb');
+      if (clearBtn) clearBtn.classList.toggle('hidden', !hasExternal);
       const lbl = document.getElementById('lbl-external-model');
       if (lbl && hasExternal) lbl.textContent = `3D: ${(state.importedGlbName || 'External').slice(0, 18)}`;
       const ovBtn = document.getElementById('btn-toggle-external-overlay');
@@ -4044,7 +4056,7 @@
 
     function clearExternalGlbModel() {
       state.importedGlbMeshes.forEach(m => {
-        try { m.dispose(); } catch (e) {}
+        try { if (m && typeof m.dispose === 'function') m.dispose(); } catch (e) {}
       });
       state.importedGlbMeshes = [];
       state.importedGlbName = '';
@@ -4062,6 +4074,16 @@
     // ============================================================================
     // 7. EXTERNAL .GLB / .GLTF CUSTOM MODEL IMPORTER
     // ============================================================================
+    function setStudioAvatarVisible(visible) {
+      avatarMeshGroup.forEach(m => {
+        m.isVisible = visible;
+      });
+    }
+
+    function clearImportedGlbPreview() {
+      clearExternalGlbModel();
+    }
+
     function importExternalGlbFile(file) {
       if (!file) return;
       if (typeof AFRecord !== 'undefined' && AFRecord.isCharacterFile(file) && typeof window.__AFImportCharacterFile === 'function') {
@@ -4077,14 +4099,19 @@
       const ext = file.name.toLowerCase().endsWith('.gltf') ? '.gltf' : (file.name.toLowerCase().endsWith('.obj') ? '.obj' : '.glb');
 
       BABYLON.SceneLoader.ImportMeshAsync('', '', url, scene, null, ext).then((result) => {
-        state.importedGlbMeshes.forEach(m => m.dispose());
-        state.importedGlbMeshes = result.meshes;
+        state.importedGlbMeshes.forEach(m => {
+          if (m && typeof m.dispose === 'function') m.dispose();
+        });
+        state.importedGlbMeshes = result.meshes || [];
+        state.importedGlbMeshes.forEach(m => {
+          if (m) m.metadata = Object.assign({}, m.metadata, { importedPreview: true });
+        });
         state.importedGlbName = file.name;
         state.externalOverlayMode = false;
 
         let min = new BABYLON.Vector3(Infinity, Infinity, Infinity);
         let max = new BABYLON.Vector3(-Infinity, -Infinity, -Infinity);
-        result.meshes.forEach(m => {
+        state.importedGlbMeshes.forEach(m => {
           if (m.getTotalVertices && m.getTotalVertices() > 0) {
             m.computeWorldMatrix(true);
             const b = m.getBoundingInfo().boundingBox;
@@ -4095,20 +4122,25 @@
 
         const height = Math.max(0.01, max.y - min.y);
         const targetScale = 1.82 / height;
-        const rootMesh = result.meshes[0];
+        const rootMesh = state.importedGlbMeshes[0];
         if (rootMesh) {
           rootMesh.scaling.scaleInPlace(targetScale);
           rootMesh.position.y = -min.y * targetScale;
         }
 
         updateExternalModelVisibility();
-        document.getElementById('lbl-mesh-mode').textContent = `Imported: ${file.name.slice(0, 14)}`;
-        document.getElementById('status-text').textContent = `Loaded External GLB: ${file.name} (${result.meshes.length} meshes — procedural avatar hidden)`;
+        const modeLbl = document.getElementById('lbl-mesh-mode');
+        if (modeLbl) modeLbl.textContent = `Preview: ${file.name.slice(0, 14)}`;
+        const statusEl = document.getElementById('status-text');
+        if (statusEl) statusEl.textContent = `Previewing external GLB: ${file.name} (${state.importedGlbMeshes.length} meshes; studio avatar hidden — click Clear .GLB to restore)`;
         updatePolyCounter();
-        showToast(`✅ Imported ${file.name} (procedural avatar hidden)`);
+        showToast(`✅ Previewing ${file.name} (studio meshes hidden; click Clear .GLB to restore)`);
         URL.revokeObjectURL(url);
       }).catch((err) => {
-        showToast(`⚠️ Could not parse ${file.name}: ${err.message || 'Check format'}`);
+        console.error('[import-glb]', err);
+        const statusEl = document.getElementById('status-text');
+        if (statusEl) statusEl.textContent = `⚠️ Could not preview ${file.name}. Choose a valid .glb or .gltf file and try again.`;
+        showToast(`⚠️ Could not load ${file.name} — choose a valid .glb or .gltf file`);
         URL.revokeObjectURL(url);
       });
     }
@@ -4887,6 +4919,10 @@
       document.getElementById('btn-import-glb').addEventListener('click', () => {
         fileInput.click();
       });
+      const clearGlbBtn = document.getElementById('btn-clear-glb');
+      if (clearGlbBtn) {
+        clearGlbBtn.addEventListener('click', () => clearImportedGlbPreview());
+      }
       fileInput.addEventListener('change', (e) => {
         if (e.target.files && e.target.files[0]) {
           importExternalGlbFile(e.target.files[0]);
@@ -5915,6 +5951,18 @@
         }
       });
 
+      var TELEGRAM_SEND_DATA_LIMIT = 4096;
+
+      function validateBuiltRecord(record) {
+        if (window.AFVocabulary && typeof window.AFVocabulary.validateRecord === 'function') {
+          var check = window.AFVocabulary.validateRecord(record);
+          if (!check.ok) {
+            throw new Error(check.errors.join('; '));
+          }
+        }
+        return record;
+      }
+
       var historyManager = (typeof AFHistory !== 'undefined')
         ? AFHistory.createHistoryManager({
             state: state,
@@ -6046,16 +6094,22 @@
       async function buildCode(options) {
         if (typeof window.flushPendingAvatarUpdates === 'function') window.flushPendingAvatarUpdates();
         var opts = options || {};
-        var enforceTelegramLimit = opts.enforceTelegramLimit !== false;
-        if (!enforceTelegramLimit) {
-          return await AFShareCode.encodeShareCode(recordHelper.buildRecord({ step: 1e-4, maxChars: 1000000 }));
+        var maxChars = typeof opts.maxChars === 'number'
+          ? opts.maxChars
+          : (opts.enforceTelegramLimit === true ? TELEGRAM_SEND_DATA_LIMIT : null);
+        if (maxChars === null) {
+          var fullRecord = validateBuiltRecord(recordHelper.buildRecord({ step: 1e-4, maxChars: 1000000 }));
+          return await AFShareCode.encodeShareCode(fullRecord);
         }
-        var coarseSteps = [2e-4, 5e-4, 1e-3, 2e-3, 5e-3, 1e-2, 2e-2, 5e-2, 1e-1];
-        var code = await AFShareCode.encodeShareCode(recordHelper.buildRecord());
-        for (var i = 0; code.length > 4096 && i < coarseSteps.length; i++) {
-          code = await AFShareCode.encodeShareCode(recordHelper.buildRecord({ step: coarseSteps[i] }));
+        var record = validateBuiltRecord(recordHelper.buildRecord());
+        var code = await AFShareCode.encodeShareCode(record);
+        if (code.length > maxChars) {
+          var coarseSteps = [2e-4, 5e-4, 1e-3, 2e-3, 5e-3, 1e-2, 2e-2, 5e-2, 1e-1];
+          for (var i = 0; code.length > maxChars && i < coarseSteps.length; i++) {
+            var coarseRec = validateBuiltRecord(recordHelper.buildRecord({ step: coarseSteps[i] }));
+            code = await AFShareCode.encodeShareCode(coarseRec);
+          }
         }
-        if (code.length > 4096) throw new Error('share code exceeds Telegram sendData limit — use Copy share code or Save .afchar.json');
         return code;
       }
 
@@ -6143,13 +6197,29 @@
             tg.MainButton.onClick(async function () {
               try {
                 tg.MainButton.showProgress(false);
-                if (historyManager) historyManager.flushAutosave();
-                var code = await buildCode({ enforceTelegramLimit: true });
+                var code = await buildCode({ maxChars: TELEGRAM_SEND_DATA_LIMIT });
                 tg.MainButton.hideProgress();
+                if (code.length > TELEGRAM_SEND_DATA_LIMIT) {
+                  var msg = '⚠️ Sculpted share code is ' + code.length + ' chars (Telegram limit is ' + TELEGRAM_SEND_DATA_LIMIT + '). Download .afchar.json with "Save .afchar.json" or use "Copy share code" instead.';
+                  var statusEl = document.getElementById('status-text');
+                  if (statusEl) statusEl.textContent = msg;
+                  var hintEl = document.getElementById('af-save-hint');
+                  if (hintEl) hintEl.textContent = msg;
+                  toast(msg, {
+                    actionLabel: 'Download .afchar.json',
+                    onAction: downloadAfcharJson,
+                    duration: 6500
+                  });
+                  return;
+                }
+                if (historyManager) historyManager.flushAutosave();
                 tg.sendData(code); /* bot receives web_app_data, saves, replies */
               } catch (err) {
                 tg.MainButton.hideProgress();
-                toast('⛔ Save failed: ' + err.message, {
+                var errMsg = '⛔ Save blocked before closing: ' + (err && err.message ? err.message : 'fix invalid sliders and try again');
+                var statusEl = document.getElementById('status-text');
+                if (statusEl) statusEl.textContent = errMsg;
+                toast(errMsg, {
                   actionLabel: 'Download .afchar.json',
                   onAction: downloadAfcharJson,
                   duration: 6500
