@@ -108,10 +108,10 @@ class GLBError(Exception):
     pass
 
 
-def parse_glb(path):
-    """Return (gltf_json_dict, bin_bytes). Raises GLBError on bad structure."""
-    with open(path, "rb") as f:
-        data = f.read()
+def parse_glb_bytes(data):
+    """Return (gltf_json_dict, bin_bytes) from raw GLB bytes. Raises GLBError on bad structure."""
+    if not isinstance(data, bytes):
+        data = bytes(data)
     if len(data) < 20:
         raise GLBError("file too small for GLB header")
     magic, version, length = struct.unpack_from("<III", data, 0)
@@ -144,6 +144,28 @@ def parse_glb(path):
     return gltf, binbuf
 
 
+def parse_glb(path):
+    """Return (gltf_json_dict, bin_bytes). Raises GLBError on bad structure."""
+    with open(path, "rb") as f:
+        return parse_glb_bytes(f.read())
+
+
+def read_buffer_view(gltf, binbuf, bv_idx):
+    """Return raw bytes for bufferView ``bv_idx`` from the BIN chunk."""
+    bvs = gltf.get("bufferViews", [])
+    if isinstance(bv_idx, bool) or not isinstance(bv_idx, int) or not (0 <= bv_idx < len(bvs)):
+        raise GLBError(f"bufferView {bv_idx}: index out of range")
+    bv = bvs[bv_idx]
+    if bv.get("buffer", 0) != 0:
+        raise GLBError(f"bufferView {bv_idx}: external buffer (not a self-contained GLB)")
+    start = bv.get("byteOffset", 0)
+    length = bv["byteLength"]
+    end = start + length
+    if start < 0 or length < 0 or end > len(binbuf):
+        raise GLBError(f"bufferView {bv_idx}: overruns BIN chunk")
+    return binbuf[start:end]
+
+
 def read_accessor(gltf, binbuf, idx):
     """Read an accessor into a numpy array shaped (count, ncomp)."""
     acc = gltf["accessors"][idx]
@@ -170,14 +192,17 @@ def read_accessor(gltf, binbuf, idx):
                             offset=start)
     else:
         # Interleaved: gather element by element via strided view.
-        need = start + stride * (count - 1) + elem
-        if need > len(binbuf):
-            raise GLBError(f"accessor {idx}: overruns BIN chunk (strided)")
-        base = np.frombuffer(binbuf, dtype=np.uint8,
-                             count=stride * count, offset=start)
-        arr = np.lib.stride_tricks.as_strided(
-            base, shape=(count, stride), strides=(stride, 1))
-        arr = arr[:, :elem].copy().view(dtype).reshape(count * ncomp)
+        if count == 0:
+            arr = np.empty(0, dtype=dtype)
+        else:
+            span = stride * (count - 1) + elem
+            if start + span > len(binbuf):
+                raise GLBError(f"accessor {idx}: overruns BIN chunk (strided)")
+            base = np.frombuffer(binbuf, dtype=np.uint8,
+                                 count=span, offset=start)
+            arr = np.lib.stride_tricks.as_strided(
+                base, shape=(count, elem), strides=(stride, 1))
+            arr = arr.copy().view(dtype).reshape(count * ncomp)
     arr = arr.reshape(count, ncomp)
     if acc.get("normalized"):
         info = np.iinfo(dtype) if np.issubdtype(dtype, np.integer) else None
@@ -1193,7 +1218,7 @@ def validate(path, role="avatar", reference=None):
             total_welded_verts += w_rep["welded_vertices"]
             label_s = str(label)
             is_attached_modular_part = (
-                "body" in node_name_set
+                ("body" in node_name_set or "AnthroForgeRig" in node_name_set)
                 and "__" in label_s
                 and not label_s.endswith("__body")
             )

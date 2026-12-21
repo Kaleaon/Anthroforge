@@ -291,7 +291,7 @@ def test_export_run_rejects_fbx_without_writing_file(tmp_path):
     err = result["error"]
     assert err["code"] == "BAD_INPUT"
     assert "fbx" in err["message"].lower()
-    assert err["details"]["supported_formats"] == ["glb"]
+    assert err["details"]["supported_formats"] == ["glb", "stl"]
     assert err["retryable"] is False
     assert err["suggestion"]
     assert not fbx_path.exists()

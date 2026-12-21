@@ -8,14 +8,20 @@ see FUR_ATLAS.md) into the AF-FUR-2048 atlas: 4x2 grid of 512x1024 cells,
 16 px dilation pad inside every cell, 8 semantic slots. Also emits the
 layout JSON and a UV-remapped LOD0 GLB (single material, single texture).
 """
-import json, struct
+import json
+import sys
 from io import BytesIO
 from pathlib import Path
 
 import numpy as np
 from PIL import Image, ImageFilter
 
-ROOT = Path("/home/hatch/workspace/anthroforge-v2")
+_SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_DIR))
+from remap_glb import remap_atlas_glb  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[3]
 SRC = ROOT / "fur-prototype"
 OUT = ROOT / "fur-craft" / "a13-atlas"
 OUT.mkdir(parents=True, exist_ok=True)
@@ -187,87 +193,13 @@ meta = {
 print("layout saved")
 
 # ---------- remap LOD0 GLB to the atlas ----------
+# Embed the authoring PNG unchanged: glTF v = 1 - row/H is a UV-space
+# convention while the sampler reads image rows top-first.
+atlas_png_buf = BytesIO()
+atlas_img.save(atlas_png_buf, format="PNG")
+atlas_png_bytes = atlas_png_buf.getvalue()
+
 src_glb = (SRC / "fur_cards_lod0.glb").read_bytes()
-jlen = struct.unpack("<I", src_glb[12:16])[0]
-g = json.loads(src_glb[20:20 + jlen])
-bin_off = 20 + jlen + 8
-old_bin = src_glb[bin_off:]
-
-def view_bytes(bvi):
-    bv = g["bufferViews"][bvi]
-    off = bv.get("byteOffset", 0)
-    return old_bin[off:off + bv["byteLength"]]
-
-# flipped atlas for embedding (glTF v origin): embed the authoring PNG as-is is
-# NOT flipped -- glTF v = 1 - row/H is a UV-space statement; the sampler reads
-# image rows top-first, so the PNG bytes go in unchanged.
-buf = BytesIO(atlas_img.tobytes())  # placeholder, replaced below
-atlas_png_bytes = BytesIO()
-atlas_img.save(atlas_png_bytes, format="PNG")
-atlas_png_bytes = atlas_png_bytes.getvalue()
-
-new_views, new_bin = [], bytearray()
-view_map = {}
-def add_view(payload, target=None):
-    while len(new_bin) % 4:
-        new_bin.extend(b"\x00")
-    nv = {"buffer": 0, "byteOffset": len(new_bin), "byteLength": len(payload)}
-    if target is not None:
-        nv["target"] = target
-    new_bin.extend(payload)
-    new_views.append(nv)
-    return len(new_views) - 1
-
-slot_for_mat = {0: 0, 1: 1}   # FurCardA -> slot 0, FurCardB -> slot 1
-for mesh in g["meshes"]:
-    for prim in mesh["primitives"]:
-        slot = slot_for_mat[prim["material"]]
-        u0, v0, u1, v1 = layout[slot]["uv_gltf"]   # v0=tip edge, v1=root edge
-        ai = prim["attributes"]["TEXCOORD_0"]
-        acc = g["accessors"][ai]
-        payload = bytearray(view_bytes(acc["bufferView"]))
-        aoff = acc.get("byteOffset", 0)
-        uv = np.frombuffer(bytes(payload[aoff:aoff + acc["count"] * 8]), dtype="<f4").reshape(-1, 2).copy()
-        uv[:, 0] = u0 + uv[:, 0] * (u1 - u0)
-        uv[:, 1] = v0 + uv[:, 1] * (v1 - v0)     # orig v=1 (root) -> v1 (root edge) ✓
-        payload[aoff:aoff + acc["count"] * 8] = uv.astype("<f4").tobytes()
-        view_map[acc["bufferView"]] = (bytes(payload), g["bufferViews"][acc["bufferView"]].get("target"))
-
-# copy every non-image bufferView (with the UV ones replaced), remap indices
-img_views = {g["images"][i]["bufferView"] for i in range(len(g["images"]))}
-for bvi, bv in enumerate(g["bufferViews"]):
-    if bvi in img_views:
-        view_map[bvi] = None
-        continue
-    if bvi not in view_map:
-        view_map[bvi] = (view_bytes(bvi), bv.get("target"))
-for bvi in range(len(g["bufferViews"])):
-    if view_map[bvi] is not None:
-        payload, target = view_map[bvi]
-        view_map[bvi] = add_view(payload, target)
-atlas_view = add_view(atlas_png_bytes)
-
-for acc in g["accessors"]:
-    acc["bufferView"] = view_map[acc["bufferView"]]
-g["bufferViews"] = new_views
-g["buffers"] = [{"byteLength": len(new_bin)}]
-g["images"] = [{"bufferView": atlas_view, "mimeType": "image/png", "name": "fur_atlas_2048"}]
-g["textures"] = [{"sampler": 0, "source": 0}]
-g["materials"] = [{
-    "name": "FurCardAtlas", "doubleSided": True, "alphaMode": "BLEND",
-    "pbrMetallicRoughness": {"baseColorTexture": {"index": 0}, "metallicFactor": 0.0, "roughnessFactor": 0.85},
-}]
-for mesh in g["meshes"]:
-    for prim in mesh["primitives"]:
-        prim["material"] = 0
-
-json_bytes = json.dumps(g).encode()
-while len(json_bytes) % 4:
-    json_bytes += b" "
-while len(new_bin) % 4:
-    new_bin.extend(b"\x00")
-out = bytearray(b"glTF" + struct.pack("<II", 2, 12 + 8 + len(json_bytes) + 8 + len(new_bin)))
-out += struct.pack("<I", len(json_bytes)) + b"JSON" + json_bytes
-out += struct.pack("<I", len(new_bin)) + b"BIN\x00" + new_bin
-(OUT / "fur_cards_lod0_atlas.glb").write_bytes(bytes(out))
+out = remap_atlas_glb(src_glb, layout, atlas_png_bytes)
+(OUT / "fur_cards_lod0_atlas.glb").write_bytes(out)
 print("remapped GLB saved:", len(out), "bytes (orig", len(src_glb), ")")
