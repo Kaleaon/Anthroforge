@@ -288,7 +288,9 @@
       workRings = nextRings;
     }
 
-    var totalVerts = numRings * ringLen;
+    var capEnds = !!opts.capEnds;
+    var sideVerts = numRings * ringLen;
+    var totalVerts = sideVerts + (capEnds ? 2 : 0);
     var positions = new Float32Array(totalVerts * 3);
     var uvs = new Float32Array(totalVerts * 2);
     var ringCentroids = new Float32Array(numRings * 3);
@@ -310,8 +312,27 @@
       ringCentroids[ri * 3 + 2] = cz / ringLen;
     }
 
+    var startCapIdx = sideVerts;
+    var endCapIdx = sideVerts + 1;
+    if (capEnds) {
+      positions[startCapIdx * 3] = ringCentroids[0];
+      positions[startCapIdx * 3 + 1] = ringCentroids[1];
+      positions[startCapIdx * 3 + 2] = ringCentroids[2];
+      uvs[startCapIdx * 2] = 0.5;
+      uvs[startCapIdx * 2 + 1] = 0.0;
+
+      var lastRingOff = (numRings - 1) * 3;
+      positions[endCapIdx * 3] = ringCentroids[lastRingOff];
+      positions[endCapIdx * 3 + 1] = ringCentroids[lastRingOff + 1];
+      positions[endCapIdx * 3 + 2] = ringCentroids[lastRingOff + 2];
+      uvs[endCapIdx * 2] = 0.5;
+      uvs[endCapIdx * 2 + 1] = 1.0;
+    }
+
     // Welded single-manifold triangulation with X-mirrored quad diagonals
-    var indices = new Uint32Array((numRings - 1) * ringLen * 6);
+    var sideIndexCount = (numRings - 1) * ringLen * 6;
+    var capIndexCount = capEnds ? ringLen * 6 : 0;
+    var indices = new Uint32Array(sideIndexCount + capIndexCount);
     var ptr = 0;
     for (var si = 0; si < numRings - 1; si++) {
       for (var sj = 0; sj < ringLen; sj++) {
@@ -334,12 +355,31 @@
       }
     }
 
+    if (capEnds) {
+      // Match the side-strip half-edge winding: ring 0 side uses (v00 -> v01) or (v01 -> v00),
+      // so cap ring 0 traverses (v00, v01, startCapIdx) and ring N-1 traverses (v11, v10, endCapIdx).
+      // Any global radial flip below reverses both sides and caps consistently.
+      var lastRingStart = (numRings - 1) * ringLen;
+      for (var cj = 0; cj < ringLen; cj++) {
+        var cjNext = (cj + 1) % ringLen;
+        indices[ptr++] = cj;
+        indices[ptr++] = cjNext;
+        indices[ptr++] = startCapIdx;
+      }
+      for (var ej = 0; ej < ringLen; ej++) {
+        var ejNext = (ej + 1) % ringLen;
+        indices[ptr++] = lastRingStart + ejNext;
+        indices[ptr++] = lastRingStart + ej;
+        indices[ptr++] = endCapIdx;
+      }
+    }
+
     var normals = new Float32Array(totalVerts * 3);
     computeNormalsInto(positions, indices, normals);
 
     // Guarantee outward-pointing normals across all vertical/horizontal/inverted lofts
     var radialDot = 0;
-    for (var rv = 0; rv < totalVerts; rv++) {
+    for (var rv = 0; rv < sideVerts; rv++) {
       var rGroup = Math.floor(rv / ringLen);
       var rx = positions[rv * 3] - ringCentroids[rGroup * 3];
       var ry = positions[rv * 3 + 1] - ringCentroids[rGroup * 3 + 1];
@@ -361,7 +401,7 @@
       var px = positions[vi * 3];
       var py = positions[vi * 3 + 1];
       var pz = positions[vi * 3 + 2];
-      var ringIdx = Math.floor(vi / ringLen);
+      var ringIdx = vi < sideVerts ? Math.floor(vi / ringLen) : (vi === startCapIdx ? 0 : numRings - 1);
       var vNorm = ringIdx / Math.max(1, numRings - 1);
 
       var wS = 0;
@@ -1155,6 +1195,12 @@
       };
     }
     if (!state.headSculpt || typeof state.headSculpt !== 'object') state.headSculpt = {};
+    if (!state.headSculptTiers || typeof state.headSculptTiers !== 'object') {
+      state.headSculptTiers = { high: {}, base: {} };
+    } else {
+      if (!state.headSculptTiers.high || typeof state.headSculptTiers.high !== 'object') state.headSculptTiers.high = {};
+      if (!state.headSculptTiers.base || typeof state.headSculptTiers.base !== 'object') state.headSculptTiers.base = {};
+    }
     if (typeof state.sculptEnabled !== 'boolean') state.sculptEnabled = false;
     state.sculptTool = resolveTool(state.sculptTool || 'clay_strips');
     if (typeof state.sculptRadius !== 'number') state.sculptRadius = 0.10;
@@ -1175,6 +1221,24 @@
     var boneHierarchy = config.boneHierarchy || [];
     var onSelectBone = config.onSelectBone || function () {};
     var onToast = config.onToast || function () {};
+    var onStrokeCommit = config.onStrokeCommit || function () {};
+
+    function getSubdTier() {
+      return state.highSubD ? 'high' : 'base';
+    }
+
+    function ensureHeadSculptTiers() {
+      if (!state.headSculptTiers || typeof state.headSculptTiers !== 'object') {
+        state.headSculptTiers = { high: {}, base: {} };
+      }
+      if (!state.headSculptTiers.high || typeof state.headSculptTiers.high !== 'object') {
+        state.headSculptTiers.high = {};
+      }
+      if (!state.headSculptTiers.base || typeof state.headSculptTiers.base !== 'object') {
+        state.headSculptTiers.base = {};
+      }
+      return state.headSculptTiers;
+    }
 
     var numBones = Math.max(1, boneHierarchy.length);
     var invBindMatrices = new Float32Array(numBones * 16);
@@ -1549,7 +1613,10 @@
         mesh.metadata.sculptKey = sculptKey;
         mesh.metadata.bindPositions = cache.basePositions;
 
-        var saved = state.headSculpt && state.headSculpt[sculptKey];
+        var tier = getSubdTier();
+        var tiers = ensureHeadSculptTiers();
+        var tierSaved = tiers[tier] && tiers[tier][sculptKey];
+        var saved = tierSaved || (state.headSculpt && state.headSculpt[sculptKey]);
         if (!saved && sculptKey !== mesh.name && state.headSculpt && state.headSculpt[mesh.name]) {
           saved = state.headSculpt[mesh.name];
         }
@@ -1577,6 +1644,7 @@
                 denseOffsets[u] = (positions[u] - cache.basePositions[u]) / hScale;
               }
               state.headSculpt[sculptKey] = denseOffsets;
+              tiers[tier][sculptKey] = new Float32Array(denseOffsets);
             }
             mesh.updateVerticesData(BABYLON.VertexBuffer.PositionKind, positions, true);
             computeNormalsInto(positions, cache.indices, cache.workNormals);
@@ -1641,6 +1709,9 @@
       var cache = mesh.metadata && mesh.metadata.sculptCache;
       var sculptKey = (mesh.metadata && mesh.metadata.sculptKey) || getSculptKey(mesh.name);
       var existingOffsets = state.headSculpt && state.headSculpt[sculptKey];
+      var tier = getSubdTier();
+      var tiers = ensureHeadSculptTiers();
+      var existingTierOffsets = tiers[tier] && tiers[tier][sculptKey];
       var clonedOffsets = null;
       if (existingOffsets) {
         if (ArrayBuffer.isView(existingOffsets)) {
@@ -1651,12 +1722,24 @@
           clonedOffsets = expandSavedOffsets(existingOffsets, pos.length);
         }
       }
+      var clonedTierOffsets = null;
+      if (existingTierOffsets) {
+        if (ArrayBuffer.isView(existingTierOffsets)) {
+          clonedTierOffsets = new Float32Array(existingTierOffsets);
+        } else if (Array.isArray(existingTierOffsets)) {
+          clonedTierOffsets = Float32Array.from(existingTierOffsets);
+        } else {
+          clonedTierOffsets = expandSavedOffsets(existingTierOffsets, pos.length);
+        }
+      }
       return {
         name: mesh.name,
         sculptKey: sculptKey,
+        tier: tier,
         mesh: mesh,
         positions: new Float32Array(pos),
         offsets: clonedOffsets,
+        tierOffsets: clonedTierOffsets,
         mask: cache && cache.sculptMask ? new Float32Array(cache.sculptMask) : null
       };
     }
@@ -1688,10 +1771,24 @@
             if (isFinite(restoredOffsets[k]) && Math.abs(restoredOffsets[k]) > SPARSE_DELTA_EPS) { hasAny = true; break; }
           }
         }
+        var tiers = ensureHeadSculptTiers();
+        var itemTier = item.tier || getSubdTier();
         if (hasAny) {
           state.headSculpt[sculptKey] = restoredOffsets;
         } else {
           delete state.headSculpt[sculptKey];
+        }
+        var restoredTierOffsets = item.tierOffsets ? new Float32Array(item.tierOffsets) : null;
+        var hasTierAny = false;
+        if (restoredTierOffsets) {
+          for (var tk = 0; tk < restoredTierOffsets.length; tk++) {
+            if (isFinite(restoredTierOffsets[tk]) && Math.abs(restoredTierOffsets[tk]) > SPARSE_DELTA_EPS) { hasTierAny = true; break; }
+          }
+        }
+        if (hasTierAny) {
+          tiers[itemTier][sculptKey] = restoredTierOffsets;
+        } else if (tiers[itemTier]) {
+          delete tiers[itemTier][sculptKey];
         }
 
         if (mesh) {
@@ -1751,6 +1848,7 @@
       if (snaps.length) {
         state.sculptUndo.push({ snapshots: snaps });
         if (state.sculptUndo.length > MAX_UNDO_STEPS) state.sculptUndo.shift();
+        onStrokeCommit('sculpt_clear_mask');
       }
       setStatusText('Cleared .sculpt_mask weights across facial meshes.');
     }
@@ -1773,14 +1871,22 @@
         state.sculptUndo.push({ snapshots: snaps });
         if (state.sculptUndo.length > MAX_UNDO_STEPS) state.sculptUndo.shift();
       }
+      var tiers = ensureHeadSculptTiers();
       if (state.equipped && state.equipped.head) {
         var activePrefix = state.equipped.head + ':';
         Object.keys(state.headSculpt || {}).forEach(function (k) {
           if (k.indexOf(activePrefix) === 0 || k.indexOf(':') < 0) delete state.headSculpt[k];
         });
+        ['high', 'base'].forEach(function (t) {
+          Object.keys(tiers[t] || {}).forEach(function (k) {
+            if (k.indexOf(activePrefix) === 0 || k.indexOf(':') < 0) delete tiers[t][k];
+          });
+        });
       } else {
         state.headSculpt = {};
+        state.headSculptTiers = { high: {}, base: {} };
       }
+      onStrokeCommit('sculpt_reset');
       setStatusText('Reset sculpted head offsets to base anatomy.');
     }
 
@@ -2136,6 +2242,9 @@
         var delta = (positions[oi] - cache.basePositions[oi]) / hScale;
         offsets[oi] = isFinite(delta) ? delta : 0;
       }
+      var activeTier = getSubdTier();
+      var tiersMap = ensureHeadSculptTiers();
+      tiersMap[activeTier][sculptKey] = new Float32Array(offsets);
 
       mesh.updateVerticesData(BABYLON.VertexBuffer.PositionKind, positions, true);
       computeNormalsInto(positions, cache.indices, cache.workNormals);
@@ -2259,7 +2368,8 @@
             applyBrushTick(moveHit);
           }
         } else if (pType === BABYLON.PointerEventTypes.POINTERUP || pType === BABYLON.PointerEventTypes.POINTERDOUBLETAP) {
-          if (strokeState.open) {
+          var wasOpen = strokeState.open;
+          if (wasOpen) {
             var camUp = getCamera ? getCamera() : null;
             var canvas = getCanvas ? getCanvas() : null;
             if (camUp && canvas) camUp.attachControl(canvas, true);
@@ -2268,6 +2378,9 @@
           strokeState.activeMesh = null;
           strokeState.prevBindPoint = null;
           strokeState.prevWorldPoint = null;
+          if (wasOpen) {
+            onStrokeCommit('sculpt_stroke');
+          }
         }
       });
     }

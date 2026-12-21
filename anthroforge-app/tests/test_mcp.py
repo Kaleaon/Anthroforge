@@ -25,6 +25,9 @@ EXPECTED_LIVE_TOOLS = {
     "validate_character",
     "export_run",
     "sliders_set",
+    "character_save",
+    "undo",
+    "redo",
 }
 
 
@@ -219,6 +222,50 @@ def test_phase1_preset_apply_and_blend_set():
     assert poles["character"]["species_preset"]["blend_poles"] == {"sen": 0.5, "pyn": 0.5}
 
 
+def test_character_save_undo_and_redo_live(tmp_path):
+    from core.character import Character
+    from core.journal import journal_path_for
+
+    char_path = tmp_path / "mcp_hero.afchar.json"
+    v1 = {
+        "format": "anthroforge.character",
+        "version": 1,
+        "id": "chr_00000000000000000000000042",
+        "name": "Hero v1",
+        "sliders": {"body.belly.protrusion": 0.2},
+    }
+    v2 = {
+        "format": "anthroforge.character",
+        "version": 1,
+        "id": "chr_00000000000000000000000042",
+        "name": "Hero v2",
+        "sliders": {"body.belly.protrusion": 0.75},
+    }
+
+    s1 = server.call_tool("character_save", {"path": str(char_path), "character": v1, "label": "v1"})
+    assert s1["ok"] is True
+    assert s1["can_undo"] is False
+    assert char_path.is_file()
+    assert journal_path_for(char_path).is_file()
+
+    s2 = server.call_tool("character_save", {"path": str(char_path), "character": v2, "label": "v2"})
+    assert s2["ok"] is True
+    assert s2["can_undo"] is True
+    assert Character.load(char_path).name == "Hero v2"
+
+    u1 = server.call_tool("undo", {"path": str(char_path)})
+    assert u1["ok"] is True
+    assert u1["changed"] is True
+    assert u1["character"]["name"] == "Hero v1"
+    assert Character.load(char_path).sliders["body.belly.protrusion"] == 0.2
+
+    r1 = server.call_tool("redo", {"path": str(char_path)})
+    assert r1["ok"] is True
+    assert r1["changed"] is True
+    assert r1["character"]["name"] == "Hero v2"
+    assert Character.load(char_path).sliders["body.belly.protrusion"] == 0.75
+
+
 def test_sliders_set_live_stateful():
     sid = "mcp-test-session-1"
     res1 = server.call_tool("sliders_set", {
@@ -286,7 +333,7 @@ def test_export_run_rejects_fbx_without_writing_file(tmp_path):
     err = result["error"]
     assert err["code"] == "BAD_INPUT"
     assert "fbx" in err["message"].lower()
-    assert err["details"]["supported_formats"] == ["glb"]
+    assert err["details"]["supported_formats"] == ["glb", "stl"]
     assert err["retryable"] is False
     assert err["suggestion"]
     assert not fbx_path.exists()
@@ -374,7 +421,7 @@ def test_web_saved_character_validates_and_exports_preserving_identity(tmp_path)
     assert report.identity["base_body"] == "bara"
     assert report.identity["base_head"] == "web_v2"
     assert report.identity["morphs"] == {"height": 1.08}
-    assert report.identity["sos"] == {"length": 1.1}
+    assert "sos" not in report.identity
     assert report.identity["drivers"] == {"jawOpen": 10}
     assert report.identity["unmapped_sliders"] == {"bodyslide.custom_unmapped": 7}
 
