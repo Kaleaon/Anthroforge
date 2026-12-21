@@ -23,12 +23,17 @@ Skyrim-frame bases: z = up, x = lateral, y = forward, units = Skyrim units
 Run `python3 mask_tools.py demo` for the self-check used in the README.
 """
 import json
-import struct
 import sys
+from pathlib import Path
 
 import numpy as np
 from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import dijkstra
+
+_QA_DIR = Path(__file__).resolve().parents[1] / "qa-gauntlet"
+if str(_QA_DIR) not in sys.path:
+    sys.path.insert(0, str(_QA_DIR))
+from validate_glb import GLBError, parse_glb, read_accessor  # noqa: E402
 
 SKYRIM_UNIT_M = 0.01428  # [L] MAKEHUMAN_OMNIVERSAL.md §6.1
 
@@ -53,28 +58,10 @@ def read_glb(path):
     Returns {mesh_name: (V float64 [n,3], F int64 [m,3])} keyed by NODE name
     when present (nodes name the logical part: Head, Jaw, ...), else mesh name.
     """
-    raw = open(path, "rb").read()
-    if raw[:4] != b"glTF":
-        raise ValueError(f"not a GLB: {path}")
-    jlen, = struct.unpack_from("<I", raw, 12)
-    js = json.loads(raw[20:20 + jlen])
-    off = 20 + jlen
-    blen, = struct.unpack_from("<I", raw, off)
-    bin_ = raw[off + 8:off + 8 + blen]
-
-    def accessor(ai):
-        a = js["accessors"][ai]
-        bv = js["bufferViews"][a["bufferView"]]
-        o = bv.get("byteOffset", 0) + a.get("byteOffset", 0)
-        n = a["count"]
-        ct, ty = a["componentType"], a["type"]
-        if ty == "VEC3" and ct == 5126:
-            return np.frombuffer(bin_, "<f4", n * 3, o).reshape(n, 3).astype(np.float64)
-        if ty == "SCALAR" and ct == 5125:
-            return np.frombuffer(bin_, "<u4", n, o).astype(np.int64)
-        if ty == "SCALAR" and ct == 5123:
-            return np.frombuffer(bin_, "<u2", n, o).astype(np.int64)
-        raise ValueError(f"unsupported accessor {ty}/{ct}")
+    try:
+        js, bin_ = parse_glb(path)
+    except GLBError as exc:
+        raise ValueError(f"not a GLB: {path}: {exc}") from exc
 
     node_mesh = {}
     for node in js.get("nodes", []):
@@ -83,8 +70,11 @@ def read_glb(path):
     out = {}
     for mi, m in enumerate(js["meshes"]):
         pr = m["primitives"][0]
-        V = accessor(pr["attributes"]["POSITION"])
-        F = accessor(pr["indices"]).reshape(-1, 3)
+        try:
+            V = read_accessor(js, bin_, pr["attributes"]["POSITION"]).astype(np.float64)
+            F = read_accessor(js, bin_, pr["indices"]).reshape(-1, 3).astype(np.int64)
+        except GLBError as exc:
+            raise ValueError(str(exc)) from exc
         out[node_mesh.get(mi, m.get("name", f"mesh{mi:d}"))] = (V, F)
     return out
 
