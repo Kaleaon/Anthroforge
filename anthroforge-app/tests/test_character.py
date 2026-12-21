@@ -114,3 +114,28 @@ def test_pose_round_trip_sparse_and_validation(tmp_path):
             "pose": {"stance": ""},
         })
 
+
+def test_save_is_atomic_and_preserves_prior_file_on_interrupted_write(tmp_path, monkeypatch):
+    import os
+
+    target = tmp_path / "hero.afchar.json"
+    original = sample_character()
+    original.save(target)
+    original_bytes = target.read_bytes()
+
+    updated = sample_character()
+    updated.name = "Modified Orc"
+    updated.sliders["body.belly.protrusion"] = 0.95
+
+    def fail_replace(src, dst):
+        raise OSError("simulated power loss during os.replace")
+
+    monkeypatch.setattr(os, "replace", fail_replace)
+    with pytest.raises(OSError, match="simulated power loss"):
+        updated.save(target)
+
+    # Prior file is byte-for-byte intact and no leftover .tmp files remain.
+    assert target.read_bytes() == original_bytes
+    assert Character.load(target).name == "Test Orc"
+    assert list(tmp_path.glob("*.tmp")) == []
+

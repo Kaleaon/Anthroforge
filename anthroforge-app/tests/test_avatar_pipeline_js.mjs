@@ -157,5 +157,21 @@ assert.match(miniHtml, /<script\s+src=["']avatar_pipeline\.js["']\s*><\/script>/
 assert.ok(!v2Html.includes("new BABYLON.TransformNode('bone_'"), 'v2 HTML must not emit bone_ TransformNodes');
 assert.ok(!miniHtml.includes("new BABYLON.TransformNode('bone_'"), 'Miniapp HTML must not emit bone_ TransformNodes');
 
+// 8. SFW exports strip all 6 genital bones by default; adult opt-in retains them; SFW gate blocks leaked genital bones
+assert.equal(pc.report.stats.adult_rig_included, false);
+assert.deepEqual(pc.report.stats.leaked_genital_bones, []);
+assert.equal(pc.report.stats.bones, Pipeline.CANONICAL_BONE_HIERARCHY.length - Pipeline.GENITAL_BONE_NAMES.length);
+const adultPc = Pipeline.compileAvatarBinary(meshes, rigNodes, Pipeline.CANONICAL_BONE_HIERARCHY, {
+  profile: 'vrchat-pc',
+  title: 'Test Fox Adult PC',
+  includeAdultRig: true,
+});
+assert.equal(adultPc.report.passed, true, `Adult PC failed: ${adultPc.report.blocking_errors.join('; ')}`);
+assert.equal(adultPc.report.stats.adult_rig_included, true);
+assert.equal(adultPc.report.stats.bones, Pipeline.CANONICAL_BONE_HIERARCHY.length);
+const leakedCheck = Pipeline.validateExportBinary(adultPc.buffer, 'vrchat-pc', { includeAdultRig: false });
+assert.equal(leakedCheck.blocked, true);
+assert.ok(leakedCheck.blocking_errors.some(e => e.includes('SFW export contains genital bones')));
+
 engine.dispose();
 console.log('test_avatar_pipeline_js: all checks passed');

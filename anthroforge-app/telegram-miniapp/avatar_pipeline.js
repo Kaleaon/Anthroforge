@@ -103,6 +103,9 @@
     ['Gen04', 'Gen03', [0, 0.01, 0.05]]
   ];
 
+  var GENITAL_BONE_NAMES = ['GenBase', 'GenScrot', 'Gen01', 'Gen02', 'Gen03', 'Gen04'];
+  var GENITAL_BONE_SET = new Set(GENITAL_BONE_NAMES);
+
   var CANONICAL_BONE_HIERARCHY = [{ name: 'Root', parent: null, pos: [0, 0, 0] }]
     .concat(HUMANOID_54_SPEC.map(function (s) { return { name: s[0], parent: s[2], pos: s[3].slice() }; }))
     .concat(EXTRA_BONES_SPEC.map(function (s) { return { name: s[0], parent: s[1], pos: s[2].slice() }; }));
@@ -405,7 +408,7 @@
     return /(head|jaw|ear|eye|snout|muzzle|rhinarium|beak|visor|cowl|cheek|tooth|fang|mouth|tongue|brow)/i.test(mesh.name || '');
   }
 
-  function extractBabylonMeshData(mesh, boneIndexMap, fallbackBoneIdx) {
+  function extractBabylonMeshData(mesh, boneIndexMap, fallbackBoneIdx, maxBoneCount) {
     var pos = mesh.getVerticesData('position');
     var idx = mesh.getIndices();
     if (!pos || !idx || !pos.length || !idx.length) return null;
@@ -454,6 +457,10 @@
           var w = jWgt[i * 4 + k];
           if (!Number.isFinite(w) || w < 0) w = 0;
           var ji = Math.max(0, Math.round(jIdx[i * 4 + k] || 0));
+          if (maxBoneCount && ji >= maxBoneCount) {
+            ji = fallbackBoneIdx;
+            w = 0;
+          }
           outJ[i * 4 + k] = ji;
           outW[i * 4 + k] = w;
           wSum += w;
@@ -672,7 +679,11 @@
     options = options || {};
     var profile = options.profile || 'vrchat-pc';
     var title = options.title || 'AnthroForge Avatar';
-    var hierarchy = boneHierarchy || CANONICAL_BONE_HIERARCHY;
+    var includeAdultRig = Boolean(options.includeAdultRig);
+    var baseHierarchy = boneHierarchy || CANONICAL_BONE_HIERARCHY;
+    var hierarchy = includeAdultRig
+      ? baseHierarchy
+      : baseHierarchy.filter(function (b) { return !GENITAL_BONE_SET.has(b.name); });
     var boneIndexMap = {};
     hierarchy.forEach(function (b, idx) { boneIndexMap[b.name] = idx; });
 
@@ -717,7 +728,7 @@
     var headParts = [], bodyParts = [];
     var fallbackIdx = boneIndexMap.Hips !== undefined ? boneIndexMap.Hips : 0;
     for (var m = 0; m < meshes.length; m++) {
-      var ex = extractBabylonMeshData(meshes[m], boneIndexMap, fallbackIdx);
+      var ex = extractBabylonMeshData(meshes[m], boneIndexMap, fallbackIdx, hierarchy.length);
       if (!ex) continue;
       if (isHeadMeshObj(meshes[m])) headParts.push(ex);
       else bodyParts.push(ex);
@@ -1000,7 +1011,7 @@
       cursor += binChunks[ci].byteLength;
     }
 
-    var report = validateExportBinary(out, profile);
+    var report = validateExportBinary(out, profile, { includeAdultRig: includeAdultRig });
     var ext = profile === 'vrm' ? '.vrm' : '.glb';
     return {
       buffer: out,
@@ -1013,8 +1024,10 @@
   // -------------------------------------------------------------------------
   // 7. Automated Export Gate & Binary Validator
   // -------------------------------------------------------------------------
-  function validateExportBinary(arrayBuffer, profile) {
+  function validateExportBinary(arrayBuffer, profile, options) {
     profile = profile || 'vrchat-pc';
+    options = options || {};
+    var includeAdultRig = Boolean(options.includeAdultRig);
     var blocking = [];
     if (!arrayBuffer || arrayBuffer.byteLength < 28) {
       return { profile: profile, passed: false, blocked: true, blocking_errors: ['Invalid binary length'], stats: {} };
@@ -1083,6 +1096,9 @@
     var jointNames = skins.length ? (skins[0].joints || []).map(function (ji) { return String((nodes[ji] && nodes[ji].name) || ''); }) : [];
     var jointSet = new Set(jointNames);
     var prefixed = jointNames.filter(function (n) { return n.indexOf('bone_') === 0; });
+    var leakedGenital = nodes
+      .map(function (n) { return String((n && n.name) || ''); })
+      .filter(function (n) { return GENITAL_BONE_SET.has(n) || GENITAL_BONE_SET.has(n.replace(/^bone_/, '')); });
     var missingHumanoid = HUMANOID_54_BONES.filter(function (b) { return !jointSet.has(b); });
 
     var vrmExt = gltf.extensions && gltf.extensions.VRM;
@@ -1108,6 +1124,8 @@
       humanoid_54_mapped: 54 - missingHumanoid.length,
       missing_humanoid_bones: missingHumanoid,
       prefixed_joints: prefixed,
+      adult_rig_included: includeAdultRig,
+      leaked_genital_bones: leakedGenital,
       head_morphs: headMorphs,
       body_morphs: bodyMorphs,
       total_morphs: totalMorphs,
@@ -1124,6 +1142,9 @@
     if (droppedSkin > 0) blocking.push('Dropped skin weights on ' + droppedSkin + ' vertices');
     if (unnormSkin > 0) blocking.push('Unnormalized skin weights on ' + unnormSkin + ' vertices');
     if (prefixed.length) blocking.push('Joints carry forbidden bone_ prefix: ' + prefixed.slice(0, 4).join(', '));
+    if (!includeAdultRig && leakedGenital.length) {
+      blocking.push('SFW export contains genital bones: ' + leakedGenital.join(', '));
+    }
 
     var lim = PROFILE_LIMITS[profile];
     if (lim) {
@@ -1144,6 +1165,8 @@
       passed: blocking.length === 0,
       blocked: blocking.length > 0,
       blocking_errors: blocking,
+      adultRigIncluded: includeAdultRig,
+      leakedGenitalNodes: leakedGenital,
       stats: stats,
       predicted_rank_pc: predictVRChatRank(stats, 'pc'),
       predicted_rank_mobile: predictVRChatRank(stats, 'mobile')
@@ -1152,6 +1175,7 @@
 
   var api = {
     CANONICAL_BONE_HIERARCHY: CANONICAL_BONE_HIERARCHY,
+    GENITAL_BONE_NAMES: GENITAL_BONE_NAMES,
     HUMANOID_54_BONES: HUMANOID_54_BONES,
     VRM_HUMANOID_MAP: VRM_HUMANOID_MAP,
     LEGACY_BONE_ALIASES: LEGACY_BONE_ALIASES,

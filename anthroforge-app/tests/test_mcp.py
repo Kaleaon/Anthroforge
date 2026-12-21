@@ -44,7 +44,15 @@ def _web_character_dict(**overrides) -> dict:
 
 
 def test_tool_discovery_exposes_only_live_tools():
-    expected_live = {"validate_character", "export_run", "sliders_set", "pose_set"}
+    expected_live = {
+        "validate_character",
+        "export_run",
+        "sliders_set",
+        "pose_set",
+        "character_save",
+        "undo",
+        "redo",
+    }
     live_tools = server.list_tools()
     names = {t["name"] for t in live_tools}
     assert names == expected_live
@@ -170,6 +178,50 @@ def test_pose_set_live_and_all_15_presets_round_trip():
         decoded = decode_share_code(code)
         assert decoded.pose == res["pose"]
         assert Character.from_dict(res["character"]).pose == res["pose"]
+
+
+def test_character_save_undo_and_redo_live(tmp_path):
+    from core.character import Character
+    from core.journal import journal_path_for
+
+    char_path = tmp_path / "mcp_hero.afchar.json"
+    v1 = {
+        "format": "anthroforge.character",
+        "version": 1,
+        "id": "chr_00000000000000000000000042",
+        "name": "Hero v1",
+        "sliders": {"body.belly.protrusion": 0.2},
+    }
+    v2 = {
+        "format": "anthroforge.character",
+        "version": 1,
+        "id": "chr_00000000000000000000000042",
+        "name": "Hero v2",
+        "sliders": {"body.belly.protrusion": 0.75},
+    }
+
+    s1 = server.call_tool("character_save", {"path": str(char_path), "character": v1, "label": "v1"})
+    assert s1["ok"] is True
+    assert s1["can_undo"] is False
+    assert char_path.is_file()
+    assert journal_path_for(char_path).is_file()
+
+    s2 = server.call_tool("character_save", {"path": str(char_path), "character": v2, "label": "v2"})
+    assert s2["ok"] is True
+    assert s2["can_undo"] is True
+    assert Character.load(char_path).name == "Hero v2"
+
+    u1 = server.call_tool("undo", {"path": str(char_path)})
+    assert u1["ok"] is True
+    assert u1["changed"] is True
+    assert u1["character"]["name"] == "Hero v1"
+    assert Character.load(char_path).sliders["body.belly.protrusion"] == 0.2
+
+    r1 = server.call_tool("redo", {"path": str(char_path)})
+    assert r1["ok"] is True
+    assert r1["changed"] is True
+    assert r1["character"]["name"] == "Hero v2"
+    assert Character.load(char_path).sliders["body.belly.protrusion"] == 0.75
 
 
 def test_sliders_set_live_stateful():
@@ -327,7 +379,7 @@ def test_web_saved_character_validates_and_exports_preserving_identity(tmp_path)
     assert report.identity["base_body"] == "bara"
     assert report.identity["base_head"] == "web_v2"
     assert report.identity["morphs"] == {"height": 1.08}
-    assert report.identity["sos"] == {"length": 1.1}
+    assert "sos" not in report.identity
     assert report.identity["drivers"] == {"jawOpen": 10}
     assert report.identity["unmapped_sliders"] == {"bodyslide.custom_unmapped": 7}
 
@@ -425,7 +477,15 @@ def test_stdio_transport_lists_and_calls_every_live_tool(tmp_path):
 
     # 2. tools/list — only live tools advertised
     listed = responses[1]["result"]["tools"]
-    assert {t["name"] for t in listed} == {"validate_character", "export_run", "sliders_set", "pose_set"}
+    assert {t["name"] for t in listed} == {
+        "validate_character",
+        "export_run",
+        "sliders_set",
+        "pose_set",
+        "character_save",
+        "undo",
+        "redo",
+    }
 
     # 3. validate_character over stdio
     val_res = responses[2]["result"]
