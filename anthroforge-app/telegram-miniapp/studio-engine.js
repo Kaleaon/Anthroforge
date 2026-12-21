@@ -466,7 +466,8 @@
       const debugHandle = {
         state, rigNodes, BONE_HIERARCHY, GENITAL_BONE_NAMES, materials, shellFur: shellFurManager, applyLightingPreset,
         sculpt: sculptController, AFSculpt,
-        rebuildAvatarGeometry, applySpeciesPreset, importExternalGlbFile,
+        rebuildAvatarGeometry, applySpeciesPreset, importExternalGlbFile, clearImportedGlbPreview,
+        isStudioAvatarVisible: () => avatarMeshGroup.length > 0 && avatarMeshGroup.every(m => m.isVisible !== false),
         setAdultContentEnabled, hasActiveAdultPelvis, equipPart,
         clearExternalGlbModel, updateExternalModelVisibility,
         get glowLayer() { return glowLayer; },
@@ -980,7 +981,12 @@
         onBeginHeadRebuild: () => sculptController.beginHeadRebuild(),
         onFinalizeHeadGeometry: () => sculptController.finalizeHeadGeometry(),
         getAvatarMeshes: () => avatarMeshGroup,
-        setAvatarMeshes: (next) => { avatarMeshGroup = next; },
+        setAvatarMeshes: (next) => {
+          avatarMeshGroup = next;
+          if (state.importedGlbMeshes.length > 0) {
+            setStudioAvatarVisible(false);
+          }
+        },
         attachPartMesh,
         refreshSkeletonBindPose,
         updateMaterialsFromState,
@@ -2361,6 +2367,8 @@
       updateBoneOverlayVisibility();
       const bar = document.getElementById('external-model-bar');
       if (bar) bar.classList.toggle('hidden', !hasExternal);
+      const clearBtn = document.getElementById('btn-clear-glb');
+      if (clearBtn) clearBtn.classList.toggle('hidden', !hasExternal);
       const lbl = document.getElementById('lbl-external-model');
       if (lbl && hasExternal) lbl.textContent = `3D: ${(state.importedGlbName || 'External').slice(0, 18)}`;
       const ovBtn = document.getElementById('btn-toggle-external-overlay');
@@ -2369,7 +2377,7 @@
 
     function clearExternalGlbModel() {
       state.importedGlbMeshes.forEach(m => {
-        try { m.dispose(); } catch (e) {}
+        try { if (m && typeof m.dispose === 'function') m.dispose(); } catch (e) {}
       });
       state.importedGlbMeshes = [];
       state.importedGlbName = '';
@@ -2457,6 +2465,16 @@
     // ============================================================================
     // 7. EXTERNAL .GLB / .GLTF CUSTOM MODEL IMPORTER
     // ============================================================================
+    function setStudioAvatarVisible(visible) {
+      avatarMeshGroup.forEach(m => {
+        m.isVisible = visible;
+      });
+    }
+
+    function clearImportedGlbPreview() {
+      clearExternalGlbModel();
+    }
+
     async function importExternalGlbFile(file) {
       if (!file) return;
       if (typeof AFRecord !== 'undefined' && AFRecord.isCharacterFile(file) && typeof window.__AFImportCharacterFile === 'function') {
@@ -2480,14 +2498,19 @@
       const ext = file.name.toLowerCase().endsWith('.gltf') ? '.gltf' : (file.name.toLowerCase().endsWith('.obj') ? '.obj' : '.glb');
 
       BABYLON.SceneLoader.ImportMeshAsync('', '', url, scene, null, ext).then((result) => {
-        state.importedGlbMeshes.forEach(m => m.dispose());
-        state.importedGlbMeshes = result.meshes;
+        state.importedGlbMeshes.forEach(m => {
+          if (m && typeof m.dispose === 'function') m.dispose();
+        });
+        state.importedGlbMeshes = result.meshes || [];
+        state.importedGlbMeshes.forEach(m => {
+          if (m) m.metadata = Object.assign({}, m.metadata, { importedPreview: true });
+        });
         state.importedGlbName = file.name;
         state.externalOverlayMode = false;
 
         let min = new BABYLON.Vector3(Infinity, Infinity, Infinity);
         let max = new BABYLON.Vector3(-Infinity, -Infinity, -Infinity);
-        result.meshes.forEach(m => {
+        state.importedGlbMeshes.forEach(m => {
           if (m.getTotalVertices && m.getTotalVertices() > 0) {
             m.computeWorldMatrix(true);
             const b = m.getBoundingInfo().boundingBox;
@@ -2498,20 +2521,25 @@
 
         const height = Math.max(0.01, max.y - min.y);
         const targetScale = 1.82 / height;
-        const rootMesh = result.meshes[0];
+        const rootMesh = state.importedGlbMeshes[0];
         if (rootMesh) {
           rootMesh.scaling.scaleInPlace(targetScale);
           rootMesh.position.y = -min.y * targetScale;
         }
 
         updateExternalModelVisibility();
-        document.getElementById('lbl-mesh-mode').textContent = `Imported: ${file.name.slice(0, 14)}`;
-        document.getElementById('status-text').textContent = `Loaded External GLB: ${file.name} (${result.meshes.length} meshes — procedural avatar hidden)`;
+        const modeLbl = document.getElementById('lbl-mesh-mode');
+        if (modeLbl) modeLbl.textContent = `Preview: ${file.name.slice(0, 14)}`;
+        const statusEl = document.getElementById('status-text');
+        if (statusEl) statusEl.textContent = `Previewing external GLB: ${file.name} (${state.importedGlbMeshes.length} meshes; studio avatar hidden — click Clear .GLB to restore)`;
         updatePolyCounter();
-        showToast(`✅ Imported ${file.name} (procedural avatar hidden)`);
+        showToast(`✅ Previewing ${file.name} (studio meshes hidden; click Clear .GLB to restore)`);
         URL.revokeObjectURL(url);
       }).catch((err) => {
-        showToast(`⚠️ Could not parse ${file.name}: ${err.message || 'Check format'}`);
+        console.error('[import-glb]', err);
+        const statusEl = document.getElementById('status-text');
+        if (statusEl) statusEl.textContent = `⚠️ Could not preview ${file.name}. Choose a valid .glb or .gltf file and try again.`;
+        showToast(`⚠️ Could not load ${file.name} — choose a valid .glb or .gltf file`);
         URL.revokeObjectURL(url);
       });
     }
@@ -3188,6 +3216,10 @@
       document.getElementById('btn-import-glb').addEventListener('click', () => {
         fileInput.click();
       });
+      const clearGlbBtn = document.getElementById('btn-clear-glb');
+      if (clearGlbBtn) {
+        clearGlbBtn.addEventListener('click', () => clearImportedGlbPreview());
+      }
       fileInput.addEventListener('change', (e) => {
         if (e.target.files && e.target.files[0]) {
           importExternalGlbFile(e.target.files[0]);
@@ -4032,6 +4064,7 @@
       equipPart,
       selectBoneInUI,
       importExternalGlbFile,
+      clearImportedGlbPreview,
       clearExternalGlbModel,
       updateExternalModelVisibility,
       getScene: () => scene,
