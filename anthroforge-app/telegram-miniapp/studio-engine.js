@@ -560,7 +560,9 @@
       AFPBRStudio.updatePBRMaterialsFromState(BABYLON, materials, state);
     }
 
+    let shellFurDirty = false;
     function rebuildShellFur() {
+      shellFurDirty = false;
       if (!scene || typeof BABYLON === 'undefined') return;
       shellFurManager.sync(BABYLON, scene, avatarMeshGroup, state, materials, keyLight);
     }
@@ -1240,18 +1242,25 @@
       }
 
       if (slotSet.size > 0) {
-        shellFurManager.disposeAll();
         const kept = [];
+        const removed = [];
         for (let i = 0; i < avatarMeshGroup.length; i++) {
           const m = avatarMeshGroup[i];
           const mSlot = (m.metadata && m.metadata.slot) || inferSlotFromBoneName(m.metadata && m.metadata.boneName);
           if (slotSet.has(mSlot)) {
-            m.dispose();
+            removed.push(m);
           } else {
             kept.push(m);
           }
         }
+        if (removed.length > 0 && typeof shellFurManager.disposeMeshes === 'function') {
+          shellFurManager.disposeMeshes(removed);
+        }
+        for (let i = 0; i < removed.length; i++) {
+          removed[i].dispose();
+        }
         avatarMeshGroup = kept;
+        shellFurDirty = true;
 
         if (slotSet.has('head')) {
           sculptController.beginHeadRebuild();
@@ -3613,7 +3622,11 @@
           else scheduleAvatarUpdate({ slots: ['head'] });
           if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
         });
-        el.addEventListener('change', () => { flushPendingAvatarUpdates(); rebuildShellFur(); });
+        el.addEventListener('change', () => {
+          if (window.AFStudioLoader) return;
+          flushPendingAvatarUpdates();
+          if (shellFurDirty) shellFurManager.scheduleSync(rebuildShellFur, 50);
+        });
       });
 
       document.getElementById('btn-reset-head-shape').addEventListener('click', () => {
@@ -3654,7 +3667,11 @@
           else scheduleAvatarUpdate(MORPH_DIRTY_MAP[m]);
           if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
         });
-        el.addEventListener('change', () => { flushPendingAvatarUpdates(); rebuildShellFur(); });
+        el.addEventListener('change', () => {
+          if (window.AFStudioLoader) return;
+          flushPendingAvatarUpdates();
+          if (shellFurDirty) shellFurManager.scheduleSync(rebuildShellFur, 50);
+        });
       });
 
       // Torso & Muscle Sculpting Sliders — live coupled morph target influences (zero mesh rebuilds)
@@ -3678,7 +3695,11 @@
           else scheduleAvatarUpdate(BODYSLIDE_DIRTY_MAP[k]);
           if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
         });
-        el.addEventListener('change', () => { flushPendingAvatarUpdates(); rebuildShellFur(); });
+        el.addEventListener('change', () => {
+          if (window.AFStudioLoader) return;
+          flushPendingAvatarUpdates();
+          if (shellFurDirty) shellFurManager.scheduleSync(rebuildShellFur, 50);
+        });
       });
 
       // Pelvic Anatomy Sliders
