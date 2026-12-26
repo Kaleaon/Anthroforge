@@ -61,14 +61,21 @@ def test_studio_v2_head_has_zero_parser_blocking_scripts() -> None:
 
 def test_studio_v2_wires_lazy_gltf_plugins_and_valid_js_syntax() -> None:
     html = V2_HTML.read_text(encoding="utf-8")
-    assert "function ensureBabylonPlugin(" in html
-    assert "await ensureBabylonPlugin('loaders')" in html
-    assert "await ensureBabylonPlugin('serializers')" in html
-    assert "IsPluginForExtensionAvailable('.glb')" in html
-    assert "window.__lastExportReport = report;" in html
+    engine_path = REPO_ROOT / "anthroforge-app" / "telegram-miniapp" / "studio-engine.js"
+    engine_js = engine_path.read_text(encoding="utf-8")
+
+    assert '<script src="../anthroforge-app/telegram-miniapp/studio-engine.js"></script>' in html
+    assert "onDemandBabylonPlugins: true" in html
+    assert "function ensureBabylonPlugin(" in engine_js
+    assert "await ensureBabylonPlugin('loaders')" in engine_js
+    assert "await ensureBabylonPlugin('serializers')" in engine_js
+    assert "IsPluginForExtensionAvailable('.glb')" in engine_js
+    assert "window.__lastExportReport = report;" in engine_js
 
     node_bin = shutil.which("node")
     if node_bin:
+        engine_res = subprocess.run([node_bin, "--check", str(engine_path)], capture_output=True, text=True)
+        assert engine_res.returncode == 0, f"studio-engine.js syntax check failed: {engine_res.stderr}"
         start = html.rfind("<script>") + len("<script>")
         end = html.rfind("</script>")
         assert start > len("<script>") and end > start

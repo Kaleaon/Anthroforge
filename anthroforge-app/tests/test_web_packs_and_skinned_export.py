@@ -419,9 +419,21 @@ def test_static_web_packs_bundle_qa_gauntlet_and_seam_weights(tmp_path):
         qa_reports.extend(_run_qa_gauntlet(glb_path, tmp_path / "packs_qa" / f"r_{idx}", role=role))
     assert len(qa_reports) == len(glb_files)
     for rep in qa_reports:
-        for check_key in ("parse", "skin", "contract", "geometry", "scale"):
+        for check_key in ("parse", "skin", "contract", "geometry", "scale", "uvs", "tangents"):
             assert rep["status"][check_key] == "ok", (
                 f"{rep['file']} failed {check_key}: {rep['status']}"
+            )
+
+    # Verify both static web-bundle morph GLBs pass QA with valid UVs and tangents
+    web_bundles_dir = APP_ROOT / "telegram-miniapp" / "web-bundles"
+    bundle_glbs = sorted(web_bundles_dir.glob("*.morphs.glb"))
+    assert len(bundle_glbs) >= 2
+    for idx, bglb in enumerate(bundle_glbs):
+        breps = _run_qa_gauntlet(bglb, tmp_path / "bundles_qa" / f"b_{idx}")
+        assert len(breps) == 1
+        for check_key in ("parse", "geometry", "scale", "morphs", "uvs", "tangents"):
+            assert breps[0]["status"][check_key] == "ok", (
+                f"{bglb.name} failed {check_key}: {breps[0]['status']}"
             )
 
     # Verify 0.0 L1 weight divergence across the shared neck seam between body and head packs

@@ -8,6 +8,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APP_ROOT = path.resolve(__dirname, '..');
 const REPO_ROOT = path.resolve(APP_ROOT, '..');
 const MINIAPP_DIR = path.join(APP_ROOT, 'telegram-miniapp');
+const STUDIO_ENGINE_PATH = path.join(MINIAPP_DIR, 'studio-engine.js');
 const V2_HTML_PATH = path.join(REPO_ROOT, 'anthroforge-v2', 'anthroforge_3d_pro_v2.html');
 const MINIAPP_HTML_PATH = path.join(MINIAPP_DIR, 'index.html');
 
@@ -103,13 +104,13 @@ function loadStudioLoaderSandbox() {
   return sandbox;
 }
 
-function extractPartCatalogFromHtml(htmlPath) {
-  const html = fs.readFileSync(htmlPath, 'utf8');
-  const start = html.indexOf('const PART_CATALOG = [');
-  assert.ok(start >= 0, `Could not find PART_CATALOG in ${htmlPath}`);
-  const end = html.indexOf('];', start);
-  assert.ok(end > start, `Could not find end of PART_CATALOG in ${htmlPath}`);
-  const snippet = html.slice(start, end + 2) + '\nPART_CATALOG;';
+function extractPartCatalogFromEngine(enginePath) {
+  const src = fs.readFileSync(enginePath, 'utf8');
+  const start = src.indexOf('const PART_CATALOG = [');
+  assert.ok(start >= 0, `Could not find PART_CATALOG in ${enginePath}`);
+  const end = src.indexOf('];', start);
+  assert.ok(end > start, `Could not find end of PART_CATALOG in ${enginePath}`);
+  const snippet = src.slice(start, end + 2) + '\nPART_CATALOG;';
   return vm.runInNewContext(snippet);
 }
 
@@ -149,7 +150,7 @@ const rigNodes = {
   Wing_R1: makeRigNode('Wing_R1')
 };
 
-const catalog = extractPartCatalogFromHtml(MINIAPP_HTML_PATH);
+const catalog = extractPartCatalogFromEngine(STUDIO_ENGINE_PATH);
 const state = {
   activeSpecies: 'fennec',
   baseBody: 'max',
@@ -217,13 +218,19 @@ loader.applyLiveSliders();
 assert.ok(headMeshMock.morphTargetManager.toMap()['head.muzzle.length'] <= 1.25);
 state.morphs.muzzle = 1.0;
 
-// Verify both Studio HTML files sync state.activeSpecies when equipping head cards
+// Verify shared studio-engine.js syncs state.activeSpecies when equipping head cards
+// and both Studio HTML files load studio-engine.js
+const engineSrc = fs.readFileSync(STUDIO_ENGINE_PATH, 'utf8');
+assert.ok(
+  engineSrc.includes("part.slot === 'head' && part.id.startsWith('head_')") &&
+  engineSrc.includes('state.activeSpecies = spKey'),
+  'studio-engine.js must sync state.activeSpecies when equipping head cards'
+);
 for (const htmlPath of [MINIAPP_HTML_PATH, V2_HTML_PATH]) {
   const html = fs.readFileSync(htmlPath, 'utf8');
   assert.ok(
-    html.includes("part.slot === 'head' && part.id.startsWith('head_')") &&
-    html.includes('state.activeSpecies = spKey'),
-    `${path.basename(htmlPath)} must sync state.activeSpecies when equipping head cards`
+    html.includes('studio-engine.js'),
+    `${path.basename(htmlPath)} must load shared studio-engine.js`
   );
 }
 

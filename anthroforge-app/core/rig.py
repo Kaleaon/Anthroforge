@@ -6,9 +6,7 @@ matching the core test environment in .github/workflows/python-core-tests.yml.
 
 from __future__ import annotations
 
-import json
 import math
-import struct
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional, Sequence
@@ -16,6 +14,7 @@ from typing import Any, Optional, Sequence
 import numpy as np
 
 from .errors import GeometryError
+from .glb_io import compute_world_matrices, parse_glb, read_glb_accessor
 
 # Canonical 36-bone contract (must match qa-gauntlet/validate_glb.py CONTRACT_BONES)
 CONTRACT_BONES: tuple[str, ...] = (
@@ -567,95 +566,33 @@ def seam_l1_divergence(
     return int(len(ma)), float(l1.max())
 
 
-def clean_nondegenerate_triangles(positions: np.ndarray, triangles: np.ndarray) -> np.ndarray:
+def clean_nondegenerate_triangles(
+    positions: np.ndarray,
+    triangles: np.ndarray,
+    *,
+    return_mask: bool = False,
+) -> np.ndarray | tuple[np.ndarray, np.ndarray]:
     """Filter out zero-area collapsed triangles in float32 so GLB exports pass QA geometry gate."""
     pos32 = np.asarray(positions, dtype=np.float32)
     tris = np.asarray(triangles, dtype=np.uint32).reshape(-1, 3)
     if len(tris) == 0:
-        return tris
+        empty_mask = np.zeros((0,), dtype=bool)
+        return (tris, empty_mask) if return_mask else tris
     a = pos32[tris[:, 0]].astype(np.float64)
     b = pos32[tris[:, 1]].astype(np.float64)
     c = pos32[tris[:, 2]].astype(np.float64)
     cross = np.cross(b - a, c - a)
     area2 = np.einsum("ij,ij->i", cross, cross)
     keep = np.isfinite(area2) & (area2 > 0.0)
-    return np.ascontiguousarray(tris[keep], dtype=np.uint32)
-
-
-def _read_glb_accessor(gltf: dict, blob: bytes, acc_idx: int) -> np.ndarray:
-    acc = gltf["accessors"][acc_idx]
-    bv = gltf["bufferViews"][acc["bufferView"]]
-    comp_map = {
-        5120: ("<i1", 1),
-        5121: ("<u1", 1),
-        5122: ("<i2", 2),
-        5123: ("<u2", 2),
-        5125: ("<u4", 4),
-        5126: ("<f4", 4),
-    }
-    type_cnt = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT4": 16}
-    dtype_str, bpc = comp_map[acc["componentType"]]
-    ncomp = type_cnt[acc["type"]]
-    count = int(acc["count"])
-    elem_bytes = bpc * ncomp
-    stride = int(bv.get("byteStride") or elem_bytes)
-    offset = int(bv.get("byteOffset", 0)) + int(acc.get("byteOffset", 0))
-    if stride == elem_bytes:
-        arr = np.frombuffer(blob, dtype=dtype_str, count=count * ncomp, offset=offset)
-        return arr.reshape(count, ncomp).copy() if ncomp > 1 else arr.copy()
-    raw = np.frombuffer(blob, dtype=np.uint8, count=max(0, (count - 1) * stride + elem_bytes), offset=offset)
-    rows = np.lib.stride_tricks.as_strided(raw, shape=(count, elem_bytes), strides=(stride, 1)).copy()
-    arr = np.frombuffer(rows.tobytes(), dtype=dtype_str)
-    return arr.reshape(count, ncomp) if ncomp > 1 else arr
-
-
-def _quat_to_mat3(q: list[float] | tuple[float, float, float, float]) -> np.ndarray:
-    x, y, z, w = (float(q[0]), float(q[1]), float(q[2]), float(q[3]))
-    return np.array([
-        [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
-        [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
-        [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
-    ], dtype=np.float64)
-
-
-def _node_local_mat4(node: dict) -> np.ndarray:
-    if "matrix" in node:
-        return np.array(node["matrix"], dtype=np.float64).reshape(4, 4).T
-    m = np.eye(4, dtype=np.float64)
-    r = _quat_to_mat3(node.get("rotation", [0.0, 0.0, 0.0, 1.0]))
-    s = np.array(node.get("scale", [1.0, 1.0, 1.0]), dtype=np.float64)
-    m[:3, :3] = r * s[None, :]
-    m[:3, 3] = np.array(node.get("translation", [0.0, 0.0, 0.0]), dtype=np.float64)
-    return m
+    cleaned = np.ascontiguousarray(tris[keep], dtype=np.uint32)
+    return (cleaned, keep) if return_mask else cleaned
 
 
 def load_glb_primitives(path: str | Path) -> list[dict[str, Any]]:
     """Parse a GLB file and return mesh primitives with node world transforms and skin joint names."""
-    raw = Path(path).read_bytes()
-    if len(raw) < 20 or raw[:4] != b"glTF":
-        raise GeometryError(f"not a valid GLB file: {path}")
-    jlen, _ = struct.unpack_from("<II", raw, 12)
-    gltf = json.loads(raw[20:20 + jlen].decode("utf-8"))
-    bstart = 20 + jlen + 8
-    blob = raw[bstart:] if len(raw) >= bstart else b""
-
+    gltf, blob = parse_glb(path)
     nodes = gltf.get("nodes", [])
-    world: dict[int, np.ndarray] = {}
-
-    def walk(ni: int, parent_m: np.ndarray) -> None:
-        if ni in world:
-            return
-        m = parent_m @ _node_local_mat4(nodes[ni])
-        world[ni] = m
-        for c in nodes[ni].get("children", []):
-            walk(c, m)
-
-    for scene in gltf.get("scenes", []):
-        for root_ni in scene.get("nodes", []):
-            walk(root_ni, np.eye(4, dtype=np.float64))
-    for ni in range(len(nodes)):
-        if ni not in world:
-            walk(ni, np.eye(4, dtype=np.float64))
+    world = compute_world_matrices(gltf)
 
     skins = gltf.get("skins", [])
     out: list[dict[str, Any]] = []
@@ -673,20 +610,26 @@ def load_glb_primitives(path: str | Path) -> list[dict[str, Any]]:
             attrs = prim.get("attributes", {})
             if "POSITION" not in attrs:
                 continue
-            pos = _read_glb_accessor(gltf, blob, attrs["POSITION"]).astype(np.float64)
+            pos = read_glb_accessor(gltf, blob, attrs["POSITION"]).astype(np.float64)
             wpos = pos @ mat[:3, :3].T + mat[:3, 3]
             det = float(np.linalg.det(mat[:3, :3]))
             if "indices" in prim:
-                idx = _read_glb_accessor(gltf, blob, prim["indices"]).reshape(-1).astype(np.uint32)
+                idx = read_glb_accessor(gltf, blob, prim["indices"]).reshape(-1).astype(np.uint32)
             else:
                 idx = np.arange(len(wpos), dtype=np.uint32)
             tris = idx[: (len(idx) // 3) * 3].reshape(-1, 3)
             if det < 0:
                 tris = tris[:, [0, 2, 1]]
 
+            uvs = None
+            if "TEXCOORD_0" in attrs:
+                uv_raw = _read_glb_accessor(gltf, blob, attrs["TEXCOORD_0"]).astype(np.float32)
+                if uv_raw.ndim == 2 and uv_raw.shape == (len(wpos), 2) and np.isfinite(uv_raw).all():
+                    uvs = np.ascontiguousarray(np.clip(uv_raw, 0.0, 1.0), dtype=np.float32)
+
             colors = None
             if "COLOR_0" in attrs:
-                c_raw = _read_glb_accessor(gltf, blob, attrs["COLOR_0"]).astype(np.float32)
+                c_raw = read_glb_accessor(gltf, blob, attrs["COLOR_0"]).astype(np.float32)
                 if c_raw.max() > 1.5:
                     c_raw = c_raw / 255.0
                 if c_raw.shape[1] == 3:
@@ -696,8 +639,8 @@ def load_glb_primitives(path: str | Path) -> list[dict[str, Any]]:
             joints_raw = None
             weights_raw = None
             if "JOINTS_0" in attrs and "WEIGHTS_0" in attrs and skin_joint_names:
-                joints_raw = _read_glb_accessor(gltf, blob, attrs["JOINTS_0"]).astype(np.int64)
-                weights_raw = _read_glb_accessor(gltf, blob, attrs["WEIGHTS_0"]).astype(np.float64)
+                joints_raw = read_glb_accessor(gltf, blob, attrs["JOINTS_0"]).astype(np.int64)
+                weights_raw = read_glb_accessor(gltf, blob, attrs["WEIGHTS_0"]).astype(np.float64)
                 if weights_raw.max() > 1.5:
                     weights_raw = weights_raw / float(weights_raw.max())
 
@@ -706,6 +649,7 @@ def load_glb_primitives(path: str | Path) -> list[dict[str, Any]]:
                 "mesh_name": mesh.get("name") or node.get("name") or f"mesh_{ni}",
                 "positions": wpos,
                 "triangles": tris,
+                "uvs": uvs,
                 "colors": colors,
                 "joints_raw": joints_raw,
                 "weights_raw": weights_raw,
@@ -773,6 +717,31 @@ def head_origin_yup(rig: Optional[RigSpec] = None) -> np.ndarray:
     # Places TissueHead (local bottom -0.075 m) at Y ~ 1.425 m and Z ~ -0.03..+0.15 m,
     # seating flush onto the hm08 cylindrical neck cut at Y = 1.435 m with zero gap.
     return rig.world_pos["Head"] + np.array([0.0, 0.015, 0.035], dtype=np.float64)
+
+
+def _synthesize_cylindrical_uvs(positions: np.ndarray) -> np.ndarray:
+    """Generate deterministic single-tile [0, 1] cylindrical UVs along a mesh's longest axis."""
+    pos = np.asarray(positions, dtype=np.float64)
+    if len(pos) == 0:
+        return np.zeros((0, 2), dtype=np.float32)
+    mins = pos.min(axis=0)
+    maxs = pos.max(axis=0)
+    center = 0.5 * (mins + maxs)
+    rel = pos - center
+    spans = maxs - mins
+    axis = int(np.argmax(spans))
+    if axis == 0:
+        ax_a, ax_b, ax_h = 1, 2, 0
+    elif axis == 1:
+        ax_a, ax_b, ax_h = 0, 2, 1
+    else:
+        ax_a, ax_b, ax_h = 0, 1, 2
+    theta = (np.arctan2(rel[:, ax_a], rel[:, ax_b]) + np.pi) / (2.0 * np.pi)
+    h_span = max(float(spans[ax_h]), 1e-8)
+    v = (pos[:, ax_h] - float(mins[ax_h])) / h_span
+    uv = np.stack([0.02 + 0.96 * theta, 0.02 + 0.96 * v], axis=1)
+    uv = np.where(np.isfinite(uv), uv, 0.5)
+    return np.ascontiguousarray(np.clip(uv, 0.0, 1.0), dtype=np.float32)
 
 
 def assemble_part_primitives(
@@ -873,12 +842,19 @@ def assemble_part_primitives(
                     pos, rig, allowed_bones=skin_bones or BODY_SOMATIC_BONES
                 )
 
+            uvs = p.get("uvs")
+            if uvs is None or uvs.shape != (len(pos), 2) or not np.isfinite(uvs).all():
+                uvs = _synthesize_cylindrical_uvs(pos)
+            else:
+                uvs = np.ascontiguousarray(np.clip(uvs, 0.0, 1.0), dtype=np.float32)
+
             assembled.append({
                 "name": f"{part_id}__{p['node_name']}",
                 "part_id": part_id,
                 "slot": slot,
                 "positions": pos.astype(np.float32),
                 "triangles": tris,
+                "uvs": uvs,
                 "colors": p["colors"],
                 "joints_0": j0,
                 "weights_0": w0,
@@ -892,10 +868,13 @@ def trim_body_for_anthro_head(
     body_end: int,
     *,
     neck_cut_y: float = 1.435,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    uv_triangles: np.ndarray | None = None,
+) -> tuple[np.ndarray, ...]:
     """Extract body-only vertices below the neck graft cut for Studio web packs.
 
-    Returns (kept_vertex_indices, sub_positions, remapped_triangles).
+    Returns ``(kept_vertex_indices, sub_positions, remapped_triangles)`` when
+    ``uv_triangles`` is omitted, or ``(kept_vertex_indices, sub_positions,
+    remapped_triangles, kept_uv_triangles)`` when ``uv_triangles`` is provided.
     """
     n_total = len(positions_yup)
     is_body = np.arange(n_total) < int(body_end)
@@ -908,7 +887,13 @@ def trim_body_for_anthro_head(
     remap = np.full(n_total, -1, dtype=np.int64)
     remap[used_verts] = np.arange(len(used_verts), dtype=np.int64)
     sub_pos = positions_yup[used_verts]
-    sub_tris = clean_nondegenerate_triangles(sub_pos, remap[kept_tris_orig])
+    sub_tris, keep_mask = clean_nondegenerate_triangles(
+        sub_pos, remap[kept_tris_orig], return_mask=True
+    )
+    if uv_triangles is not None:
+        uv_tris_arr = np.asarray(uv_triangles, dtype=np.uint32).reshape(-1, 3)
+        sub_uv_tris = np.ascontiguousarray(uv_tris_arr[face_keep][keep_mask], dtype=np.uint32)
+        return used_verts, sub_pos, sub_tris, sub_uv_tris
     return used_verts, sub_pos, sub_tris
 
 
@@ -923,6 +908,8 @@ def load_head_v5_skinned(
     Uses the exact same compute_seam_unified_weights field on TissueHead/NeckSocket
     so any vertex shared with or touching the body neck seam has 0.0 L1 divergence.
     """
+    from .geometry import compute_tangents, compute_vertex_normals
+
     rig = rig or RigSpec.canonical()
     horigin = head_origin_yup(rig)
     prims = load_glb_primitives(head_glb_path)
@@ -951,6 +938,16 @@ def load_head_v5_skinned(
         if len(tris) == 0:
             continue
 
+        uvs = p.get("uvs")
+        if uvs is None or uvs.shape != (len(pos), 2) or not np.isfinite(uvs).all():
+            uvs = _synthesize_cylindrical_uvs(pos)
+        else:
+            uvs = np.ascontiguousarray(np.clip(uvs, 0.0, 1.0), dtype=np.float32)
+
+        pos_f32 = pos.astype(np.float32)
+        nrm_f32 = compute_vertex_normals(pos_f32, tris)
+        tan_f32 = compute_tangents(pos_f32, nrm_f32, uvs, tris)
+
         if nname in rigid_head_nodes:
             j0, w0 = compute_seam_unified_weights(pos, rig, rigid_bone="Head")
         elif nname in rigid_jaw_nodes:
@@ -968,8 +965,10 @@ def load_head_v5_skinned(
         out.append({
             "name": f"head_v5__{nname}",
             "node_name": nname,
-            "positions": pos.astype(np.float32),
+            "positions": pos_f32,
             "triangles": tris,
+            "uvs": uvs,
+            "tangents": tan_f32,
             "colors": p["colors"],
             "joints_0": j0,
             "weights_0": w0,
