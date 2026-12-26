@@ -1150,7 +1150,11 @@
         ensureStudioLoaderInit();
         return;
       }
-      window.AFStudioLoader.buildAvatar(slotNames, options);
+      if (typeof window.AFStudioLoader.syncAvatarSlots === 'function') {
+        window.AFStudioLoader.syncAvatarSlots(slotNames, options);
+      } else {
+        window.AFStudioLoader.buildAvatar(slotNames, options);
+      }
     }
 
     function rebuildAvatarGeometry(opts = {}) {
@@ -3150,6 +3154,7 @@
       renderSocketDropzones,
       syncControlsFromState,
       rebuildAvatarGeometry,
+      rebuildAvatarSlots,
       applySpeciesPreset,
       equipPart,
       selectBoneInUI,
