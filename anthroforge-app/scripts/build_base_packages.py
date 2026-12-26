@@ -32,8 +32,9 @@ APP = Path(__file__).resolve().parent.parent
 WS = APP.parent
 sys.path.insert(0, str(APP))
 
-from core.bases import BaseRegistry  # noqa: E402
+from core.bases import MACRO_NAMES, REGION_NAMES, BaseRegistry  # noqa: E402
 from core.geometry import export_positions, signed_volume  # noqa: E402
+from core.materials import UV_REGION_NAMES  # noqa: E402
 from core.rig import (  # noqa: E402
     CONTRACT_BONES,
     compute_hm08_rig_and_weights,
@@ -51,22 +52,6 @@ SOURCE_VERTS = 19158
 BODY_TRIS = 26756
 DM_M = 0.1
 
-MACRO_NAMES = ("chest", "waist", "hips_glutes", "thighs")
-REGION_NAMES = (
-    "abdomen",
-    "back",
-    "calf",
-    "chest",
-    "flanks",
-    "foot",
-    "forearm",
-    "glutes",
-    "hand",
-    "neck",
-    "thigh",
-    "upper_arm",
-)
-
 HEAD_SURFACE_MESHES = ("TissueHead", "Jaw", "Ear_L", "Ear_R")
 HEAD_ANATOMY_MESHES = ("Skull", "Muscles", "SkullMandible")
 HEAD_PART_MESHES = (
@@ -76,26 +61,6 @@ HEAD_PART_MESHES = (
     "NeckSocket", "NeckSocketDisc",
 )
 
-
-# Unified region vocabulary (APP_BLUEPRINT §9.5 + MARKINGS.md §3).
-UV_REGION_NAMES: tuple[str, ...] = (
-    "scalp",
-    "head.top",
-    "head.face",
-    "muzzle",
-    "cheeks",
-    "ruff",
-    "ears.inner",
-    "ears.back",
-    "torso.front",
-    "torso.back",
-    "arms",
-    "legs",
-    "tail",
-    "pelvis",
-    "hands",
-    "feet",
-)
 
 def verify_body_shell_volume(
     name: str,

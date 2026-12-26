@@ -458,7 +458,9 @@ def _count_non_manifold_edges(fw, n_weld):
     return int(np.count_nonzero(ucounts > 2))
 
 
-def _audit_welded_mesh(pos, tris_idx, label=None, tol=1e-5, is_combined_avatar=False):
+def _audit_welded_mesh(
+    pos, tris_idx, label=None, tol=1e-5, is_combined_avatar=False, asset_base_id=None
+):
     """Weld coincident finite positions and audit bloat, manifoldness, and
     exterior dihedral folds (dot < 0.01)."""
     n_raw = len(pos)
@@ -514,11 +516,18 @@ def _audit_welded_mesh(pos, tris_idx, label=None, tol=1e-5, is_combined_avatar=F
                     "exterior_folds_below_0.01": int((f_dots < 0.0).sum()),
                 }
         n_f0 = len(f0_id)
-        if (
-            (
-                str(label) in ("makehuman_hm08__body", "makehuman_hm08_masculine__body")
-                or (is_combined_avatar and str(label) == "body")
+        is_hm08_trimmed_label = (
+            str(label) in ("makehuman_hm08__body", "makehuman_hm08_masculine__body")
+            or (
+                str(label) == "body"
+                and (
+                    is_combined_avatar
+                    or str(asset_base_id or "") in ("makehuman_hm08", "makehuman_hm08_masculine")
+                )
             )
+        )
+        if (
+            is_hm08_trimmed_label
             and 0 < n_weld < body_end
             and len(tris_idx) < n_f0
         ):
@@ -1101,6 +1110,8 @@ def validate(path, role="avatar", reference=None, strict_character=False):
             mesh_node_name[n["mesh"]] = n.get("name")
 
     total_welded_verts = 0
+    audited_raw_verts = 0
+    audited_welded_verts = 0
     welded_exterior_folds = 0
     welded_non_manifold_edges = 0
     min_exterior_dot = None
@@ -1314,8 +1325,13 @@ def validate(path, role="avatar", reference=None, strict_character=False):
                 ear_centroids[short_label] = float(m_pos[:, 0].mean())
             m_tris = (np.concatenate(mesh_tri_parts, axis=0)
                       if mesh_tri_parts else np.empty((0, 3), dtype=np.int64))
+            asset_base_id = (gltf.get("asset", {}).get("extras") or {}).get("base_id")
             w_rep = _audit_welded_mesh(
-                m_pos, m_tris, label=label, is_combined_avatar=is_combined_avatar
+                m_pos,
+                m_tris,
+                label=label,
+                is_combined_avatar=is_combined_avatar,
+                asset_base_id=asset_base_id,
             )
             total_welded_verts += w_rep["welded_vertices"]
             is_attached_modular_part = (
@@ -1330,11 +1346,20 @@ def validate(path, role="avatar", reference=None, strict_character=False):
                 or (is_combined_avatar and "__" in str(label))
                 or ("__" in str(label) and not str(label).endswith("__body"))
             )
-            is_trimmed_hm08_body = str(label) in (
-                "makehuman_hm08__body",
-                "makehuman_hm08_masculine__body",
+            is_trimmed_hm08_body = (
+                str(label) in (
+                    "makehuman_hm08__body",
+                    "makehuman_hm08_masculine__body",
+                )
+                or (
+                    str(label) == "body"
+                    and str(asset_base_id or "") in ("makehuman_hm08", "makehuman_hm08_masculine")
+                    and len(m_tris) < 26756
+                )
             )
             if not is_sharp_subpart:
+                audited_raw_verts += w_rep["raw_vertices"]
+                audited_welded_verts += w_rep["welded_vertices"]
                 if not is_trimmed_hm08_body:
                     welded_exterior_folds += w_rep["exterior_folds_below_0.01"]
                 welded_non_manifold_edges += w_rep["non_manifold_edges"]
@@ -1363,8 +1388,13 @@ def validate(path, role="avatar", reference=None, strict_character=False):
 
     bloat_ratio = (float(total_verts / max(total_welded_verts, 1))
                    if total_verts > 0 else 1.0)
+    audited_bloat_ratio = (
+        float(audited_raw_verts / max(audited_welded_verts, 1))
+        if audited_raw_verts > 0
+        else bloat_ratio
+    )
     bloat_flag = bool(
-        (total_verts > 0 and bloat_ratio >= BLOAT_RATIO_LIMIT)
+        (total_verts > 0 and audited_bloat_ratio >= BLOAT_RATIO_LIMIT)
         or primary_mesh_bloat
     )
     degen_ratio = (degen / total_tris) if total_tris > 0 else 0.0

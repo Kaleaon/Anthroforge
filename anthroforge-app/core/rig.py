@@ -14,6 +14,7 @@ from typing import Any, Optional, Sequence
 import numpy as np
 
 from .errors import GeometryError
+from .geometry import smoothstep
 from .glb_io import compute_world_matrices, parse_glb, read_glb_accessor
 
 # Canonical 36-bone contract (must match qa-gauntlet/validate_glb.py CONTRACT_BONES)
@@ -407,11 +408,6 @@ def _segment_distance(points: np.ndarray, a: np.ndarray, b: np.ndarray) -> np.nd
     return np.linalg.norm(points - proj, axis=1)
 
 
-def _smoothstep(x: np.ndarray, edge0: float, edge1: float) -> np.ndarray:
-    t = np.clip((x - edge0) / (edge1 - edge0), 0.0, 1.0)
-    return t * t * (3.0 - 2.0 * t)
-
-
 def _unit_vec(v: np.ndarray, fallback: tuple[float, float, float] = (0.0, 1.0, 0.0)) -> np.ndarray:
     norm = float(np.linalg.norm(v))
     if norm <= 1e-12:
@@ -427,7 +423,7 @@ def _chain_joint_plane_weights(
 
     For a chain of ``m`` bones with ``m - 1`` consecutive joint planes
     ``(plane_center, unit_axis, half_width)``, each plane produces
-    ``alpha_i = smoothstep((p - center_i) . axis_i, -half_width_i, +half_width_i)``.
+    ``alpha_i = smoothstep(-half_width_i, +half_width_i, (p - center_i) . axis_i)``.
     Non-adjacent bones receive strictly 0.0 weight outside their narrow transition bands.
     """
     n = len(pts)
@@ -441,7 +437,7 @@ def _chain_joint_plane_weights(
     for center, axis, half_w in joint_planes:
         hw = max(float(half_w), 1e-4)
         s = (pts - center[None, :]) @ axis
-        alphas.append(_smoothstep(s, -hw, hw))
+        alphas.append(smoothstep(-hw, hw, s))
 
     # Product cascade guarantees sum_i w_i == 1.0 identically with zero non-adjacent bleed
     rem = np.ones(n, dtype=np.float64)
@@ -568,43 +564,43 @@ def _compute_somatic_chain_weights(
 
     # Strict neck/head guard so limbs never bleed onto neck seam or cranium
     neck_y = float(wp["Neck"][1])
-    below_neck_guard = 1.0 - _smoothstep(y, neck_y - 0.06, neck_y - 0.02)
+    below_neck_guard = 1.0 - smoothstep(neck_y - 0.06, neck_y - 0.02, y)
 
     if arm_l_chain:
         d_al = _min_chain_segment_distance(pts, arm_l_chain, rig)
         u_sh_l = _unit_vec(wp["Shoulder_L"] - wp["Chest"], (1.0, 0.0, 0.0))
         s_sh_l = (pts - wp["Shoulder_L"][None, :]) @ u_sh_l
         # Arm starts smoothly across a 3 cm band around Shoulder_L plane & capsule competition
-        plane_gate = _smoothstep(s_sh_l, -0.020, 0.015)
-        dist_gate = _smoothstep(torso_d - d_al, -0.015, 0.015)
-        side_gate = _smoothstep(x, 0.02, 0.06)
-        arm_l_m = np.maximum(plane_gate * side_gate, dist_gate * _smoothstep(s_sh_l, -0.04, 0.0)) * below_neck_guard
+        plane_gate = smoothstep(-0.020, 0.015, s_sh_l)
+        dist_gate = smoothstep(-0.015, 0.015, torso_d - d_al)
+        side_gate = smoothstep(0.02, 0.06, x)
+        arm_l_m = np.maximum(plane_gate * side_gate, dist_gate * smoothstep(-0.04, 0.0, s_sh_l)) * below_neck_guard
 
     if arm_r_chain:
         d_ar = _min_chain_segment_distance(pts, arm_r_chain, rig)
         u_sh_r = _unit_vec(wp["Shoulder_R"] - wp["Chest"], (-1.0, 0.0, 0.0))
         s_sh_r = (pts - wp["Shoulder_R"][None, :]) @ u_sh_r
-        plane_gate = _smoothstep(s_sh_r, -0.020, 0.015)
-        dist_gate = _smoothstep(torso_d - d_ar, -0.015, 0.015)
-        side_gate = _smoothstep(-x, 0.02, 0.06)
-        arm_r_m = np.maximum(plane_gate * side_gate, dist_gate * _smoothstep(s_sh_r, -0.04, 0.0)) * below_neck_guard
+        plane_gate = smoothstep(-0.020, 0.015, s_sh_r)
+        dist_gate = smoothstep(-0.015, 0.015, torso_d - d_ar)
+        side_gate = smoothstep(0.02, 0.06, -x)
+        arm_r_m = np.maximum(plane_gate * side_gate, dist_gate * smoothstep(-0.04, 0.0, s_sh_r)) * below_neck_guard
 
     if leg_l_chain or leg_r_chain:
         hip_y = float(wp["Hip_L"][1]) if "Hip_L" in wp else float(wp["Pelvis"][1]) - 0.05
         # Smooth 3.5 cm transition across hip plane; above hip_y + 0.018 legs have strictly 0.0 weight
-        below_hip = 1.0 - _smoothstep(y, hip_y - 0.018, hip_y + 0.018)
+        below_hip = 1.0 - smoothstep(hip_y - 0.018, hip_y + 0.018, y)
         # Ensure arms win if a hand hangs down near hip height
         not_arm = np.clip(1.0 - (arm_l_m + arm_r_m), 0.0, 1.0)
         leg_total = below_hip * not_arm
         if leg_l_chain and leg_r_chain:
             # Narrow 2 cm midline split prevents L/R thigh cross-bleed
-            l_share = _smoothstep(x, -0.010, 0.010)
+            l_share = smoothstep(-0.010, 0.010, x)
             leg_l_m = leg_total * l_share
             leg_r_m = leg_total * (1.0 - l_share)
         elif leg_l_chain:
-            leg_l_m = leg_total * _smoothstep(x, -0.010, 0.010)
+            leg_l_m = leg_total * smoothstep(-0.010, 0.010, x)
         elif leg_r_chain:
-            leg_r_m = leg_total * _smoothstep(-x, -0.010, 0.010)
+            leg_r_m = leg_total * smoothstep(-0.010, 0.010, -x)
 
     limb_sum = arm_l_m + arm_r_m + leg_l_m + leg_r_m
     over = limb_sum > 1.0
@@ -664,9 +660,9 @@ def _compute_subset_joint_plane_weights(
                 continue
             seg_a, seg_b = rig.segments[eb]
             u_ear = _unit_vec(seg_b - seg_a, (0.45 if eb == "Ear_L" else -0.45, 0.89, 0.0))
-            side = _smoothstep(x, -0.010, 0.010) if eb == "Ear_L" else _smoothstep(-x, -0.010, 0.010)
+            side = smoothstep(-0.010, 0.010, x) if eb == "Ear_L" else smoothstep(-0.010, 0.010, -x)
             s = (pts - seg_a[None, :]) @ u_ear
-            a_ear = _smoothstep(s, -0.012, 0.012) * side
+            a_ear = smoothstep(-0.012, 0.012, s) * side
             out[eb] = a_ear
             out["Head"] = np.clip(out["Head"] - a_ear, 0.0, 1.0)
         return out
@@ -705,11 +701,12 @@ def _compute_subset_joint_plane_weights(
     x = pts[:, 0]
     for ci, b in enumerate(candidates):
         if b.endswith("_L"):
-            raw[:, ci] *= _smoothstep(x, -0.015, 0.015)
+            raw[:, ci] *= smoothstep(-0.015, 0.015, x)
         elif b.endswith("_R"):
-            raw[:, ci] *= _smoothstep(-x, -0.015, 0.015)
+            raw[:, ci] *= smoothstep(-0.015, 0.015, -x)
         out[b] = raw[:, ci]
     return out
+
 
 
 def compute_seam_unified_weights(
@@ -891,6 +888,7 @@ def load_glb_primitives(path: str | Path) -> list[dict[str, Any]]:
     world = compute_world_matrices(gltf)
 
     skins = gltf.get("skins", [])
+    gltf_materials = gltf.get("materials", [])
     out: list[dict[str, Any]] = []
     for ni, node in enumerate(nodes):
         if "mesh" not in node:
@@ -932,6 +930,27 @@ def load_glb_primitives(path: str | Path) -> list[dict[str, Any]]:
                     c_raw = np.hstack([c_raw, np.ones((len(c_raw), 1), dtype=np.float32)])
                 colors = c_raw
 
+            material: Optional[dict[str, Any]] = None
+            mat_idx = prim.get("material")
+            if isinstance(mat_idx, int) and 0 <= mat_idx < len(gltf_materials):
+                raw_mat = gltf_materials[mat_idx]
+                pbr_raw = raw_mat.get("pbrMetallicRoughness") or {}
+                pbr_out: dict[str, Any] = {}
+                if pbr_raw.get("baseColorFactor") is not None:
+                    bcf = [float(x) for x in pbr_raw["baseColorFactor"]]
+                    if len(bcf) == 3:
+                        bcf.append(1.0)
+                    pbr_out["baseColorFactor"] = bcf[:4]
+                if pbr_raw.get("metallicFactor") is not None:
+                    pbr_out["metallicFactor"] = float(pbr_raw["metallicFactor"])
+                if pbr_raw.get("roughnessFactor") is not None:
+                    pbr_out["roughnessFactor"] = float(pbr_raw["roughnessFactor"])
+                material = {
+                    "name": str(raw_mat.get("name") or f"part_mat_{mat_idx}"),
+                    "pbrMetallicRoughness": pbr_out,
+                    "doubleSided": bool(raw_mat.get("doubleSided", False)),
+                }
+
             joints_raw = None
             weights_raw = None
             if "JOINTS_0" in attrs and "WEIGHTS_0" in attrs and skin_joint_names:
@@ -947,6 +966,7 @@ def load_glb_primitives(path: str | Path) -> list[dict[str, Any]]:
                 "triangles": tris,
                 "uvs": uvs,
                 "colors": colors,
+                "material": material,
                 "joints_raw": joints_raw,
                 "weights_raw": weights_raw,
                 "skin_joint_names": skin_joint_names,
@@ -1138,6 +1158,15 @@ def assemble_part_primitives(
                     pos, rig, allowed_bones=skin_bones or BODY_SOMATIC_BONES
                 )
 
+            p_mat = p.get("material")
+            mat_copy: Optional[dict[str, Any]] = None
+            if isinstance(p_mat, dict):
+                mat_copy = {
+                    "name": p_mat.get("name"),
+                    "pbrMetallicRoughness": dict(p_mat.get("pbrMetallicRoughness") or {}),
+                    "doubleSided": bool(p_mat.get("doubleSided", False)),
+                }
+
             uvs = p.get("uvs")
             if uvs is None or uvs.shape != (len(pos), 2) or not np.isfinite(uvs).all():
                 uvs = _synthesize_cylindrical_uvs(pos)
@@ -1152,10 +1181,66 @@ def assemble_part_primitives(
                 "triangles": tris,
                 "uvs": uvs,
                 "colors": p["colors"],
+                "material": mat_copy,
                 "joints_0": j0,
                 "weights_0": w0,
             })
     return assembled
+
+
+def trimmed_bones_for_parts(
+    assembled_parts: Sequence[dict[str, Any]],
+) -> set[str]:
+    """Return the set of canonical 36-bone names whose host body triangles should be trimmed."""
+    trim_bones: set[str] = set()
+    for entry in assembled_parts or ():
+        pid = str(entry.get("part") or entry.get("part_id") or "")
+        slot = str(entry.get("slot") or "")
+        if pid in ("legs_digitigrade_l", "legs_digitigrade_r"):
+            is_left = slot.endswith(".L") or (not slot.endswith(".R") and pid == "legs_digitigrade_l")
+            if is_left:
+                trim_bones.update(("Hip_L", "Knee_L", "Ankle_L", "Foot_L"))
+            else:
+                trim_bones.update(("Hip_R", "Knee_R", "Ankle_R", "Foot_R"))
+        elif pid in ("paw_foot_digi_r", "paw_foot_digi_l"):
+            is_left = slot.endswith(".L") or (not slot.endswith(".R") and pid == "paw_foot_digi_l")
+            if is_left:
+                trim_bones.update(("Ankle_L", "Foot_L"))
+            else:
+                trim_bones.update(("Ankle_R", "Foot_R"))
+        elif pid in ("paw_hand_r", "paw_hand_l"):
+            is_left = slot.endswith(".L") or (not slot.endswith(".R") and pid == "paw_hand_l")
+            trim_bones.add("Wrist_L" if is_left else "Wrist_R")
+    return trim_bones
+
+
+def compute_host_limb_trim_mask(
+    triangles: np.ndarray,
+    joints_0: np.ndarray,
+    weights_0: np.ndarray,
+    assembled_parts: Sequence[dict[str, Any]],
+    *,
+    weight_threshold: float = 0.5,
+) -> Optional[np.ndarray]:
+    """Compute a boolean keep mask over host triangles by skin-weight ownership of replaced limb bones.
+
+    Returns ``None`` when no limb-replacing parts are equipped or no triangles are trimmed.
+    """
+    trim_bones = trimmed_bones_for_parts(assembled_parts)
+    if not trim_bones or len(triangles) == 0:
+        return None
+    bidx = np.array([BONE_INDEX[b] for b in trim_bones if b in BONE_INDEX], dtype=np.int64)
+    if len(bidx) == 0:
+        return None
+    j_arr = np.asarray(joints_0, dtype=np.int64)
+    w_arr = np.asarray(weights_0, dtype=np.float64)
+    trim_weight = np.where(np.isin(j_arr, bidx), w_arr, 0.0).sum(axis=1)
+    keep_vert = trim_weight < float(weight_threshold)
+    tris = np.asarray(triangles, dtype=np.int64)
+    face_keep = keep_vert[tris[:, 0]] & keep_vert[tris[:, 1]] & keep_vert[tris[:, 2]]
+    if bool(face_keep.all()):
+        return None
+    return face_keep
 
 
 def trim_body_for_anthro_head(
@@ -1214,8 +1299,9 @@ def load_head_v5_skinned(
         "Eyeball_L", "Eyeball_R", "Eyelid_L", "Eyelid_R",
         "Iris_L", "Iris_R", "Pupil_L", "Pupil_R",
         "LidMargin_L", "LidMargin_R", "NoseLeather", "TeethUpper",
+        "Skull", "Muscles",
     }
-    rigid_jaw_nodes = {"TeethLower"}
+    rigid_jaw_nodes = {"TeethLower", "SkullMandible"}
 
     out: list[dict[str, Any]] = []
     for p in prims:

@@ -33,6 +33,7 @@ from .glb_io import compute_world_matrices, parse_glb, read_glb_accessor
 from .geometry import (
     _cross3,
     _unit_rows,
+    compute_vertex_normals,
     export_head_positions,
     export_positions,
     signed_volume,
@@ -471,22 +472,6 @@ def audit_stl_topology(positions: np.ndarray, triangles: np.ndarray) -> dict[str
     }
 
 
-def _compute_vertex_normals(positions: np.ndarray, triangles: np.ndarray) -> np.ndarray:
-    n_v = len(positions)
-    i0, i1, i2 = triangles[:, 0], triangles[:, 1], triangles[:, 2]
-    v0 = positions[i0]
-    fn = _cross3(positions[i1] - v0, positions[i2] - v0)
-    vn = np.zeros((n_v, 3), dtype=np.float64)
-    for c in range(3):
-        nc = fn[:, c]
-        vn[:, c] = (
-            np.bincount(i0, weights=nc, minlength=n_v)
-            + np.bincount(i1, weights=nc, minlength=n_v)
-            + np.bincount(i2, weights=nc, minlength=n_v)
-        )
-    return _unit_rows(vn)
-
-
 def _classify_region(pt: np.ndarray, bmin: np.ndarray, dims: np.ndarray) -> str:
     """Classify a Z-up mm point into a human-readable anatomical region."""
     h = max(float(dims[2]), 1e-6)
@@ -524,7 +509,7 @@ def measure_wall_thickness(
     if n_v == 0:
         return np.array([], dtype=np.int64), np.array([], dtype=np.float64), [], 0.0
 
-    vn = _compute_vertex_normals(positions, triangles)
+    vn = compute_vertex_normals(positions, triangles, zero_fallback=(0.0, 0.0, 0.0), dtype=np.float64)
     bmin = positions.min(axis=0)
     bmax = positions.max(axis=0)
     dims = bmax - bmin
@@ -599,7 +584,7 @@ def apply_strength_pass(
     if n_v == 0 or len(tris) == 0:
         return mf, []
 
-    vn = _compute_vertex_normals(pos, tris)
+    vn = compute_vertex_normals(pos, tris, zero_fallback=(0.0, 0.0, 0.0), dtype=np.float64)
     bmin = pos.min(axis=0)
     bmax = pos.max(axis=0)
     dims = bmax - bmin
@@ -831,7 +816,7 @@ def _strip_internal_voids_and_pinches(
     pos_f32 = pos.astype(np.float32)
     _, inv, counts = np.unique(pos_f32, axis=0, return_inverse=True, return_counts=True)
     if np.any(counts > 1):
-        vn = _compute_vertex_normals(pos_f32.astype(np.float64), tris)
+        vn = compute_vertex_normals(pos_f32.astype(np.float64), tris, zero_fallback=(0.0, 0.0, 0.0), dtype=np.float64)
         eps = float(max(height_mm * 1e-5, 5e-4))
         pos_adj = pos_f32.astype(np.float64)
         dup_groups = np.where(counts > 1)[0]

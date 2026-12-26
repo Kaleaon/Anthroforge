@@ -710,3 +710,338 @@ def test_write_glb_reuses_face_normals_and_validates_inputs(tmp_path, bases, mon
         write_glb(tmp_path / "bad_fn_nan.glb", good_pos, tri, face_normals=np.array([[0.0, np.inf, 1.0]]))
 
 
+def test_head_mesh_prep_cache_lru_eviction(tmp_path, monkeypatch):
+    from collections import OrderedDict
+    import core.geometry as geom
+
+    geom.clear_geometry_caches()
+    assert geom._MAX_HEAD_MESH_PREP_CACHE_ENTRIES == 512
+    assert isinstance(geom._HEAD_MESH_PREP_CACHE, OrderedDict)
+    assert isinstance(geom._HEAD_MESH_PREP_ID_CACHE, OrderedDict)
+
+    body_pos = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=np.float64)
+    body_tri = np.array([[0, 1, 2]], dtype=np.int32)
+
+    def _make_head_mesh(idx: int, *, readonly: bool = False):
+        offset = float(idx) * 0.01
+        pos = np.array(
+            [[offset, 0.0, 0.0], [offset + 1.0, 0.0, 0.0], [offset, 1.0, 0.2]],
+            dtype=np.float64,
+        )
+        tri = np.array([[0, 1, 2]], dtype=np.int32)
+        if readonly:
+            pos.setflags(write=False)
+            tri.setflags(write=False)
+        return pos, tri
+
+    # 1. Writing more than 128 head meshes preserves earlier entries without wiping.
+    meshes_144 = {f"m_{i}": _make_head_mesh(i) for i in range(144)}
+    write_glb(tmp_path / "heads_144.glb", body_pos, body_tri, head_meshes=meshes_144, convert_frame1=False)
+    assert len(geom._HEAD_MESH_PREP_CACHE) == 144
+
+    prep_calls = 0
+    orig_prep = geom._validate_and_prepare_mesh
+
+    def _counting_prep(*args, **kwargs):
+        nonlocal prep_calls
+        prep_calls += 1
+        return orig_prep(*args, **kwargs)
+
+    monkeypatch.setattr(geom, "_validate_and_prepare_mesh", _counting_prep)
+    first_24 = {f"m_{i}": meshes_144[f"m_{i}"] for i in range(24)}
+    write_glb(tmp_path / "heads_first24.glb", body_pos, body_tri, head_meshes=first_24, convert_frame1=False)
+    assert prep_calls == 0
+
+    # 2. LRU eviction on writeable arrays (_HEAD_MESH_PREP_CACHE) preserves recently used entries.
+    geom.clear_geometry_caches()
+    monkeypatch.setattr(geom, "_MAX_HEAD_MESH_PREP_CACHE_ENTRIES", 4)
+    prep_calls = 0
+
+    w_meshes = [(_make_head_mesh(i, readonly=False)) for i in range(5)]
+    write_glb(
+        tmp_path / "lru_w_init.glb",
+        body_pos,
+        body_tri,
+        head_meshes={f"w_{i}": w_meshes[i] for i in range(4)},
+        convert_frame1=False,
+    )
+    assert prep_calls == 4
+    assert len(geom._HEAD_MESH_PREP_CACHE) == 4
+
+    # Touch w_0 so w_1 becomes least-recently-used.
+    prep_calls = 0
+    write_glb(tmp_path / "lru_w_touch0.glb", body_pos, body_tri, head_meshes={"w_0": w_meshes[0]}, convert_frame1=False)
+    assert prep_calls == 0
+
+    # Insert w_4: should evict only w_1 (not wipe the cache).
+    write_glb(tmp_path / "lru_w_add4.glb", body_pos, body_tri, head_meshes={"w_4": w_meshes[4]}, convert_frame1=False)
+    assert prep_calls == 1
+    assert len(geom._HEAD_MESH_PREP_CACHE) == 4
+
+    # w_0, w_2, w_3, w_4 must all still hit.
+    prep_calls = 0
+    write_glb(
+        tmp_path / "lru_w_hits.glb",
+        body_pos,
+        body_tri,
+        head_meshes={f"w_{i}": w_meshes[i] for i in (0, 2, 3, 4)},
+        convert_frame1=False,
+    )
+    assert prep_calls == 0
+
+    # w_1 was evicted, so requesting it must miss once.
+    write_glb(tmp_path / "lru_w_miss1.glb", body_pos, body_tri, head_meshes={"w_1": w_meshes[1]}, convert_frame1=False)
+    assert prep_calls == 1
+
+    # 3. LRU eviction on read-only arrays (_HEAD_MESH_PREP_ID_CACHE) preserves recently used entries.
+    geom.clear_geometry_caches()
+    prep_calls = 0
+    r_meshes = [(_make_head_mesh(i + 100, readonly=True)) for i in range(5)]
+    write_glb(
+        tmp_path / "lru_r_init.glb",
+        body_pos,
+        body_tri,
+        head_meshes={f"r_{i}": r_meshes[i] for i in range(4)},
+        convert_frame1=False,
+    )
+    assert prep_calls == 4
+    assert len(geom._HEAD_MESH_PREP_ID_CACHE) == 4
+
+    # Touch r_0, then insert r_4 -> r_1 should be evicted from ID cache while r_0 stays.
+    prep_calls = 0
+    write_glb(tmp_path / "lru_r_touch0.glb", body_pos, body_tri, head_meshes={"r_0": r_meshes[0]}, convert_frame1=False)
+    assert prep_calls == 0
+    write_glb(tmp_path / "lru_r_add4.glb", body_pos, body_tri, head_meshes={"r_4": r_meshes[4]}, convert_frame1=False)
+    assert prep_calls == 1
+    assert len(geom._HEAD_MESH_PREP_ID_CACHE) == 4
+    id_names = [k[0] for k in geom._HEAD_MESH_PREP_ID_CACHE.keys()]
+    assert id_names == ["r_2", "r_3", "r_0", "r_4"]
+
+    geom.clear_geometry_caches()
+
+
+def test_write_glb_extra_primitives_tangent_gating(tmp_path, monkeypatch):
+    import sys
+    import core.geometry as geom
+
+    sys.path.insert(0, str(WS / "anthroforge-v2" / "qa-gauntlet"))
+    import validate_glb as v1
+
+    body_pos = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=np.float64)
+    body_tri = np.array([[0, 1, 2]], dtype=np.int32)
+    part_pos = np.array([[0.1, 0.2, 0.0], [0.4, 0.2, 0.0], [0.1, 0.6, 0.1]], dtype=np.float64)
+    part_tri = np.array([[0, 1, 2]], dtype=np.int32)
+
+    tan_calls = 0
+    orig_tan = geom.compute_tangents
+
+    def _counting_tan(*args, **kwargs):
+        nonlocal tan_calls
+        tan_calls += 1
+        return orig_tan(*args, **kwargs)
+
+    monkeypatch.setattr(geom, "compute_tangents", _counting_tan)
+
+    body_mats = [{
+        "name": "body_skin",
+        "pbrMetallicRoughness": {
+            "baseColorFactor": [0.7, 0.6, 0.5, 1.0],
+            "metallicFactor": 0.0,
+            "roughnessFactor": 0.8,
+        },
+    }]
+
+    # 1. Untextured parts_vertex_color extra_primitive skips compute_tangents and omits TANGENT.
+    tan_calls = 0
+    out_untex = write_glb(
+        tmp_path / "part_untextured.glb",
+        body_pos,
+        body_tri,
+        materials=body_mats,
+        extra_primitives=[{
+            "name": "part_untex",
+            "positions": part_pos,
+            "triangles": part_tri,
+            "colors": np.ones((3, 4), dtype=np.float32),
+        }],
+        convert_frame1=False,
+    )
+    assert tan_calls == 0
+    gltf, _ = v1.parse_glb(str(out_untex))
+    part_prim = gltf["meshes"][1]["primitives"][0]
+    assert gltf["materials"][part_prim["material"]]["name"] == "parts_vertex_color"
+    assert "TEXCOORD_0" in part_prim["attributes"]
+    assert "TANGENT" not in part_prim["attributes"]
+
+    # 2. Extra primitive with normalTexture material computes and emits TANGENT.
+    tan_calls = 0
+    normal_mat = {
+        "name": "part_normal",
+        "pbrMetallicRoughness": {"baseColorFactor": [1.0, 1.0, 1.0, 1.0]},
+        "normalTexture": {"index": 0},
+    }
+    out_nrm = write_glb(
+        tmp_path / "part_normal.glb",
+        body_pos,
+        body_tri,
+        material=normal_mat,
+        extra_primitives=[{"name": "part_nrm", "positions": part_pos, "triangles": part_tri, "material": 0}],
+        convert_frame1=False,
+    )
+    assert tan_calls == 1
+    gltf_nrm, _ = v1.parse_glb(str(out_nrm))
+    assert "TANGENT" in gltf_nrm["meshes"][1]["primitives"][0]["attributes"]
+
+    # 3. Extra primitive with KHR_materials_anisotropy material computes and emits TANGENT.
+    tan_calls = 0
+    aniso_mat = {
+        "name": "part_aniso",
+        "pbrMetallicRoughness": {"baseColorFactor": [1.0, 1.0, 1.0, 1.0]},
+        "extensions": {"KHR_materials_anisotropy": {"anisotropyStrength": 0.5}},
+    }
+    out_aniso = write_glb(
+        tmp_path / "part_aniso.glb",
+        body_pos,
+        body_tri,
+        material=aniso_mat,
+        extra_primitives=[{"name": "part_aniso", "positions": part_pos, "triangles": part_tri, "material": 0}],
+        convert_frame1=False,
+    )
+    assert tan_calls == 1
+    gltf_aniso, _ = v1.parse_glb(str(out_aniso))
+    assert "TANGENT" in gltf_aniso["meshes"][1]["primitives"][0]["attributes"]
+
+    # 4. Explicit tangents on an untextured extra_primitive are preserved unchanged without recomputing.
+    tan_calls = 0
+    explicit_tan = np.array(
+        [[1.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, -1.0], [0.0, 0.0, 1.0, 1.0]],
+        dtype=np.float32,
+    )
+    out_explicit = write_glb(
+        tmp_path / "part_explicit_tan.glb",
+        body_pos,
+        body_tri,
+        materials=body_mats,
+        extra_primitives=[{
+            "name": "part_exp",
+            "positions": part_pos,
+            "triangles": part_tri,
+            "tangents": explicit_tan,
+        }],
+        convert_frame1=False,
+    )
+    assert tan_calls == 0
+    gltf_exp, bin_exp = v1.parse_glb(str(out_explicit))
+    exp_attrs = gltf_exp["meshes"][1]["primitives"][0]["attributes"]
+    assert "TANGENT" in exp_attrs
+    got_tan = v1.read_accessor(gltf_exp, bin_exp, exp_attrs["TANGENT"])
+    assert np.allclose(got_tan, explicit_tan)
+
+    # 5. Per-primitive compute_missing_tangents=True overrides untextured material skip.
+    tan_calls = 0
+    out_opt_in = write_glb(
+        tmp_path / "part_opt_in.glb",
+        body_pos,
+        body_tri,
+        materials=body_mats,
+        extra_primitives=[{
+            "name": "part_opt_in",
+            "positions": part_pos,
+            "triangles": part_tri,
+            "compute_missing_tangents": True,
+        }],
+        convert_frame1=False,
+    )
+    assert tan_calls == 1
+    gltf_opt, _ = v1.parse_glb(str(out_opt_in))
+    assert "TANGENT" in gltf_opt["meshes"][1]["primitives"][0]["attributes"]
+
+
+def test_compute_vertex_normals_parameter_modes():
+    from core.geometry import compute_vertex_normals
+
+    # 4 vertices: vertices 0,1,2 form a triangle in XY plane (+Z normal), vertex 3 is isolated.
+    pos = np.array([
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [5.0, 5.0, 5.0],
+    ], dtype=np.float64)
+    tris = np.array([[0, 1, 2]], dtype=np.int64)
+
+    # Default mode: float32, [0, 1, 0] fallback for isolated vertex.
+    n_def = compute_vertex_normals(pos, tris)
+    assert n_def.dtype == np.float32
+    assert np.allclose(n_def[:3], [[0.0, 0.0, 1.0]] * 3)
+    assert np.allclose(n_def[3], [0.0, 1.0, 0.0])
+
+    # Custom zero_fallback and float64 dtype.
+    n_f64 = compute_vertex_normals(pos, tris, zero_fallback=(0.0, 0.0, 0.0), dtype=np.float64)
+    assert n_f64.dtype == np.float64
+    assert np.allclose(n_f64[:3], [[0.0, 0.0, 1.0]] * 3)
+    assert np.allclose(n_f64[3], [0.0, 0.0, 0.0])
+
+    # unit_face_normals=True vs area-weighted (False) on two unequal-area faces sharing a vertex.
+    pos2 = np.array([
+        [0.0, 0.0, 0.0],
+        [10.0, 0.0, 0.0],
+        [0.0, 10.0, 0.0],  # large face with +Z normal (area 50)
+        [0.0, 0.0, 1.0],   # small face in XZ plane with -Y normal (area 0.5)
+        [1.0, 0.0, 0.0],
+    ], dtype=np.float64)
+    tris2 = np.array([[0, 1, 2], [0, 4, 3]], dtype=np.int64)
+    n_area = compute_vertex_normals(pos2, tris2, dtype=np.float64)
+    n_unit = compute_vertex_normals(pos2, tris2, dtype=np.float64, unit_face_normals=True)
+    # Vertex 0: area-weighted strongly favors +Z, whereas unit_face_normals equally blends +Z and -Y.
+    assert n_area[0, 2] > 0.99
+    assert n_unit[0, 2] == pytest.approx(1.0 / np.sqrt(2.0), abs=1e-6)
+    assert n_unit[0, 1] == pytest.approx(-1.0 / np.sqrt(2.0), abs=1e-6)
+
+    # ensure_outward=True flips normals on an inverted closed tetrahedron.
+    tet_pos = np.array([
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, 1.0],
+    ], dtype=np.float64)
+    tet_out = np.array([[0, 2, 1], [0, 1, 3], [1, 2, 3], [2, 0, 3]], dtype=np.int64)
+    tet_inv = tet_out[:, [0, 2, 1]]
+    n_out = compute_vertex_normals(tet_pos, tet_out, zero_fallback=(0.0, 0.0, 0.0), ensure_outward=True)
+    n_inv_fixed = compute_vertex_normals(tet_pos, tet_inv, zero_fallback=(0.0, 0.0, 0.0), ensure_outward=True)
+    n_inv_raw = compute_vertex_normals(tet_pos, tet_inv, zero_fallback=(0.0, 0.0, 0.0), ensure_outward=False)
+    assert np.allclose(n_inv_fixed, n_out, atol=1e-6)
+    assert np.allclose(n_inv_raw, -n_out, atol=1e-6)
+
+
+def test_smoothstep_ascending_descending_zero_width_and_dtypes():
+    from core.geometry import smoothstep
+
+    x = np.array([0.0, 0.25, 0.5, 0.75, 1.0], dtype=np.float64)
+    asc = smoothstep(0.0, 1.0, x)
+    assert np.allclose(asc, [0.0, 0.15625, 0.5, 0.84375, 1.0])
+
+    # Descending edges (edge0 > edge1): used by surface_patterns.py bevel/edge masks.
+    desc = smoothstep(1.0, 0.0, x)
+    assert np.allclose(desc, [1.0, 0.84375, 0.5, 0.15625, 0.0])
+
+    # Zero-width edges (scalar and array) must not produce NaN or raise.
+    z_scalar = smoothstep(0.5, 0.5, x)
+    assert np.isfinite(z_scalar).all()
+    e0 = np.array([0.0, 0.5, 1.0])
+    e1 = np.array([1.0, 0.5, 0.0])
+    z_arr = smoothstep(e0, e1, np.array([0.5, 0.5, 0.5]))
+    assert np.isfinite(z_arr).all()
+    assert z_arr[0] == pytest.approx(0.5)
+    assert z_arr[2] == pytest.approx(0.5)
+
+    # Explicit output dtypes.
+    f32 = smoothstep(1.0, 0.84, np.array([0.84, 0.92, 1.0], dtype=np.float64), dtype=np.float32)
+    assert f32.dtype == np.float32
+    assert np.allclose(f32, [1.0, 0.5, 0.0], atol=1e-6)
+
+    f64 = smoothstep(0.0, 1.0, np.array([0.0, 0.5, 1.0], dtype=np.float32), dtype=np.float64)
+    assert f64.dtype == np.float64
+    assert np.allclose(f64, [0.0, 0.5, 1.0])
+
+
+
