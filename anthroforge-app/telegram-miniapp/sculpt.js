@@ -128,6 +128,130 @@
     return outNormals;
   }
 
+  function buildVertexIncidentTrianglesCSR(numVerts, indices) {
+    var numTris = (indices.length / 3) | 0;
+    var counts = new Int32Array(numVerts);
+    for (var t = 0; t < numTris; t++) {
+      var b = t * 3;
+      counts[indices[b]]++;
+      counts[indices[b + 1]]++;
+      counts[indices[b + 2]]++;
+    }
+    var offsets = new Int32Array(numVerts + 1);
+    var total = 0;
+    for (var v = 0; v < numVerts; v++) {
+      offsets[v] = total;
+      total += counts[v];
+    }
+    offsets[numVerts] = total;
+    var cursor = new Int32Array(numVerts);
+    for (var c = 0; c < numVerts; c++) cursor[c] = offsets[c];
+    var triIndices = new Int32Array(total);
+    for (var t2 = 0; t2 < numTris; t2++) {
+      var b2 = t2 * 3;
+      var i0 = indices[b2], i1 = indices[b2 + 1], i2 = indices[b2 + 2];
+      triIndices[cursor[i0]++] = t2;
+      triIndices[cursor[i1]++] = t2;
+      triIndices[cursor[i2]++] = t2;
+    }
+    return { offsets: offsets, indices: triIndices, numTris: numTris };
+  }
+
+  function updateNormalsForTouchedVertices(positions, cache, touchedList, touchedCount, outNormals) {
+    if (!touchedList || touchedCount <= 0) return outNormals;
+    if (!cache.triOffsets || !cache.triIndices) {
+      return computeNormalsInto(positions, cache.indices, outNormals, cache.normalSign);
+    }
+    var sgn = (cache.normalSign === -1) ? -1 : 1;
+    var indices = cache.indices;
+    var triOffsets = cache.triOffsets;
+    var triIndices = cache.triIndices;
+    var affectedVerts = cache.workAffectedVerts;
+    var affectedMark = cache.workAffectedMark;
+    var triMark = cache.workTriMark;
+
+    var vStamp = ++cache.vertStamp;
+    if (vStamp >= 0x7ffffff0) {
+      affectedMark.fill(0);
+      vStamp = cache.vertStamp = 1;
+    }
+    var tStamp = ++cache.triStamp;
+    if (tStamp >= 0x7ffffff0) {
+      triMark.fill(0);
+      tStamp = cache.triStamp = 1;
+    }
+
+    var affectedCount = 0;
+    for (var ti = 0; ti < touchedCount; ti++) {
+      var v = touchedList[ti];
+      if (affectedMark[v] !== vStamp) {
+        affectedMark[v] = vStamp;
+        affectedVerts[affectedCount++] = v;
+      }
+      var tStart = triOffsets[v];
+      var tEnd = triOffsets[v + 1];
+      for (var k = tStart; k < tEnd; k++) {
+        var triBase = triIndices[k] * 3;
+        var a0 = indices[triBase];
+        var a1 = indices[triBase + 1];
+        var a2 = indices[triBase + 2];
+        if (affectedMark[a0] !== vStamp) { affectedMark[a0] = vStamp; affectedVerts[affectedCount++] = a0; }
+        if (affectedMark[a1] !== vStamp) { affectedMark[a1] = vStamp; affectedVerts[affectedCount++] = a1; }
+        if (affectedMark[a2] !== vStamp) { affectedMark[a2] = vStamp; affectedVerts[affectedCount++] = a2; }
+      }
+    }
+
+    for (var ai = 0; ai < affectedCount; ai++) {
+      var uOff = affectedVerts[ai] * 3;
+      outNormals[uOff] = 0;
+      outNormals[uOff + 1] = 0;
+      outNormals[uOff + 2] = 0;
+    }
+
+    for (var ai2 = 0; ai2 < affectedCount; ai2++) {
+      var av = affectedVerts[ai2];
+      var atStart = triOffsets[av];
+      var atEnd = triOffsets[av + 1];
+      for (var ak = atStart; ak < atEnd; ak++) {
+        var triId = triIndices[ak];
+        if (triMark[triId] === tStamp) continue;
+        triMark[triId] = tStamp;
+        var tb = triId * 3;
+        var v0 = indices[tb], v1 = indices[tb + 1], v2 = indices[tb + 2];
+        var i0 = v0 * 3, i1 = v1 * 3, i2 = v2 * 3;
+        var e1x = positions[i1] - positions[i0];
+        var e1y = positions[i1 + 1] - positions[i0 + 1];
+        var e1z = positions[i1 + 2] - positions[i0 + 2];
+        var e2x = positions[i2] - positions[i0];
+        var e2y = positions[i2 + 1] - positions[i0 + 1];
+        var e2z = positions[i2 + 2] - positions[i0 + 2];
+        var nx = -sgn * (e1y * e2z - e1z * e2y);
+        var ny = -sgn * (e1z * e2x - e1x * e2z);
+        var nz = -sgn * (e1x * e2y - e1y * e2x);
+        if (affectedMark[v0] === vStamp) { outNormals[i0] += nx; outNormals[i0 + 1] += ny; outNormals[i0 + 2] += nz; }
+        if (affectedMark[v1] === vStamp) { outNormals[i1] += nx; outNormals[i1 + 1] += ny; outNormals[i1 + 2] += nz; }
+        if (affectedMark[v2] === vStamp) { outNormals[i2] += nx; outNormals[i2 + 1] += ny; outNormals[i2 + 2] += nz; }
+      }
+    }
+
+    for (var ai3 = 0; ai3 < affectedCount; ai3++) {
+      var nOff = affectedVerts[ai3] * 3;
+      var lx = outNormals[nOff], ly = outNormals[nOff + 1], lz = outNormals[nOff + 2];
+      var inv = lx * lx + ly * ly + lz * lz;
+      if (inv > 1e-20) {
+        inv = 1.0 / Math.sqrt(inv);
+        outNormals[nOff] = lx * inv;
+        outNormals[nOff + 1] = ly * inv;
+        outNormals[nOff + 2] = lz * inv;
+      } else {
+        outNormals[nOff] = 0;
+        outNormals[nOff + 1] = 1;
+        outNormals[nOff + 2] = 0;
+      }
+    }
+    return outNormals;
+  }
+
   function buildUniqueNeighborsCSR(numVerts, indices) {
     var sets = new Array(numVerts);
     for (var v = 0; v < numVerts; v++) sets[v] = [];
@@ -528,12 +652,22 @@
 
     var oldColors = mesh.getVerticesData(BABYLON.VertexBuffer.ColorKind);
     var oldUVs = mesh.getVerticesData(BABYLON.VertexBuffer.UVKind);
+    var oldMatIdx = mesh.getVerticesData(BABYLON.VertexBuffer.MatricesIndicesKind);
+    var oldMatWgt = mesh.getVerticesData(BABYLON.VertexBuffer.MatricesWeightsKind);
+    var oldMeta = mesh.metadata || null;
+    if (!oldMatIdx && oldMeta && oldMeta.matricesIndices) oldMatIdx = oldMeta.matricesIndices;
+    if (!oldMatWgt && oldMeta && oldMeta.matricesWeights) oldMatWgt = oldMeta.matricesWeights;
     var oldCount = (oldPos.length / 3) | 0;
+    var hasMatIdx = !!(oldMatIdx && oldMatIdx.length >= oldCount * 4);
+    var hasMatWgt = !!(oldMatWgt && oldMatWgt.length >= oldCount * 4);
 
     var remap = new Int32Array(oldCount);
     var newPosList = [];
     var newColList = [];
     var newUVList = [];
+    var newMatIdxList = hasMatIdx ? [] : null;
+    var newMatWgtList = hasMatWgt ? [] : null;
+    var uniqueSourceIdx = [];
     var uniqueCount = 0;
 
     var invCell = 1 / (eps * (1 + 1e-6));
@@ -572,6 +706,7 @@
         remap[i] = found;
       } else {
         remap[i] = uniqueCount;
+        uniqueSourceIdx.push(i);
         newPosList.push(x, y, z);
         if (oldColors && oldColors.length >= (i + 1) * 4) {
           newColList.push(oldColors[i * 4], oldColors[i * 4 + 1], oldColors[i * 4 + 2], oldColors[i * 4 + 3]);
@@ -582,6 +717,14 @@
           newUVList.push(oldUVs[i * 2], oldUVs[i * 2 + 1]);
         } else {
           newUVList.push(0, 0);
+        }
+        if (hasMatIdx) {
+          var miBase = i * 4;
+          newMatIdxList.push(oldMatIdx[miBase], oldMatIdx[miBase + 1], oldMatIdx[miBase + 2], oldMatIdx[miBase + 3]);
+        }
+        if (hasMatWgt) {
+          var mwBase = i * 4;
+          newMatWgtList.push(oldMatWgt[mwBase], oldMatWgt[mwBase + 1], oldMatWgt[mwBase + 2], oldMatWgt[mwBase + 3]);
         }
         var insH = (Math.imul(gcx, 73856093) ^ Math.imul(gcy, 19349663) ^ Math.imul(gcz, 83492791)) & mask;
         next[uniqueCount] = head[insH];
@@ -642,6 +785,78 @@
     vData.applyToMesh(mesh, true);
 
     mesh.metadata = mesh.metadata || {};
+    if (hasMatIdx) {
+      var newMatIdx = new Float32Array(newMatIdxList);
+      mesh.setVerticesData(BABYLON.VertexBuffer.MatricesIndicesKind, newMatIdx, true);
+      mesh.metadata.matricesIndices = newMatIdx;
+    }
+    if (hasMatWgt) {
+      var newMatWgt = new Float32Array(newMatWgtList);
+      mesh.setVerticesData(BABYLON.VertexBuffer.MatricesWeightsKind, newMatWgt, true);
+      mesh.metadata.matricesWeights = newMatWgt;
+    }
+
+    // Remap morph targets if present so GLB blendshapes stay synchronized with welded vertex count
+    if (mesh.morphTargetManager && mesh.morphTargetManager.numTargets > 0) {
+      var mtm = mesh.morphTargetManager;
+      var remappedTargets = false;
+      for (var mti = 0; mti < mtm.numTargets; mti++) {
+        var mt = mtm.getTarget(mti);
+        if (!mt) continue;
+        var mtPos = typeof mt.getPositions === 'function' ? mt.getPositions() : null;
+        if (mtPos && mtPos.length === oldCount * 3) {
+          var newMtPos = new Float32Array(uniqueCount * 3);
+          for (var u0 = 0; u0 < uniqueCount; u0++) {
+            var src0 = uniqueSourceIdx[u0] * 3;
+            newMtPos[u0 * 3] = mtPos[src0];
+            newMtPos[u0 * 3 + 1] = mtPos[src0 + 1];
+            newMtPos[u0 * 3 + 2] = mtPos[src0 + 2];
+          }
+          mt.setPositions(newMtPos);
+          remappedTargets = true;
+        }
+        var mtNrm = typeof mt.getNormals === 'function' ? mt.getNormals() : null;
+        if (mtNrm && mtNrm.length === oldCount * 3) {
+          var newMtNrm = new Float32Array(uniqueCount * 3);
+          for (var u1 = 0; u1 < uniqueCount; u1++) {
+            var src1 = uniqueSourceIdx[u1] * 3;
+            newMtNrm[u1 * 3] = mtNrm[src1];
+            newMtNrm[u1 * 3 + 1] = mtNrm[src1 + 1];
+            newMtNrm[u1 * 3 + 2] = mtNrm[src1 + 2];
+          }
+          mt.setNormals(newMtNrm);
+          remappedTargets = true;
+        }
+        var mtTan = typeof mt.getTangents === 'function' ? mt.getTangents() : null;
+        if (mtTan && mtTan.length === oldCount * 4) {
+          var newMtTan = new Float32Array(uniqueCount * 4);
+          for (var u2 = 0; u2 < uniqueCount; u2++) {
+            var src2 = uniqueSourceIdx[u2] * 4;
+            newMtTan[u2 * 4] = mtTan[src2];
+            newMtTan[u2 * 4 + 1] = mtTan[src2 + 1];
+            newMtTan[u2 * 4 + 2] = mtTan[src2 + 2];
+            newMtTan[u2 * 4 + 3] = mtTan[src2 + 3];
+          }
+          mt.setTangents(newMtTan);
+          remappedTargets = true;
+        }
+        var mtUV = typeof mt.getUVs === 'function' ? mt.getUVs() : null;
+        if (mtUV && mtUV.length === oldCount * 2) {
+          var newMtUV = new Float32Array(uniqueCount * 2);
+          for (var u3 = 0; u3 < uniqueCount; u3++) {
+            var src3 = uniqueSourceIdx[u3] * 2;
+            newMtUV[u3 * 2] = mtUV[src3];
+            newMtUV[u3 * 2 + 1] = mtUV[src3 + 1];
+          }
+          mt.setUVs(newMtUV);
+          remappedTargets = true;
+        }
+      }
+      if (remappedTargets && typeof mtm.synchronize === 'function') {
+        mtm.synchronize();
+      }
+    }
+
     mesh.metadata.weldedPrimitive = true;
     return mesh;
   }
@@ -872,7 +1087,9 @@
     mesh.updateVerticesData(BABYLON.VertexBuffer.NormalKind, baseNormals, true);
 
     var basePositions = new Float32Array(positions);
-    var csr = buildUniqueNeighborsCSR(numVerts, indices);
+    var indicesU32 = indices instanceof Uint32Array ? indices : new Uint32Array(indices);
+    var csr = buildUniqueNeighborsCSR(numVerts, indicesU32);
+    var triCSR = buildVertexIncidentTrianglesCSR(numVerts, indicesU32);
 
     // Compute cross-section axis centers & regional skull thickness per vertex
     var axisCenters = new Float32Array(numVerts * 3);
@@ -948,10 +1165,13 @@
       ? new Float32Array(md.sculptMask)
       : new Float32Array(numVerts);
 
+    var workNormals = new Float32Array(numVerts * 3);
+    workNormals.set(baseNormals);
+
     var cache = {
       numVerts: numVerts,
       normalSign: normalSign,
-      indices: indices instanceof Uint32Array ? indices : new Uint32Array(indices),
+      indices: indicesU32,
       basePositions: basePositions,
       baseNormals: baseNormals,
       skullThickness: skullThickness,
@@ -960,13 +1180,30 @@
       minRadialDist: minRadialDist,
       neighborOffsets: csr.offsets,
       neighborIndices: csr.indices,
+      triOffsets: triCSR.offsets,
+      triIndices: triCSR.indices,
       mirrorIndex: sym.mirrorIndex,
       sideSign: sym.sideSign,
       sculptMask: sculptMask,
       workBefore: new Float32Array(numVerts * 3),
       workPosed: new Float32Array(numVerts * 3),
-      workNormals: new Float32Array(numVerts * 3),
+      workNormals: workNormals,
       workTouched: new Uint8Array(numVerts),
+      workTouchedList: new Int32Array(numVerts),
+      workAffectedVerts: new Int32Array(numVerts),
+      workAffectedMark: new Int32Array(numVerts),
+      workTriMark: new Int32Array(triCSR.numTris),
+      vertStamp: 0,
+      triStamp: 0,
+      posVersion: 0,
+      posedSkinGen: -1,
+      posedPosVersion: -1,
+      posedMinX: 0,
+      posedMinY: 0,
+      posedMinZ: 0,
+      posedMaxX: 0,
+      posedMaxY: 0,
+      posedMaxZ: 0,
       workVertexSkinMat: new Float32Array(16)
     };
 
@@ -1043,26 +1280,47 @@
     }
   }
 
-  function reconcileMirrorSymmetry(positions, cache, touchedMask) {
-    var numVerts = cache.numVerts;
+  function reconcileMirrorSymmetry(positions, cache, touchedMask, touchedList, touchedCount) {
     var mirror = cache.mirrorIndex;
     var sideSign = cache.sideSign;
-    for (var v = 0; v < numVerts; v++) {
-      if (touchedMask && !touchedMask[v]) continue;
-      if (sideSign[v] === 0) {
-        positions[v * 3] = 0;
+    if (touchedList && touchedCount !== undefined) {
+      for (var ti = 0; ti < touchedCount; ti++) {
+        var v = touchedList[ti];
+        if (sideSign[v] === 0) {
+          positions[v * 3] = 0;
+          continue;
+        }
+        var m = mirror[v];
+        if (m >= 0 && (m > v || (touchedMask && !touchedMask[m]))) {
+          var vk = v * 3, mk = m * 3;
+          var absX = 0.5 * (Math.abs(positions[vk]) + Math.abs(positions[mk]));
+          var avgY = 0.5 * (positions[vk + 1] + positions[mk + 1]);
+          var avgZ = 0.5 * (positions[vk + 2] + positions[mk + 2]);
+          positions[vk] = sideSign[v] * absX;
+          positions[mk] = sideSign[m] * absX;
+          positions[vk + 1] = avgY; positions[mk + 1] = avgY;
+          positions[vk + 2] = avgZ; positions[mk + 2] = avgZ;
+        }
+      }
+      return;
+    }
+    var numVerts = cache.numVerts;
+    for (var v2 = 0; v2 < numVerts; v2++) {
+      if (touchedMask && !touchedMask[v2]) continue;
+      if (sideSign[v2] === 0) {
+        positions[v2 * 3] = 0;
         continue;
       }
-      var m = mirror[v];
-      if (m >= 0 && (m > v || (touchedMask && !touchedMask[m]))) {
-        var vk = v * 3, mk = m * 3;
-        var absX = 0.5 * (Math.abs(positions[vk]) + Math.abs(positions[mk]));
-        var avgY = 0.5 * (positions[vk + 1] + positions[mk + 1]);
-        var avgZ = 0.5 * (positions[vk + 2] + positions[mk + 2]);
-        positions[vk] = sideSign[v] * absX;
-        positions[mk] = sideSign[m] * absX;
-        positions[vk + 1] = avgY; positions[mk + 1] = avgY;
-        positions[vk + 2] = avgZ; positions[mk + 2] = avgZ;
+      var m2 = mirror[v2];
+      if (m2 >= 0 && (m2 > v2 || (touchedMask && !touchedMask[m2]))) {
+        var vk2 = v2 * 3, mk2 = m2 * 3;
+        var absX2 = 0.5 * (Math.abs(positions[vk2]) + Math.abs(positions[mk2]));
+        var avgY2 = 0.5 * (positions[vk2 + 1] + positions[mk2 + 1]);
+        var avgZ2 = 0.5 * (positions[vk2 + 2] + positions[mk2 + 2]);
+        positions[vk2] = sideSign[v2] * absX2;
+        positions[mk2] = sideSign[m2] * absX2;
+        positions[vk2 + 1] = avgY2; positions[mk2 + 1] = avgY2;
+        positions[vk2 + 2] = avgZ2; positions[mk2 + 2] = avgZ2;
       }
     }
   }
@@ -1353,6 +1611,7 @@
     var tmpMatA = new Float32Array(16);
     var tmpMatB = new Float32Array(16);
     var tmpInvSkin = new Float32Array(16);
+    var boneSkinGeneration = 0;
 
     // Active stroke tracking
     var strokeState = {
@@ -1366,8 +1625,23 @@
       grabPlaneNormal: null,
       grabInvSkinMat: null,
       lastProgMeshName: null,
-      lastProgBindPoint: null
+      lastProgBindPoint: null,
+      pendingMoveRafId: null,
+      pendingMoveX: 0,
+      pendingMoveY: 0,
+      hasPendingMove: false
     };
+
+    function cancelPendingPointerMove() {
+      if (strokeState.pendingMoveRafId !== null) {
+        var cancelRaf = (typeof global.cancelAnimationFrame === 'function')
+          ? global.cancelAnimationFrame
+          : (typeof cancelAnimationFrame === 'function' ? cancelAnimationFrame : null);
+        if (cancelRaf) cancelRaf(strokeState.pendingMoveRafId);
+        strokeState.pendingMoveRafId = null;
+      }
+      strokeState.hasPendingMove = false;
+    }
 
     function captureBindPoseMatrices() {
       var rigNodes = getRigNodes ? getRigNodes() : null;
@@ -1380,24 +1654,33 @@
         for (var k = 0; k < 16; k++) tmpMatA[k] = wm[k];
         mat4InvertAffine(tmpMatA, invBindMatrices.subarray(i * 16, (i + 1) * 16));
       }
+      boneSkinGeneration++;
     }
 
     function updateBoneSkinMatrices() {
       var rigNodes = getRigNodes ? getRigNodes() : null;
       if (!rigNodes) return boneSkinMatrices;
+      var changed = false;
       for (var i = 0; i < boneHierarchy.length; i++) {
         var node = rigNodes[boneHierarchy[i].name];
         var dst = boneSkinMatrices.subarray(i * 16, (i + 1) * 16);
         if (!node) {
-          mat4Identity(dst);
-          continue;
+          mat4Identity(tmpMatB);
+        } else {
+          node.computeWorldMatrix(true);
+          var wm = node.getWorldMatrix().m;
+          for (var k = 0; k < 16; k++) tmpMatA[k] = wm[k];
+          var invB = invBindMatrices.subarray(i * 16, (i + 1) * 16);
+          mat4Multiply(invB, tmpMatA, tmpMatB);
         }
-        node.computeWorldMatrix(true);
-        var wm = node.getWorldMatrix().m;
-        for (var k = 0; k < 16; k++) tmpMatA[k] = wm[k];
-        var invB = invBindMatrices.subarray(i * 16, (i + 1) * 16);
-        mat4Multiply(invB, tmpMatA, dst);
+        for (var m = 0; m < 16; m++) {
+          if (dst[m] !== tmpMatB[m]) {
+            dst[m] = tmpMatB[m];
+            changed = true;
+          }
+        }
       }
+      if (changed) boneSkinGeneration++;
       return boneSkinMatrices;
     }
 
@@ -1455,6 +1738,69 @@
       return outPosed;
     }
 
+    function ensurePosedPositions(mesh, cache) {
+      if (cache.posedSkinGen === boneSkinGeneration && cache.posedPosVersion === cache.posVersion) {
+        return cache.workPosed;
+      }
+      var posed = computePosedPositionsInto(mesh, cache.workPosed);
+      var numVerts = cache.numVerts;
+      var minX = Infinity, minY = Infinity, minZ = Infinity;
+      var maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+      for (var vi = 0; vi < numVerts; vi++) {
+        var vx = posed[vi * 3], vy = posed[vi * 3 + 1], vz = posed[vi * 3 + 2];
+        if (vx < minX) minX = vx; if (vx > maxX) maxX = vx;
+        if (vy < minY) minY = vy; if (vy > maxY) maxY = vy;
+        if (vz < minZ) minZ = vz; if (vz > maxZ) maxZ = vz;
+      }
+      cache.posedMinX = minX; cache.posedMinY = minY; cache.posedMinZ = minZ;
+      cache.posedMaxX = maxX; cache.posedMaxY = maxY; cache.posedMaxZ = maxZ;
+      cache.posedSkinGen = boneSkinGeneration;
+      cache.posedPosVersion = cache.posVersion;
+      return posed;
+    }
+
+    function patchPosedPositionsForTouched(mesh, cache, positions, touchedList, touchedCount) {
+      var posed = cache.workPosed;
+      var md = mesh.metadata;
+      var mi = md && md.matricesIndices;
+      var mw = md && md.matricesWeights;
+      var minX = cache.posedMinX, minY = cache.posedMinY, minZ = cache.posedMinZ;
+      var maxX = cache.posedMaxX, maxY = cache.posedMaxY, maxZ = cache.posedMaxZ;
+      if (!mi || !mw) {
+        for (var ti = 0; ti < touchedCount; ti++) {
+          var v = touchedList[ti];
+          var o = v * 3;
+          var rx0 = positions[o], ry0 = positions[o + 1], rz0 = positions[o + 2];
+          posed[o] = rx0; posed[o + 1] = ry0; posed[o + 2] = rz0;
+          if (rx0 < minX) minX = rx0; if (rx0 > maxX) maxX = rx0;
+          if (ry0 < minY) minY = ry0; if (ry0 > maxY) maxY = ry0;
+          if (rz0 < minZ) minZ = rz0; if (rz0 > maxZ) maxZ = rz0;
+        }
+      } else {
+        for (var ti2 = 0; ti2 < touchedCount; ti2++) {
+          var v2 = touchedList[ti2];
+          var o2 = v2 * 3;
+          var px = positions[o2], py = positions[o2 + 1], pz = positions[o2 + 2];
+          var rx = 0, ry = 0, rz = 0;
+          var wBase = v2 * 4;
+          for (var k = 0; k < 4; k++) {
+            var w = mw[wBase + k];
+            if (w <= 0) continue;
+            var bOff = (mi[wBase + k] | 0) * 16;
+            rx += (px * boneSkinMatrices[bOff] + py * boneSkinMatrices[bOff + 4] + pz * boneSkinMatrices[bOff + 8] + boneSkinMatrices[bOff + 12]) * w;
+            ry += (px * boneSkinMatrices[bOff + 1] + py * boneSkinMatrices[bOff + 5] + pz * boneSkinMatrices[bOff + 9] + boneSkinMatrices[bOff + 13]) * w;
+            rz += (px * boneSkinMatrices[bOff + 2] + py * boneSkinMatrices[bOff + 6] + pz * boneSkinMatrices[bOff + 10] + boneSkinMatrices[bOff + 14]) * w;
+          }
+          posed[o2] = rx; posed[o2 + 1] = ry; posed[o2 + 2] = rz;
+          if (rx < minX) minX = rx; if (rx > maxX) maxX = rx;
+          if (ry < minY) minY = ry; if (ry > maxY) maxY = ry;
+          if (rz < minZ) minZ = rz; if (rz > maxZ) maxZ = rz;
+        }
+      }
+      cache.posedMinX = minX; cache.posedMinY = minY; cache.posedMinZ = minZ;
+      cache.posedMaxX = maxX; cache.posedMaxY = maxY; cache.posedMaxZ = maxZ;
+    }
+
     // Fast zero-BVH Möller–Trumbore raycast against posed LBS facial meshes
     function raycastPosedSculptMeshes(rayOrigin, rayDir) {
       updateBoneSkinMatrices();
@@ -1469,38 +1815,47 @@
         var mesh = meshes[m];
         if (!mesh || !mesh.isVisible || !mesh.metadata || !mesh.metadata.sculptable || !mesh.metadata.sculptCache) continue;
         var cache = mesh.metadata.sculptCache;
-        var posed = computePosedPositionsInto(mesh, cache.workPosed);
-        var numVerts = cache.numVerts;
+        var posed = ensurePosedPositions(mesh, cache);
 
-        // Quick AABB slab test per mesh
-        var minX = Infinity, minY = Infinity, minZ = Infinity;
-        var maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
-        for (var vi = 0; vi < numVerts; vi++) {
-          var vx = posed[vi * 3], vy = posed[vi * 3 + 1], vz = posed[vi * 3 + 2];
-          if (vx < minX) minX = vx; if (vx > maxX) maxX = vx;
-          if (vy < minY) minY = vy; if (vy > maxY) maxY = vy;
-          if (vz < minZ) minZ = vz; if (vz > maxZ) maxZ = vz;
-        }
+        // Quick AABB slab test per mesh (unrolled, zero allocations)
         var tMin = 0, tMax = bestT;
-        var boundsOk = true;
-        var mins = [minX - 0.002, minY - 0.002, minZ - 0.002];
-        var maxs = [maxX + 0.002, maxY + 0.002, maxZ + 0.002];
-        var origs = [ox, oy, oz];
-        var dirs = [dx, dy, dz];
-        for (var a = 0; a < 3; a++) {
-          if (Math.abs(dirs[a]) < 1e-9) {
-            if (origs[a] < mins[a] || origs[a] > maxs[a]) { boundsOk = false; break; }
-          } else {
-            var invD = 1.0 / dirs[a];
-            var t1 = (mins[a] - origs[a]) * invD;
-            var t2 = (maxs[a] - origs[a]) * invD;
-            if (t1 > t2) { var sw = t1; t1 = t2; t2 = sw; }
-            if (t1 > tMin) tMin = t1;
-            if (t2 < tMax) tMax = t2;
-            if (tMin > tMax) { boundsOk = false; break; }
-          }
+        var t1, t2, sw, invD;
+        var minX = cache.posedMinX - 0.002, maxX = cache.posedMaxX + 0.002;
+        if (Math.abs(dx) < 1e-9) {
+          if (ox < minX || ox > maxX) continue;
+        } else {
+          invD = 1.0 / dx;
+          t1 = (minX - ox) * invD;
+          t2 = (maxX - ox) * invD;
+          if (t1 > t2) { sw = t1; t1 = t2; t2 = sw; }
+          if (t1 > tMin) tMin = t1;
+          if (t2 < tMax) tMax = t2;
+          if (tMin > tMax) continue;
         }
-        if (!boundsOk) continue;
+        var minY = cache.posedMinY - 0.002, maxY = cache.posedMaxY + 0.002;
+        if (Math.abs(dy) < 1e-9) {
+          if (oy < minY || oy > maxY) continue;
+        } else {
+          invD = 1.0 / dy;
+          t1 = (minY - oy) * invD;
+          t2 = (maxY - oy) * invD;
+          if (t1 > t2) { sw = t1; t1 = t2; t2 = sw; }
+          if (t1 > tMin) tMin = t1;
+          if (t2 < tMax) tMax = t2;
+          if (tMin > tMax) continue;
+        }
+        var minZ = cache.posedMinZ - 0.002, maxZ = cache.posedMaxZ + 0.002;
+        if (Math.abs(dz) < 1e-9) {
+          if (oz < minZ || oz > maxZ) continue;
+        } else {
+          invD = 1.0 / dz;
+          t1 = (minZ - oz) * invD;
+          t2 = (maxZ - oz) * invD;
+          if (t1 > t2) { sw = t1; t1 = t2; t2 = sw; }
+          if (t1 > tMin) tMin = t1;
+          if (t2 < tMax) tMax = t2;
+          if (tMin > tMax) continue;
+        }
 
         var indices = cache.indices;
         var bindPos = mesh.getVerticesData(BABYLON.VertexBuffer.PositionKind);
@@ -1575,7 +1930,7 @@
       if (!cache) {
         return { bindPoint: { x: worldPt.x, y: worldPt.y, z: worldPt.z }, invSkinMatrix: mat4Identity(new Float32Array(16)) };
       }
-      var posed = computePosedPositionsInto(mesh, cache.workPosed);
+      var posed = ensurePosedPositions(mesh, cache);
       var bestV = 0;
       var bestD = Infinity;
       for (var v = 0; v < cache.numVerts; v++) {
@@ -1639,6 +1994,7 @@
     }
 
     function beginHeadRebuild() {
+      cancelPendingPointerMove();
       eyeFloors = [];
       pendingFacialMeshes = [];
       strokeState.open = false;
@@ -1751,6 +2107,7 @@
               tiers[tier][sculptKey] = new Float32Array(denseOffsets);
             }
             mesh.updateVerticesData(BABYLON.VertexBuffer.PositionKind, positions, true);
+            cache.posVersion++;
             computeNormalsInto(positions, cache.indices, cache.workNormals, cache.normalSign);
             mesh.updateVerticesData(BABYLON.VertexBuffer.NormalKind, cache.workNormals, true);
           }
@@ -1917,6 +2274,7 @@
           if (pos) {
             mesh.updateVerticesData(BABYLON.VertexBuffer.PositionKind, pos, true);
             if (cache) {
+              cache.posVersion++;
               computeNormalsInto(pos, cache.indices, cache.workNormals, cache.normalSign);
               mesh.updateVerticesData(BABYLON.VertexBuffer.NormalKind, cache.workNormals, true);
               if (item.mask && cache.sculptMask && item.mask.length === cache.sculptMask.length) {
@@ -1968,6 +2326,7 @@
         var resetPos = new Float32Array(cache.basePositions);
         cache.sculptMask.fill(0);
         mesh.updateVerticesData(BABYLON.VertexBuffer.PositionKind, resetPos, true);
+        cache.posVersion++;
         computeNormalsInto(resetPos, cache.indices, cache.workNormals, cache.normalSign);
         mesh.updateVerticesData(BABYLON.VertexBuffer.NormalKind, cache.workNormals, true);
         refreshMeshMaskColors(mesh);
@@ -2001,22 +2360,32 @@
 
     function fitLocalBrushPlane(positions, normals, numVerts, cx, cy, cz, radius) {
       var invR = 1.0 / radius;
+      var rSq = radius * radius;
+      var minX = cx - radius, maxX = cx + radius;
+      var minY = cy - radius, maxY = cy + radius;
+      var minZ = cz - radius, maxZ = cz + radius;
       var wSum = 0;
       var px = 0, py = 0, pz = 0;
       var nx = 0, ny = 0, nz = 0;
       for (var v = 0; v < numVerts; v++) {
         var k = v * 3;
-        var dx = positions[k] - cx;
-        var dy = positions[k + 1] - cy;
-        var dz = positions[k + 2] - cz;
+        var vx = positions[k];
+        if (vx < minX || vx > maxX) continue;
+        var vy = positions[k + 1];
+        if (vy < minY || vy > maxY) continue;
+        var vz = positions[k + 2];
+        if (vz < minZ || vz > maxZ) continue;
+        var dx = vx - cx;
+        var dy = vy - cy;
+        var dz = vz - cz;
         var dSq = dx * dx + dy * dy + dz * dz;
-        if (dSq >= radius * radius) continue;
+        if (dSq >= rSq) continue;
         var t = 1.0 - Math.sqrt(dSq) * invR;
         var w = t * t * (3.0 - 2.0 * t);
         wSum += w;
-        px += positions[k] * w;
-        py += positions[k + 1] * w;
-        pz += positions[k + 2] * w;
+        px += vx * w;
+        py += vy * w;
+        pz += vz * w;
         nx += normals[k] * w;
         ny += normals[k + 1] * w;
         nz += normals[k + 2] * w;
@@ -2039,15 +2408,19 @@
       if (tool === 'clay_strips' && tangent) {
         // Rectangular/elongated clay strip stamp along stroke tangent
         var along = dx * tangent.x + dy * tangent.y + dz * tangent.z;
+        var uAlong = Math.abs(along) * invR * 0.85;
+        if (uAlong >= 1.0) return 0;
         var nh = planeN ? (dx * planeN.x + dy * planeN.y + dz * planeN.z) : 0;
+        var uNorm = Math.abs(nh) * invR;
+        if (uNorm >= 1.0) return 0;
         var latX = dx - along * tangent.x - (planeN ? nh * planeN.x : 0);
         var latY = dy - along * tangent.y - (planeN ? nh * planeN.y : 0);
         var latZ = dz - along * tangent.z - (planeN ? nh * planeN.z : 0);
-        var uAlong = Math.abs(along) * invR * 0.85;
-        var uLat = Math.sqrt(latX * latX + latY * latY + latZ * latZ) * invR * 1.15;
-        var uNorm = Math.abs(nh) * invR;
-        var boxDist = Math.max(uAlong, uLat, uNorm);
-        if (boxDist >= 1.0) return 0;
+        var latScale = invR * 1.15;
+        var uLatSq = (latX * latX + latY * latY + latZ * latZ) * latScale * latScale;
+        if (uLatSq >= 1.0) return 0;
+        var uLat = Math.sqrt(uLatSq);
+        var boxDist = uAlong > uLat ? (uAlong > uNorm ? uAlong : uNorm) : (uLat > uNorm ? uLat : uNorm);
         var ts = 1.0 - boxDist;
         return ts * ts * (3.0 - 2.0 * ts);
       }
@@ -2174,34 +2547,40 @@
 
       var anyMaskEdited = false;
       var anyGeomEdited = false;
+      var evalX = 0, evalY = 0, evalZ = 0;
 
       function evalBrushVectorAtCenter(v, vx, vy, vz, center, plane, tangent, dragVec, falloff) {
         var k = v * 3;
         if (tool === 'inflate' || tool === 'deflate') {
           var dir = tool === 'deflate' ? -1.0 : 1.0;
           var s = normalStep * falloff * dir;
-          return { x: normals[k] * s, y: normals[k + 1] * s, z: normals[k + 2] * s };
+          evalX = normals[k] * s; evalY = normals[k + 1] * s; evalZ = normals[k + 2] * s;
+          return;
         }
         if (tool === 'grab') {
           var g = grabGain * falloff;
-          return { x: dragVec.x * g, y: dragVec.y * g, z: dragVec.z * g };
+          evalX = dragVec.x * g; evalY = dragVec.y * g; evalZ = dragVec.z * g;
+          return;
         }
         if (tool === 'clay_strips') {
           var hClay = (vx - plane.px) * plane.nx + (vy - plane.py) * plane.ny + (vz - plane.pz) * plane.nz;
-          if (hClay >= clayCap) return { x: 0, y: 0, z: 0 };
+          if (hClay >= clayCap) { evalX = 0; evalY = 0; evalZ = 0; return; }
           var lift = Math.min(clayCap - hClay, clayStep * falloff);
-          return { x: plane.nx * lift, y: plane.ny * lift, z: plane.nz * lift };
+          evalX = plane.nx * lift; evalY = plane.ny * lift; evalZ = plane.nz * lift;
+          return;
         }
         if (tool === 'scrape') {
           var hScrape = (vx - plane.px) * plane.nx + (vy - plane.py) * plane.ny + (vz - plane.pz) * plane.nz;
-          if (hScrape <= scrapeOffset) return { x: 0, y: 0, z: 0 };
+          if (hScrape <= scrapeOffset) { evalX = 0; evalY = 0; evalZ = 0; return; }
           var pullScrape = -(hScrape - scrapeOffset) * planarRate * falloff;
-          return { x: plane.nx * pullScrape, y: plane.ny * pullScrape, z: plane.nz * pullScrape };
+          evalX = plane.nx * pullScrape; evalY = plane.ny * pullScrape; evalZ = plane.nz * pullScrape;
+          return;
         }
         if (tool === 'flatten') {
           var hFlat = (vx - plane.px) * plane.nx + (vy - plane.py) * plane.ny + (vz - plane.pz) * plane.nz;
           var pullFlat = -hFlat * planarRate * falloff;
-          return { x: plane.nx * pullFlat, y: plane.ny * pullFlat, z: plane.nz * pullFlat };
+          evalX = plane.nx * pullFlat; evalY = plane.ny * pullFlat; evalZ = plane.nz * pullFlat;
+          return;
         }
         if (tool === 'pinch' || tool === 'crease') {
           var rx = vx - center.x, ry = vy - center.y, rz = vz - center.z;
@@ -2225,13 +2604,14 @@
             dyP += plane.ny * groove;
             dzP += plane.nz * groove;
           }
-          return { x: dxP, y: dyP, z: dzP };
+          evalX = dxP; evalY = dyP; evalZ = dzP;
+          return;
         }
         // smooth: one-ring unique-neighbor Laplacian
         var nStart = cache.neighborOffsets[v];
         var nEnd = cache.neighborOffsets[v + 1];
         var nCount = nEnd - nStart;
-        if (nCount <= 0) return { x: 0, y: 0, z: 0 };
+        if (nCount <= 0) { evalX = 0; evalY = 0; evalZ = 0; return; }
         var sx = 0, sy = 0, sz = 0;
         for (var ni = nStart; ni < nEnd; ni++) {
           var nb = cache.neighborIndices[ni] * 3;
@@ -2241,31 +2621,54 @@
         }
         var invCnt = 1.0 / nCount;
         var lam = smoothRate * falloff;
-        return {
-          x: (sx * invCnt - vx) * lam,
-          y: (sy * invCnt - vy) * lam,
-          z: (sz * invCnt - vz) * lam
-        };
+        evalX = (sx * invCnt - vx) * lam;
+        evalY = (sy * invCnt - vy) * lam;
+        evalZ = (sz * invCnt - vz) * lam;
       }
 
       var dragNeg = { x: -bindDelta.x, y: bindDelta.y, z: bindDelta.z };
       var pNormPos = planePos ? { x: planePos.nx, y: planePos.ny, z: planePos.nz } : null;
       var pNormNeg = planeNeg ? { x: planeNeg.nx, y: planeNeg.ny, z: planeNeg.nz } : null;
       var touched = cache.workTouched;
-      touched.fill(0);
+      var touchedList = cache.workTouchedList;
+      var touchedCount = 0;
+
+      // Conservative AABB pre-check around primary (+C) and mirrored (-X) brush centers
+      var boxR = (tool === 'clay_strips' && tangentPos) ? (radius * 1.8) : radius;
+      var posMinX = cPos.x - boxR, posMaxX = cPos.x + boxR;
+      var posMinY = cPos.y - boxR, posMaxY = cPos.y + boxR;
+      var posMinZ = cPos.z - boxR, posMaxZ = cPos.z + boxR;
+      var negMinX = cNeg ? (cNeg.x - boxR) : 0, negMaxX = cNeg ? (cNeg.x + boxR) : 0;
+      var negMinY = cNeg ? (cNeg.y - boxR) : 0, negMaxY = cNeg ? (cNeg.y + boxR) : 0;
+      var negMinZ = cNeg ? (cNeg.z - boxR) : 0, negMaxZ = cNeg ? (cNeg.z + boxR) : 0;
 
       for (var v = 0; v < numVerts; v++) {
         var k = v * 3;
         var vx = before[k], vy = before[k + 1], vz = before[k + 2];
 
-        var fPos = computeFieldFalloff(vx, vy, vz, cPos.x, cPos.y, cPos.z, radius, invR, tool, tangentPos, pNormPos);
-        var fNeg = cNeg ? computeFieldFalloff(vx, vy, vz, cNeg.x, cNeg.y, cNeg.z, radius, invR, tool, tangentNeg, pNormNeg) : 0;
+        var inPos = (vx >= posMinX && vx <= posMaxX && vy >= posMinY && vy <= posMaxY && vz >= posMinZ && vz <= posMaxZ);
+        var inNeg = cNeg !== null && (vx >= negMinX && vx <= negMaxX && vy >= negMinY && vy <= negMaxY && vz >= negMinZ && vz <= negMaxZ);
+        if (!inPos && !inNeg) continue;
+
+        var fPos = inPos ? computeFieldFalloff(vx, vy, vz, cPos.x, cPos.y, cPos.z, radius, invR, tool, tangentPos, pNormPos) : 0;
+        var fNeg = inNeg ? computeFieldFalloff(vx, vy, vz, cNeg.x, cNeg.y, cNeg.z, radius, invR, tool, tangentNeg, pNormNeg) : 0;
         if (fPos <= 0 && fNeg <= 0) continue;
 
         if (tool === 'mask') {
           var fMask = cNeg ? ((fPos + fNeg) / Math.max(1.0, fPos + fNeg)) : fPos;
           var mStep = rawStrength * 0.45 * fMask * (maskErase ? -1.0 : 1.0);
           mask[v] = Math.max(0.0, Math.min(1.0, mask[v] + mStep));
+          if (!touched[v]) {
+            touched[v] = 1;
+            touchedList[touchedCount++] = v;
+          }
+          if (symmetry) {
+            var mirMaskV = cache.mirrorIndex[v];
+            if (mirMaskV >= 0 && !touched[mirMaskV]) {
+              touched[mirMaskV] = 1;
+              touchedList[touchedCount++] = mirMaskV;
+            }
+          }
           anyMaskEdited = true;
           continue;
         }
@@ -2277,12 +2680,12 @@
         if (cNeg) {
           var normDenom = 1.0 / Math.max(1.0, fPos + fNeg);
           if (fPos > 0) {
-            var dPos = evalBrushVectorAtCenter(v, vx, vy, vz, cPos, planePos, tangentPos, bindDelta, fPos);
-            totX += dPos.x; totY += dPos.y; totZ += dPos.z;
+            evalBrushVectorAtCenter(v, vx, vy, vz, cPos, planePos, tangentPos, bindDelta, fPos);
+            totX += evalX; totY += evalY; totZ += evalZ;
           }
           if (fNeg > 0) {
-            var dNeg = evalBrushVectorAtCenter(v, vx, vy, vz, cNeg, planeNeg, tangentNeg, dragNeg, fNeg);
-            totX += dNeg.x; totY += dNeg.y; totZ += dNeg.z;
+            evalBrushVectorAtCenter(v, vx, vy, vz, cNeg, planeNeg, tangentNeg, dragNeg, fNeg);
+            totX += evalX; totY += evalY; totZ += evalZ;
           }
           // When both fields overlap near x=0, normalize by max(1, fPos+fNeg) so midline amplitude isn't doubled
           if (fPos > 0 && fNeg > 0 && tool !== 'grab') {
@@ -2292,8 +2695,8 @@
             totX *= gDenom; totY *= gDenom; totZ *= gDenom;
           }
         } else {
-          var dSingle = evalBrushVectorAtCenter(v, vx, vy, vz, cPos, planePos, tangentPos, bindDelta, fPos);
-          totX = dSingle.x; totY = dSingle.y; totZ = dSingle.z;
+          evalBrushVectorAtCenter(v, vx, vy, vz, cPos, planePos, tangentPos, bindDelta, fPos);
+          totX = evalX; totY = evalY; totZ = evalZ;
         }
 
         positions[k] = vx + totX * unmasked;
@@ -2301,17 +2704,24 @@
         positions[k + 2] = vz + totZ * unmasked;
 
         applyVertexFloorsAndGuardrails(positions, v, cache, eyeFloors, symmetry);
-        touched[v] = 1;
+        if (!touched[v]) {
+          touched[v] = 1;
+          touchedList[touchedCount++] = v;
+        }
         if (symmetry) {
           var mirV = cache.mirrorIndex[v];
-          if (mirV >= 0) touched[mirV] = 1;
+          if (mirV >= 0 && !touched[mirV]) {
+            touched[mirV] = 1;
+            touchedList[touchedCount++] = mirV;
+          }
         }
         anyGeomEdited = true;
       }
 
       if (anyMaskEdited) {
         if (symmetry) {
-          for (var mv = 0; mv < numVerts; mv++) {
+          for (var mti = 0; mti < touchedCount; mti++) {
+            var mv = touchedList[mti];
             var mp = cache.mirrorIndex[mv];
             if (mp > mv) {
               var avgM = 0.5 * (mask[mv] + mask[mp]);
@@ -2319,32 +2729,36 @@
             }
           }
         }
+        for (var cm = 0; cm < touchedCount; cm++) touched[touchedList[cm]] = 0;
         refreshMeshMaskColors(mesh);
         return true;
       }
 
-      if (!anyGeomEdited) return (tool === 'grab');
+      if (!anyGeomEdited) {
+        for (var c0 = 0; c0 < touchedCount; c0++) touched[touchedList[c0]] = 0;
+        return (tool === 'grab');
+      }
+
+      var canPatchPosed = (cache.posedSkinGen === boneSkinGeneration && cache.posedPosVersion === cache.posVersion);
 
       if (symmetry) {
-        reconcileMirrorSymmetry(positions, cache, touched);
-        // Ensure both sides of every touched mirror pair are marked before reconciling & clamping
-        for (var tv = 0; tv < numVerts; tv++) {
-          if (touched[tv]) {
-            var tm = cache.mirrorIndex[tv];
-            if (tm >= 0) touched[tm] = 1;
+        // Ensure both sides of every touched mirror pair are marked & in touchedList before reconciling & clamping
+        var initialTouched = touchedCount;
+        for (var tti0 = 0; tti0 < initialTouched; tti0++) {
+          var tv0 = touchedList[tti0];
+          var tm0 = cache.mirrorIndex[tv0];
+          if (tm0 >= 0 && !touched[tm0]) {
+            touched[tm0] = 1;
+            touchedList[touchedCount++] = tm0;
           }
         }
-        reconcileMirrorSymmetry(positions, cache, touched);
-        for (var fv = 0; fv < numVerts; fv++) {
-          if (touched[fv]) {
-            applyVertexFloorsAndGuardrails(positions, fv, cache, eyeFloors, true);
-          }
+        reconcileMirrorSymmetry(positions, cache, touched, touchedList, touchedCount);
+        for (var fti = 0; fti < touchedCount; fti++) {
+          applyVertexFloorsAndGuardrails(positions, touchedList[fti], cache, eyeFloors, true);
         }
-        reconcileMirrorSymmetry(positions, cache, touched);
-        for (var fv2 = 0; fv2 < numVerts; fv2++) {
-          if (touched[fv2]) {
-            applyVertexFloorsAndGuardrails(positions, fv2, cache, eyeFloors, true);
-          }
+        reconcileMirrorSymmetry(positions, cache, touched, touchedList, touchedCount);
+        for (var fti2 = 0; fti2 < touchedCount; fti2++) {
+          applyVertexFloorsAndGuardrails(positions, touchedList[fti2], cache, eyeFloors, true);
         }
       }
 
@@ -2352,22 +2766,56 @@
       var sculptKey = (mesh.metadata && mesh.metadata.sculptKey) || getSculptKey(mesh.name);
       var hScale = (state.morphs && state.morphs.height > 0) ? state.morphs.height : 1.0;
       var offsetScale = (mesh.metadata && mesh.metadata.authoredPack) ? 1.0 : hScale;
+      var invOffsetScale = 1.0 / offsetScale;
       var offsets = state.headSculpt[sculptKey];
-      if (!offsets || offsets.length !== positions.length || !(offsets instanceof Float32Array)) {
+      var freshOffsets = (!offsets || offsets.length !== positions.length || !(offsets instanceof Float32Array));
+      if (freshOffsets) {
         offsets = new Float32Array(positions.length);
         state.headSculpt[sculptKey] = offsets;
-      }
-      for (var oi = 0; oi < positions.length; oi++) {
-        var delta = (positions[oi] - cache.basePositions[oi]) / offsetScale;
-        offsets[oi] = isFinite(delta) ? delta : 0;
+        for (var oi = 0; oi < positions.length; oi++) {
+          var deltaAll = (positions[oi] - cache.basePositions[oi]) * invOffsetScale;
+          offsets[oi] = isFinite(deltaAll) ? deltaAll : 0;
+        }
+      } else {
+        for (var oti = 0; oti < touchedCount; oti++) {
+          var ov = touchedList[oti] * 3;
+          var dxO = (positions[ov] - cache.basePositions[ov]) * invOffsetScale;
+          var dyO = (positions[ov + 1] - cache.basePositions[ov + 1]) * invOffsetScale;
+          var dzO = (positions[ov + 2] - cache.basePositions[ov + 2]) * invOffsetScale;
+          offsets[ov] = isFinite(dxO) ? dxO : 0;
+          offsets[ov + 1] = isFinite(dyO) ? dyO : 0;
+          offsets[ov + 2] = isFinite(dzO) ? dzO : 0;
+        }
       }
       var activeTier = getSubdTier();
       var tiersMap = ensureHeadSculptTiers();
-      tiersMap[activeTier][sculptKey] = new Float32Array(offsets);
+      var tierOffsets = tiersMap[activeTier][sculptKey];
+      if (!tierOffsets || tierOffsets === offsets || tierOffsets.length !== positions.length || !(tierOffsets instanceof Float32Array)) {
+        tiersMap[activeTier][sculptKey] = new Float32Array(offsets);
+      } else if (freshOffsets) {
+        tierOffsets.set(offsets);
+      } else {
+        for (var tti = 0; tti < touchedCount; tti++) {
+          var tv = touchedList[tti] * 3;
+          tierOffsets[tv] = offsets[tv];
+          tierOffsets[tv + 1] = offsets[tv + 1];
+          tierOffsets[tv + 2] = offsets[tv + 2];
+        }
+      }
 
       mesh.updateVerticesData(BABYLON.VertexBuffer.PositionKind, positions, true);
-      computeNormalsInto(positions, cache.indices, cache.workNormals, cache.normalSign);
-      mesh.updateVerticesData(BABYLON.VertexBuffer.NormalKind, cache.workNormals, true);
+      cache.posVersion++;
+      if (canPatchPosed) {
+        patchPosedPositionsForTouched(mesh, cache, positions, touchedList, touchedCount);
+        cache.posedPosVersion = cache.posVersion;
+      }
+      if (touchedCount > (cache.numVerts >> 1)) {
+        computeNormalsInto(positions, cache.indices, cache.workNormals, cache.normalSign);
+      } else {
+        updateNormalsForTouchedVertices(positions, cache, touchedList, touchedCount, cache.workNormals);
+      }
+      mesh.updateVerticesData(BABYLON.VertexBuffer.NormalKind, cache.workNormals, false);
+      for (var clr = 0; clr < touchedCount; clr++) touched[touchedList[clr]] = 0;
       return true;
     }
 
@@ -2407,9 +2855,54 @@
         }
       }
 
+      function processPointerMove(pointerX, pointerY) {
+        if (!strokeState.open) return;
+        var tool = resolveTool(state.sculptTool);
+        if (tool === 'grab' && strokeState.activeMesh && strokeState.grabPlanePoint && strokeState.grabPlaneNormal) {
+          var cam = getCamera ? getCamera() : null;
+          if (!cam) return;
+          var ray = scene.createPickingRay(pointerX, pointerY, BABYLON.Matrix.Identity(), cam);
+          var worldOnPlane = intersectRayPlane(ray.origin, ray.direction, strokeState.grabPlanePoint, strokeState.grabPlaneNormal);
+          if (!worldOnPlane) return;
+
+          // Refresh inverse skin matrix at current frame's idle/rig pose so idle motion causes zero drift
+          var activeCache = strokeState.activeMesh.metadata && strokeState.activeMesh.metadata.sculptCache;
+          var invM = strokeState.grabInvSkinMat;
+          if (activeCache) {
+            var resolvedNow = resolveWorldToBind(strokeState.activeMesh, worldOnPlane);
+            invM = resolvedNow.invSkinMatrix;
+          }
+          var curBind = transformCoord(worldOnPlane.x, worldOnPlane.y, worldOnPlane.z, invM);
+          var prevBind = strokeState.prevBindPoint || curBind;
+          var deltaBind = {
+            x: curBind.x - prevBind.x,
+            y: curBind.y - prevBind.y,
+            z: curBind.z - prevBind.z
+          };
+          strokeState.prevBindPoint = curBind;
+          strokeState.prevWorldPoint = worldOnPlane;
+
+          applyBrushTick({
+            hit: true,
+            pickedMesh: strokeState.activeMesh,
+            bindPoint: curBind,
+            invSkinMatrix: invM
+          }, { bindDelta: deltaBind });
+          return;
+        }
+
+        var moveHit = pickAtPointer(pointerX, pointerY);
+        if (moveHit && moveHit.hit && moveHit.pickedMesh) {
+          ensureMeshInStrokeUndo(moveHit.pickedMesh);
+          strokeState.activeMesh = moveHit.pickedMesh;
+          applyBrushTick(moveHit);
+        }
+      }
+
       scene.onPointerObservable.add(function (pointerInfo) {
         var pType = pointerInfo.type;
         if (pType === BABYLON.PointerEventTypes.POINTERDOWN) {
+          cancelPendingPointerMove();
           if (state.sculptEnabled) {
             var hit = pickAtPointer(scene.pointerX, scene.pointerY);
             if (hit && hit.hit && hit.pickedMesh) {
@@ -2445,48 +2938,30 @@
             onSelectBone(pick.pickedMesh.metadata.boneName);
           }
         } else if (pType === BABYLON.PointerEventTypes.POINTERMOVE && strokeState.open) {
-          var tool = resolveTool(state.sculptTool);
-          if (tool === 'grab' && strokeState.activeMesh && strokeState.grabPlanePoint && strokeState.grabPlaneNormal) {
-            var cam = getCamera ? getCamera() : null;
-            if (!cam) return;
-            var ray = scene.createPickingRay(scene.pointerX, scene.pointerY, BABYLON.Matrix.Identity(), cam);
-            var worldOnPlane = intersectRayPlane(ray.origin, ray.direction, strokeState.grabPlanePoint, strokeState.grabPlaneNormal);
-            if (!worldOnPlane) return;
-
-            // Refresh inverse skin matrix at current frame's idle/rig pose so idle motion causes zero drift
-            updateBoneSkinMatrices();
-            var activeCache = strokeState.activeMesh.metadata && strokeState.activeMesh.metadata.sculptCache;
-            var invM = strokeState.grabInvSkinMat;
-            if (activeCache) {
-              var resolvedNow = resolveWorldToBind(strokeState.activeMesh, worldOnPlane);
-              invM = resolvedNow.invSkinMatrix;
+          strokeState.pendingMoveX = scene.pointerX;
+          strokeState.pendingMoveY = scene.pointerY;
+          strokeState.hasPendingMove = true;
+          var rafFn = (typeof global.requestAnimationFrame === 'function')
+            ? global.requestAnimationFrame
+            : (typeof requestAnimationFrame === 'function' ? requestAnimationFrame : null);
+          if (rafFn) {
+            if (strokeState.pendingMoveRafId === null) {
+              strokeState.pendingMoveRafId = rafFn(function () {
+                strokeState.pendingMoveRafId = null;
+                if (!strokeState.hasPendingMove || !strokeState.open) {
+                  strokeState.hasPendingMove = false;
+                  return;
+                }
+                strokeState.hasPendingMove = false;
+                processPointerMove(strokeState.pendingMoveX, strokeState.pendingMoveY);
+              });
             }
-            var curBind = transformCoord(worldOnPlane.x, worldOnPlane.y, worldOnPlane.z, invM);
-            var prevBind = strokeState.prevBindPoint || curBind;
-            var deltaBind = {
-              x: curBind.x - prevBind.x,
-              y: curBind.y - prevBind.y,
-              z: curBind.z - prevBind.z
-            };
-            strokeState.prevBindPoint = curBind;
-            strokeState.prevWorldPoint = worldOnPlane;
-
-            applyBrushTick({
-              hit: true,
-              pickedMesh: strokeState.activeMesh,
-              bindPoint: curBind,
-              invSkinMatrix: invM
-            }, { bindDelta: deltaBind });
-            return;
-          }
-
-          var moveHit = pickAtPointer(scene.pointerX, scene.pointerY);
-          if (moveHit && moveHit.hit && moveHit.pickedMesh) {
-            ensureMeshInStrokeUndo(moveHit.pickedMesh);
-            strokeState.activeMesh = moveHit.pickedMesh;
-            applyBrushTick(moveHit);
+          } else {
+            strokeState.hasPendingMove = false;
+            processPointerMove(strokeState.pendingMoveX, strokeState.pendingMoveY);
           }
         } else if (pType === BABYLON.PointerEventTypes.POINTERUP || pType === BABYLON.PointerEventTypes.POINTERDOUBLETAP) {
+          cancelPendingPointerMove();
           var wasOpen = strokeState.open;
           if (wasOpen) {
             var camUp = getCamera ? getCamera() : null;

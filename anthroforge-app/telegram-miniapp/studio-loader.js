@@ -925,6 +925,14 @@
       }
 
       var isSculptableHeadMesh = (packCategory === 'head' && /^head_v5__(TissueHead|Jaw|NoseLeather)$/i.test(m.name));
+      var isTissueHead = (packCategory === 'head' && m.name.indexOf('TissueHead') >= 0);
+      var weldedTissueHead = false;
+      if (isTissueHead && window.AFSculpt && typeof window.AFSculpt.weldMeshVertices === 'function') {
+        window.AFSculpt.weldMeshVertices(BABYLON, m, 1e-5);
+        mIndices = m.getVerticesData(BABYLON.VertexBuffer.MatricesIndicesKind);
+        mWeights = m.getVerticesData(BABYLON.VertexBuffer.MatricesWeightsKind);
+        weldedTissueHead = !!(m.metadata && m.metadata.weldedPrimitive);
+      }
       if (isSculptableHeadMesh) {
         var pos = m.getVerticesData(BABYLON.VertexBuffer.PositionKind);
         var nrm = m.getVerticesData(BABYLON.VertexBuffer.NormalKind);
@@ -946,7 +954,8 @@
         defaultMaterial: appearance.mat,
         matricesIndices: mIndices ? new Float32Array(mIndices) : null,
         matricesWeights: mWeights ? new Float32Array(mWeights) : null,
-        sculptable: isSculptableHeadMesh
+        sculptable: isSculptableHeadMesh,
+        weldedPrimitive: weldedTissueHead
       };
 
       var coatColors = computeMeshCoatColors(m, appearance.role);
