@@ -71,9 +71,9 @@ def _measure_body_girths(base, pos: np.ndarray) -> dict[str, float]:
 
 def test_composition_field_order_matches_coupling_record(tmp_path, library):
     """Requirement 1: build_character executes muscle_tissue.composition.json
-    field_order ['base', 'muscle_field', 'tissue_field', 'gravity_drape']."""
+    field_order ['bone_cage', 'base', 'muscle_field', 'tissue_field', 'gravity_drape']."""
     comp = library.couplings.find_kind("composition_order")
-    expected_order = ["base", "muscle_field", "tissue_field", "gravity_drape"]
+    expected_order = ["bone_cage", "base", "muscle_field", "tissue_field", "gravity_drape"]
     assert comp is not None
     assert comp.params["field_order"] == expected_order
 
@@ -86,7 +86,7 @@ def test_composition_field_order_matches_coupling_record(tmp_path, library):
             "body.belly.protrusion": 0.6,
         },
     )
-    rep = build_character(char, library, out_path=tmp_path / "staged.glb", run_qa=False)
+    rep = build_character(char, library, out_path=tmp_path / "staged.glb", allow_study_tier=True, run_qa=False)
     assert rep.field_order == expected_order
     assert rep.ok is True
     assert rep.flips_body == 0
@@ -219,14 +219,14 @@ def test_power_belly_shifts_belly_with_muscle_and_preserves_fold_margin(tmp_path
     assert nav_power[2] > nav_soft[2] + 0.015
     assert nav_power[1] > nav_soft[1] + 0.008
 
-    rep = build_character(ch_power, library, out_path=tmp_path / "power_belly.glb", run_qa=False)
+    rep = build_character(ch_power, library, out_path=tmp_path / "power_belly.glb", allow_study_tier=True, run_qa=False)
     assert rep.ok is True
     assert rep.flips_body == 0
     assert rep.flips_all == 0
 
     # Float64 guardrail: pure belly +1.0 retains the +0.0018 fold margin
     ch_full_belly = Character(sliders={"body.belly.protrusion": 1.0})
-    rep_fb = build_character(ch_full_belly, library, out_path=tmp_path / "fb.glb", run_qa=False)
+    rep_fb = build_character(ch_full_belly, library, out_path=tmp_path / "fb.glb", allow_study_tier=True, run_qa=False)
     assert rep_fb.flips_body == 0
     assert rep_fb.min_body_dot is not None and rep_fb.min_body_dot >= 0.0017
 

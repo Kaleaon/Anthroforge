@@ -1,5 +1,13 @@
-from glb_lib import *
-gltf, bin_chunk = load_glb("/home/hatch/workspace/anthroforge-v2/base-head-v3/neutral_base_head_v3.glb")
+import sys
+from pathlib import Path
+
+_HERE = Path(__file__).resolve().parent
+if str(_HERE) not in sys.path:
+    sys.path.insert(0, str(_HERE))
+from glb_lib import *  # noqa: E402, F403
+
+_V2 = _HERE.parents[2]
+gltf, bin_chunk = load_glb(_V2 / "base-head-v3" / "neutral_base_head_v3.glb")
 ms = meshes(gltf, bin_chunk)
 tot_v = tot_t = 0
 for name, prims in ms.items():

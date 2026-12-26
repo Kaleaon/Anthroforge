@@ -25,7 +25,7 @@ def library():
 
 def test_belly_build_holds_the_fold_gate(tmp_path, library):
     char = Character(name="Belly proof", sliders={"body.belly.protrusion": 1.0})
-    rep = build_character(char, library, out_path=tmp_path / "belly.glb")
+    rep = build_character(char, library, out_path=tmp_path / "belly.glb", allow_study_tier=True)
     assert rep.applied == ["body.belly.protrusion"]
     assert rep.flips_body == 0
     assert rep.flips_all == 0
@@ -46,7 +46,7 @@ def test_belly_build_holds_the_fold_gate(tmp_path, library):
 def test_belly_contact_variant_builds(tmp_path, library):
     char = Character(name="Contact", sliders={"body.belly.protrusion": 1.0})
     rep = build_character(char, library, out_path=tmp_path / "c.glb",
-                          belly_variant="contact")
+                          belly_variant="contact", allow_study_tier=True)
     assert rep.flips_body == 0
     assert rep.flips_all == 0
     assert rep.ok is True
@@ -72,6 +72,7 @@ def test_belly_hyper_builds_hold_the_fold_gate(tmp_path, library, belly_variant,
         out_path=tmp_path / f"belly_{tag}_{weight}.glb",
         belly_variant=belly_variant,
         strict=True,
+        allow_study_tier=True,
         run_qa=(weight == 2.0),
     )
     assert rep.applied == ["body.belly.protrusion"]
@@ -87,7 +88,7 @@ def test_masculine_base_clamps_hyper_belly_at_one_with_warning(tmp_path, library
         sliders={"body.belly.protrusion": 2.0},
     )
     rep = build_character(char, library, out_path=tmp_path / "masc_hyper.glb",
-                          strict=True, run_qa=False)
+                          strict=True, allow_study_tier=True, run_qa=False)
     assert rep.base_id == "makehuman_hm08_masculine"
     assert rep.applied == ["body.belly.protrusion"]
     assert rep.flips_body == 0 and rep.flips_all == 0 and rep.ok is True
@@ -97,7 +98,7 @@ def test_masculine_base_clamps_hyper_belly_at_one_with_warning(tmp_path, library
 
 def test_bara_combined_build_holds_the_fold_gate(tmp_path, library):
     char = Character(name="Bara", sliders={"body.build.bara_strongman": 1.0})
-    rep = build_character(char, library, out_path=tmp_path / "bara.glb")
+    rep = build_character(char, library, out_path=tmp_path / "bara.glb", allow_study_tier=True)
     assert rep.applied == ["body.build.bara_strongman"]
     assert rep.flips_body == 0
     assert rep.flips_all == 0
@@ -129,7 +130,7 @@ def test_masculine_base_belly_instance(tmp_path, library):
     char = Character(name="Masc", base={"body": "makehuman_hm08_masculine",
                                         "head": "af_head_neutral_v2"},
                      sliders={"body.belly.protrusion": 1.0})
-    rep = build_character(char, library, out_path=tmp_path / "m.glb")
+    rep = build_character(char, library, out_path=tmp_path / "m.glb", allow_study_tier=True)
     assert rep.base_id == "makehuman_hm08_masculine"
     assert rep.applied == ["body.belly.protrusion"]
     assert rep.flips_body == 0
@@ -148,7 +149,7 @@ def test_sen_preset_evaluates_and_builds(tmp_path, library):
     assert report.ok, report.errors
     assert effective.derived["tissue.level"] > 0.5  # strongman tissue load
     assert effective.derived["tissue.abdomen"] > effective.derived["tissue.forearm"]
-    rep = build_character(sen, library, out_path=tmp_path / "sen.glb")
+    rep = build_character(sen, library, out_path=tmp_path / "sen.glb", allow_study_tier=True)
     assert "body.definition.traps_valleys" in rep.applied
     assert rep.flips_body == 0
     assert rep.flips_all == 0
@@ -169,7 +170,7 @@ def test_every_hm08_instance_holds_the_fold_gate_at_full_value(tmp_path, library
             continue
         char = Character(name=sid, sliders={sid: 1.0})
         rep = build_character(char, library, out_path=tmp_path / f"{sid}.glb",
-                              run_qa=False)
+                              allow_study_tier=True, run_qa=False)
         assert rep.applied == [sid]
         assert rep.flips_body == 0, f"{sid}: {rep.flips_body} flips, " \
                                     f"min dot {rep.min_body_dot}"
@@ -221,7 +222,7 @@ def test_strict_build_checks_the_entire_mesh_fold_gate(tmp_path, library, monkey
     char = Character(name="Full mesh gate", sliders={"body.belly.protrusion": 1.0})
     non_strict = build_character(
         char, library, out_path=tmp_path / "non_strict.glb",
-        strict=False, run_qa=False,
+        strict=False, allow_study_tier=True, run_qa=False,
     )
     assert non_strict.flips_body == 0
     assert non_strict.flips_all > 0
@@ -230,7 +231,7 @@ def test_strict_build_checks_the_entire_mesh_fold_gate(tmp_path, library, monkey
     assert any("Full-mesh fold gate:" in w for w in non_strict.warnings)
     with pytest.raises(GeometryError, match="full mesh"):
         build_character(char, library, out_path=tmp_path / "strict.glb",
-                        strict=True, run_qa=False)
+                        strict=True, allow_study_tier=True, run_qa=False)
 
 
 def test_build_character_returns_none_body_margin_when_body_mask_is_empty(tmp_path, library, monkeypatch):
@@ -279,7 +280,7 @@ def test_all_15_presets_export_upright_outward_with_pbr_material(tmp_path, libra
     for pf in preset_files:
         char = Character.load(pf)
         out = tmp_path / f"{pf.stem}.glb"
-        rep = build_character(char, library, out_path=out, run_qa=True)
+        rep = build_character(char, library, out_path=out, allow_study_tier=True, run_qa=True)
         assert rep.flips_body == 0
         assert rep.body_volume_m3 is not None and rep.body_volume_m3 > 0.05
         assert rep.qa is not None and rep.qa["blocked"] is False
@@ -293,7 +294,11 @@ def test_all_15_presets_export_upright_outward_with_pbr_material(tmp_path, libra
         # tilts upward while remaining strongly outward (+Z, never inverted -Z).
         assert float(nrm[base.navel, 2]) > 0.70
         mats = gltf.get("materials", [])
-        assert len(mats) == 1 and mats[0].get("doubleSided") is False
+        if (char.fur or {}).get("profile"):
+            assert len(mats) == 2 and mats[0].get("doubleSided") is False
+            assert mats[1].get("name") == "fur_card" and mats[1].get("doubleSided") is True
+        else:
+            assert len(mats) == 1 and mats[0].get("doubleSided") is False
 
 
 def test_run_qa_gauntlet_blocks_synthetic_inside_out_core_glb(tmp_path, library, monkeypatch):
@@ -555,7 +560,7 @@ def test_exported_glb_carries_single_body_shell_without_helpers(tmp_path, librar
 
     glb_path = tmp_path / "body_only.glb"
     char = Character(name="Body only", sliders={"body.build.bara_strongman": 1.0})
-    rep = build_character(char, library, out_path=glb_path, run_qa=False)
+    rep = build_character(char, library, out_path=glb_path, allow_study_tier=True, run_qa=False)
     assert rep.ok is True
     raw = glb_path.read_bytes()
     json_len, chunk_type = struct.unpack_from("<I4s", raw, 12)
@@ -584,7 +589,7 @@ def test_build_character_accepts_mpfb_target_with_helper_rows(tmp_path, library,
     monkeypatch.setitem(rec.instances, "makehuman_hm08", target_only)
     char = Character(name="Target fallback", sliders={"body.neck.mass": 1.0})
     rep = build_character(char, library, out_path=tmp_path / "neck_target.glb",
-                          run_qa=False)
+                          allow_study_tier=True, run_qa=False)
     assert rep.applied == ["body.neck.mass"]
     assert rep.flips_body == 0
     assert rep.flips_all == 0
@@ -627,7 +632,7 @@ def test_uncapped_neck_over_full_muscle_still_fails_throat_fold_gate(tmp_path, l
     uncapped = Character(name="Brand uncapped", sliders=uncapped_sliders)
     rep_repaired = build_character(uncapped, library,
                                    out_path=tmp_path / "brand_uncapped.glb",
-                                   strict=True, run_qa=False)
+                                   strict=True, allow_study_tier=True, run_qa=False)
     assert rep_repaired.flips_body == 0
     assert rep_repaired.flips_all == 0
     assert rep_repaired.ok is True
@@ -636,10 +641,130 @@ def test_uncapped_neck_over_full_muscle_still_fails_throat_fold_gate(tmp_path, l
     capped = Character(name="Brand capped", sliders=capped_sliders)
     rep_ok = build_character(capped, library,
                              out_path=tmp_path / "brand_capped.glb",
-                             run_qa=False)
+                             allow_study_tier=True, run_qa=False)
     assert rep_ok.flips_body == 0
     assert rep_ok.flips_all == 0
     assert rep_ok.ok is True
+
+
+@pytest.mark.parametrize(
+    "base_id,variant,expected_margin",
+    [
+        ("makehuman_hm08", None, 0.00176862),
+        ("makehuman_hm08", "contact", 0.0000311),
+        ("makehuman_hm08_masculine", None, None),
+    ],
+)
+def test_build_character_preserves_bit_exact_float64_belly_margins(
+    tmp_path, library, base_id, variant, expected_margin
+):
+    from core.geometry import load_instance
+
+    base = library.bases.load(base_id)
+    rec = library.sliders.get("body.belly.protrusion")
+    fld = load_instance(
+        rec.id, rec.instances[base.id], base.id, base.n_verts, APP.parent, variant=variant
+    )
+    deformed = base.positions + fld.at(1.0)
+
+    def _ref_normals(pos: np.ndarray, tris: np.ndarray) -> np.ndarray:
+        v0 = pos[tris[:, 0]]
+        cross = np.cross(pos[tris[:, 1]] - v0, pos[tris[:, 2]] - v0)
+        ln = np.sqrt(np.einsum("ij,ij->i", cross, cross))[:, None]
+        return np.divide(cross, ln, out=np.zeros_like(cross), where=ln > 0.0)
+
+    ref_dots = np.einsum("ij,ij->i", _ref_normals(base.positions, base.triangles), _ref_normals(deformed, base.triangles))
+    ref_min_body = float(ref_dots[base.body_face_mask].min())
+    ref_min_all = float(ref_dots.min())
+
+    char = Character(
+        name=f"Margin {base_id} {variant}",
+        base={"body": base_id, "head": "af_head_neutral_v2"},
+        sliders={"body.belly.protrusion": 1.0},
+    )
+    rep = build_character(
+        char,
+        library,
+        out_path=tmp_path / f"margin_{base_id}_{variant}.glb",
+        belly_variant=variant,
+        allow_study_tier=True,
+        run_qa=False,
+    )
+    assert rep.flips_body == 0 and rep.flips_all == 0
+    assert rep.min_body_dot == ref_min_body
+    assert rep.min_all_dot == ref_min_all
+    if expected_margin is not None:
+        assert rep.min_body_dot == pytest.approx(expected_margin, abs=1e-6)
+
+
+def test_build_character_executes_single_fused_normal_pass_and_preserves_count_flips_hook(
+    tmp_path, library, monkeypatch
+):
+    import inspect
+    import core.build as build
+    import core.geometry as geom
+
+    base = library.bases.load("makehuman_hm08")
+    # Warm cached immutable base and neutral head invariants before measuring the build pass count.
+    _ = base.face_normals
+    _ = base.body_face_mask
+
+    char = Character(
+        name="Single pass",
+        base={"body": "makehuman_hm08", "head": "af_head_neutral_v2"},
+        sliders={"body.belly.protrusion": 1.0},
+    )
+    build_character(
+        char,
+        library,
+        out_path=tmp_path / "warmup.glb",
+        allow_study_tier=True,
+        run_qa=False,
+    )
+
+    fused_calls = 0
+    normal_cross_callers: list[str] = []
+    orig_fused = build.face_normals_and_degeneracy
+    orig_cross = geom._cross3
+
+    def _spy_fused(*args, **kwargs):
+        nonlocal fused_calls
+        fused_calls += 1
+        return orig_fused(*args, **kwargs)
+
+    def _spy_cross(*args, **kwargs):
+        caller = inspect.currentframe().f_back.f_code.co_name
+        if caller not in ("signed_volume", "compute_tangents"):
+            normal_cross_callers.append(caller)
+        return orig_cross(*args, **kwargs)
+
+    monkeypatch.setattr(build, "face_normals_and_degeneracy", _spy_fused)
+    monkeypatch.setattr(geom, "_cross3", _spy_cross)
+
+    rep = build_character(
+        char,
+        library,
+        out_path=tmp_path / "single_pass.glb",
+        allow_study_tier=True,
+        run_qa=False,
+    )
+    assert rep.ok is True
+    assert fused_calls == 1
+    assert normal_cross_callers == ["face_normals_and_degeneracy"]
+
+    # Verify the count_flips monkeypatch hook in core.build remains active.
+    monkeypatch.setattr(build, "count_flips", lambda *args, **kwargs: 7)
+    rep_hook = build_character(
+        char,
+        library,
+        out_path=tmp_path / "hook.glb",
+        allow_study_tier=True,
+        allow_broken=True,
+        run_qa=False,
+    )
+    assert rep_hook.flips_body == 7
+    assert rep_hook.flips_all == 7
+    assert rep_hook.ok is False
 
 
 def test_analyze_primitive_components_shells_conflicts_nonmanifold_and_fallbacks(monkeypatch):

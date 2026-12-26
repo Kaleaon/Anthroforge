@@ -58,7 +58,7 @@ def test_composition_record_agrees_with_code_pipeline(couplings):
     comp = couplings.find_kind("composition_order")
     assert comp.params["evaluation_stages"] == list(PIPELINE_STAGES)
     assert comp.params["field_order"] == [
-        "base", "muscle_field", "tissue_field", "gravity_drape",
+        "bone_cage", "base", "muscle_field", "tissue_field", "gravity_drape",
     ]
 
 

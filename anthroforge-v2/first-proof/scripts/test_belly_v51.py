@@ -27,7 +27,10 @@ for _p in (str(V2), str(APP)):
 
 from body_machinery import BODY_END  # noqa: E402
 from core.geometry import face_normals as fn  # noqa: E402
-from v2_common.blender_scene import evaluated as _evaluated  # noqa: E402
+from v2_common.blender_scene import (  # noqa: E402
+    evaluated as _evaluated,
+    point_camera,
+)
 
 WORK = HERE / "work"
 RENDERS = HERE / "renders"
@@ -118,16 +121,10 @@ cam = bpy.data.objects.new("Cam", cam_data)
 scene.collection.objects.link(cam)
 scene.camera = cam
 
-def point_cam(loc, target):
-    cam.location = tuple(loc)
-    d = np.array(target) - np.array(loc)
-    cam.rotation_euler = (math.atan2(d[2], math.hypot(d[0], d[1])) + math.pi / 2,
-                          0, math.atan2(d[1], d[0]) - math.pi / 2)
-
 def render(tag, loc, target, res=560):
     scene.render.resolution_x = res
     scene.render.resolution_y = res
-    point_cam(loc, target)
+    point_camera(cam, loc, target)
     scene.render.filepath = str(RENDERS / f"belly_v51_{tag}.png")
     bpy.ops.render.render(write_still=True)
     print("rendered", tag)

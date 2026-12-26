@@ -31,9 +31,8 @@ APP = Path(__file__).resolve().parent.parent
 WS = APP.parent
 LIB = APP / "library"
 
-ALL_11_HM08_SLIDERS = {
+ALL_10_HM08_SLIDERS = {
     "body.belly.protrusion": 0.5,
-    "body.build.bara_strongman": 0.5,
     "body.build.chest_width": 0.5,
     "body.build.muscle": 0.5,
     "body.build.tissue_strongman": 0.5,
@@ -92,8 +91,9 @@ def test_warm_export_run_opens_zero_library_or_npz_files_and_matches_uncached_gl
     char_dict = {
         "format": "anthroforge.character",
         "version": 1,
-        "name": "Warm export 11 sliders",
-        "sliders": dict(ALL_11_HM08_SLIDERS),
+        "id": "chr_warm_export_cache_test",
+        "name": "Warm export 10 sliders",
+        "sliders": dict(ALL_10_HM08_SLIDERS),
     }
 
     # Produce reference GLB from a completely cold, uncached Library.load().
@@ -105,17 +105,23 @@ def test_warm_export_run_opens_zero_library_or_npz_files_and_matches_uncached_gl
         Character.from_dict(char_dict),
         Library.load(LIB),
         out_path=uncached_glb,
+        allow_study_tier=True,
         run_qa=False,
     )
-    assert len(uncached_rep.applied) == 11
+    assert len(uncached_rep.applied) == 10
 
     # Warm up MCP export_run cache.
     warm_glb_1 = tmp_path / "warm1.glb"
     res1 = server.call_tool(
         "export_run",
-        {"character": char_dict, "out": str(warm_glb_1), "run_qa": False},
+        {
+            "character": char_dict,
+            "out": str(warm_glb_1),
+            "allow_study_tier": True,
+            "run_qa": False,
+        },
     )
-    assert len(res1["applied"]) == 11
+    assert len(res1["applied"]) == 10
     assert warm_glb_1.read_bytes() == uncached_glb.read_bytes()
 
     # Trace library JSON reads and np.load calls during warm export_run.
@@ -145,7 +151,12 @@ def test_warm_export_run_opens_zero_library_or_npz_files_and_matches_uncached_gl
     warm_glb_2 = tmp_path / "warm2.glb"
     res2 = server.call_tool(
         "export_run",
-        {"character": char_dict, "out": str(warm_glb_2), "run_qa": False},
+        {
+            "character": char_dict,
+            "out": str(warm_glb_2),
+            "allow_study_tier": True,
+            "run_qa": False,
+        },
     )
     assert opened_lib_jsons == []
     assert opened_npzs == []
@@ -158,7 +169,12 @@ def test_warm_export_run_opens_zero_library_or_npz_files_and_matches_uncached_gl
         t0 = time.perf_counter()
         server.call_tool(
             "export_run",
-            {"character": char_dict, "out": str(tmp_path / f"bench_{i}.glb"), "run_qa": False},
+            {
+                "character": char_dict,
+                "out": str(tmp_path / f"bench_{i}.glb"),
+                "allow_study_tier": True,
+                "run_qa": False,
+            },
         )
         times_ms.append((time.perf_counter() - t0) * 1000.0)
     # Full PBR/UV/tangent export across body + 24 head meshes is ~130 ms warm vs ~550 ms cold.

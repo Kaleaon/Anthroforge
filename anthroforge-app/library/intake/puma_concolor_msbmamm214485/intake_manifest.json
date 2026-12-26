@@ -1,0 +1,62 @@
+{
+  "format": "anthroforge.intake_manifest",
+  "version": 1,
+  "pack_name": "puma_concolor_msbmamm214485",
+  "slug": "puma_concolor_msbmamm214485",
+  "part_id": "intake.skull.puma_concolor_msbmamm214485",
+  "formats_found": {
+    ".txt": 1,
+    ".gltf": 1
+  },
+  "supported_mesh_files": [
+    "scene.gltf"
+  ],
+  "unsupported_files_count": 0,
+  "chunk_manifests": [
+    {
+      "manifest": "scene.bin.CHUNKS.json",
+      "original_name": "scene.bin",
+      "expected_size": 172312896,
+      "expected_sha256": "937775c979fa4b1e2d6db46897d874366f4500901de0fd5bca3d907bfc68c6f9",
+      "chunk_count": 5,
+      "verified": true,
+      "error": null
+    }
+  ],
+  "license": {
+    "tier": "build",
+    "license_type": "CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)",
+    "redistribution_allowed": true,
+    "source_files": [
+      "license.txt"
+    ],
+    "title": "Puma concolor (MSB:Mamm:214485)",
+    "source_url": "https://sketchfab.com/3d-models/puma-concolor-msbmamm214485-276e92326314407d86d2526a8ce3f3a2",
+    "author": "Biodiversity (https://sketchfab.com/Biodiversity)",
+    "requirements": "Author must be credited. Commercial use is allowed."
+  },
+  "primary_mesh": "scene.gltf",
+  "original_vertices": 6154032,
+  "original_triangles": 2051344,
+  "compiled_vertices": 4500,
+  "compiled_triangles": 1500,
+  "unit_normalization": {
+    "detected_units": "millimetres",
+    "scale_applied": 0.001,
+    "axis_convention": "glTF Y-up metres (+Y up, grounded y=0, centered XZ)",
+    "source_max_extent": 240.814,
+    "normalized_bbox_m": [
+      0.1307,
+      0.2408,
+      0.14
+    ]
+  },
+  "warnings": [],
+  "artifacts": {
+    "part_manifest": "part.json",
+    "lod0_glb": "lod0.glb",
+    "lod0_bytes": 235928,
+    "lod0_sha256": "d6f7dfeea260bcb05e5b6cde31167b1658db3f5e5e050cafdcc03e4cf0e93c98",
+    "primary_source_sha256": "f40974319cca8defb69a5c4faf986065c2d8d4cbaeda36a47c298168192e225c"
+  }
+}

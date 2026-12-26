@@ -23,6 +23,7 @@ import os
 import stat
 import struct
 import threading
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -31,10 +32,12 @@ import numpy as np
 
 from .bases import BasePackage
 from .errors import GeometryError
+from .glb_io import _pack_glb_prefix, pack_glb
 
 DM_M = 0.1  # .target deltas are decimetres
 
 DEFAULT_FIELD_ORDER: tuple[str, ...] = (
+    "bone_cage",
     "base",
     "muscle_field",
     "tissue_field",
@@ -64,17 +67,36 @@ _HEAD_INSTANCE_CACHE: dict[tuple, tuple[tuple[int, int], HeadInstanceField]] = {
 _HEAD_BINDING_CACHE: dict[str, tuple[BasePackage, dict[str, Any]]] = {}
 _REST_METRICS_CACHE: dict[tuple[int, int], dict[str, Any]] = {}
 _REPAIR_TOPO_CACHE: dict[tuple[int, int, int, int], dict[str, Any]] = {}
+_TANGENT_UV_CACHE: dict[tuple[int, int], dict[str, Any]] = {}
+_BONE_CAGE_CACHE: dict[tuple[int, int, float], Any] = {}
+_RESOLVED_PATH_CACHE: dict[tuple[str, str], Path] = {}
 _MAX_DERIVED_CACHE_ENTRIES = 64
 
 
 def _freeze_instance_field(fld: InstanceField) -> InstanceField:
-    fld.linear.setflags(write=False)
-    if fld.sag is not None:
-        fld.sag.setflags(write=False)
-    for _, _, seg_arr in fld.segments:
-        seg_arr.setflags(write=False)
-    for _, key_arr in fld.contact_keys:
-        key_arr.setflags(write=False)
+    fld._frozen = True
+    fld._linear_idx.setflags(write=False)
+    fld._linear_val.setflags(write=False)
+    if fld._sag_idx is not None:
+        fld._sag_idx.setflags(write=False)
+    if fld._sag_val is not None:
+        fld._sag_val.setflags(write=False)
+    for _, _, vi, vv in fld._segments_sparse:
+        vi.setflags(write=False)
+        vv.setflags(write=False)
+    for _, vi, vv in fld._contact_keys_sparse:
+        vi.setflags(write=False)
+        vv.setflags(write=False)
+    if fld._linear_dense is not None:
+        fld._linear_dense.setflags(write=False)
+    if fld._sag_dense is not None:
+        fld._sag_dense.setflags(write=False)
+    if fld._segments_dense is not None:
+        for _, _, seg_arr in fld._segments_dense:
+            seg_arr.setflags(write=False)
+    if fld._contact_keys_dense is not None:
+        for _, key_arr in fld._contact_keys_dense:
+            key_arr.setflags(write=False)
     return fld
 
 
@@ -84,12 +106,15 @@ def _freeze_head_instance_field(hfld: HeadInstanceField) -> HeadInstanceField:
     return hfld
 
 
-_HEAD_MESH_PREP_CACHE: dict[
-    tuple[int, int], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]
-] = {}
+_MAX_HEAD_MESH_PREP_CACHE_ENTRIES = 512
+_HEAD_MESH_PREP_CACHE: OrderedDict[tuple[str, tuple[int, ...], tuple[int, ...], bytes], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[float], list[float], list[float], list[float]]] = OrderedDict()
+_HEAD_MESH_PREP_ID_CACHE: OrderedDict[tuple[str, int, int], tuple[np.ndarray, np.ndarray, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[float], list[float], list[float], list[float]]]] = OrderedDict()
+_HEAD_SKIN_CACHE: dict[tuple[int, int], tuple[np.ndarray, np.ndarray]] = {}
 _UV_SEAM_SPLIT_CACHE: dict[
-    tuple[int, int, int, int], tuple[np.ndarray, np.ndarray, np.ndarray]
+    tuple[int, int, int, int], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]
 ] = {}
+_UV_SEAM_SPLIT_ID_CACHE: dict[tuple[int, int, int, int], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
+_SKIN_SEAM_CACHE: dict[tuple[int, int, int], tuple[np.ndarray, np.ndarray]] = {}
 _MORPH_TARGET_CACHE: dict[
     tuple[int, int], tuple[np.ndarray, bytes, list[float], list[float]]
 ] = {}
@@ -102,10 +127,16 @@ def clear_geometry_caches() -> None:
         _HEAD_INSTANCE_CACHE.clear()
         _HEAD_BINDING_CACHE.clear()
         _HEAD_MESH_PREP_CACHE.clear()
+        _HEAD_MESH_PREP_ID_CACHE.clear()
+        _HEAD_SKIN_CACHE.clear()
         _UV_SEAM_SPLIT_CACHE.clear()
+        _UV_SEAM_SPLIT_ID_CACHE.clear()
+        _TANGENT_UV_CACHE.clear()
+        _SKIN_SEAM_CACHE.clear()
         _REST_METRICS_CACHE.clear()
         _REPAIR_TOPO_CACHE.clear()
         _MORPH_TARGET_CACHE.clear()
+        _RESOLVED_PATH_CACHE.clear()
 
 
 def _cross3(a: np.ndarray, b: np.ndarray) -> np.ndarray:
@@ -159,8 +190,7 @@ def get_rest_mesh_metrics(positions: np.ndarray, triangles: np.ndarray) -> dict[
             and cached["triangles"] is triangles
         ):
             return cached
-    norms = face_normals(positions, triangles)
-    dmask = degenerate_face_mask(positions, triangles)
+    norms, dmask = face_normals_and_degeneracy(positions, triangles)
     u0 = np.minimum(triangles[:, [0, 1, 2]], triangles[:, [1, 2, 0]]).ravel()
     u1 = np.maximum(triangles[:, [0, 1, 2]], triangles[:, [1, 2, 0]]).ravel()
     valid = u0 != u1
@@ -309,93 +339,331 @@ def write_target(path: str | Path, delta: np.ndarray, note: str) -> int:
     return int(len(moved))
 
 
-@dataclass
-class InstanceField:
-    """A slider's field on one single-mesh base, ready to evaluate at any value."""
+RESIDUE_EPS_M = 1e-7  # 0.1 um solver residue threshold
 
-    slider_id: str
-    base_id: str
-    linear: np.ndarray                       # (n_verts, 3) metres
-    sag: np.ndarray | None = None            # gravity component, if coupled
-    gamma: float = 2.0
-    segments: tuple[tuple[float, float, np.ndarray], ...] = ()
-    contact_keys: tuple[tuple[float, np.ndarray], ...] = ()
-    max_value: float | None = None
 
-    def __post_init__(self) -> None:
-        self.linear = np.asarray(self.linear, dtype=np.float64)
-        if self.linear.ndim != 2 or self.linear.shape[1:] != (3,):
+def _validate_sparse_array(
+    slider_id: str,
+    name: str,
+    idx: np.ndarray,
+    val: np.ndarray,
+    n_verts: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    idx_arr = np.asarray(idx)
+    if idx_arr.ndim != 1 or not np.issubdtype(idx_arr.dtype, np.integer):
+        raise GeometryError(
+            f"slider {slider_id!r}: sparse {name} indices must be a 1-D integer array, got {idx_arr.shape}/{idx_arr.dtype}"
+        )
+    idx_arr = np.ascontiguousarray(idx_arr, dtype=np.intp)
+    val_arr = np.ascontiguousarray(val, dtype=np.float64)
+    if val_arr.ndim != 2 or val_arr.shape != (len(idx_arr), 3):
+        raise GeometryError(
+            f"slider {slider_id!r}: sparse {name} values must have shape ({len(idx_arr)}, 3), got {val_arr.shape}"
+        )
+    if not np.isfinite(val_arr).all():
+        raise GeometryError(f"slider {slider_id!r}: sparse {name} field contains non-finite values")
+    if len(idx_arr):
+        if int(idx_arr.min()) < 0 or int(idx_arr.max()) >= n_verts:
             raise GeometryError(
-                f"slider {self.slider_id!r}: linear field must have shape (N, 3), "
-                f"got {self.linear.shape}"
+                f"slider {slider_id!r}: sparse {name} vertex index outside [0, {n_verts})"
             )
-        if not np.isfinite(self.linear).all():
-            raise GeometryError(f"slider {self.slider_id!r}: linear field contains non-finite values")
-        if self.sag is not None:
-            self.sag = np.asarray(self.sag, dtype=np.float64)
-            if self.sag.shape != self.linear.shape:
+    return idx_arr, val_arr
+
+
+def _densify_sparse(idx: np.ndarray, val: np.ndarray, n_verts: int) -> np.ndarray:
+    out = np.zeros((n_verts, 3), dtype=np.float64)
+    if len(idx):
+        out[idx] = val
+    return out
+
+
+def _sparsify_dense(arr: np.ndarray, eps: float = 0.0) -> tuple[np.ndarray, np.ndarray]:
+    if eps > 0.0:
+        nz = np.flatnonzero(np.abs(arr).max(axis=1) > eps)
+    else:
+        nz = np.flatnonzero(np.any(arr != 0.0, axis=1))
+    idx_dtype = np.uint16 if len(arr) <= 65535 else np.uint32
+    idx = np.ascontiguousarray(nz, dtype=idx_dtype)
+    val = np.ascontiguousarray(arr[nz], dtype=np.float64)
+    return idx, val
+
+
+class InstanceField:
+    """A slider's field on one single-mesh base, ready to evaluate at any value.
+
+    Supports both sparse indexed storage (loaded from sparse ``.npz`` packs)
+    and dense ``(n_verts, 3)`` construction for full backward compatibility.
+    """
+
+    def __init__(
+        self,
+        slider_id: str,
+        base_id: str,
+        linear: np.ndarray | None = None,
+        sag: np.ndarray | None = None,
+        gamma: float = 2.0,
+        segments: tuple[tuple[float, float, np.ndarray], ...] = (),
+        contact_keys: tuple[tuple[float, np.ndarray], ...] = (),
+        max_value: float | None = None,
+        *,
+        n_verts: int | None = None,
+        linear_sparse: tuple[np.ndarray, np.ndarray] | None = None,
+        sag_sparse: tuple[np.ndarray, np.ndarray] | None = None,
+        segments_sparse: tuple[tuple[float, float, np.ndarray, np.ndarray], ...] = (),
+        contact_keys_sparse: tuple[tuple[float, np.ndarray, np.ndarray], ...] = (),
+    ) -> None:
+        self.slider_id = slider_id
+        self.base_id = base_id
+        self._linear_dense: np.ndarray | None = None
+        self._sag_dense: np.ndarray | None = None
+        self._segments_dense: tuple[tuple[float, float, np.ndarray], ...] | None = None
+        self._contact_keys_dense: tuple[tuple[float, np.ndarray], ...] | None = None
+        self._affected_vertices_cache: np.ndarray | None = None
+        self._frozen: bool = False
+
+        if linear_sparse is not None:
+            if n_verts is None or n_verts <= 0:
+                raise GeometryError(f"slider {self.slider_id!r}: sparse InstanceField requires positive n_verts")
+            self.n_verts = int(n_verts)
+            self._linear_idx, self._linear_val = _validate_sparse_array(
+                self.slider_id, "linear", linear_sparse[0], linear_sparse[1], self.n_verts
+            )
+            self.is_sparse = True
+        else:
+            if linear is None:
+                raise GeometryError(f"slider {self.slider_id!r}: linear field is required")
+            lin_arr = np.asarray(linear, dtype=np.float64)
+            if lin_arr.ndim != 2 or lin_arr.shape[1:] != (3,):
                 raise GeometryError(
-                    f"slider {self.slider_id!r}: sag field shape {self.sag.shape} "
-                    f"does not match linear field {self.linear.shape}"
+                    f"slider {self.slider_id!r}: linear field must have shape (N, 3), "
+                    f"got {lin_arr.shape}"
                 )
-            if not np.isfinite(self.sag).all():
+            if not np.isfinite(lin_arr).all():
+                raise GeometryError(f"slider {self.slider_id!r}: linear field contains non-finite values")
+            self.n_verts = int(lin_arr.shape[0])
+            self._linear_dense = lin_arr
+            self._linear_idx, self._linear_val = _sparsify_dense(lin_arr)
+            self.is_sparse = False
+
+        if sag_sparse is not None:
+            self._sag_idx, self._sag_val = _validate_sparse_array(
+                self.slider_id, "sag", sag_sparse[0], sag_sparse[1], self.n_verts
+            )
+            self._has_sag = True
+        elif sag is not None:
+            sag_arr = np.asarray(sag, dtype=np.float64)
+            if sag_arr.shape != (self.n_verts, 3):
+                raise GeometryError(
+                    f"slider {self.slider_id!r}: sag field shape {sag_arr.shape} "
+                    f"does not match linear field {(self.n_verts, 3)}"
+                )
+            if not np.isfinite(sag_arr).all():
                 raise GeometryError(f"slider {self.slider_id!r}: sag field contains non-finite values")
+            self._sag_dense = sag_arr
+            self._sag_idx, self._sag_val = _sparsify_dense(sag_arr)
+            self._has_sag = True
+        else:
+            self._sag_idx = None
+            self._sag_val = None
+            self._has_sag = False
+
         try:
-            self.gamma = float(self.gamma)
+            self.gamma = float(gamma)
         except (TypeError, ValueError) as exc:
             raise GeometryError(f"slider {self.slider_id!r}: gamma must be a finite positive number") from exc
         if not np.isfinite(self.gamma) or self.gamma <= 0:
             raise GeometryError(f"slider {self.slider_id!r}: gamma must be a finite positive number")
 
-        norm_segments: list[tuple[float, float, np.ndarray]] = []
+        norm_seg_sparse: list[tuple[float, float, np.ndarray, np.ndarray]] = []
+        norm_seg_dense: list[tuple[float, float, np.ndarray]] = []
         prev_to: float | None = None
-        for seg_from, seg_to, seg_delta in self.segments:
-            s0, s1 = float(seg_from), float(seg_to)
-            if not (np.isfinite(s0) and np.isfinite(s1)) or s1 <= s0:
-                raise GeometryError(
-                    f"slider {self.slider_id!r}: invalid segment span [{seg_from}, {seg_to}]"
+        if segments_sparse:
+            for seg_from, seg_to, sidx, sval in segments_sparse:
+                s0, s1 = float(seg_from), float(seg_to)
+                if not (np.isfinite(s0) and np.isfinite(s1)) or s1 <= s0:
+                    raise GeometryError(
+                        f"slider {self.slider_id!r}: invalid segment span [{seg_from}, {seg_to}]"
+                    )
+                if prev_to is not None and s0 != prev_to:
+                    raise GeometryError(
+                        f"slider {self.slider_id!r}: non-contiguous segment start {s0} after {prev_to}"
+                    )
+                vi, vv = _validate_sparse_array(
+                    self.slider_id, f"segment[{s0},{s1}]", sidx, sval, self.n_verts
                 )
-            if prev_to is not None and s0 != prev_to:
-                raise GeometryError(
-                    f"slider {self.slider_id!r}: non-contiguous segment start {s0} after {prev_to}"
-                )
-            arr = np.asarray(seg_delta, dtype=np.float64)
-            if arr.shape != self.linear.shape or not np.isfinite(arr).all():
-                raise GeometryError(
-                    f"slider {self.slider_id!r}: segment [{s0}, {s1}] field must be finite "
-                    f"with shape {self.linear.shape}, got {arr.shape}"
-                )
-            norm_segments.append((s0, s1, arr))
-            prev_to = s1
-        self.segments = tuple(norm_segments)
-
-        norm_keys: list[tuple[float, np.ndarray]] = []
-        prev_key = 0.0
-        for key_at, key_field in sorted(self.contact_keys, key=lambda item: float(item[0])):
-            k = float(key_at)
-            if not np.isfinite(k) or k <= prev_key:
-                raise GeometryError(
-                    f"slider {self.slider_id!r}: contact key_at must be strictly increasing "
-                    f"positive finite numbers, got {key_at}"
-                )
-            arr = np.asarray(key_field, dtype=np.float64)
-            if arr.shape != self.linear.shape or not np.isfinite(arr).all():
-                raise GeometryError(
-                    f"slider {self.slider_id!r}: contact key@{k} field must be finite "
-                    f"with shape {self.linear.shape}, got {arr.shape}"
-                )
-            norm_keys.append((k, arr))
-            prev_key = k
-        self.contact_keys = tuple(norm_keys)
-
-        if self.max_value is None:
-            self.max_value = self.segments[-1][1] if self.segments else 1.0
+                norm_seg_sparse.append((s0, s1, vi, vv))
+                prev_to = s1
         else:
-            self.max_value = float(self.max_value)
+            for seg_from, seg_to, seg_delta in segments:
+                s0, s1 = float(seg_from), float(seg_to)
+                if not (np.isfinite(s0) and np.isfinite(s1)) or s1 <= s0:
+                    raise GeometryError(
+                        f"slider {self.slider_id!r}: invalid segment span [{seg_from}, {seg_to}]"
+                    )
+                if prev_to is not None and s0 != prev_to:
+                    raise GeometryError(
+                        f"slider {self.slider_id!r}: non-contiguous segment start {s0} after {prev_to}"
+                    )
+                arr = np.asarray(seg_delta, dtype=np.float64)
+                if arr.shape != (self.n_verts, 3) or not np.isfinite(arr).all():
+                    raise GeometryError(
+                        f"slider {self.slider_id!r}: segment [{s0}, {s1}] field must be finite "
+                        f"with shape {(self.n_verts, 3)}, got {arr.shape}"
+                    )
+                vi, vv = _sparsify_dense(arr)
+                norm_seg_sparse.append((s0, s1, vi, vv))
+                norm_seg_dense.append((s0, s1, arr))
+                prev_to = s1
+            if norm_seg_dense:
+                self._segments_dense = tuple(norm_seg_dense)
+        self._segments_sparse: tuple[tuple[float, float, np.ndarray, np.ndarray], ...] = tuple(norm_seg_sparse)
+
+        norm_keys_sparse: list[tuple[float, np.ndarray, np.ndarray]] = []
+        norm_keys_dense: list[tuple[float, np.ndarray]] = []
+        prev_key = 0.0
+        if contact_keys_sparse:
+            for key_at, kidx, kval in sorted(contact_keys_sparse, key=lambda item: float(item[0])):
+                k = float(key_at)
+                if not np.isfinite(k) or k <= prev_key:
+                    raise GeometryError(
+                        f"slider {self.slider_id!r}: contact key_at must be strictly increasing "
+                        f"positive finite numbers, got {key_at}"
+                    )
+                vi, vv = _validate_sparse_array(
+                    self.slider_id, f"contact_key@{k}", kidx, kval, self.n_verts
+                )
+                norm_keys_sparse.append((k, vi, vv))
+                prev_key = k
+        else:
+            for key_at, key_field in sorted(contact_keys, key=lambda item: float(item[0])):
+                k = float(key_at)
+                if not np.isfinite(k) or k <= prev_key:
+                    raise GeometryError(
+                        f"slider {self.slider_id!r}: contact key_at must be strictly increasing "
+                        f"positive finite numbers, got {key_at}"
+                    )
+                arr = np.asarray(key_field, dtype=np.float64)
+                if arr.shape != (self.n_verts, 3) or not np.isfinite(arr).all():
+                    raise GeometryError(
+                        f"slider {self.slider_id!r}: contact key@{k} field must be finite "
+                        f"with shape {(self.n_verts, 3)}, got {arr.shape}"
+                    )
+                vi, vv = _sparsify_dense(arr)
+                norm_keys_sparse.append((k, vi, vv))
+                norm_keys_dense.append((k, arr))
+                prev_key = k
+            if norm_keys_dense:
+                self._contact_keys_dense = tuple(norm_keys_dense)
+        self._contact_keys_sparse: tuple[tuple[float, np.ndarray, np.ndarray], ...] = tuple(norm_keys_sparse)
+
+        if max_value is None:
+            self.max_value: float | None = self._segments_sparse[-1][1] if self._segments_sparse else 1.0
+        else:
+            self.max_value = float(max_value)
             if not np.isfinite(self.max_value) or self.max_value <= 0:
                 raise GeometryError(
                     f"slider {self.slider_id!r}: max_value must be a finite positive number"
                 )
+
+    @classmethod
+    def from_sparse(
+        cls,
+        slider_id: str,
+        base_id: str,
+        n_verts: int,
+        linear_idx: np.ndarray,
+        linear_val: np.ndarray,
+        *,
+        sag_idx: np.ndarray | None = None,
+        sag_val: np.ndarray | None = None,
+        gamma: float = 2.0,
+        segments_sparse: tuple[tuple[float, float, np.ndarray, np.ndarray], ...] = (),
+        contact_keys_sparse: tuple[tuple[float, np.ndarray, np.ndarray], ...] = (),
+        max_value: float | None = None,
+    ) -> "InstanceField":
+        return cls(
+            slider_id=slider_id,
+            base_id=base_id,
+            n_verts=n_verts,
+            linear_sparse=(linear_idx, linear_val),
+            sag_sparse=(sag_idx, sag_val) if sag_idx is not None and sag_val is not None else None,
+            gamma=gamma,
+            segments_sparse=segments_sparse,
+            contact_keys_sparse=contact_keys_sparse,
+            max_value=max_value,
+        )
+
+    @property
+    def linear(self) -> np.ndarray:
+        if self._linear_dense is None:
+            arr = _densify_sparse(self._linear_idx, self._linear_val, self.n_verts)
+            if self._frozen:
+                arr.setflags(write=False)
+            self._linear_dense = arr
+        return self._linear_dense
+
+    @property
+    def sag(self) -> np.ndarray | None:
+        if not self._has_sag:
+            return None
+        if self._sag_dense is None:
+            assert self._sag_idx is not None and self._sag_val is not None
+            arr = _densify_sparse(self._sag_idx, self._sag_val, self.n_verts)
+            if self._frozen:
+                arr.setflags(write=False)
+            self._sag_dense = arr
+        return self._sag_dense
+
+    @property
+    def has_sag(self) -> bool:
+        return self._has_sag
+
+    @property
+    def segments(self) -> tuple[tuple[float, float, np.ndarray], ...]:
+        if self._segments_dense is None:
+            segs: list[tuple[float, float, np.ndarray]] = []
+            for s0, s1, vi, vv in self._segments_sparse:
+                arr = _densify_sparse(vi, vv, self.n_verts)
+                if self._frozen:
+                    arr.setflags(write=False)
+                segs.append((s0, s1, arr))
+            self._segments_dense = tuple(segs)
+        return self._segments_dense
+
+    @property
+    def contact_keys(self) -> tuple[tuple[float, np.ndarray], ...]:
+        if self._contact_keys_dense is None:
+            keys: list[tuple[float, np.ndarray]] = []
+            for k, vi, vv in self._contact_keys_sparse:
+                arr = _densify_sparse(vi, vv, self.n_verts)
+                if self._frozen:
+                    arr.setflags(write=False)
+                keys.append((k, arr))
+            self._contact_keys_dense = tuple(keys)
+        return self._contact_keys_dense
+
+    @property
+    def affected_vertices(self) -> np.ndarray:
+        """Sorted unique vertex indices touched by any component of this field."""
+        if self._affected_vertices_cache is None:
+            parts: list[np.ndarray] = []
+            if len(self._linear_idx):
+                parts.append(self._linear_idx.astype(np.int32, copy=False))
+            if self._sag_idx is not None and len(self._sag_idx):
+                parts.append(self._sag_idx.astype(np.int32, copy=False))
+            for _, _, vi, _ in self._segments_sparse:
+                if len(vi):
+                    parts.append(vi.astype(np.int32, copy=False))
+            for _, vi, _ in self._contact_keys_sparse:
+                if len(vi):
+                    parts.append(vi.astype(np.int32, copy=False))
+            if not parts:
+                self._affected_vertices_cache = np.empty(0, dtype=np.int32)
+            elif len(parts) == 1:
+                self._affected_vertices_cache = parts[0]
+            else:
+                self._affected_vertices_cache = np.unique(np.concatenate(parts))
+        return self._affected_vertices_cache
 
     def clamp(self, value: float) -> tuple[float, str | None]:
         """Clamp ``value`` to this instance's last authored segment."""
@@ -413,32 +681,132 @@ class InstanceField:
             )
         return w, None
 
-    def _contact_at(self, w: float) -> np.ndarray:
-        """Piecewise-linear interpolation across total-field contact keys."""
-        if not self.contact_keys or w <= 0.0:
-            return np.zeros_like(self.linear)
-        k0, f0 = self.contact_keys[0]
+    def _add_indexed(
+        self,
+        out: np.ndarray,
+        idx: np.ndarray,
+        val: np.ndarray,
+        coeff: float,
+        per_vertex_scale: np.ndarray | None,
+    ) -> None:
+        if not len(idx) or abs(coeff) < 1e-18:
+            return
+        if per_vertex_scale is None:
+            out[idx] += coeff * val
+        else:
+            out[idx] += (coeff * per_vertex_scale[idx])[:, None] * val
+
+    def accumulate_into(
+        self,
+        out: np.ndarray,
+        value: float,
+        *,
+        scale: float = 1.0,
+        per_vertex_scale: np.ndarray | None = None,
+    ) -> np.ndarray:
+        """Apply ``scale * (w_base * linear + (w_base^gamma if w_base > 0) * sag + segments + contact)``
+        in-place into ``out`` using sparse indexed operations."""
+        if abs(scale) < 1e-18:
+            return out
+        w, _ = self.clamp(value)
+        if abs(w) < 1e-18:
+            return out
+        w_base = min(w, 1.0)
+        self._add_indexed(out, self._linear_idx, self._linear_val, scale * w_base, per_vertex_scale)
+        if self._has_sag and self._sag_idx is not None and self._sag_val is not None and w_base > 0.0:
+            sag_coeff = scale * (w_base ** self.gamma)
+            self._add_indexed(out, self._sag_idx, self._sag_val, sag_coeff, per_vertex_scale)
+        for seg_from, seg_to, vi, vv in self._segments_sparse:
+            if w > seg_from:
+                t = min(1.0, (w - seg_from) / (seg_to - seg_from))
+                self._add_indexed(out, vi, vv, scale * t, per_vertex_scale)
+        if self._contact_keys_sparse and w > 0.0:
+            k0, i0, v0 = self._contact_keys_sparse[0]
+            if w <= k0:
+                self._add_indexed(out, i0, v0, scale * (w / k0), per_vertex_scale)
+            else:
+                matched = False
+                for (ka, ia, va), (kb, ib, vb) in zip(
+                    self._contact_keys_sparse, self._contact_keys_sparse[1:]
+                ):
+                    if w <= kb:
+                        alpha = (w - ka) / (kb - ka)
+                        self._add_indexed(out, ia, va, scale * (1.0 - alpha), per_vertex_scale)
+                        self._add_indexed(out, ib, vb, scale * alpha, per_vertex_scale)
+                        matched = True
+                        break
+                if not matched:
+                    _, il, vl = self._contact_keys_sparse[-1]
+                    self._add_indexed(out, il, vl, scale, per_vertex_scale)
+        return out
+
+    def accumulate_diff_into(
+        self,
+        out: np.ndarray,
+        old_value: float,
+        new_value: float,
+        *,
+        scale: float = 1.0,
+        per_vertex_scale: np.ndarray | None = None,
+    ) -> np.ndarray:
+        """Apply ``scale * (at(new_value) - at(old_value))`` in-place in a single
+        sparse pass per component (avoiding double gather-scatter)."""
+        if abs(scale) < 1e-18:
+            return out
+        w_old, _ = self.clamp(old_value) if abs(old_value) >= 1e-18 else (0.0, None)
+        w_new, _ = self.clamp(new_value) if abs(new_value) >= 1e-18 else (0.0, None)
+        if abs(w_new - w_old) < 1e-18:
+            return out
+        wb_old = min(w_old, 1.0)
+        wb_new = min(w_new, 1.0)
+        d_lin = scale * (wb_new - wb_old)
+        if abs(d_lin) >= 1e-18:
+            self._add_indexed(out, self._linear_idx, self._linear_val, d_lin, per_vertex_scale)
+        if self._has_sag and self._sag_idx is not None and self._sag_val is not None:
+            s_old = (wb_old ** self.gamma) if wb_old > 0.0 else 0.0
+            s_new = (wb_new ** self.gamma) if wb_new > 0.0 else 0.0
+            d_sag = scale * (s_new - s_old)
+            if abs(d_sag) >= 1e-18:
+                self._add_indexed(out, self._sag_idx, self._sag_val, d_sag, per_vertex_scale)
+        for seg_from, seg_to, vi, vv in self._segments_sparse:
+            t_old = min(1.0, (w_old - seg_from) / (seg_to - seg_from)) if w_old > seg_from else 0.0
+            t_new = min(1.0, (w_new - seg_from) / (seg_to - seg_from)) if w_new > seg_from else 0.0
+            d_t = scale * (t_new - t_old)
+            if abs(d_t) >= 1e-18:
+                self._add_indexed(out, vi, vv, d_t, per_vertex_scale)
+        if self._contact_keys_sparse:
+            if w_old > 0.0:
+                self._accumulate_contact_only(out, w_old, -scale, per_vertex_scale)
+            if w_new > 0.0:
+                self._accumulate_contact_only(out, w_new, scale, per_vertex_scale)
+        return out
+
+    def _accumulate_contact_only(
+        self,
+        out: np.ndarray,
+        w: float,
+        scale: float,
+        per_vertex_scale: np.ndarray | None,
+    ) -> None:
+        k0, i0, v0 = self._contact_keys_sparse[0]
         if w <= k0:
-            return (w / k0) * f0
-        for (ka, fa), (kb, fb) in zip(self.contact_keys, self.contact_keys[1:]):
+            self._add_indexed(out, i0, v0, scale * (w / k0), per_vertex_scale)
+            return
+        for (ka, ia, va), (kb, ib, vb) in zip(
+            self._contact_keys_sparse, self._contact_keys_sparse[1:]
+        ):
             if w <= kb:
-                return fa + (fb - fa) * ((w - ka) / (kb - ka))
-        return self.contact_keys[-1][1].copy()
+                alpha = (w - ka) / (kb - ka)
+                self._add_indexed(out, ia, va, scale * (1.0 - alpha), per_vertex_scale)
+                self._add_indexed(out, ib, vb, scale * alpha, per_vertex_scale)
+                return
+        _, il, vl = self._contact_keys_sparse[-1]
+        self._add_indexed(out, il, vl, scale, per_vertex_scale)
 
     def at(self, value: float) -> np.ndarray:
         """The displacement field at slider value ``value``."""
-        w, _ = self.clamp(value)
-        w_base = min(w, 1.0)
-        disp = w_base * self.linear
-        if self.sag is not None and w_base > 0.0:
-            disp = disp + (w_base ** self.gamma) * self.sag
-        for seg_from, seg_to, seg_delta in self.segments:
-            if w > seg_from:
-                t = min(1.0, (w - seg_from) / (seg_to - seg_from))
-                disp = disp + t * seg_delta
-        if self.contact_keys and w > 0.0:
-            disp = disp + self._contact_at(w)
-        return disp
+        disp = np.zeros((self.n_verts, 3), dtype=np.float64)
+        return self.accumulate_into(disp, value)
 
 
 @dataclass
@@ -462,13 +830,21 @@ def _resolve_and_stat(
     workspace_root: Path, rel: str, slider_id: str
 ) -> tuple[Path, tuple[int, int]]:
     """Enforce workspace containment and stat the target file in one step."""
-    root = Path(workspace_root).resolve()
-    p = (root / rel).resolve()
-    if not p.is_relative_to(root):
-        raise GeometryError(
-            f"slider {slider_id!r}: instance path escapes the workspace: {rel} "
-            f"(resolved to {p})"
-        )
+    cache_key = (str(workspace_root), rel)
+    with _CACHE_LOCK:
+        p = _RESOLVED_PATH_CACHE.get(cache_key)
+    if p is None:
+        root = Path(workspace_root).resolve()
+        p = (root / rel).resolve()
+        if not p.is_relative_to(root):
+            raise GeometryError(
+                f"slider {slider_id!r}: instance path escapes the workspace: {rel} "
+                f"(resolved to {p})"
+            )
+        with _CACHE_LOCK:
+            if len(_RESOLVED_PATH_CACHE) >= 512:
+                _RESOLVED_PATH_CACHE.clear()
+            _RESOLVED_PATH_CACHE[cache_key] = p
     try:
         st = os.stat(p)
     except OSError:
@@ -551,42 +927,79 @@ def load_instance(
                 return cached[1]
         try:
             with np.load(pack_path) as data:
-                contact_keys: list[tuple[float, np.ndarray]] = [
-                    (key_at, data[arr_key].astype(np.float64))
-                    for key_at, arr_key in contact_specs
-                ]
-                linear = data[linear_key].astype(np.float64)
-                sag = (
-                    data[sag_key].astype(np.float64)
-                    if sag_key
-                    else None
+                files = set(data.files)
+                is_sparse_pack = (
+                    f"{linear_key}__idx" in files and f"{linear_key}__val" in files
                 )
-                segments: list[tuple[float, float, np.ndarray]] = [
-                    (s_from, s_to, data[arr_key].astype(np.float64))
-                    for s_from, s_to, arr_key in seg_specs_key
-                ]
+                if is_sparse_pack:
+                    pack_n_verts = int(data["n_verts"]) if "n_verts" in files else n_verts
+                    if pack_n_verts != n_verts:
+                        raise GeometryError(
+                            f"slider {slider_id!r}: sparse instance pack vertex count {pack_n_verts} "
+                            f"does not match base vertex count {n_verts}"
+                        )
+
+                    def _read_sparse(key: str) -> tuple[np.ndarray, np.ndarray]:
+                        return data[f"{key}__idx"], data[f"{key}__val"].astype(np.float64)
+
+                    contact_keys_sp: list[tuple[float, np.ndarray, np.ndarray]] = [
+                        (key_at, *_read_sparse(arr_key))
+                        for key_at, arr_key in contact_specs
+                    ]
+                    lin_idx, lin_val = _read_sparse(linear_key)
+                    sag_idx, sag_val = _read_sparse(sag_key) if sag_key else (None, None)
+                    segments_sp: list[tuple[float, float, np.ndarray, np.ndarray]] = [
+                        (s_from, s_to, *_read_sparse(arr_key))
+                        for s_from, s_to, arr_key in seg_specs_key
+                    ]
+                    fld = InstanceField.from_sparse(
+                        slider_id=slider_id,
+                        base_id=base_id,
+                        n_verts=n_verts,
+                        linear_idx=lin_idx,
+                        linear_val=lin_val,
+                        sag_idx=sag_idx,
+                        sag_val=sag_val,
+                        gamma=gamma,
+                        segments_sparse=tuple(segments_sp),
+                        contact_keys_sparse=tuple(contact_keys_sp),
+                    )
+                else:
+                    contact_keys: list[tuple[float, np.ndarray]] = [
+                        (key_at, data[arr_key].astype(np.float64))
+                        for key_at, arr_key in contact_specs
+                    ]
+                    linear = data[linear_key].astype(np.float64)
+                    sag = (
+                        data[sag_key].astype(np.float64)
+                        if sag_key
+                        else None
+                    )
+                    segments: list[tuple[float, float, np.ndarray]] = [
+                        (s_from, s_to, data[arr_key].astype(np.float64))
+                        for s_from, s_to, arr_key in seg_specs_key
+                    ]
+                    if linear.shape != (n_verts, 3):
+                        raise GeometryError(
+                            f"slider {slider_id!r}: instance pack field shape {linear.shape} "
+                            f"does not match base vertex count {n_verts}"
+                        )
+                    fld = InstanceField(
+                        slider_id=slider_id,
+                        base_id=base_id,
+                        linear=linear,
+                        sag=sag,
+                        gamma=gamma,
+                        segments=tuple(segments),
+                        contact_keys=tuple(contact_keys),
+                    )
         except GeometryError:
             raise
         except (OSError, KeyError, ValueError) as exc:
             raise GeometryError(
                 f"slider {slider_id!r}: unreadable instance pack {pack_path} ({exc})"
             ) from exc
-        if linear.shape != (n_verts, 3):
-            raise GeometryError(
-                f"slider {slider_id!r}: instance pack field shape {linear.shape} "
-                f"does not match base vertex count {n_verts}"
-            )
-        fld = _freeze_instance_field(
-            InstanceField(
-                slider_id=slider_id,
-                base_id=base_id,
-                linear=linear,
-                sag=sag,
-                gamma=gamma,
-                segments=tuple(segments),
-                contact_keys=tuple(contact_keys),
-            )
-        )
+        fld = _freeze_instance_field(fld)
         with _CACHE_LOCK:
             _INSTANCE_CACHE[ckey] = (pack_sig, fld)
         return fld
@@ -785,21 +1198,37 @@ def _validate_mesh_arrays(
     return pos, tris
 
 
+def face_normals_and_degeneracy(
+    positions: np.ndarray,
+    triangles: np.ndarray,
+    *,
+    area_epsilon: float = 1e-12,
+    return_cross: bool = False,
+) -> tuple[np.ndarray, ...]:
+    """Compute float64 unit face normals and collapsed/non-finite face mask
+    in a single triangle-vertex gather pass."""
+    pos, tris = _validate_mesh_arrays(positions, triangles)
+    pos64 = np.asarray(pos, dtype=np.float64)
+    if len(tris) == 0:
+        empty_n = np.empty((0, 3), dtype=np.float64)
+        empty_m = np.empty((0,), dtype=np.bool_)
+        if return_cross:
+            return empty_n, empty_m, np.empty((0, 3), dtype=np.float64)
+        return empty_n, empty_m
+    v0 = pos64[tris[:, 0]]
+    cross = _cross3(pos64[tris[:, 1]] - v0, pos64[tris[:, 2]] - v0)
+    ln = np.sqrt(np.einsum("ij,ij->i", cross, cross))
+    normals = np.divide(cross, ln[:, None], out=np.zeros_like(cross), where=ln[:, None] > 0.0)
+    degen_mask = ~np.isfinite(ln) | (ln <= area_epsilon)
+    if return_cross:
+        return normals, degen_mask, cross
+    return normals, degen_mask
+
+
 def face_normals(positions: np.ndarray, triangles: np.ndarray) -> np.ndarray:
     """Unit face normals; degenerate faces get a zero normal."""
-    return _unit_rows(_triangle_cross(positions, triangles))
-
-
-def vertex_normals(positions: np.ndarray, triangles: np.ndarray) -> np.ndarray:
-    """Smooth per-vertex unit normals averaged over incident faces."""
-    fn = np.ascontiguousarray(face_normals(positions, triangles), dtype=np.float32)
-    if not np.isfinite(fn).all():
-        raise GeometryError("write_glb: computed normals contain non-finite values")
-    vn = np.zeros_like(positions, dtype=np.float32)
-    flat = triangles.ravel()
-    np.add.at(vn, flat, np.repeat(fn, 3, axis=0))
-    ln = np.linalg.norm(vn, axis=1, keepdims=True)
-    return np.divide(vn, ln, out=np.zeros_like(vn), where=ln > 0).astype(np.float32)
+    normals, _ = face_normals_and_degeneracy(positions, triangles)
+    return normals
 
 
 def count_flips(
@@ -807,8 +1236,13 @@ def count_flips(
     positions: np.ndarray,
     triangles: np.ndarray,
     face_mask: np.ndarray | None = None,
+    *,
+    dots: np.ndarray | None = None,
 ) -> int:
     """Fold gate: faces whose normal flipped vs the base pose."""
+    if dots is not None:
+        sel = dots[face_mask] if face_mask is not None else dots
+        return int((sel < 0.0).sum())
     nb = get_rest_mesh_metrics(base_positions, triangles)["normals"]
     if face_mask is not None:
         tris = triangles[face_mask]
@@ -817,8 +1251,8 @@ def count_flips(
         tris = triangles
     v0 = positions[tris[:, 0]]
     cross = _cross3(positions[tris[:, 1]] - v0, positions[tris[:, 2]] - v0)
-    dots = np.einsum("ij,ij->i", nb, cross)
-    return int((dots < 0.0).sum())
+    d = np.einsum("ij,ij->i", nb, cross)
+    return int((d < 0.0).sum())
 
 
 def degenerate_face_mask(
@@ -828,10 +1262,27 @@ def degenerate_face_mask(
     area_epsilon: float = 1e-12,
 ) -> np.ndarray:
     """Return a per-face mask for collapsed or non-finite triangles."""
+    _, degen_mask = face_normals_and_degeneracy(positions, triangles, area_epsilon=area_epsilon)
+    return degen_mask
+
+
+def face_normals_and_degenerate_mask(
+    positions: np.ndarray,
+    triangles: np.ndarray,
+    *,
+    area_epsilon: float = 1e-12,
+    return_cross: bool = False,
+) -> tuple[np.ndarray, ...]:
+    """Compute unit face normals and degenerate-face mask in a single pass."""
     pos, tris = _validate_mesh_arrays(positions, triangles)
     cross = _triangle_cross(pos, tris)
     magnitude = np.sqrt(np.einsum("ij,ij->i", cross, cross))
-    return ~np.isfinite(magnitude) | (magnitude <= area_epsilon)
+    degen_mask = ~np.isfinite(magnitude) | (magnitude <= area_epsilon)
+    lengths = magnitude[:, None]
+    normals = np.divide(cross, lengths, out=np.zeros_like(cross), where=lengths > 0)
+    if return_cross:
+        return normals, degen_mask, cross
+    return normals, degen_mask
 
 
 def count_degenerate_faces(
@@ -903,7 +1354,12 @@ def export_head_positions(positions: np.ndarray) -> np.ndarray:
     return np.stack([-arr[:, 0], arr[:, 2], arr[:, 1]], axis=1)
 
 
-def signed_volume(positions: np.ndarray, triangles: np.ndarray) -> float:
+def signed_volume(
+    positions: np.ndarray,
+    triangles: np.ndarray,
+    *,
+    face_cross: np.ndarray | None = None,
+) -> float:
     """Signed volume (m^3) of a closed triangle shell via centroid-shifted divergence."""
     pos = np.asarray(positions, dtype=np.float64)
     tris = np.asarray(triangles, dtype=np.int64)
@@ -917,6 +1373,11 @@ def signed_volume(positions: np.ndarray, triangles: np.ndarray) -> float:
         raise GeometryError("triangle index is outside the vertex array")
     if not np.isfinite(pos).all():
         raise GeometryError("positions contain non-finite values")
+    if face_cross is not None:
+        fc = np.asarray(face_cross, dtype=np.float64)
+        c = pos.mean(axis=0)
+        a = pos[tris[:, 0]] - c
+        return float(np.einsum("ij,ij->i", a, fc).sum() / 6.0)
     used = np.zeros(len(pos), dtype=bool)
     used[tris] = True
     shifted = pos - pos[used].mean(axis=0)
@@ -1067,6 +1528,12 @@ def repair_inc(
     min_dot: float = 0.0015,
     max_iters: int = 60,
     max_repair_fraction: float = 0.15,
+    att_bad: float = 0.78,
+    att_nbr: float = 0.93,
+    apply_slope_limit: bool = True,
+    check_margin_on_entry: bool = False,
+    min_step_tol: float = 0.0,
+    raise_on_nonconvergence: bool = False,
 ) -> np.ndarray:
     """Staged increment fold repair (COUPLING_VALIDATION.md &
     build_coupling_validation.py:L760-L793).
@@ -1092,13 +1559,23 @@ def repair_inc(
     sub_pos = base_positions if current_delta is None else (base_positions + current_delta)
     cand_pos = sub_pos + inc
     cx, cy, cz, cross_dot = _tri_cross_dot_soa(cand_pos, t0, t1, t2, bn0, bn1, bn2)
-    if not np.any(cross_dot < 0.0):
-        return inc
-    if int((cross_dot < 0.0).sum()) > max_repair_fraction * len(active_tris):
-        return inc
+    entry_dots: np.ndarray | None = None
+    if check_margin_on_entry:
+        entry_len = np.sqrt(cx * cx + cy * cy + cz * cz)
+        entry_dots = np.divide(cross_dot, entry_len, out=np.zeros_like(cross_dot), where=entry_len > 0.0)
+        entry_bad = entry_dots < min_dot
+        if not np.any(entry_bad):
+            return inc
+        if int(entry_bad.sum()) > max_repair_fraction * len(active_tris):
+            return inc
+    else:
+        if not np.any(cross_dot < 0.0):
+            return inc
+        if int((cross_dot < 0.0).sum()) > max_repair_fraction * len(active_tris):
+            return inc
 
     n_verts = len(base_positions)
-    work = inc.copy()
+    work = np.array(inc, dtype=np.float64, copy=True)
     v_nbr_off = topo["v_nbr_off"]
     v_nbr_idx = topo["v_nbr_idx"]
     v_tri_off = topo["v_tri_off"]
@@ -1106,7 +1583,7 @@ def repair_inc(
 
     # Slope limiter on steep local steps (KAPPA = 0.55 from build_coupling_validation.py)
     smoothed = False
-    if len(edges):
+    if apply_slope_limit and len(edges):
         wx = np.ascontiguousarray(work[:, 0])
         wy = np.ascontiguousarray(work[:, 1])
         wz = np.ascontiguousarray(work[:, 2])
@@ -1136,11 +1613,14 @@ def repair_inc(
     att = np.ones(n_verts, dtype=np.float64)
     if smoothed:
         cx, cy, cz, cur_dot_raw = _tri_cross_dot_soa(sub_pos + work, t0, t1, t2, bn0, bn1, bn2)
+        cur_len = np.sqrt(cx * cx + cy * cy + cz * cz)
+        cur_dots = np.divide(cur_dot_raw, cur_len, out=np.zeros_like(cur_dot_raw), where=cur_len > 0.0)
+    elif entry_dots is not None:
+        cur_dots = entry_dots
     else:
-        cur_dot_raw = cross_dot
+        cur_len = np.sqrt(cx * cx + cy * cy + cz * cz)
+        cur_dots = np.divide(cross_dot, cur_len, out=np.zeros_like(cross_dot), where=cur_len > 0.0)
 
-    cur_len = np.sqrt(cx * cx + cy * cy + cz * cz)
-    cur_dots = np.divide(cur_dot_raw, cur_len, out=np.zeros_like(cur_dot_raw), where=cur_len > 0.0)
     bad_f_mask = cur_dots < min_dot
     v_bad = np.zeros(n_verts, dtype=bool)
     v_nbr = np.zeros(n_verts, dtype=bool)
@@ -1152,12 +1632,15 @@ def repair_inc(
             break
         v_bad[active_tris[bad_f_idx]] = True
         bad_verts = np.flatnonzero(v_bad)
+        if min_step_tol > 0.0 and float(np.abs(work[bad_verts] * att[bad_verts, None]).max()) < min_step_tol:
+            v_bad[bad_verts] = False
+            break
         v_nbr[_gather_csr(v_nbr_off, v_nbr_idx, bad_verts)] = True
         v_nbr[bad_verts] = False
         only_nbr = np.flatnonzero(v_nbr)
-        att[bad_verts] *= 0.78
+        att[bad_verts] *= att_bad
         if len(only_nbr):
-            att[only_nbr] *= 0.93
+            att[only_nbr] *= att_nbr
         v_nbr[bad_verts] = True
         changed_verts = np.flatnonzero(v_nbr)
         t_dirty[_gather_csr(v_tri_off, v_tri_idx, changed_verts)] = True
@@ -1178,6 +1661,9 @@ def repair_inc(
             t_dirty[dirty_tris] = False
         v_bad[bad_verts] = False
         v_nbr[changed_verts] = False
+    else:
+        if raise_on_nonconvergence and np.any(bad_f_mask):
+            raise GeometryError(f"repair_inc did not converge within {max_iters} iterations")
     return work * att[:, None]
 
 
@@ -1202,9 +1688,37 @@ def classify_body_slider_stage(slider_id: str, group: str = "") -> str:
     return "muscle_field"
 
 
-def _sstep(x: np.ndarray, a: float, b: float) -> np.ndarray:
-    t = np.clip((x - a) / (b - a), 0.0, 1.0)
-    return t * t * (3.0 - 2.0 * t)
+def smoothstep(
+    edge0: float | np.ndarray,
+    edge1: float | np.ndarray,
+    x: float | np.ndarray,
+    *,
+    dtype: Any = None,
+) -> np.ndarray:
+    """Hermite smoothstep interpolation on ``[edge0, edge1]``.
+
+    Supports both ascending (``edge0 < edge1``) and descending
+    (``edge0 > edge1``) edge pairs, guarding zero-width edges safely.
+    """
+    if dtype == np.float32:
+        x32 = np.asarray(x, dtype=np.float32)
+        e0 = np.asarray(edge0, dtype=np.float32) if isinstance(edge0, np.ndarray) else np.float32(edge0)
+        e1 = np.asarray(edge1, dtype=np.float32) if isinstance(edge1, np.ndarray) else np.float32(edge1)
+        if isinstance(e0, np.ndarray) or isinstance(e1, np.ndarray):
+            diff = e1 - e0
+            denom = np.where(diff != np.float32(0.0), diff, np.float32(1.0))
+        else:
+            diff = np.float32(e1 - e0)
+            denom = diff if diff != np.float32(0.0) else np.float32(1.0)
+        t = np.clip((x32 - e0) / denom, np.float32(0.0), np.float32(1.0))
+        return t * t * (np.float32(3.0) - np.float32(2.0) * t)
+    x_arr = np.asarray(x, dtype=np.float64) if dtype == np.float64 else np.asarray(x)
+    denom = np.where(edge1 != edge0, edge1 - edge0, 1.0)
+    t = np.clip((x_arr - edge0) / denom, 0.0, 1.0)
+    res = t * t * (3.0 - 2.0 * t)
+    if dtype is not None:
+        return np.asarray(res, dtype=dtype)
+    return res
 
 
 def enforce_circumferential_wrap(
@@ -1263,9 +1777,9 @@ def enforce_circumferential_wrap(
         target_side = dr_front * req_ratio
         if dr_side < target_side:
             deficit = target_side - dr_side
-            h_bell = _sstep(h, h_lo - 0.08, h_lo + 0.05) * (1.0 - _sstep(h, h_hi - 0.05, h_hi + 0.08))
+            h_bell = smoothstep(h_lo - 0.08, h_lo + 0.05, h) * (1.0 - smoothstep(h_hi - 0.05, h_hi + 0.08, h))
             th_abs = np.abs(th)
-            th_bell = _sstep(th_abs, 0.65, 1.15) * (1.0 - _sstep(th_abs, 1.85, 2.35))
+            th_bell = smoothstep(0.65, 1.15, th_abs) * (1.0 - smoothstep(1.85, 2.35, th_abs))
             w_flank = np.where(torso, h_bell * th_bell, 0.0)
             boost_total[:, 0] += deficit * w_flank * er_x
             boost_total[:, 1] += deficit * w_flank * er_y
@@ -1279,6 +1793,402 @@ def enforce_circumferential_wrap(
     return out
 
 
+@dataclass(frozen=True)
+class BoneProxyPrimitive:
+    """One parametric skeletal proxy (capsule or ellipsoid) in Frame-1 metres."""
+
+    name: str
+    kind: str  # "capsule" | "ellipsoid"
+    bone_names: tuple[str, ...]
+    p0: np.ndarray  # (3,) capsule start or ellipsoid center
+    p1: np.ndarray  # (3,) capsule end or ellipsoid semi-axes (rx, ry, rz)
+    radius: float   # capsule radius (0.0 for ellipsoid)
+    clearance_m: float = 0.004
+
+
+@dataclass(frozen=True)
+class BoneCage:
+    """Parametric Stage 0 skeletal proxy derived from the 36-bone RigSpec."""
+
+    primitives: tuple[BoneProxyPrimitive, ...]
+    clearance_m: float = 0.004
+    joint_positions_f1: dict[str, np.ndarray] = field(default_factory=dict)
+
+
+def _frame1_joints_from_base(base: BasePackage, rig: Any | None = None) -> dict[str, np.ndarray]:
+    """Resolve somatic 36-bone rest joint positions in Frame-1 [X, depth(+fwd), height(+up)]."""
+    from .rig import BODY_SOMATIC_BONES, CONTRACT_BONES, RigSpec
+
+    joints: dict[str, np.ndarray] = {}
+    if rig is not None and hasattr(rig, "world_pos"):
+        z_floor = float(base.positions[:, 2].min()) if len(base.positions) else 0.0
+        for b in BODY_SOMATIC_BONES:
+            if b in rig.world_pos:
+                wp = np.asarray(rig.world_pos[b], dtype=np.float64)
+                joints[b] = np.array([wp[0], wp[2], wp[1] + z_floor], dtype=np.float64)
+        return joints
+
+    if base.joint_rest_positions is not None and len(base.joint_rest_positions) >= len(CONTRACT_BONES):
+        jp = np.asarray(base.joint_rest_positions, dtype=np.float64)
+        for idx, b in enumerate(CONTRACT_BONES):
+            if b in BODY_SOMATIC_BONES:
+                joints[b] = jp[idx].copy()
+        return joints
+
+    # Fallback: derive Frame-1 rest joints from canonical RigSpec scaled to base height
+    z_min = float(base.positions[:, 2].min()) if len(base.positions) else 0.0
+    z_max = float(base.positions[:, 2].max()) if len(base.positions) else 1.70
+    height_scale = max((z_max - z_min) / 1.70, 0.25)
+    canon = RigSpec.canonical(height_scale=height_scale)
+    for b in BODY_SOMATIC_BONES:
+        wp = canon.world_pos[b]
+        joints[b] = np.array([wp[0], wp[2], wp[1] + z_min], dtype=np.float64)
+    return joints
+
+
+def _capsule_sdf(pts: np.ndarray, a: np.ndarray, b: np.ndarray, r: float) -> tuple[np.ndarray, np.ndarray]:
+    """Signed distance and outward unit direction from a capsule (a, b, r)."""
+    ab = b - a
+    ab_sq = float(np.dot(ab, ab))
+    ap = pts - a
+    if ab_sq <= 1e-12:
+        closest = np.broadcast_to(a, pts.shape)
+    else:
+        t = np.clip((ap @ ab) / ab_sq, 0.0, 1.0)
+        closest = a + t[:, None] * ab
+    diff = pts - closest
+    dist = np.linalg.norm(diff, axis=1)
+    safe = np.where(dist > 1e-12, dist, 1.0)
+    grad = np.where((dist > 1e-12)[:, None], diff / safe[:, None], np.array([0.0, 1.0, 0.0]))
+    return dist - r, grad
+
+
+def _ellipsoid_sdf(pts: np.ndarray, center: np.ndarray, radii: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Approximate metric signed distance and outward unit normal for an axis-aligned ellipsoid."""
+    r = np.maximum(np.asarray(radii, dtype=np.float64), 1e-6)
+    d = pts - center
+    q = d / r
+    k0 = np.linalg.norm(q, axis=1)
+    g = d / (r * r)
+    g_norm = np.linalg.norm(g, axis=1)
+    safe_g = np.where(g_norm > 1e-12, g_norm, 1.0)
+    # Exact surface at k0 == 1; gradient-normalized metric depth near boundary
+    k1 = np.linalg.norm(q / r, axis=1)
+    safe_k1 = np.where(k1 > 1e-12, k1, 1.0)
+    sdf = np.where(k0 > 1e-12, k0 * (k0 - 1.0) / safe_k1, -float(r.min()))
+    grad = np.where((g_norm > 1e-12)[:, None], g / safe_g[:, None], np.array([0.0, 1.0, 0.0]))
+    return sdf, grad
+
+
+def build_parametric_bone_cage(
+    base: BasePackage,
+    *,
+    rig: Any | None = None,
+    clearance_m: float = 0.004,
+) -> BoneCage:
+    """Derive a Stage 0 parametric skeletal proxy (ribcage, pelvis, spine, limb shafts)
+    directly from the 36-bone RigSpec rest joints, calibrated to fit strictly inside
+    the rest body surface with at least ``clearance_m`` minimum tissue floor."""
+    cache_key = (
+        id(base.positions),
+        id(base.joint_rest_positions) if base.joint_rest_positions is not None else 0,
+        round(float(clearance_m), 6),
+    )
+    if rig is None:
+        with _CACHE_LOCK:
+            cached = _BONE_CAGE_CACHE.get(cache_key)
+            if cached is not None:
+                return cached
+
+    jp = _frame1_joints_from_base(base, rig=rig)
+    body_pts = np.asarray(base.positions[: base.body_end], dtype=np.float64)
+    clr = max(float(clearance_m), 0.0)
+    rest_margin = 0.005  # 5 mm safety margin below rest surface for zero-fur bit-exactness
+
+    def _fit_capsule(name: str, b0: str, b1: str, nominal_r: float) -> BoneProxyPrimitive | None:
+        if b0 not in jp or b1 not in jp:
+            return None
+        p0, p1 = jp[b0], jp[b1]
+        # Inset endpoints (15%) so shaft proxies sit cleanly in the diaphysis away from joint creases
+        ab = p1 - p0
+        seg_len = float(np.linalg.norm(ab))
+        if seg_len < 1e-4:
+            return None
+        a = p0 + 0.15 * ab
+        b = p1 - 0.15 * ab
+        r = float(nominal_r)
+        prim_clr = clr
+        if len(body_pts):
+            dist_rest, _ = _capsule_sdf(body_pts, a, b, 0.0)
+            min_d = float(dist_rest.min())
+            avail = min_d - rest_margin
+            if avail <= 0.002:
+                return None
+            if avail < prim_clr + 0.002:
+                prim_clr = max(avail * 0.5, 0.001)
+                r = max(avail - prim_clr, 0.001)
+            else:
+                r = min(r, avail - prim_clr)
+        return BoneProxyPrimitive(
+            name=name,
+            kind="capsule",
+            bone_names=(b0, b1),
+            p0=a,
+            p1=b,
+            radius=r,
+            clearance_m=prim_clr,
+        )
+
+    def _fit_ellipsoid(
+        name: str,
+        bone_names: tuple[str, ...],
+        center: np.ndarray,
+        nominal_radii: np.ndarray,
+    ) -> BoneProxyPrimitive:
+        radii = np.asarray(nominal_radii, dtype=np.float64).copy()
+        prim_clr = clr
+        if len(body_pts):
+            for _ in range(8):
+                sd_rest, _ = _ellipsoid_sdf(body_pts, center, radii + prim_clr)
+                min_sd = float(sd_rest.min())
+                if min_sd >= rest_margin:
+                    break
+                total_r = radii + prim_clr
+                deficit = (rest_margin - min_sd) + 0.0005
+                scale = max(0.25, 1.0 - deficit / max(float(total_r.min()), 0.02))
+                radii = np.maximum(total_r * scale - prim_clr, 0.006)
+        return BoneProxyPrimitive(
+            name=name,
+            kind="ellipsoid",
+            bone_names=bone_names,
+            p0=center,
+            p1=radii,
+            radius=0.0,
+            clearance_m=prim_clr,
+        )
+
+    prims: list[BoneProxyPrimitive] = []
+
+    # 1. Ribcage ellipsoid (Spine1 -> Chest, spanned by Shoulder_L / Shoulder_R)
+    if all(b in jp for b in ("Spine1", "Chest", "Shoulder_L", "Shoulder_R")):
+        rib_center = 0.35 * jp["Spine1"] + 0.65 * jp["Chest"]
+        sh_span = float(abs(jp["Shoulder_L"][0] - jp["Shoulder_R"][0]))
+        ch_span = float(abs(jp["Chest"][2] - jp["Spine1"][2]))
+        rib_radii = np.array([
+            max(0.28 * sh_span, 0.055),
+            max(0.18 * sh_span, 0.042),
+            max(0.52 * ch_span, 0.070),
+        ], dtype=np.float64)
+        prims.append(_fit_ellipsoid("ribcage", ("Spine1", "Chest"), rib_center, rib_radii))
+
+    # 2. Pelvis ellipsoid (Pelvis, Hip_L, Hip_R)
+    if all(b in jp for b in ("Pelvis", "Hip_L", "Hip_R")):
+        hip_mid = 0.5 * (jp["Hip_L"] + jp["Hip_R"])
+        pel_center = 0.55 * jp["Pelvis"] + 0.45 * hip_mid
+        hip_span = float(abs(jp["Hip_L"][0] - jp["Hip_R"][0]))
+        pel_radii = np.array([
+            max(0.52 * hip_span, 0.050),
+            max(0.28 * hip_span, 0.036),
+            max(0.32 * hip_span, 0.042),
+        ], dtype=np.float64)
+        prims.append(_fit_ellipsoid("pelvis", ("Pelvis", "Hip_L", "Hip_R"), pel_center, pel_radii))
+
+    # 3. Spine capsules (Pelvis -> Spine1 -> Chest -> Neck)
+    for name, b0, b1, r in (
+        ("spine_lumbar", "Pelvis", "Spine1", 0.024),
+        ("spine_thoracic", "Spine1", "Chest", 0.024),
+        ("spine_cervical", "Chest", "Neck", 0.018),
+    ):
+        cap = _fit_capsule(name, b0, b1, r)
+        if cap is not None:
+            prims.append(cap)
+
+    # 4. Limb shaft capsules (humerus, forearm, femur, tibia)
+    for name, b0, b1, r in (
+        ("humerus_L", "Shoulder_L", "Elbow_L", 0.018),
+        ("humerus_R", "Shoulder_R", "Elbow_R", 0.018),
+        ("forearm_L", "Elbow_L", "Wrist_L", 0.014),
+        ("forearm_R", "Elbow_R", "Wrist_R", 0.014),
+        ("femur_L", "Hip_L", "Knee_L", 0.024),
+        ("femur_R", "Hip_R", "Knee_R", 0.024),
+        ("tibia_L", "Knee_L", "Ankle_L", 0.018),
+        ("tibia_R", "Knee_R", "Ankle_R", 0.018),
+    ):
+        cap = _fit_capsule(name, b0, b1, r)
+        if cap is not None:
+            prims.append(cap)
+
+    cage = BoneCage(
+        primitives=tuple(prims),
+        clearance_m=clr,
+        joint_positions_f1=jp,
+    )
+    if rig is None:
+        with _CACHE_LOCK:
+            if len(_BONE_CAGE_CACHE) >= _MAX_DERIVED_CACHE_ENTRIES:
+                _BONE_CAGE_CACHE.pop(next(iter(_BONE_CAGE_CACHE)))
+            _BONE_CAGE_CACHE[cache_key] = cage
+    return cage
+
+
+def signed_distance_to_bone_cage(
+    positions: np.ndarray,
+    cage: BoneCage,
+    *,
+    return_gradients: bool = False,
+    inside_only: bool = False,
+) -> np.ndarray | tuple[np.ndarray, np.ndarray]:
+    """Vectorized signed distance from Frame-1 vertices to the bone-cage clearance surface.
+
+    Negative values indicate penetration inside the bone proxy + minimum tissue clearance.
+    When ``inside_only=True``, vertices outside a primitive's bounding box are skipped
+    (returning ``+inf`` for guaranteed-outside vertices) for sub-millisecond clearance checks.
+    """
+    pts = np.asarray(positions, dtype=np.float64)
+    n = len(pts)
+    if n == 0 or not cage.primitives:
+        empty_sd = np.full(n, np.inf, dtype=np.float64)
+        if return_gradients:
+            return empty_sd, np.zeros((n, 3), dtype=np.float64)
+        return empty_sd
+
+    min_sd = np.full(n, np.inf, dtype=np.float64)
+    min_grad = np.zeros((n, 3), dtype=np.float64) if return_gradients else None
+
+    px, py, pz = pts[:, 0], pts[:, 1], pts[:, 2]
+    for prim in cage.primitives:
+        if inside_only:
+            if prim.kind == "capsule":
+                pad = prim.radius + prim.clearance_m
+                lo = np.minimum(prim.p0, prim.p1) - pad
+                hi = np.maximum(prim.p0, prim.p1) + pad
+            else:
+                pad_v = prim.p1 + prim.clearance_m
+                lo = prim.p0 - pad_v
+                hi = prim.p0 + pad_v
+            cand_idx = np.flatnonzero(
+                (px >= lo[0]) & (px <= hi[0])
+                & (py >= lo[1]) & (py <= hi[1])
+                & (pz >= lo[2]) & (pz <= hi[2])
+            )
+            if len(cand_idx) == 0:
+                continue
+            sub_pts = pts[cand_idx]
+            if prim.kind == "capsule":
+                sd_sub, grad_sub = _capsule_sdf(sub_pts, prim.p0, prim.p1, prim.radius + prim.clearance_m)
+            else:
+                sd_sub, grad_sub = _ellipsoid_sdf(sub_pts, prim.p0, prim.p1 + prim.clearance_m)
+            closer_sub = sd_sub < min_sd[cand_idx]
+            if np.any(closer_sub):
+                hit = cand_idx[closer_sub]
+                min_sd[hit] = sd_sub[closer_sub]
+                if min_grad is not None:
+                    min_grad[hit] = grad_sub[closer_sub]
+        else:
+            if prim.kind == "capsule":
+                sd, grad = _capsule_sdf(pts, prim.p0, prim.p1, prim.radius + prim.clearance_m)
+            else:
+                sd, grad = _ellipsoid_sdf(pts, prim.p0, prim.p1 + prim.clearance_m)
+            closer = sd < min_sd
+            if np.any(closer):
+                min_sd = np.where(closer, sd, min_sd)
+                if min_grad is not None:
+                    min_grad[closer] = grad[closer]
+
+    if return_gradients:
+        assert min_grad is not None
+        return min_sd, min_grad
+    return min_sd
+
+
+def _outward_frame1_vertex_normals(
+    positions: np.ndarray,
+    triangles: np.ndarray,
+    face_mask: np.ndarray | None = None,
+) -> np.ndarray:
+    """Compute outward unit vertex normals in Frame-1 coordinates.
+
+    Frame-1 triangles have inward cross-product winding (restored to outward CCW
+    when Y/Z are swapped in glTF Y-up), so negating the Frame-1 cross product
+    yields outward Frame-1 surface normals.
+    """
+    tris = triangles[face_mask] if face_mask is not None else triangles
+    v0 = positions[tris[:, 0]]
+    v1 = positions[tris[:, 1]]
+    v2 = positions[tris[:, 2]]
+    fc = -_cross3(v1 - v0, v2 - v0)
+    vn = np.zeros_like(positions, dtype=np.float64)
+    np.add.at(vn, tris[:, 0], fc)
+    np.add.at(vn, tris[:, 1], fc)
+    np.add.at(vn, tris[:, 2], fc)
+    return _unit_rows(vn)
+
+
+def enforce_bone_cage_clearance(
+    base_positions: np.ndarray,
+    current_delta: np.ndarray,
+    stage_inc: np.ndarray,
+    triangles: np.ndarray,
+    cage: BoneCage,
+    *,
+    body_end: int,
+    body_face_mask: np.ndarray | None = None,
+    max_iters: int = 4,
+) -> tuple[np.ndarray, int]:
+    """Project any body vertex that crosses inside the bone-cage clearance surface
+    outward along its surface normal before fold repair.
+
+    When zero vertices violate clearance, returns ``(stage_inc, 0)`` untouched
+    for bit-for-bit regression compatibility.
+    """
+    if not cage.primitives or body_end <= 0:
+        return stage_inc, 0
+
+    inc_body = stage_inc[:body_end]
+    moved_idx = np.flatnonzero((inc_body[:, 0] != 0.0) | (inc_body[:, 1] != 0.0) | (inc_body[:, 2] != 0.0))
+    if len(moved_idx) == 0:
+        return stage_inc, 0
+
+    cand_moved = base_positions[moved_idx] + current_delta[moved_idx] + inc_body[moved_idx]
+    sd_moved = signed_distance_to_bone_cage(
+        cand_moved, cage, return_gradients=False, inside_only=True
+    )
+    if not np.any(sd_moved < 0.0):
+        return stage_inc, 0
+
+    cand = base_positions + current_delta + stage_inc
+    sd, grad = signed_distance_to_bone_cage(
+        cand[:body_end], cage, return_gradients=True, inside_only=True
+    )
+
+    out_inc = stage_inc.copy()
+    clamped_mask = np.zeros(body_end, dtype=bool)
+    surf_nrm = _outward_frame1_vertex_normals(cand, triangles, face_mask=body_face_mask)[:body_end]
+
+    for _ in range(max_iters):
+        idx = np.flatnonzero(sd < 0.0)
+        if len(idx) == 0:
+            break
+        clamped_mask[idx] = True
+        n_v = surf_nrm[idx]
+        g_v = grad[idx]
+        # Project outward along the surface normal when aligned with the proxy outward
+        # gradient; blend toward the proxy gradient when oblique to guarantee exit.
+        align = np.einsum("ij,ij->i", n_v, g_v)
+        use_surf = align >= 0.35
+        push_dir = np.where(use_surf[:, None], n_v, g_v)
+        push_dir = _unit_rows(push_dir)
+        denom = np.maximum(np.einsum("ij,ij->i", push_dir, g_v), 0.35)
+        push_dist = (-sd[idx] / denom) + 1e-4
+        out_inc[idx] += push_dir * push_dist[:, None]
+        cand_body = base_positions[:body_end] + current_delta[:body_end] + out_inc[:body_end]
+        sd, grad = signed_distance_to_bone_cage(
+            cand_body, cage, return_gradients=True, inside_only=True
+        )
+
+    return out_inc, int(clamped_mask.sum())
+
+
 @dataclass
 class BodyCompositionResult:
     positions: np.ndarray
@@ -1286,6 +2196,7 @@ class BodyCompositionResult:
     unapplied: list[str]
     stage_order_used: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    bone_cage_clamped_verts: int = 0
 
 
 def compose_body_fields(
@@ -1388,22 +2299,27 @@ def compose_body_fields(
     total_delta = np.zeros_like(base.positions, dtype=np.float64)
     body_Moved = False
     chest_mf = float(derived.get("distribution.muscle.chest", 1.0))
+    bone_cage: BoneCage | None = None
+    bone_cage_clamped_total = 0
 
     for stage in field_order:
         stage_inc: np.ndarray | None = None
 
+        if stage == "bone_cage":
+            bone_cage = build_parametric_bone_cage(base)
+            continue
+
         if stage == "base":
             for sid, val, fld in stage_instances.get("base", ()):
-                term = fld.at(val) * chest_mf
-                stage_inc = term if stage_inc is None else (stage_inc + term)
+                if stage_inc is None:
+                    stage_inc = np.zeros((base.n_verts, 3), dtype=np.float64)
+                fld.accumulate_into(stage_inc, val, scale=chest_mf)
 
         elif stage == "muscle_field":
             for sid, val, fld in stage_instances.get("muscle_field", ()):
-                term = fld.at(val) * mfac[:, None]
                 if stage_inc is None:
-                    stage_inc = term
-                else:
-                    stage_inc += term
+                    stage_inc = np.zeros((base.n_verts, 3), dtype=np.float64)
+                fld.accumulate_into(stage_inc, val, per_vertex_scale=mfac)
             # Activate summary body.muscle substrate when no explicit muscle-core morph is set
             raw_m = float(effective_sliders.get("body.muscle", 0.0))
             if abs(raw_m) >= 1e-12 and not has_explicit_muscle_core and base.muscle_substrate is not None:
@@ -1416,11 +2332,9 @@ def compose_body_fields(
 
         elif stage == "tissue_field":
             for sid, val, fld in stage_instances.get("tissue_field", ()):
-                term = fld.at(val) * rfac[:, None]
                 if stage_inc is None:
-                    stage_inc = term
-                else:
-                    stage_inc += term
+                    stage_inc = np.zeros((base.n_verts, 3), dtype=np.float64)
+                fld.accumulate_into(stage_inc, val, per_vertex_scale=rfac)
             # Activate regional tissue substrate when tissue.level > 0 and no explicit whole-body tissue morph overrides it
             if (
                 t_level > 1e-12
@@ -1463,9 +2377,9 @@ def compose_body_fields(
                         if base.torso_h is not None and base.torso_theta is not None and base.torso_mask is not None:
                             ab_dome = (
                                 np.where(base.torso_mask, 1.0, 0.0)
-                                * _sstep(base.torso_h, 0.34, 0.52)
-                                * (1.0 - _sstep(base.torso_h, 0.62, 0.78))
-                                * (1.0 - _sstep(np.abs(base.torso_theta), 0.55, 1.35))
+                                * smoothstep(0.34, 0.52, base.torso_h)
+                                * (1.0 - smoothstep(0.62, 0.78, base.torso_h))
+                                * (1.0 - smoothstep(0.55, 1.35, np.abs(base.torso_theta)))
                             )
                             d_core[:, 1] += 0.014 * val * ab_dome
                             d_core[:, 2] += 0.016 * abs(val) * ab_dome
@@ -1505,6 +2419,17 @@ def compose_body_fields(
 
         if stage_inc is not None and np.any(stage_inc):
             body_Moved = True
+            if bone_cage is not None and stage in ("muscle_field", "tissue_field", "gravity_drape"):
+                stage_inc, n_clamped = enforce_bone_cage_clearance(
+                    base.positions,
+                    total_delta,
+                    stage_inc,
+                    base.triangles,
+                    bone_cage,
+                    body_end=base.body_end,
+                    body_face_mask=base.body_face_mask,
+                )
+                bone_cage_clamped_total += n_clamped
             if base.body_end == base.n_verts or not np.any(stage_inc[base.body_end:]):
                 stage_inc = repair_inc(
                     base.positions,
@@ -1536,6 +2461,7 @@ def compose_body_fields(
         unapplied=unapplied,
         stage_order_used=list(field_order),
         warnings=instance_warnings,
+        bone_cage_clamped_verts=bone_cage_clamped_total,
     )
 
 
@@ -1705,7 +2631,10 @@ def compose_head_fields(
 
     # Fast path when no head sliders are active: exact rest meshes (0.0 m parity)
     if not applied:
-        rest_meshes = {name: mp.positions.copy() for name, mp in head_base.meshes.items()}
+        rest_meshes = {
+            name: (mp.positions if not mp.positions.flags.writeable else mp.positions.copy())
+            for name, mp in head_base.meshes.items()
+        }
         rest_degen = sum(
             get_rest_mesh_metrics(mp.positions, mp.triangles)["degen_count"]
             for mp in head_base.meshes.values()
@@ -1945,8 +2874,63 @@ def compose_head_fields(
 # Single-Node & Multi-Node GLB Export (Requirement 8)
 # ---------------------------------------------------------------------------
 
-def compute_vertex_normals(positions: np.ndarray, triangles: np.ndarray) -> np.ndarray:
-    """Compute unit per-vertex normals (float32) on welded canonical topology."""
+def _vertex_normals_from_face_normals(
+    n_verts: int,
+    triangles: np.ndarray,
+    face_normals_arr: np.ndarray,
+    *,
+    coord_mode: str = "frame1",
+    prefix: str = "write_glb: ",
+    zero_fallback: np.ndarray | None = None,
+    dtype: Any = np.float32,
+) -> np.ndarray:
+    """Validate precomputed face normals, transform into glTF space, and
+    accumulate unit per-vertex normals via ``np.bincount``."""
+    fn_src = np.asarray(face_normals_arr, dtype=np.float64)
+    if fn_src.shape != (len(triangles), 3):
+        raise GeometryError(
+            f"{prefix}face_normals must have shape ({len(triangles)}, 3), "
+            f"got {fn_src.shape}"
+        )
+    if not np.isfinite(fn_src).all():
+        raise GeometryError(f"{prefix}face_normals contain non-finite values")
+    if coord_mode == "frame1":
+        # export_positions swaps axes 1 and 2 (det = -1) without reversing triangles,
+        # so outward glTF normals negate the swapped Frame-1 normal: -S(n).
+        fn = -fn_src[:, [0, 2, 1]]
+    elif coord_mode == "blender_zup":
+        fn = np.stack([-fn_src[:, 0], fn_src[:, 2], fn_src[:, 1]], axis=1)
+    else:
+        fn = fn_src
+    i0, i1, i2 = triangles[:, 0], triangles[:, 1], triangles[:, 2]
+    vn = np.empty((n_verts, 3), dtype=np.float64)
+    for c in range(3):
+        nc = fn[:, c]
+        vn[:, c] = (
+            np.bincount(i0, weights=nc, minlength=n_verts)
+            + np.bincount(i1, weights=nc, minlength=n_verts)
+            + np.bincount(i2, weights=nc, minlength=n_verts)
+        )
+    if zero_fallback is not None:
+        ln = np.sqrt(np.einsum("ij,ij->i", vn, vn))[:, None]
+        unit = np.where(ln > 1e-12, vn / np.maximum(ln, 1e-12), zero_fallback)
+        return np.ascontiguousarray(unit, dtype=dtype)
+    return np.ascontiguousarray(_unit_rows(vn), dtype=dtype)
+
+
+def compute_vertex_normals(
+    positions: np.ndarray,
+    triangles: np.ndarray,
+    *,
+    face_normals: np.ndarray | None = None,
+    coord_mode: str = "gltf",
+    face_cross: np.ndarray | None = None,
+    zero_fallback: tuple[float, float, float] | np.ndarray = (0.0, 1.0, 0.0),
+    dtype: Any = np.float32,
+    unit_face_normals: bool = False,
+    ensure_outward: bool = False,
+) -> np.ndarray:
+    """Compute unit per-vertex normals on welded canonical topology."""
     pos = np.asarray(positions, dtype=np.float64)
     tris = np.asarray(triangles, dtype=np.int64)
     if pos.ndim != 2 or pos.shape[1:] != (3,) or not len(pos):
@@ -1958,9 +2942,29 @@ def compute_vertex_normals(positions: np.ndarray, triangles: np.ndarray) -> np.n
     if not np.isfinite(pos).all():
         raise GeometryError("compute_vertex_normals: positions contain non-finite values")
 
+    fallback = np.asarray(zero_fallback, dtype=np.float64)
+
+    if face_normals is not None:
+        return _vertex_normals_from_face_normals(
+            len(pos),
+            tris,
+            face_normals,
+            coord_mode=coord_mode,
+            prefix="compute_vertex_normals: ",
+            zero_fallback=fallback,
+            dtype=dtype,
+        )
+
     i0, i1, i2 = tris[:, 0], tris[:, 1], tris[:, 2]
-    v0 = pos[i0]
-    fn = _cross3(pos[i1] - v0, pos[i2] - v0)
+    if face_cross is not None:
+        fn = np.asarray(face_cross, dtype=np.float64)
+    else:
+        v0 = pos[i0]
+        fn = _cross3(pos[i1] - v0, pos[i2] - v0)
+    fn_orient = fn
+    if unit_face_normals:
+        fl = np.sqrt(np.einsum("ij,ij->i", fn, fn))[:, None]
+        fn = np.divide(fn, fl, out=np.zeros_like(fn), where=fl > 1e-15)
     n_v = len(pos)
     vn = np.empty((n_v, 3), dtype=np.float64)
     for c in range(3):
@@ -1970,9 +2974,14 @@ def compute_vertex_normals(positions: np.ndarray, triangles: np.ndarray) -> np.n
             + np.bincount(i1, weights=nc, minlength=n_v)
             + np.bincount(i2, weights=nc, minlength=n_v)
         )
-    ln = np.linalg.norm(vn, axis=1, keepdims=True)
-    unit = np.where(ln > 1e-12, vn / np.maximum(ln, 1e-12), np.array([0.0, 1.0, 0.0]))
-    return np.ascontiguousarray(unit, dtype=np.float32)
+    ln = np.sqrt(np.einsum("ij,ij->i", vn, vn))[:, None]
+    unit = np.where(ln > 1e-12, vn / np.maximum(ln, 1e-12), fallback)
+    if ensure_outward:
+        tri_centers = (pos[i0] + pos[i1] + pos[i2]) / 3.0
+        mesh_center = tri_centers.mean(axis=0)
+        if float(np.einsum("ij,ij->i", tri_centers - mesh_center, fn_orient).sum()) < 0.0:
+            unit = -unit
+    return np.ascontiguousarray(unit, dtype=dtype)
 
 def split_uv_seams(
     positions: np.ndarray,
@@ -2044,13 +3053,36 @@ def split_uv_seams(
         and not uv_triangles.flags.writeable
     )
     split_key = (id(triangles), id(uvs), id(uv_triangles), len(pos))
+    if can_cache_split:
+        with _CACHE_LOCK:
+            cached_id = _UV_SEAM_SPLIT_ID_CACHE.get(split_key)
+            if (
+                cached_id is not None
+                and cached_id[0] is triangles
+                and cached_id[1] is uvs
+                and cached_id[2] is uv_triangles
+            ):
+                _, _, _, w_v, wedge_uv_cached, wedge_tris_cached = cached_id
+                wedge_pos = np.ascontiguousarray(pos[w_v], dtype=np.float32)
+                wedge_nrm = np.ascontiguousarray(nrm[w_v], dtype=np.float32)
+                if return_vertex_map:
+                    return wedge_pos, wedge_nrm, wedge_uv_cached, wedge_tris_cached, w_v
+                return wedge_pos, wedge_nrm, wedge_uv_cached, wedge_tris_cached
+
     cached_split = None
     if can_cache_split:
         with _CACHE_LOCK:
-            cached_split = _UV_SEAM_SPLIT_CACHE.get(split_key)
+            uv_entry = _UV_SEAM_SPLIT_CACHE.get(split_key)
+            if (
+                uv_entry is not None
+                and uv_entry[0] is triangles
+                and uv_entry[1] is uvs
+                and uv_entry[2] is uv_triangles
+            ):
+                cached_split = uv_entry
 
     if cached_split is not None:
-        w_v, w_uv, wedge_tris = cached_split
+        _, _, _, w_v, wedge_uv, wedge_tris = cached_split
     else:
         tris_i64 = tris.astype(np.int64, copy=False)
         uv_tris_i64 = uv_tris.astype(np.int64, copy=False)
@@ -2086,18 +3118,37 @@ def split_uv_seams(
             w_uv = w_uv[order]
             inverse = remap[inverse]
         wedge_tris = np.ascontiguousarray(inverse.reshape(-1, 3), dtype=np.uint32)
+        wedge_uv = np.ascontiguousarray(uv[w_uv], dtype=np.float32)
         if can_cache_split:
             w_v.setflags(write=False)
-            w_uv.setflags(write=False)
+            wedge_uv.setflags(write=False)
             wedge_tris.setflags(write=False)
             with _CACHE_LOCK:
-                if len(_UV_SEAM_SPLIT_CACHE) > 32:
-                    _UV_SEAM_SPLIT_CACHE.clear()
-                _UV_SEAM_SPLIT_CACHE[split_key] = (w_v, w_uv, wedge_tris)
+                if len(_UV_SEAM_SPLIT_CACHE) >= _MAX_DERIVED_CACHE_ENTRIES:
+                    _UV_SEAM_SPLIT_CACHE.pop(next(iter(_UV_SEAM_SPLIT_CACHE)))
+                _UV_SEAM_SPLIT_CACHE[split_key] = (
+                    triangles,
+                    uvs,
+                    uv_triangles,
+                    w_v,
+                    wedge_uv,
+                    wedge_tris,
+                )
 
     wedge_pos = np.ascontiguousarray(pos[w_v], dtype=np.float32)
     wedge_nrm = np.ascontiguousarray(nrm[w_v], dtype=np.float32)
-    wedge_uv = np.ascontiguousarray(uv[w_uv], dtype=np.float32)
+    if can_cache_split:
+        with _CACHE_LOCK:
+            if len(_UV_SEAM_SPLIT_ID_CACHE) >= _MAX_DERIVED_CACHE_ENTRIES:
+                _UV_SEAM_SPLIT_ID_CACHE.pop(next(iter(_UV_SEAM_SPLIT_ID_CACHE)))
+            _UV_SEAM_SPLIT_ID_CACHE[split_key] = (
+                triangles,
+                uvs,
+                uv_triangles,
+                w_v,
+                wedge_uv,
+                wedge_tris,
+            )
     if return_vertex_map:
         return wedge_pos, wedge_nrm, wedge_uv, wedge_tris, w_v
     return wedge_pos, wedge_nrm, wedge_uv, wedge_tris
@@ -2116,53 +3167,104 @@ def compute_tangents(
     """
     pos = np.asarray(positions, dtype=np.float64)
     nrm = np.asarray(normals, dtype=np.float64)
-    uv = np.asarray(uvs, dtype=np.float64)
-    tris = np.asarray(triangles)
 
     if pos.ndim != 2 or pos.shape[1:] != (3,) or not len(pos):
         raise GeometryError(f"compute_tangents: positions must have shape (N, 3), got {pos.shape}")
     if nrm.shape != pos.shape:
         raise GeometryError(f"compute_tangents: normals shape {nrm.shape} != positions {pos.shape}")
-    if uv.shape != (len(pos), 2):
-        raise GeometryError(f"compute_tangents: uvs shape {uv.shape} != ({len(pos)}, 2)")
-    if tris.ndim != 2 or tris.shape[1:] != (3,) or not len(tris):
-        raise GeometryError(f"compute_tangents: triangles must have shape (M, 3), got {tris.shape}")
-    if not np.issubdtype(tris.dtype, np.integer):
-        raise GeometryError("compute_tangents: triangle indices must be integers")
-    if tris.min() < 0 or tris.max() >= len(pos):
-        raise GeometryError("compute_tangents: triangle index is outside the vertex array")
-    if not (np.isfinite(pos).all() and np.isfinite(nrm).all() and np.isfinite(uv).all()):
-        raise GeometryError("compute_tangents: inputs contain non-finite values")
+
+    uv_cacheable = (
+        isinstance(uvs, np.ndarray)
+        and isinstance(triangles, np.ndarray)
+        and not uvs.flags.writeable
+        and not triangles.flags.writeable
+    )
+    uv_coeffs = None
+    if uv_cacheable:
+        tkey = (id(uvs), id(triangles))
+        with _CACHE_LOCK:
+            cand = _TANGENT_UV_CACHE.get(tkey)
+            if (
+                cand is not None
+                and cand["uvs"] is uvs
+                and cand["triangles"] is triangles
+                and cand["n_verts"] == len(pos)
+            ):
+                uv_coeffs = cand
+
+    if uv_coeffs is not None:
+        if not (np.isfinite(pos).all() and np.isfinite(nrm).all()):
+            raise GeometryError("compute_tangents: inputs contain non-finite values")
+        i0 = uv_coeffs["i0"]
+        i1 = uv_coeffs["i1"]
+        i2 = uv_coeffs["i2"]
+        a1 = uv_coeffs["a1"]
+        b1 = uv_coeffs["b1"]
+        a2 = uv_coeffs["a2"]
+        b2 = uv_coeffs["b2"]
+    else:
+        uv = np.asarray(uvs, dtype=np.float64)
+        tris = np.asarray(triangles)
+        if uv.shape != (len(pos), 2):
+            raise GeometryError(f"compute_tangents: uvs shape {uv.shape} != ({len(pos)}, 2)")
+        if tris.ndim != 2 or tris.shape[1:] != (3,) or not len(tris):
+            raise GeometryError(f"compute_tangents: triangles must have shape (M, 3), got {tris.shape}")
+        if not np.issubdtype(tris.dtype, np.integer):
+            raise GeometryError("compute_tangents: triangle indices must be integers")
+        if tris.min() < 0 or tris.max() >= len(pos):
+            raise GeometryError("compute_tangents: triangle index is outside the vertex array")
+        if not (np.isfinite(pos).all() and np.isfinite(nrm).all() and np.isfinite(uv).all()):
+            raise GeometryError("compute_tangents: inputs contain non-finite values")
+
+        tris_i64 = tris.astype(np.int64, copy=False)
+        i0, i1, i2 = tris_i64[:, 0], tris_i64[:, 1], tris_i64[:, 2]
+        uv0 = uv[i0]
+        duv1_0 = uv[i1, 0] - uv0[:, 0]
+        duv1_1 = uv[i1, 1] - uv0[:, 1]
+        duv2_0 = uv[i2, 0] - uv0[:, 0]
+        duv2_1 = uv[i2, 1] - uv0[:, 1]
+
+        det = duv1_0 * duv2_1 - duv2_0 * duv1_1
+        valid = np.abs(det) > 1e-12
+        inv_det = np.where(valid, 1.0 / np.where(valid, det, 1.0), 0.0)
+        a1 = duv2_1 * inv_det
+        b1 = duv1_1 * inv_det
+        a2 = duv1_0 * inv_det
+        b2 = duv2_0 * inv_det
+        if uv_cacheable:
+            i0_c = np.ascontiguousarray(i0)
+            i1_c = np.ascontiguousarray(i1)
+            i2_c = np.ascontiguousarray(i2)
+            for arr in (i0_c, i1_c, i2_c, a1, b1, a2, b2):
+                arr.setflags(write=False)
+            with _CACHE_LOCK:
+                if len(_TANGENT_UV_CACHE) >= _MAX_DERIVED_CACHE_ENTRIES:
+                    _TANGENT_UV_CACHE.pop(next(iter(_TANGENT_UV_CACHE)))
+                _TANGENT_UV_CACHE[tkey] = {
+                    "uvs": uvs,
+                    "triangles": triangles,
+                    "n_verts": len(pos),
+                    "i0": i0_c,
+                    "i1": i1_c,
+                    "i2": i2_c,
+                    "a1": a1,
+                    "b1": b1,
+                    "a2": a2,
+                    "b2": b2,
+                }
 
     nrm_len = np.sqrt(nrm[:, 0] ** 2 + nrm[:, 1] ** 2 + nrm[:, 2] ** 2)
     valid_n = nrm_len > 1e-12
     nrm = np.where(valid_n[:, None], nrm / np.where(valid_n, nrm_len, 1.0)[:, None], np.array([0.0, 1.0, 0.0]))
 
-    tris_i64 = tris.astype(np.int64, copy=False)
-    i0, i1, i2 = tris_i64[:, 0], tris_i64[:, 1], tris_i64[:, 2]
-    p0 = pos[i0]
-    e1 = pos[i1] - p0
-    e2 = pos[i2] - p0
-    uv0 = uv[i0]
-    duv1_0 = uv[i1, 0] - uv0[:, 0]
-    duv1_1 = uv[i1, 1] - uv0[:, 1]
-    duv2_0 = uv[i2, 0] - uv0[:, 0]
-    duv2_1 = uv[i2, 1] - uv0[:, 1]
-
-    det = duv1_0 * duv2_1 - duv2_0 * duv1_1
-    valid = np.abs(det) > 1e-12
-    inv_det = np.where(valid, 1.0 / np.where(valid, det, 1.0), 0.0)
-    a1 = duv2_1 * inv_det
-    b1 = duv1_1 * inv_det
-    a2 = duv1_0 * inv_det
-    b2 = duv2_0 * inv_det
-
     n_v = len(pos)
     tan1 = np.empty((n_v, 3), dtype=np.float64)
     tan2 = np.empty((n_v, 3), dtype=np.float64)
     for c in range(3):
-        e1c = e1[:, c]
-        e2c = e2[:, c]
+        pc = np.ascontiguousarray(pos[:, c])
+        p0c = pc[i0]
+        e1c = pc[i1] - p0c
+        e2c = pc[i2] - p0c
         sc = a1 * e1c - b1 * e2c
         tc = a2 * e2c - b2 * e1c
         tan1[:, c] = (
@@ -2325,6 +3427,8 @@ def _validate_and_prepare_mesh(
     triangles: np.ndarray,
     *,
     coord_mode: str = "frame1",
+    face_normals: np.ndarray | None = None,
+    normals: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     source_positions, source_triangles = _validate_mesh_arrays(
         positions,
@@ -2353,12 +3457,43 @@ def _validate_and_prepare_mesh(
             f"write_glb ({name}): vertex positions contain non-finite values (NaN or infinity) — "
             "refusing to write an invalid GLB"
         )
+    if normals is not None:
+        nrm_arr = np.asarray(normals, dtype=np.float64)
+        if nrm_arr.ndim != 2 or nrm_arr.shape != pos.shape:
+            raise GeometryError(
+                f"write_glb ({name}): normals must have shape {pos.shape}, got {nrm_arr.shape}"
+            )
+        if not np.isfinite(nrm_arr).all():
+            raise GeometryError(
+                f"write_glb ({name}): normals contain non-finite values"
+            )
+        vn = np.ascontiguousarray(nrm_arr, dtype=np.float32)
+        return pos, vn, idx
+
     n_v = len(pos)
     i0, i1, i2 = idx[:, 0], idx[:, 1], idx[:, 2]
-    v0 = pos[i0]
-    fn = _cross3(pos[i1] - v0, pos[i2] - v0)
-    if not np.isfinite(fn).all():
-        raise GeometryError(f"write_glb ({name}): computed normals contain non-finite values")
+    if face_normals is not None:
+        fn_src = np.asarray(face_normals, dtype=np.float64)
+        if fn_src.shape != (len(source_triangles), 3):
+            raise GeometryError(
+                f"write_glb ({name}): face_normals must have shape ({len(source_triangles)}, 3), "
+                f"got {fn_src.shape}"
+            )
+        if not np.isfinite(fn_src).all():
+            raise GeometryError(f"write_glb ({name}): face_normals contain non-finite values")
+        if coord_mode == "frame1":
+            # export_positions swaps axes 1 and 2 (det = -1) without reversing triangles,
+            # so outward glTF normals negate the swapped Frame-1 normal: -S(n).
+            fn = -fn_src[:, [0, 2, 1]]
+        elif coord_mode == "blender_zup":
+            fn = np.stack([-fn_src[:, 0], fn_src[:, 2], fn_src[:, 1]], axis=1)
+        else:
+            fn = fn_src
+    else:
+        v0 = pos[i0]
+        fn = _cross3(pos[i1] - v0, pos[i2] - v0)
+        if not np.isfinite(fn).all():
+            raise GeometryError(f"write_glb ({name}): computed normals contain non-finite values")
     vn = np.empty((n_v, 3), dtype=np.float64)
     for c in range(3):
         nc = fn[:, c]
@@ -2376,7 +3511,12 @@ def write_glb(
     positions: np.ndarray,
     triangles: np.ndarray,
     *,
+    face_normals: np.ndarray | None = None,
     normals: np.ndarray | None = None,
+    material: dict[str, Any] | None = None,
+    node_name: str | None = None,
+    mesh_name: str = "body",
+    generator: str = "AnthroForge core.geometry",
     uvs: np.ndarray | None = None,
     uv_triangles: np.ndarray | None = None,
     tangents: np.ndarray | None = None,
@@ -2384,14 +3524,22 @@ def write_glb(
     primitives: list[dict] | None = None,
     compute_missing_tangents: bool = True,
     head_meshes: dict[str, tuple[np.ndarray, np.ndarray]] | None = None,
+    head_morph_targets: dict[str, list[dict[str, Any]]] | None = None,
     head_mount: dict[str, Any] | None = None,
+    extras: dict[str, Any] | None = None,
     skin: dict[str, Any] | None = None,
-    morph_targets: list[dict[str, Any]] | None = None,
+    skin_joints: np.ndarray | None = None,
+    skin_weights: np.ndarray | None = None,
+    joint_positions: np.ndarray | None = None,
+    joint_names: list[str] | tuple[str, ...] | None = None,
+    joint_parents: list[int | None] | tuple[int | None, ...] | None = None,
+    morph_targets: list[dict[str, Any]] | list[tuple[str, np.ndarray]] | dict[str, np.ndarray] | None = None,
     morph_weights: list[float] | None = None,
     extra_primitives: list[dict[str, Any]] | None = None,
     colors: np.ndarray | None = None,
-    mesh_name: str = "body",
     convert_frame1: bool = True,
+    export_scale: float = 1.0,
+    ground: bool = False,
 ) -> Path:
     """Write a self-contained binary glTF 2.0 (GLB) file.
 
@@ -2399,14 +3547,94 @@ def write_glb(
     ``POSITION``, ``NORMAL``, and ``uint32`` ``indices``). Supports UV seam
     splitting, MikkTSpace ``TANGENT`` (``VEC4``) attributes, embedded PNG PBR
     textures and ``KHR_materials_*`` extensions, single-armature 36-bone glTF
-    ``skins`` (``JOINTS_0``/``WEIGHTS_0``/``inverseBindMatrices``), float32
-    ``morph_targets`` (POSITION deltas + targetNames + weights), attached
-    modular ``extra_primitives``, and multi-node ``head_meshes``.
+    ``skins`` (via ``skin`` dict or ``skin_joints``/``skin_weights``/
+    ``joint_positions``/``joint_names``/``joint_parents``), float32
+    ``morph_targets`` (either ``list[dict]`` in glTF Y-up axes or
+    ``list[tuple[str, ndarray]]`` / ``dict[str, ndarray]`` in Frame-1 axes with
+    solver residue ``<= 1e-7 m`` zeroed before float32 cast), attached modular
+    ``extra_primitives``, grounding (``ground=True``), uniform metric scaling
+    (``export_scale``), multi-node ``head_meshes``, and optional
+    ``asset.extras`` metadata (e.g. conformance and licence provenance).
+    Optional keyword-only overrides ``normals``, ``material``, ``node_name``,
+    ``mesh_name``, and ``generator`` customize primary mesh metadata without
+    changing default output.
     """
     import copy
     import hashlib
-    import json as _json
-    import struct
+
+    scale = float(export_scale)
+    if not np.isfinite(scale) or scale <= 0.0:
+        raise GeometryError(f"write_glb: export_scale must be finite and > 0, got {export_scale!r}")
+
+    # Determine grounding offset before export (axis 2 for Frame-1, axis 1 for Y-up)
+    y_ground_shift = 0.0
+    if ground:
+        src_root_pos = np.asarray(positions, dtype=np.float64)
+        if src_root_pos.ndim == 2 and src_root_pos.shape[1] == 3 and len(src_root_pos):
+            y_ground_shift = float(src_root_pos[:, 2 if convert_frame1 else 1].min())
+
+    # Normalize legacy/prebaked joint_* kwargs into the unified `skin` dict when `skin` is omitted
+    if (
+        skin is None
+        and joint_positions is not None
+        and joint_names is not None
+        and joint_parents is not None
+        and (
+            (skin_joints is not None and skin_weights is not None)
+            or (
+                primitives is not None
+                and any(
+                    (
+                        p.get("skin_joints") is not None
+                        and p.get("skin_weights") is not None
+                    )
+                    or (
+                        p.get("joints_0") is not None
+                        and p.get("weights_0") is not None
+                    )
+                    for p in primitives
+                )
+            )
+        )
+    ):
+        jp_in = np.asarray(joint_positions, dtype=np.float64)
+        n_joints = len(joint_names)
+        if jp_in.shape != (n_joints, 3) or len(joint_parents) != n_joints:
+            raise GeometryError(
+                f"write_glb: joint_positions {jp_in.shape} and joint_parents ({len(joint_parents)}) "
+                f"must match joint_names ({n_joints})"
+            )
+        if not np.isfinite(jp_in).all():
+            raise GeometryError("write_glb: joint_positions contain non-finite values")
+        jp_yup = export_positions(jp_in).astype(np.float64) if convert_frame1 else jp_in.copy()
+        if ground:
+            jp_yup[:, 1] -= y_ground_shift
+        if scale != 1.0:
+            jp_yup *= scale
+        b_names = [str(n) for n in joint_names]
+        b_parents = {
+            b_names[j]: (None if joint_parents[j] is None else b_names[int(joint_parents[j])])
+            for j in range(n_joints)
+        }
+        b_local = {}
+        for j in range(n_joints):
+            pj = joint_parents[j]
+            lt = jp_yup[j] if pj is None else (jp_yup[j] - jp_yup[int(pj)])
+            b_local[b_names[j]] = [float(lt[0]), float(lt[1]), float(lt[2])]
+        ibms_arr = np.zeros((n_joints, 16), dtype=np.float32)
+        ibms_arr[:, 0] = 1.0
+        ibms_arr[:, 5] = 1.0
+        ibms_arr[:, 10] = 1.0
+        ibms_arr[:, 15] = 1.0
+        ibms_arr[:, 12:15] = (-jp_yup).astype(np.float32)
+        skin = {
+            "bone_names": b_names,
+            "parents": b_parents,
+            "local_translations": b_local,
+            "inverse_bind_matrices": ibms_arr,
+            "joints_0": skin_joints,
+            "weights_0": skin_weights,
+        }
 
     def _validate_and_prepare_prim(p_dict: dict) -> dict:
         src_pos, src_tris = _validate_mesh_arrays(
@@ -2420,6 +3648,12 @@ def write_glb(
         # WITHOUT reversing triangle indices (restores outward right-handed winding).
         p_convert = bool(p_dict.get("convert_frame1", convert_frame1))
         exp_pos = export_positions(src_pos) if p_convert else src_pos
+        if ground or scale != 1.0:
+            exp_pos = np.asarray(exp_pos, dtype=np.float64).copy()
+            if ground:
+                exp_pos[:, 1] -= y_ground_shift
+            if scale != 1.0:
+                exp_pos *= scale
 
         pos_f32 = np.ascontiguousarray(exp_pos, dtype=np.float32)
         if not np.isfinite(pos_f32).all():
@@ -2430,24 +3664,43 @@ def write_glb(
 
         orig_n = len(pos_f32)
         p_normals = p_dict.get("normals")
+        p_face_normals = p_dict.get("face_normals")
         p_uvs = p_dict.get("uvs")
         p_uv_tris = p_dict.get("uv_triangles")
         p_tangents = p_dict.get("tangents")
+        p_vmap = p_dict.get("vertex_map")
         auto_tan = bool(p_dict.get("compute_missing_tangents", compute_missing_tangents))
+        canon_v: np.ndarray | None = (
+            np.asarray(p_vmap, dtype=np.int64) if p_vmap is not None else None
+        )
         w_v: np.ndarray | None = None
+
+        if p_normals is None and p_face_normals is not None:
+            p_normals = _vertex_normals_from_face_normals(
+                len(pos_f32),
+                src_tris,
+                p_face_normals,
+                coord_mode="frame1",
+                prefix="write_glb: ",
+            )
 
         if p_uvs is not None and p_uv_tris is not None:
             pos_f32, vn_f32, uv_f32, idx_u32, w_v = split_uv_seams(
                 exp_pos, src_tris, p_uvs, p_uv_tris, normals=p_normals, return_vertex_map=True
             )
+            canon_v = canon_v[w_v] if canon_v is not None else w_v
         else:
             idx_u32 = np.ascontiguousarray(src_tris, dtype=np.uint32)
             if p_normals is not None:
                 vn_f32 = np.ascontiguousarray(p_normals, dtype=np.float32)
-                if vn_f32.shape != pos_f32.shape or not np.isfinite(vn_f32).all():
-                    raise GeometryError("write_glb: normals must be finite with shape (N, 3)")
+                if vn_f32.shape != pos_f32.shape:
+                    raise GeometryError(
+                        f"write_glb: normals must have shape {pos_f32.shape}, got {vn_f32.shape}"
+                    )
+                if not np.isfinite(vn_f32).all():
+                    raise GeometryError("write_glb: normals contain non-finite values")
             else:
-                nrm = np.ascontiguousarray(face_normals(pos_f32, idx_u32), dtype=np.float32)
+                nrm = np.ascontiguousarray(globals()["face_normals"](pos_f32, idx_u32), dtype=np.float32)
                 if not np.isfinite(nrm).all():
                     raise GeometryError("write_glb: computed normals contain non-finite values")
                 vn = np.zeros_like(pos_f32)
@@ -2493,25 +3746,67 @@ def write_glb(
             col_f32 = col_arr
 
         p_joints = p_dict.get("joints_0")
+        if p_joints is None:
+            p_joints = p_dict.get("skin_joints")
         p_weights = p_dict.get("weights_0")
+        if p_weights is None:
+            p_weights = p_dict.get("skin_weights")
         j_u16: np.ndarray | None = None
         w_f32: np.ndarray | None = None
         if p_joints is not None and p_weights is not None:
-            j_arr = np.ascontiguousarray(p_joints, dtype=np.uint16)
-            w_arr = np.ascontiguousarray(p_weights, dtype=np.float32)
-            if w_v is not None and len(j_arr) == orig_n and len(w_arr) == orig_n:
-                j_arr = np.ascontiguousarray(j_arr[w_v], dtype=np.uint16)
-                w_arr = np.ascontiguousarray(w_arr[w_v], dtype=np.float32)
-            if j_arr.shape != (len(pos_f32), 4) or w_arr.shape != (len(pos_f32), 4):
-                raise GeometryError(
-                    f"write_glb: JOINTS_0/WEIGHTS_0 must have shape ({len(pos_f32)}, 4)"
-                )
-            if not np.isfinite(w_arr).all():
-                raise GeometryError("write_glb: WEIGHTS_0 contains non-finite values")
-            j_u16 = j_arr
-            w_f32 = w_arr
+            can_cache_skin = (
+                isinstance(p_joints, np.ndarray)
+                and isinstance(p_weights, np.ndarray)
+                and not p_joints.flags.writeable
+                and not p_weights.flags.writeable
+                and (w_v is None or not w_v.flags.writeable)
+            )
+            skin_seam_key = (id(p_joints), id(p_weights), id(w_v) if w_v is not None else 0)
+            cached_seam_skin = None
+            if can_cache_skin:
+                with _CACHE_LOCK:
+                    cached_seam_skin = _SKIN_SEAM_CACHE.get(skin_seam_key)
+            if cached_seam_skin is not None and len(cached_seam_skin[0]) == len(pos_f32):
+                j_u16, w_f32 = cached_seam_skin
+            else:
+                j_arr = np.ascontiguousarray(p_joints, dtype=np.uint16)
+                w_arr = np.ascontiguousarray(p_weights, dtype=np.float32)
+                if w_v is not None and len(j_arr) == orig_n and len(w_arr) == orig_n:
+                    j_arr = np.ascontiguousarray(j_arr[w_v], dtype=np.uint16)
+                    w_arr = np.ascontiguousarray(w_arr[w_v], dtype=np.float32)
+                if j_arr.shape != (len(pos_f32), 4) or w_arr.shape != (len(pos_f32), 4):
+                    raise GeometryError(
+                        f"write_glb: JOINTS_0/WEIGHTS_0 must have shape ({len(pos_f32)}, 4)"
+                    )
+                if not np.isfinite(w_arr).all():
+                    raise GeometryError("write_glb: WEIGHTS_0 contains non-finite values")
+                if can_cache_skin:
+                    j_arr.setflags(write=False)
+                    w_arr.setflags(write=False)
+                    with _CACHE_LOCK:
+                        if len(_SKIN_SEAM_CACHE) > 64:
+                            _SKIN_SEAM_CACHE.clear()
+                        _SKIN_SEAM_CACHE[skin_seam_key] = (j_arr, w_arr)
+                j_u16 = j_arr
+                w_f32 = w_arr
 
         p_targets_in = p_dict.get("morph_targets")
+        if isinstance(p_targets_in, dict):
+            converted_targets: list[dict[str, Any]] = []
+            for tname, tdelta in p_targets_in.items():
+                d_arr = np.asarray(tdelta, dtype=np.float64)
+                if d_arr.shape != (orig_n, 3) or not np.isfinite(d_arr).all():
+                    raise GeometryError(
+                        f"write_glb: morph target {tname!r} must be finite with shape ({orig_n}, 3)"
+                    )
+                d_yup = (export_positions(d_arr) if p_convert else d_arr) * scale
+                converted_targets.append({
+                    "name": str(tname),
+                    "positions": np.ascontiguousarray(d_yup, dtype=np.float32),
+                    "weight": 0.0,
+                })
+            p_targets_in = converted_targets
+
         p_targets_out: list[dict[str, Any]] | None = None
         if p_targets_in:
             p_targets_out = []
@@ -2520,7 +3815,8 @@ def write_glb(
             for t in p_targets_in:
                 t_raw = t["positions"]
                 can_cache_t = (
-                    isinstance(t_raw, np.ndarray)
+                    scale == 1.0
+                    and isinstance(t_raw, np.ndarray)
                     and t_raw.dtype == np.float32
                     and not t_raw.flags.writeable
                     and (w_v is None or wv_ro)
@@ -2589,22 +3885,77 @@ def write_glb(
             "weights": w_f32,
             "targets": p_targets_out,
             "idx": idx_u32,
+            "canon_v": canon_v,
             "material": p_dict.get("material"),
         }
 
-    body_joints = skin["joints_0"] if skin is not None else None
-    body_weights = skin["weights_0"] if skin is not None else None
+    # Normalize Frame-1 (name, delta) / {name: delta} morph_targets into
+    # glTF Y-up float32 dict entries with solver dust <= RESIDUE_EPS_M zeroed.
+    norm_morph_dicts: list[dict[str, Any]] | None = None
+    if morph_targets is not None:
+        if isinstance(morph_targets, dict):
+            raw_pairs = list(morph_targets.items())
+            is_frame1_pairs = True
+        elif isinstance(morph_targets, list) and morph_targets and not isinstance(morph_targets[0], dict):
+            raw_pairs = list(morph_targets)
+            is_frame1_pairs = True
+        else:
+            raw_pairs = None
+            is_frame1_pairs = False
+
+        if is_frame1_pairs and raw_pairs is not None:
+            n_canon = int(np.asarray(positions).shape[0])
+            norm_morph_dicts = []
+            for tname, tdelta in raw_pairs:
+                d_arr = np.asarray(tdelta, dtype=np.float64)
+                if d_arr.shape != (n_canon, 3):
+                    raise GeometryError(
+                        f"write_glb (body): morph target {tname!r} shape {d_arr.shape} "
+                        f"does not match vertex count {n_canon}"
+                    )
+                if not np.isfinite(d_arr).all():
+                    raise GeometryError(
+                        f"write_glb (body): morph target {tname!r} contains non-finite values"
+                    )
+                d_conv = export_positions(d_arr)
+                if scale != 1.0:
+                    d_conv = d_conv * scale
+                # Zero solver dust <= 0.1 um before float32 cast for compact HTTP compression.
+                d_clean = np.where(np.abs(d_conv) <= RESIDUE_EPS_M, 0.0, d_conv)
+                d_f32 = np.ascontiguousarray(d_clean, dtype=np.float32)
+                norm_morph_dicts.append({"name": str(tname), "positions": d_f32})
+        else:
+            norm_morph_dicts = morph_targets  # type: ignore[assignment]
+
+    body_joints = skin.get("joints_0") if skin is not None else None
+    body_weights = skin.get("weights_0") if skin is not None else None
 
     if primitives is not None:
         if not primitives:
             raise GeometryError("write_glb: primitives list cannot be empty")
-        prepared_prims = [_validate_and_prepare_prim(p) for p in primitives]
+        prepared_prims = []
+        for p in primitives:
+            if norm_morph_dicts and not p.get("morph_targets"):
+                p_vmap = p.get("vertex_map")
+                p_with_morphs = dict(p)
+                if p_vmap is not None:
+                    vmap_arr = np.asarray(p_vmap, dtype=np.int64)
+                    p_with_morphs["morph_targets"] = [
+                        {"name": mt["name"], "positions": mt["positions"][vmap_arr]}
+                        for mt in norm_morph_dicts
+                    ]
+                else:
+                    p_with_morphs["morph_targets"] = norm_morph_dicts
+                prepared_prims.append(_validate_and_prepare_prim(p_with_morphs))
+            else:
+                prepared_prims.append(_validate_and_prepare_prim(p))
     else:
         prepared_prims = [
             _validate_and_prepare_prim(
                 {
                     "positions": positions,
                     "triangles": triangles,
+                    "face_normals": face_normals,
                     "normals": normals,
                     "uvs": uvs,
                     "uv_triangles": uv_triangles,
@@ -2612,7 +3963,7 @@ def write_glb(
                     "colors": colors,
                     "joints_0": body_joints,
                     "weights_0": body_weights,
-                    "morph_targets": morph_targets,
+                    "morph_targets": norm_morph_dicts,
                     "material": 0 if materials else None,
                     "compute_missing_tangents": compute_missing_tangents,
                     "convert_frame1": convert_frame1,
@@ -2651,8 +4002,9 @@ def write_glb(
         target: int | None = None,
         *,
         with_minmax: bool = False,
+        precomputed_minmax: tuple[list[float], list[float]] | None = None,
     ) -> int:
-        contig = np.ascontiguousarray(arr)
+        contig = arr if arr.flags.c_contiguous else np.ascontiguousarray(arr)
         raw_bytes = memoryview(contig).cast("B")
         bv_idx = _add_buffer_view(raw_bytes, target=target)
         acc: dict[str, Any] = {
@@ -2661,7 +4013,10 @@ def write_glb(
             "count": int(contig.size if acc_type == "SCALAR" else len(contig)),
             "type": acc_type,
         }
-        if with_minmax:
+        if precomputed_minmax is not None:
+            acc["min"] = precomputed_minmax[0]
+            acc["max"] = precomputed_minmax[1]
+        elif with_minmax:
             acc["min"] = contig.min(axis=0).tolist()
             acc["max"] = contig.max(axis=0).tolist()
         acc_idx = len(accessors)
@@ -2730,6 +4085,7 @@ def write_glb(
         return tex_idx
 
     gltf_materials: list[dict[str, Any]] = []
+    resolved_body_base_color: list[float] | None = None
     if materials:
         for m_i, m_in in enumerate(materials):
             m_copy = copy.deepcopy(m_in)
@@ -2742,6 +4098,13 @@ def write_glb(
             mr_png = m_copy.pop("_metallic_roughness_png", None)
             nrm_png = m_copy.pop("_normal_png", None)
             nrm_scale = m_copy.pop("_normal_scale", 1.0)
+            resolved_bcf = m_copy.pop("_resolved_base_color_factor", None)
+            if m_i == 0 and resolved_bcf is not None:
+                bcf_vals = [float(x) for x in resolved_bcf]
+                if len(bcf_vals) == 3:
+                    bcf_vals.append(1.0)
+                if len(bcf_vals) >= 4:
+                    resolved_body_base_color = bcf_vals[:4]
 
             if base_png is not None:
                 t_idx = _embed_png_texture(base_png, f"{m_name}_baseColor")
@@ -2799,7 +4162,7 @@ def write_glb(
                     gp["material"] = stripped_clone_map[m_idx]
 
     if not gltf_materials:
-        gltf_materials = [{
+        mat_def = material if material is not None else {
             "name": "body",
             "pbrMetallicRoughness": {
                 "baseColorFactor": [0.62, 0.58, 0.55, 1.0],
@@ -2807,7 +4170,8 @@ def write_glb(
                 "roughnessFactor": 0.85,
             },
             "doubleSided": False,
-        }]
+        }
+        gltf_materials = [mat_def]
         for gp in gltf_prims:
             if "material" not in gp:
                 gp["material"] = 0
@@ -2816,32 +4180,97 @@ def write_glb(
     first_targets = next((p["targets"] for p in prepared_prims if p["targets"]), None)
     if first_targets:
         target_names = [str(t.get("name", f"target_{i}")) for i, t in enumerate(first_targets)]
-        weights_list = (
-            [float(w) for w in morph_weights]
-            if morph_weights is not None
-            else [float(t.get("weight", 0.0)) for t in first_targets]
-        )
+        if morph_weights is not None:
+            if len(morph_weights) != len(first_targets):
+                raise GeometryError(
+                    f"write_glb (body): morph_weights length {len(morph_weights)} "
+                    f"does not match morph_targets count {len(first_targets)}"
+                )
+            weights_list = [float(w) for w in morph_weights]
+        else:
+            weights_list = [float(t.get("weight", 0.0)) for t in first_targets]
         body_mesh_entry["weights"] = weights_list
         body_mesh_entry["extras"] = {"targetNames": target_names}
 
     meshes: list[dict[str, Any]] = [body_mesh_entry]
 
-    # Attached modular part meshes (each part primitive becomes a named skinned mesh object)
-    # Give extra_primitives a dedicated untextured vertex-color PBR material when custom
-    # body materials are present so parts never inherit the body's skin texture or sheen
-    # (which also avoids Blender 4.0.2's KHR_materials_sheen mutation bug on COLOR_0 meshes).
-    extra_mat_idx = 0
-    if extra_primitives and materials:
-        extra_mat_idx = len(gltf_materials)
+    # Attached modular part meshes (each part primitive becomes a named skinned mesh object).
+    # Resolve deduplicated per-material glTF entries so authored part PBR (baseColorFactor,
+    # metallicFactor, roughnessFactor, doubleSided) is preserved, primitives without COLOR_0
+    # or authored baseColorFactor fall back to the resolved body base color, and COLOR_0
+    # primitives never receive KHR_materials_sheen (Blender 4.0.2 safety guardrail).
+    if resolved_body_base_color is None:
+        body_pbr = (gltf_materials[0].get("pbrMetallicRoughness") or {}) if gltf_materials else {}
+        body_bcf = body_pbr.get("baseColorFactor")
+        if (
+            isinstance(body_bcf, (list, tuple))
+            and len(body_bcf) >= 3
+            and not (
+                "baseColorTexture" in body_pbr
+                and all(abs(float(c) - 1.0) < 1e-6 for c in body_bcf[:3])
+            )
+        ):
+            resolved_body_base_color = [
+                float(body_bcf[0]),
+                float(body_bcf[1]),
+                float(body_bcf[2]),
+                float(body_bcf[3]) if len(body_bcf) >= 4 else 1.0,
+            ]
+        else:
+            resolved_body_base_color = [0.62, 0.58, 0.55, 1.0]
+
+    extra_mat_cache: dict[tuple[Any, ...], int] = {}
+
+    def _resolve_extra_prim_material(ep: dict[str, Any]) -> int:
+        ep_mat = ep.get("material")
+        if isinstance(ep_mat, int) and not isinstance(ep_mat, bool):
+            if not (0 <= ep_mat < len(gltf_materials)):
+                raise GeometryError(f"write_glb: extra primitive material index {ep_mat} out of range")
+            return ep_mat
+        has_colors = ep.get("colors") is not None
+        mat_dict = ep_mat if isinstance(ep_mat, dict) else {}
+        pbr_in = mat_dict.get("pbrMetallicRoughness") or {}
+        raw_bcf = pbr_in.get("baseColorFactor")
+        if raw_bcf is not None and len(raw_bcf) >= 3:
+            bcf = [
+                float(raw_bcf[0]),
+                float(raw_bcf[1]),
+                float(raw_bcf[2]),
+                float(raw_bcf[3]) if len(raw_bcf) >= 4 else 1.0,
+            ]
+        elif has_colors:
+            bcf = [1.0, 1.0, 1.0, 1.0]
+        else:
+            bcf = list(resolved_body_base_color)
+        metallic = float(pbr_in.get("metallicFactor", 0.0))
+        roughness = float(pbr_in.get("roughnessFactor", 0.82))
+        double_sided = bool(mat_dict.get("doubleSided", False))
+        mat_name = str(
+            mat_dict.get("name")
+            or ("parts_vertex_color" if has_colors else "parts_body_fallback")
+        )
+        key = (
+            mat_name,
+            tuple(round(c, 6) for c in bcf),
+            round(metallic, 6),
+            round(roughness, 6),
+            double_sided,
+        )
+        cached_idx = extra_mat_cache.get(key)
+        if cached_idx is not None:
+            return cached_idx
+        new_idx = len(gltf_materials)
         gltf_materials.append({
-            "name": "parts_vertex_color",
+            "name": mat_name,
             "pbrMetallicRoughness": {
-                "baseColorFactor": [1.0, 1.0, 1.0, 1.0],
-                "metallicFactor": 0.0,
-                "roughnessFactor": 0.82,
+                "baseColorFactor": bcf,
+                "metallicFactor": metallic,
+                "roughnessFactor": roughness,
             },
-            "doubleSided": False,
+            "doubleSided": double_sided,
         })
+        extra_mat_cache[key] = new_idx
+        return new_idx
 
     extra_mesh_indices: list[tuple[str, int, bool]] = []
     for ep in extra_primitives or []:
@@ -2864,20 +4293,47 @@ def write_glb(
                 0.0,
                 1.0,
             ).astype(np.float32)
+        ep_mat = _resolve_extra_prim_material(ep)
+        ep_mat_obj = gltf_materials[ep_mat]
+        extra_mat_needs_tangents = (
+            "normalTexture" in ep_mat_obj
+            or "KHR_materials_anisotropy" in (ep_mat_obj.get("extensions") or {})
+        )
         ep_prep = _validate_and_prepare_prim(
             {
                 "positions": ep["positions"],
                 "triangles": ep["triangles"],
+                "normals": ep.get("normals"),
                 "uvs": ep_uvs,
+                "tangents": ep.get("tangents"),
                 "colors": ep.get("colors"),
                 "joints_0": ep.get("joints_0") if ep_skinned else None,
                 "weights_0": ep.get("weights_0") if ep_skinned else None,
                 "morph_targets": ep.get("morph_targets"),
-                "material": extra_mat_idx,
+                "material": ep_mat,
                 "convert_frame1": False,
+                "compute_missing_tangents": ep.get(
+                    "compute_missing_tangents",
+                    compute_missing_tangents and extra_mat_needs_tangents,
+                ),
             }
         )
         ep_prim = _emit_prepared_prim(ep_prep)
+        # Enforce KHR_materials_anisotropy guardrail on extra primitives too.
+        ep_exts = ep_mat_obj.get("extensions") or {}
+        if (
+            "KHR_materials_anisotropy" in ep_exts
+            and "TANGENT" not in ep_prim["attributes"]
+            and "normalTexture" not in ep_mat_obj
+        ):
+            cloned = copy.deepcopy(ep_mat_obj)
+            cloned["name"] = f"{ep_mat_obj['name']}_no_aniso"
+            cloned_exts = cloned.get("extensions") or {}
+            cloned_exts.pop("KHR_materials_anisotropy", None)
+            if not cloned_exts:
+                cloned.pop("extensions", None)
+            ep_prim["material"] = len(gltf_materials)
+            gltf_materials.append(cloned)
         ep_name = str(ep.get("name", f"part_{len(meshes)}"))
         ep_mesh: dict[str, Any] = {"name": ep_name, "primitives": [ep_prim]}
         if ep_prep["targets"]:
@@ -2894,8 +4350,9 @@ def write_glb(
     scene_roots: list[int] = []
     skins_json: list[dict[str, Any]] = []
 
+    resolved_node_name = mesh_name if node_name is None else node_name
     if skin is None:
-        nodes.append({"mesh": 0, "name": mesh_name})
+        nodes.append({"mesh": 0, "name": resolved_node_name})
         scene_roots.append(0)
         for ep_name, m_idx, _ in extra_mesh_indices:
             nodes.append({"mesh": m_idx, "name": ep_name})
@@ -2946,7 +4403,7 @@ def write_glb(
         # Parent skinned mesh nodes under the Armature container node (standard Blender glTF layout)
         armature_children = list(root_joint_indices)
         body_node_idx = len(nodes)
-        nodes.append({"name": mesh_name, "mesh": 0, "skin": 0})
+        nodes.append({"name": resolved_node_name, "mesh": 0, "skin": 0})
         armature_children.append(body_node_idx)
 
         for ep_name, m_idx, ep_skinned in extra_mesh_indices:
@@ -2964,12 +4421,19 @@ def write_glb(
         head_root_node: dict[str, Any] = {"name": "head_root", "children": []}
         if head_mount:
             if "translation" in head_mount:
+                # Convert Frame-1 [x, depth, height] -> grounded & scaled glTF [x, height(+Y), depth(+Z)]
                 tx, ty_d, tz_h = (float(x) for x in head_mount["translation"])
-                head_root_node["translation"] = [tx, tz_h, ty_d]
+                wy = (tz_h - y_ground_shift) * scale if ground else tz_h * scale
+                head_root_node["translation"] = [float(tx * scale), float(wy), float(ty_d * scale)]
             if "rotation" in head_mount:
                 head_root_node["rotation"] = [float(x) for x in head_mount["rotation"]]
             if "scale" in head_mount:
-                head_root_node["scale"] = [float(x) for x in head_mount["scale"]]
+                head_root_node["scale"] = [float(x) * scale for x in head_mount["scale"]]
+            elif scale != 1.0:
+                head_root_node["scale"] = [scale, scale, scale]
+        elif scale != 1.0:
+            head_root_node["scale"] = [scale, scale, scale]
+
         nodes.append(head_root_node)
         scene_roots.append(head_root_idx)
         bone_idx_by_name = (
@@ -2978,19 +4442,40 @@ def write_glb(
             else {}
         )
         for mname, (hpos, htris) in head_meshes.items():
-            can_cache_h = (
+            cached_h = None
+            can_cache_head_id = (
                 isinstance(hpos, np.ndarray)
                 and isinstance(htris, np.ndarray)
                 and not hpos.flags.writeable
                 and not htris.flags.writeable
             )
-            h_key = (id(hpos), id(htris))
-            cached_h = None
-            if can_cache_h:
+            if can_cache_head_id:
+                h_id_key = (mname, id(hpos), id(htris))
+                with _CACHE_LOCK:
+                    id_entry = _HEAD_MESH_PREP_ID_CACHE.get(h_id_key)
+                    if id_entry is not None and id_entry[0] is hpos and id_entry[1] is htris:
+                        _HEAD_MESH_PREP_ID_CACHE.move_to_end(h_id_key)
+                        cached_h = id_entry[2]
+            if cached_h is None:
+                hpos_c = np.ascontiguousarray(hpos)
+                htris_c = np.ascontiguousarray(htris)
+                h_digest = hashlib.blake2b(
+                    hpos_c.view(np.uint8), digest_size=16
+                )
+                h_digest.update(htris_c.view(np.uint8))
+                h_key = (mname, hpos_c.shape, htris_c.shape, h_digest.digest())
                 with _CACHE_LOCK:
                     cached_h = _HEAD_MESH_PREP_CACHE.get(h_key)
+                    if cached_h is not None:
+                        _HEAD_MESH_PREP_CACHE.move_to_end(h_key)
+                if cached_h is not None and can_cache_head_id:
+                    with _CACHE_LOCK:
+                        _HEAD_MESH_PREP_ID_CACHE[h_id_key] = (hpos, htris, cached_h)
+                        _HEAD_MESH_PREP_ID_CACHE.move_to_end(h_id_key)
+                        while len(_HEAD_MESH_PREP_ID_CACHE) > _MAX_HEAD_MESH_PREP_CACHE_ENTRIES:
+                            _HEAD_MESH_PREP_ID_CACHE.popitem(last=False)
             if cached_h is not None:
-                h_pos, h_vn, h_uv, h_tan, h_idx = cached_h
+                h_pos, h_vn, h_uv, h_tan, h_idx, h_pos_min, h_pos_max, h_uv_min, h_uv_max = cached_h
             else:
                 h_pos, h_vn, h_idx = _validate_and_prepare_mesh(
                     mname, hpos, htris, coord_mode="blender_zup")
@@ -3012,17 +4497,42 @@ def write_glb(
                     h_uv.astype(np.float64),
                     h_idx.reshape(-1, 3).astype(np.int64),
                 )
-                if can_cache_h:
-                    with _CACHE_LOCK:
-                        if len(_HEAD_MESH_PREP_CACHE) > 128:
-                            _HEAD_MESH_PREP_CACHE.clear()
-                        _HEAD_MESH_PREP_CACHE[h_key] = (h_pos, h_vn, h_uv, h_tan, h_idx)
+                h_pos = np.ascontiguousarray(h_pos)
+                h_vn = np.ascontiguousarray(h_vn)
+                h_uv = np.ascontiguousarray(h_uv)
+                h_tan = np.ascontiguousarray(h_tan)
+                h_idx = np.ascontiguousarray(h_idx.ravel())
+                h_pos_min = h_pos.min(axis=0).tolist()
+                h_pos_max = h_pos.max(axis=0).tolist()
+                h_uv_min = h_uv.min(axis=0).tolist()
+                h_uv_max = h_uv.max(axis=0).tolist()
+                for arr in (h_pos, h_vn, h_uv, h_tan, h_idx):
+                    arr.setflags(write=False)
+                packed_h = (h_pos, h_vn, h_uv, h_tan, h_idx, h_pos_min, h_pos_max, h_uv_min, h_uv_max)
+                with _CACHE_LOCK:
+                    _HEAD_MESH_PREP_CACHE[h_key] = packed_h
+                    _HEAD_MESH_PREP_CACHE.move_to_end(h_key)
+                    while len(_HEAD_MESH_PREP_CACHE) > _MAX_HEAD_MESH_PREP_CACHE_ENTRIES:
+                        _HEAD_MESH_PREP_CACHE.popitem(last=False)
+                    if can_cache_head_id:
+                        _HEAD_MESH_PREP_ID_CACHE[h_id_key] = (hpos, htris, packed_h)
+                        _HEAD_MESH_PREP_ID_CACHE.move_to_end(h_id_key)
+                        while len(_HEAD_MESH_PREP_ID_CACHE) > _MAX_HEAD_MESH_PREP_CACHE_ENTRIES:
+                            _HEAD_MESH_PREP_ID_CACHE.popitem(last=False)
 
+            h_pos_acc = _add_accessor(h_pos, 5126, "VEC3", 34962)
+            accessors[h_pos_acc]["min"] = h_pos_min
+            accessors[h_pos_acc]["max"] = h_pos_max
+            h_nrm_acc = _add_accessor(h_vn, 5126, "VEC3", 34962)
+            h_uv_acc = _add_accessor(h_uv, 5126, "VEC2", 34962)
+            accessors[h_uv_acc]["min"] = h_uv_min
+            accessors[h_uv_acc]["max"] = h_uv_max
+            h_tan_acc = _add_accessor(h_tan, 5126, "VEC4", 34962)
             h_attrs: dict[str, int] = {
-                "POSITION": _add_accessor(h_pos, 5126, "VEC3", 34962, with_minmax=True),
-                "NORMAL": _add_accessor(h_vn, 5126, "VEC3", 34962),
-                "TEXCOORD_0": _add_accessor(h_uv, 5126, "VEC2", 34962, with_minmax=True),
-                "TANGENT": _add_accessor(h_tan, 5126, "VEC4", 34962),
+                "POSITION": h_pos_acc,
+                "NORMAL": h_nrm_acc,
+                "TEXCOORD_0": h_uv_acc,
+                "TANGENT": h_tan_acc,
             }
             if skin is not None:
                 if mname in ("Jaw", "TeethLower", "Tongue", "SkullMandible") and "Jaw" in bone_idx_by_name:
@@ -3033,19 +4543,56 @@ def write_glb(
                     b_i = bone_idx_by_name["Ear_R"]
                 else:
                     b_i = bone_idx_by_name.get("Head", 0)
-                hj = np.zeros((len(h_pos), 4), dtype=np.uint16)
-                hj[:, 0] = b_i
-                hw = np.zeros((len(h_pos), 4), dtype=np.float32)
-                hw[:, 0] = 1.0
+                skin_key = (len(h_pos), b_i)
+                with _CACHE_LOCK:
+                    cached_skin = _HEAD_SKIN_CACHE.get(skin_key)
+                if cached_skin is not None:
+                    hj, hw = cached_skin
+                else:
+                    hj = np.zeros((len(h_pos), 4), dtype=np.uint16)
+                    hj[:, 0] = b_i
+                    hw = np.zeros((len(h_pos), 4), dtype=np.float32)
+                    hw[:, 0] = 1.0
+                    hj.setflags(write=False)
+                    hw.setflags(write=False)
+                    with _CACHE_LOCK:
+                        if len(_HEAD_SKIN_CACHE) > 256:
+                            _HEAD_SKIN_CACHE.clear()
+                        _HEAD_SKIN_CACHE[skin_key] = (hj, hw)
                 h_attrs["JOINTS_0"] = _add_accessor(hj, 5123, "VEC4", 34962)
                 h_attrs["WEIGHTS_0"] = _add_accessor(hw, 5126, "VEC4", 34962)
-            h_prim = {
+            h_prim: dict[str, Any] = {
                 "attributes": h_attrs,
-                "indices": _add_accessor(h_idx.ravel(), 5125, "SCALAR", 34963),
+                "indices": _add_accessor(h_idx, 5125, "SCALAR", 34963),
                 "mode": 4,
                 "material": 0,
             }
-            meshes.append({"name": mname, "primitives": [h_prim]})
+            h_mesh_entry: dict[str, Any] = {"name": mname, "primitives": [h_prim]}
+            m_targets = head_morph_targets.get(mname) if head_morph_targets else None
+            if m_targets:
+                h_target_entries: list[dict[str, int]] = []
+                h_target_names: list[str] = []
+                h_target_weights: list[float] = []
+                for t_idx, t in enumerate(m_targets):
+                    t_name = str(t.get("name", f"target_{t_idx}"))
+                    t_delta = np.ascontiguousarray(t["positions"], dtype=np.float32)
+                    if t_delta.shape != h_pos.shape:
+                        raise GeometryError(
+                            f"write_glb ({mname}): head morph target {t_name!r} shape "
+                            f"{t_delta.shape} does not match mesh vertex shape {h_pos.shape}"
+                        )
+                    if not np.isfinite(t_delta).all():
+                        raise GeometryError(
+                            f"write_glb ({mname}): head morph target {t_name!r} has non-finite deltas"
+                        )
+                    t_acc = _add_accessor(t_delta, 5126, "VEC3", 34962, with_minmax=True)
+                    h_target_entries.append({"POSITION": t_acc})
+                    h_target_names.append(t_name)
+                    h_target_weights.append(float(t.get("weight", 0.0)))
+                h_prim["targets"] = h_target_entries
+                h_mesh_entry["weights"] = h_target_weights
+                h_mesh_entry["extras"] = {"targetNames": h_target_names}
+            meshes.append(h_mesh_entry)
             child_idx = len(nodes)
             child_node: dict[str, Any] = {"mesh": len(meshes) - 1, "name": mname}
             if skin is not None:
@@ -3054,8 +4601,25 @@ def write_glb(
             head_root_node["children"].append(child_idx)
 
     bin_byte_length = offset
+    is_rigged = bool(skins_json)
+    if is_rigged:
+        joint_count = len(skins_json[0].get("joints") or [])
+        rig_status = "skinned_36_bone" if joint_count == 36 else "skinned"
+    else:
+        rig_status = "unskinned_static_mesh"
+    asset_extras: dict[str, Any] = {
+        "rigged": is_rigged,
+        "rig_status": rig_status,
+    }
+    if extras is not None:
+        asset_extras.update(extras)
+    asset: dict[str, Any] = {
+        "version": "2.0",
+        "generator": generator,
+        "extras": asset_extras,
+    }
     gltf: dict[str, Any] = {
-        "asset": {"version": "2.0", "generator": "AnthroForge core.geometry"},
+        "asset": asset,
         "scene": 0,
         "scenes": [{"nodes": scene_roots}],
         "nodes": nodes,
@@ -3080,17 +4644,10 @@ def write_glb(
         if exts_used:
             gltf["extensionsUsed"] = sorted(exts_used)
 
-    # glTF: the JSON chunk is padded with spaces (0x20), the BIN chunk
-    # with zeros — strict parsers reject NUL-padded JSON.
-    raw_json = _json.dumps(gltf, separators=(",", ":")).encode("utf-8")
-    json_blob = raw_json + b" " * (-len(raw_json) % 4)
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("wb") as fh:
-        fh.write(struct.pack("<4sII", b"glTF", 2, 12 + 8 + len(json_blob) + 8 + bin_byte_length))
-        fh.write(struct.pack("<I4s", len(json_blob), b"JSON"))
-        fh.write(json_blob)
-        fh.write(struct.pack("<I4s", bin_byte_length, b"BIN\x00"))
-        for chunk in bin_parts:
-            fh.write(chunk)
+    prefix = _pack_glb_prefix(gltf, bin_byte_length)
+    with path.open("wb", buffering=2 * 1024 * 1024) as fh:
+        fh.write(prefix)
+        fh.writelines(bin_parts)
     return path

@@ -42,9 +42,14 @@ def _freeze_base_package(pkg: BasePackage) -> BasePackage:
     """Mark all NumPy arrays owned by a cached BasePackage read-only."""
     _freeze_array(pkg.positions)
     _freeze_array(pkg.triangles)
+    _freeze_array(pkg.uvs)
+    _freeze_array(pkg.uv_triangles)
     for attr in (
         "uvs",
         "uv_triangles",
+        "mirror_partners",
+        "vertex_regions",
+        "face_group_ids",
         "macro_weights",
         "region_weights",
         "torso_h",
@@ -56,8 +61,13 @@ def _freeze_base_package(pkg: BasePackage) -> BasePackage:
         "tissue_lin",
         "tissue_sag",
         "posture_tilt",
+        "skin_joints",
+        "skin_weights",
+        "joint_landmark_indices",
+        "joint_landmark_offsets",
+        "joint_rest_positions",
     ):
-        _freeze_array(getattr(pkg, attr))
+        _freeze_array(getattr(pkg, attr, None))
     for mp in pkg.meshes.values():
         _freeze_array(mp.positions)
         _freeze_array(mp.triangles)
@@ -68,6 +78,8 @@ def _freeze_base_package(pkg: BasePackage) -> BasePackage:
     for arr in pkg.layer_maps.values():
         _freeze_array(arr)
     _freeze_array(pkg._body_face_mask_cache)
+    _freeze_array(pkg._face_normals_cache)
+    _freeze_array(pkg._degenerate_face_mask_cache)
     return pkg
 
 
@@ -153,6 +165,13 @@ class BasePackage:
     tissue_sag: np.ndarray | None = None             # (n_verts, 3) float64
     posture_tilt: np.ndarray | None = None           # (n_verts, 3) float64
 
+    # Prebaked 36-bone skin weights and joint re-seating landmarks
+    skin_joints: np.ndarray | None = None            # (n_verts, 4) uint8
+    skin_weights: np.ndarray | None = None           # (n_verts, 4) float32
+    joint_landmark_indices: np.ndarray | None = None # (36, K) int32
+    joint_landmark_offsets: np.ndarray | None = None # (36, 3) float64
+    joint_rest_positions: np.ndarray | None = None   # (36, 3) float64
+
     # Multi-mesh head fields (populated for base-head-v5)
     kind: str = "body"                               # "body" | "head"
     meshes: dict[str, MeshPart] = field(default_factory=dict)
@@ -177,6 +196,9 @@ class BasePackage:
         return bool(self.meshes)
 
     _body_face_mask_cache: np.ndarray | None = field(default=None, init=False, repr=False)
+    _face_normals_cache: np.ndarray | None = field(default=None, init=False, repr=False)
+    _degenerate_face_mask_cache: np.ndarray | None = field(default=None, init=False, repr=False)
+    _degenerate_faces_cache: int | None = field(default=None, init=False, repr=False)
 
     @property
     def body_face_mask(self) -> np.ndarray:
@@ -187,6 +209,38 @@ class BasePackage:
             mask.setflags(write=False)
             self._body_face_mask_cache = mask
         return self._body_face_mask_cache
+
+    def _ensure_face_invariants(self) -> None:
+        if self._face_normals_cache is None or self._degenerate_face_mask_cache is None:
+            from .geometry import face_normals_and_degeneracy
+
+            normals, degen_mask = face_normals_and_degeneracy(self.positions, self.triangles)
+            normals.setflags(write=False)
+            degen_mask.setflags(write=False)
+            self._face_normals_cache = normals
+            self._degenerate_face_mask_cache = degen_mask
+            self._degenerate_faces_cache = int(degen_mask.sum())
+
+    @property
+    def face_normals(self) -> np.ndarray:
+        """Cached read-only float64 unit face normals for the rest base mesh."""
+        self._ensure_face_invariants()
+        assert self._face_normals_cache is not None
+        return self._face_normals_cache
+
+    @property
+    def degenerate_face_mask(self) -> np.ndarray:
+        """Cached read-only mask of collapsed/non-finite faces in the rest base mesh."""
+        self._ensure_face_invariants()
+        assert self._degenerate_face_mask_cache is not None
+        return self._degenerate_face_mask_cache
+
+    @property
+    def degenerate_faces(self) -> int:
+        """Cached count of degenerate faces in the rest base mesh."""
+        self._ensure_face_invariants()
+        assert self._degenerate_faces_cache is not None
+        return self._degenerate_faces_cache
 
     def region_vertex_mask(self, region: str) -> np.ndarray:
         """Boolean vertex mask (n_verts,) for a canonical region name.
@@ -354,6 +408,11 @@ class BaseRegistry:
                 tissue_lin = opt_arr("tissue_lin", np.float64)
                 tissue_sag = opt_arr("tissue_sag", np.float64)
                 posture_tilt = opt_arr("posture_tilt", np.float64)
+                skin_joints = opt_arr("skin_joints", np.uint8)
+                skin_weights = opt_arr("skin_weights", np.float32)
+                joint_landmark_indices = opt_arr("joint_landmark_indices", np.int32)
+                joint_landmark_offsets = opt_arr("joint_landmark_offsets", np.float64)
+                joint_rest_positions = opt_arr("joint_rest_positions", np.float64)
 
                 meshes: dict[str, MeshPart] = {}
                 for mesh_meta in rec.get("meshes", ()):
@@ -461,6 +520,11 @@ class BaseRegistry:
             tissue_lin=tissue_lin,
             tissue_sag=tissue_sag,
             posture_tilt=posture_tilt,
+            skin_joints=skin_joints,
+            skin_weights=skin_weights,
+            joint_landmark_indices=joint_landmark_indices,
+            joint_landmark_offsets=joint_landmark_offsets,
+            joint_rest_positions=joint_rest_positions,
             kind=kind,
             meshes=meshes,
             vertex_groups=vertex_groups,
