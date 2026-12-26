@@ -34,15 +34,17 @@ WORKSPACE_ROOT = APP_ROOT.parent
 sys.path.insert(0, str(APP_ROOT))
 
 from core.build import Library  # noqa: E402
-from core.geometry import load_instance, write_glb  # noqa: E402
+from core.geometry import compose_head_fields, load_head_instance, load_instance, write_glb  # noqa: E402
 from core.rig import (  # noqa: E402
     BODY_SOMATIC_BONES,
+    HEAD_V5_SCALE,
     RigSpec,
     assemble_part_primitives,
     clean_nondegenerate_triangles,
     compute_seam_unified_weights,
     frame1_delta_to_gltf_yup,
     frame1_to_gltf_yup,
+    head_origin_yup,
     load_head_v5_skinned,
     seam_l1_divergence,
     trim_body_for_anthro_head,
@@ -240,96 +242,107 @@ def _build_body_web_pack(
     return meta, sub_pos, j0, w0, sub_pos[neck_loop_idx]
 
 
-HEAD_V5_MORPH_SLIDERS = (
-    "head.cranium.width",
-    "head.cranium.height",
-    "head.muzzle.length",
-    "head.muzzle.width",
-    "head.muzzle.depth",
-    "head.jaw.width",
-    "head.cheek.width",
-    "head.brow.projection",
-)
+HEAD_V5_LAYER_ORDER = ("bone", "muscle", "tissue")
+HEAD_V5_DELTA_PRUNE_EPS = 1e-6
 
 
-def _sstep(x: np.ndarray, e0: float, e1: float) -> np.ndarray:
-    t = np.clip((x - e0) / (e1 - e0), 0.0, 1.0)
-    return t * t * (3.0 - 2.0 * t)
+def _head_v5_zup_to_rig_yup(pts: np.ndarray, *, horigin: np.ndarray | None = None) -> np.ndarray:
+    """Transform base-head-v5 Blender Z-up [x, y_fwd, z_up] into load_head_v5_skinned Y-up metres."""
+    out = np.column_stack([pts[:, 0], pts[:, 2], pts[:, 1]]) * HEAD_V5_SCALE
+    if horigin is not None:
+        out = out + horigin
+    return out
 
 
-def _attach_head_v5_morph_targets(prims: list[dict[str, Any]]) -> list[str]:
-    """Attach smooth, seam-preserving regional float32 morph targets to head_v5 submeshes."""
-    deformable = {"TissueHead", "Jaw", "NoseLeather", "TeethUpper", "TeethLower", "Tongue"}
-    eye_l = np.array([0.032, 1.498, 0.110], dtype=np.float64)
-    eye_r = np.array([-0.032, 1.498, 0.110], dtype=np.float64)
+def _nearest_vertex_map(query_pos: np.ndarray, ref_pos: np.ndarray) -> np.ndarray:
+    """Exact float64 nearest-vertex index map via BLAS GEMM squared distances."""
+    a = np.asarray(query_pos, dtype=np.float64)
+    b = np.asarray(ref_pos, dtype=np.float64)
+    d2 = (
+        np.sum(a * a, axis=1, keepdims=True)
+        + np.sum(b * b, axis=1, keepdims=True).T
+        - 2.0 * (a @ b.T)
+    )
+    return np.argmin(d2, axis=1)
 
+
+def _attach_head_v5_morph_targets(
+    prims: list[dict[str, Any]],
+    lib: Library,
+    rig: RigSpec,
+) -> tuple[list[str], dict[str, str]]:
+    """Bake all canonical base-head-v5 layered head morphs via compose_head_fields (+1.0 unit weight).
+
+    Transforms propagated per-mesh deltas from base-head-v5 Z-up space into the Y-up rig space
+    used by ``load_head_v5_skinned``, maps them onto each UV-split web-pack primitive while
+    preserving ``NeckCollarSeam`` untouched, and prunes submesh deltas <= 1e-6 m.
+    """
+    head_base = lib.bases.load("base-head-v5")
+    horigin = head_origin_yup(rig)
+
+    # Precompute rest-space vertex correspondence from welded base-head-v5 meshes to web-pack primitives
+    prim_by_name: dict[str, dict[str, Any]] = {}
+    vmap_by_name: dict[str, np.ndarray] = {}
+    targets_by_name: dict[str, list[dict[str, Any]]] = {}
     for p in prims:
         nname = p.get("node_name", "")
-        if nname not in deformable:
+        if nname not in head_base.meshes:
+            # NeckCollarSeam and any non-head_base helper remain static to preserve neck seam continuity
             continue
-        pos = p["positions"].astype(np.float64)
-        x, y, z = pos[:, 0], pos[:, 1], pos[:, 2]
+        ref_yup = _head_v5_zup_to_rig_yup(head_base.meshes[nname].positions, horigin=horigin)
+        vmap_by_name[nname] = _nearest_vertex_map(p["positions"], ref_yup)
+        prim_by_name[nname] = p
+        targets_by_name[nname] = []
 
-        # Seam & orbit protection masks: 0.0 at neck seam (y <= 1.445) and around eye sockets
-        neck_safe = _sstep(y, 1.445, 1.468)
-        d_el = np.linalg.norm(pos - eye_l, axis=1)
-        d_er = np.linalg.norm(pos - eye_r, axis=1)
-        orbit_safe = _sstep(np.minimum(d_el, d_er), 0.024, 0.042)
+    compiled_sliders: list[str] = []
+    slider_layers: dict[str, str] = {}
 
-        muzzle_mask = _sstep(z, 0.118, 0.155) * (1.0 if nname != "TissueHead" else neck_safe)
-        skull_mask = (1.0 - _sstep(z, 0.085, 0.120)) * neck_safe * orbit_safe
-        vault_mask = _sstep(y, 1.505, 1.545) * skull_mask
-        jaw_mask = (1.0 - _sstep(y, 1.455, 1.485)) * _sstep(z, 0.015, 0.065) * neck_safe
-        cheek_mask = (
-            _sstep(np.abs(x), 0.025, 0.052)
-            * _sstep(y, 1.448, 1.470)
-            * (1.0 - _sstep(y, 1.492, 1.515))
-            * _sstep(z, 0.015, 0.055)
-            * (1.0 - _sstep(z, 0.095, 0.125))
-            * orbit_safe
+    for sid in lib.sliders.ids():
+        if not sid.startswith("head."):
+            continue
+        rec = lib.sliders.get(sid)
+        inst = (rec.instances or {}).get("base-head-v5")
+        if inst is None:
+            continue
+        hfld = load_head_instance(sid, inst, head_base, WORKSPACE_ROOT)
+        res = compose_head_fields(
+            head_base, {sid: hfld.unit_scale}, lib.sliders, WORKSPACE_ROOT
         )
-        brow_mask = (
-            _sstep(y, 1.508, 1.522)
-            * (1.0 - _sstep(y, 1.545, 1.565))
-            * _sstep(z, 0.085, 0.108)
-            * _sstep(np.abs(x), 0.008, 0.022)
-            * (1.0 - _sstep(np.abs(x), 0.052, 0.066))
-            * _sstep(np.minimum(d_el, d_er), 0.021, 0.032)
-        )
+        if res.flips_all != 0 or res.new_degenerate_faces != 0:
+            raise RuntimeError(
+                f"compose_head_fields gate failed for {sid} at unit weight ({hfld.unit_scale}): "
+                f"flips_all={res.flips_all}, new_degenerate_faces={res.new_degenerate_faces}"
+            )
 
-        targets: list[dict[str, Any]] = []
-        for sid in HEAD_V5_MORPH_SLIDERS:
-            d = np.zeros_like(pos)
-            if sid == "head.cranium.width" and nname == "TissueHead":
-                d[:, 0] = x * 0.28 * skull_mask
-            elif sid == "head.cranium.height" and nname == "TissueHead":
-                d[:, 1] = np.maximum(0.0, y - 1.500) * 0.35 * vault_mask
-            elif sid == "head.muzzle.length":
-                d[:, 2] = np.maximum(0.0, z - 0.115) * 0.55 * muzzle_mask
-            elif sid == "head.muzzle.width":
-                d[:, 0] = x * 0.45 * muzzle_mask
-            elif sid == "head.muzzle.depth" and nname in ("TissueHead", "Jaw", "NoseLeather"):
-                d[:, 1] = (y - 1.452) * 0.42 * muzzle_mask
-            elif sid == "head.jaw.width" and nname in ("Jaw", "TissueHead"):
-                w_jaw = jaw_mask if nname == "TissueHead" else (_sstep(z, 0.01, 0.05) * _sstep(y, 1.395, 1.415))
-                d[:, 0] = x * 0.38 * w_jaw
-            elif sid == "head.cheek.width" and nname in ("TissueHead", "Jaw"):
-                d[:, 0] = np.sign(x) * 0.020 * cheek_mask
-                d[:, 1] = -0.005 * cheek_mask
-            elif sid == "head.brow.projection" and nname == "TissueHead":
-                d[:, 2] = 0.022 * brow_mask
-                d[:, 1] = 0.009 * brow_mask
+        attached_any = False
+        for nname, vmap in vmap_by_name.items():
+            if nname not in res.meshes:
+                continue
+            d_zup = res.meshes[nname] - head_base.meshes[nname].positions
+            d_yup = _head_v5_zup_to_rig_yup(d_zup)
+            mapped = d_yup[vmap]
+            if float(np.max(np.abs(mapped))) <= HEAD_V5_DELTA_PRUNE_EPS:
+                continue
+            targets_by_name[nname].append({
+                "name": sid,
+                "positions": np.ascontiguousarray(mapped, dtype=np.float32),
+                "weight": 0.0,
+            })
+            attached_any = True
 
-            if np.max(np.abs(d)) > 1e-6:
-                targets.append({
-                    "name": sid,
-                    "positions": d.astype(np.float32),
-                    "weight": 0.0,
-                })
-        if targets:
-            p["morph_targets"] = targets
+        if not attached_any:
+            raise RuntimeError(
+                f"Head slider {sid!r} produced no non-zero morph targets (> {HEAD_V5_DELTA_PRUNE_EPS}) "
+                "on neutral_base_head_v5 primitives"
+            )
+        compiled_sliders.append(sid)
+        slider_layers[sid] = hfld.layer
 
-    return list(HEAD_V5_MORPH_SLIDERS)
+    for nname, tlist in targets_by_name.items():
+        if tlist:
+            prim_by_name[nname]["morph_targets"] = tlist
+
+    return compiled_sliders, slider_layers
 
 
 def _write_single_or_multi_prim_glb(
@@ -433,7 +446,8 @@ def build_web_packs(out_dir: Path = DEFAULT_OUT_DIR) -> dict[str, Any]:
     collar_prim = _build_neck_collar_primitive(hm08_neck_ring, tissue_prim["positions"], rig)
     # Place TissueHead first so primary mesh_name is head_v5__TissueHead
     ordered_head_prims = [tissue_prim] + [p for p in head_prims if p["node_name"] != "TissueHead"] + [collar_prim]
-    head_morph_sliders = _attach_head_v5_morph_targets(ordered_head_prims)
+    head_morph_sliders, head_slider_layers = _attach_head_v5_morph_targets(ordered_head_prims, lib, rig)
+    head_morph_sliders_set = set(head_morph_sliders)
     head_glb_path = _write_single_or_multi_prim_glb(out_dir / "neutral_base_head_v5.glb", ordered_head_prims, rig)
     generated_glbs.append(head_glb_path)
 
@@ -533,7 +547,7 @@ def build_web_packs(out_dir: Path = DEFAULT_OUT_DIR) -> dict[str, Any]:
             bid for bid in ("makehuman_hm08", "makehuman_hm08_masculine")
             if bid in (rec.instances or {})
         )
-        if sid in HEAD_V5_MORPH_SLIDERS:
+        if sid in head_morph_sliders_set:
             bases_with_geom.append("neutral_base_head_v5")
         hm_inst = (rec.instances or {}).get("makehuman_hm08") or (rec.instances or {}).get("makehuman_hm08_masculine") or {}
         arrays_cfg = hm_inst.get("arrays") or {}
@@ -541,7 +555,7 @@ def build_web_packs(out_dir: Path = DEFAULT_OUT_DIR) -> dict[str, Any]:
         has_sag = bool(arrays_cfg.get("sag") or comps_cfg.get("sag"))
         gamma = float(arrays_cfg.get("gamma") or comps_cfg.get("gamma") or 2.0) if has_sag else 1.0
         variants = sorted((arrays_cfg.get("variants") or comps_cfg.get("variants") or {}).keys())
-        sliders_bundle.append({
+        slider_entry: dict[str, Any] = {
             "id": rec.id,
             "label": rec.label,
             "group": rec.group,
@@ -559,7 +573,10 @@ def build_web_packs(out_dir: Path = DEFAULT_OUT_DIR) -> dict[str, Any]:
             "has_sag": has_sag,
             "gamma": gamma,
             "variants": variants,
-        })
+        }
+        if sid in head_slider_layers:
+            slider_entry["layer"] = head_slider_layers[sid]
+        sliders_bundle.append(slider_entry)
 
     couplings_dir = APP_ROOT / "library" / "couplings"
     couplings_bundle = [
@@ -645,6 +662,13 @@ def build_web_packs(out_dir: Path = DEFAULT_OUT_DIR) -> dict[str, Any]:
                     "triangle_count": int(sum(len(p["triangles"]) for p in ordered_head_prims)),
                     "submeshes": [p["node_name"] for p in ordered_head_prims],
                     "instanced_sliders": head_morph_sliders,
+                    "morph_target_count": int(sum(len(p.get("morph_targets") or []) for p in ordered_head_prims)),
+                    "layer_order": list(HEAD_V5_LAYER_ORDER),
+                    "slider_layers": head_slider_layers,
+                    "layer_counts": {
+                        layer: sum(1 for lyr in head_slider_layers.values() if lyr == layer)
+                        for layer in HEAD_V5_LAYER_ORDER
+                    },
                 }
             },
             "head_aliases": {

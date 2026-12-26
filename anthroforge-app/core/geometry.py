@@ -3069,6 +3069,7 @@ def write_glb(
     primitives: list[dict] | None = None,
     compute_missing_tangents: bool = True,
     head_meshes: dict[str, tuple[np.ndarray, np.ndarray]] | None = None,
+    head_morph_targets: dict[str, list[dict[str, Any]]] | None = None,
     head_mount: dict[str, Any] | None = None,
     extras: dict[str, Any] | None = None,
     skin: dict[str, Any] | None = None,
@@ -4003,13 +4004,38 @@ def write_glb(
                         _HEAD_SKIN_CACHE[skin_key] = (hj, hw)
                 h_attrs["JOINTS_0"] = _add_accessor(hj, 5123, "VEC4", 34962)
                 h_attrs["WEIGHTS_0"] = _add_accessor(hw, 5126, "VEC4", 34962)
-            h_prim = {
+            h_prim: dict[str, Any] = {
                 "attributes": h_attrs,
                 "indices": _add_accessor(h_idx, 5125, "SCALAR", 34963),
                 "mode": 4,
                 "material": 0,
             }
-            meshes.append({"name": mname, "primitives": [h_prim]})
+            h_mesh_entry: dict[str, Any] = {"name": mname, "primitives": [h_prim]}
+            m_targets = head_morph_targets.get(mname) if head_morph_targets else None
+            if m_targets:
+                h_target_entries: list[dict[str, int]] = []
+                h_target_names: list[str] = []
+                h_target_weights: list[float] = []
+                for t_idx, t in enumerate(m_targets):
+                    t_name = str(t.get("name", f"target_{t_idx}"))
+                    t_delta = np.ascontiguousarray(t["positions"], dtype=np.float32)
+                    if t_delta.shape != h_pos.shape:
+                        raise GeometryError(
+                            f"write_glb ({mname}): head morph target {t_name!r} shape "
+                            f"{t_delta.shape} does not match mesh vertex shape {h_pos.shape}"
+                        )
+                    if not np.isfinite(t_delta).all():
+                        raise GeometryError(
+                            f"write_glb ({mname}): head morph target {t_name!r} has non-finite deltas"
+                        )
+                    t_acc = _add_accessor(t_delta, 5126, "VEC3", 34962, with_minmax=True)
+                    h_target_entries.append({"POSITION": t_acc})
+                    h_target_names.append(t_name)
+                    h_target_weights.append(float(t.get("weight", 0.0)))
+                h_prim["targets"] = h_target_entries
+                h_mesh_entry["weights"] = h_target_weights
+                h_mesh_entry["extras"] = {"targetNames": h_target_names}
+            meshes.append(h_mesh_entry)
             child_idx = len(nodes)
             child_node: dict[str, Any] = {"mesh": len(meshes) - 1, "name": mname}
             if skin is not None:
