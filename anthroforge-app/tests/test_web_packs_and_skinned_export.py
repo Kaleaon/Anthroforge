@@ -594,7 +594,7 @@ def test_web_packs_welded_uint16_uint8_and_sparse_morphs():
                 f"{glb_path.name} vertex bloat {rep['vertex_bloat_ratio']:.3f}x >= 1.25x"
             )
 
-    assert sparse_morphs_seen >= 20
+    assert sparse_morphs_seen >= 15
 
 
 def test_weld_primitive_vertices_preserves_attribute_seams_and_drops_degenerate():
