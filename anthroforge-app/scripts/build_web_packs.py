@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import struct
 import subprocess
 import sys
 from collections import Counter
@@ -147,6 +148,118 @@ def _build_neck_collar_primitive(
     }
 
 
+SUBSTRATE_MAGIC = b"AFSB"
+SUBSTRATE_VERSION = 1
+SUBSTRATE_FLAG_MUSCLE = 1 << 0
+SUBSTRATE_FLAG_TISSUE_LIN = 1 << 1
+SUBSTRATE_FLAG_TISSUE_SAG = 1 << 2
+SUBSTRATE_FLAG_POSTURE_TILT = 1 << 3
+SUBSTRATE_FLAG_TORSO_H = 1 << 4
+SUBSTRATE_FLAG_TORSO_THETA = 1 << 5
+SUBSTRATE_FLAG_MACRO_WEIGHTS = 1 << 6
+SUBSTRATE_FLAG_REGION_WEIGHTS = 1 << 7
+SUBSTRATE_FLAG_TORSO_MASK = 1 << 8
+
+
+def _quantize_weights_u8(weights: np.ndarray) -> np.ndarray:
+    """Quantize [0, 1] per-vertex weight rows to uint8 using largest-remainder
+    rounding so normalized rows preserve exact sum = 255."""
+    clipped = np.clip(np.asarray(weights, dtype=np.float64), 0.0, 1.0)
+    scaled = clipped * 255.0
+    floored = np.floor(scaled).astype(np.int32)
+    row_target = np.round(clipped.sum(axis=1) * 255.0).astype(np.int32)
+    rem = scaled - floored
+    diff = row_target - floored.sum(axis=1)
+    out = floored.copy()
+    for i in range(len(out)):
+        d = int(diff[i])
+        if d > 0:
+            idx = np.argsort(-rem[i])[:d]
+            out[i, idx] += 1
+        elif d < 0:
+            idx = np.argsort(rem[i])[:-d]
+            out[i, idx] -= 1
+    return np.clip(out, 0, 255).astype(np.uint8)
+
+
+def _write_substrate_pack(
+    out_path: Path,
+    base: Any,
+    used_verts: np.ndarray,
+) -> dict[str, Any]:
+    """Emit a compact AFSB v1 binary substrate sidecar for one neck-trimmed body base."""
+    n_verts = int(len(used_verts))
+    macro_names = [str(m) for m in getattr(base, "macro_names", ())]
+    region_names = [str(r) for r in getattr(base, "tissue_region_names", ())]
+    macro_count = len(macro_names)
+    region_count = len(region_names)
+
+    flags = 0
+    chunks: list[bytes] = []
+
+    def _emit_vec3(arr: np.ndarray | None, flag_bit: int) -> None:
+        nonlocal flags
+        if arr is not None:
+            flags |= flag_bit
+            sub = frame1_delta_to_gltf_yup(arr[used_verts]).astype("<f4", copy=False)
+            chunks.append(np.ascontiguousarray(sub).tobytes())
+
+    def _emit_f32(arr: np.ndarray | None, flag_bit: int) -> None:
+        nonlocal flags
+        if arr is not None:
+            flags |= flag_bit
+            sub = np.asarray(arr[used_verts], dtype="<f4")
+            chunks.append(np.ascontiguousarray(sub).tobytes())
+
+    # 4-byte aligned float32 blocks first
+    _emit_vec3(getattr(base, "muscle_substrate", None), SUBSTRATE_FLAG_MUSCLE)
+    _emit_vec3(getattr(base, "tissue_lin", None), SUBSTRATE_FLAG_TISSUE_LIN)
+    _emit_vec3(getattr(base, "tissue_sag", None), SUBSTRATE_FLAG_TISSUE_SAG)
+    _emit_vec3(getattr(base, "posture_tilt", None), SUBSTRATE_FLAG_POSTURE_TILT)
+    _emit_f32(getattr(base, "torso_h", None), SUBSTRATE_FLAG_TORSO_H)
+    _emit_f32(getattr(base, "torso_theta", None), SUBSTRATE_FLAG_TORSO_THETA)
+
+    # Compact uint8 weight & mask blocks
+    mw = getattr(base, "macro_weights", None)
+    if mw is not None:
+        flags |= SUBSTRATE_FLAG_MACRO_WEIGHTS
+        chunks.append(np.ascontiguousarray(_quantize_weights_u8(mw[used_verts])).tobytes())
+
+    rw = getattr(base, "region_weights", None)
+    if rw is not None:
+        flags |= SUBSTRATE_FLAG_REGION_WEIGHTS
+        chunks.append(np.ascontiguousarray(_quantize_weights_u8(rw[used_verts])).tobytes())
+
+    tmask = getattr(base, "torso_mask", None)
+    if tmask is not None:
+        flags |= SUBSTRATE_FLAG_TORSO_MASK
+        sub_mask = np.asarray(tmask[used_verts], dtype=np.uint8)
+        chunks.append(np.ascontiguousarray(sub_mask).tobytes())
+
+    header = struct.pack(
+        "<4sIIIII",
+        SUBSTRATE_MAGIC,
+        SUBSTRATE_VERSION,
+        n_verts,
+        macro_count,
+        region_count,
+        flags,
+    )
+    blob = header + b"".join(chunks)
+    out_path.write_bytes(blob)
+
+    return {
+        "bin": f"packs/{out_path.name}",
+        "format": SUBSTRATE_MAGIC.decode("ascii"),
+        "version": SUBSTRATE_VERSION,
+        "vertex_count": n_verts,
+        "byte_length": len(blob),
+        "flags": flags,
+        "macro_names": macro_names,
+        "tissue_region_names": region_names,
+    }
+
+
 def _build_body_web_pack(
     base_id: str,
     lib: Library,
@@ -227,6 +340,9 @@ def _build_body_web_pack(
         convert_frame1=False,
     )
 
+    substrate_fname = f"{base_id}_substrates.bin"
+    substrates_meta = _write_substrate_pack(out_dir / substrate_fname, base, used_verts)
+
     neck_loop_idx = _extract_ordered_boundary_loop(sub_pos, sub_tris, min_y=1.38)
     meta = {
         "id": base_id,
@@ -236,6 +352,7 @@ def _build_body_web_pack(
         "morph_target_count": len(morph_targets),
         "instanced_sliders": instanced_sliders,
         "morph_targets": morph_meta,
+        "substrates": substrates_meta,
     }
     return meta, sub_pos, j0, w0, sub_pos[neck_loop_idx]
 
