@@ -478,9 +478,11 @@ function createMiniAppHarness() {
   context.window.addEventListener = (ev, fn) => { if (ev === 'DOMContentLoaded') domListeners.push(fn); };
 
   const html = readFileSync(path.join(ROOT, 'telegram-miniapp', 'index.html'), 'utf8');
+  const studioEngineCode = readFileSync(path.join(ROOT, 'telegram-miniapp', 'studio-engine.js'), 'utf8');
   const scriptBlocks = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
   assert.equal(scriptBlocks.length, 2);
   vm.createContext(context);
+  vm.runInContext(studioEngineCode, context);
   for (const codeBlock of scriptBlocks) vm.runInContext(codeBlock, context);
   for (const fn of domListeners) fn();
   return context;
@@ -842,14 +844,14 @@ assert.equal(okImport.name, 'Kael the Sculpted Wolf');
 assert.match(els['af-import-status'].textContent, /^✅ Imported Kael the Sculpted Wolf/);
 assert.deepEqual(toasts, ['✅ Imported Kael the Sculpted Wolf']);
 
-// 15. Both web apps reference the 4 shared scripts and v2 has zero inline duplicates.
+// 15. Both web apps reference the 6 shared scripts and have zero inline duplicates.
 const REPO_ROOT = path.resolve(ROOT, '..');
 const v2HtmlPath = path.join(REPO_ROOT, 'anthroforge-v2', 'anthroforge_3d_pro_v2.html');
 const miniHtmlPath = path.join(ROOT, 'telegram-miniapp', 'index.html');
 const v2Html = readFileSync(v2HtmlPath, 'utf8');
 const miniHtml = readFileSync(miniHtmlPath, 'utf8');
 
-for (const scriptName of ['sharecode.js', 'vocabulary.js', 'presets.js', 'record.js']) {
+for (const scriptName of ['sharecode.js', 'vocabulary.js', 'presets.js', 'record.js', 'sculpt.js', 'studio-engine.js']) {
   const canonicalPath = path.join(ROOT, 'telegram-miniapp', scriptName);
   assert.match(
     v2Html,
@@ -866,8 +868,26 @@ for (const scriptName of ['sharecode.js', 'vocabulary.js', 'presets.js', 'record
     `Mini App HTML must load shared ${scriptName}`
   );
 }
-for (const forbidden of ['AF_VOCABULARY', 'function decodeShareCode', 'AF_PRESETS', 'buildAfcharRecord', 'applyAfcharRecord']) {
+for (const forbidden of [
+  'AF_VOCABULARY',
+  'function decodeShareCode',
+  'AF_PRESETS',
+  'buildAfcharRecord',
+  'applyAfcharRecord',
+  'BASE_BODY_PROFILES',
+  'function initBabylon(',
+  'function rebuildAvatarGeometry(',
+  'function createOrganicLoftMesh(',
+]) {
   assert.ok(!v2Html.includes(forbidden), `v2 HTML must not contain inline ${forbidden}`);
+}
+for (const forbidden of [
+  'BASE_BODY_PROFILES',
+  'function initBabylon(',
+  'function rebuildAvatarGeometry(',
+  'function createOrganicLoftMesh(',
+]) {
+  assert.ok(!miniHtml.includes(forbidden), `Mini App HTML must not contain inline ${forbidden}`);
 }
 
 // 16. Web slots carry under identity.equipped while canonical parts stay in parts[].
