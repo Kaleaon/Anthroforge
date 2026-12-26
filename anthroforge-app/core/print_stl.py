@@ -999,8 +999,9 @@ def build_print_stl(
                 continue
             h_gltf = export_head_positions(hpos) * mount_scale + mount_trans
             h_zup = gltf_to_zup(h_gltf)
+            htris_out = np.asarray(htris)[:, [0, 2, 1]]
             try:
-                solids.append(mesh_to_manifold(h_zup, htris, cap_boundaries=True, name=f"head:{mname}"))
+                solids.append(mesh_to_manifold(h_zup, htris_out, cap_boundaries=True, name=f"head:{mname}"))
                 fused_part_names.append(f"head:{mname}")
             except GeometryError as exc:
                 warnings.append(f"Skipped non-manifold head part {mname!r}: {exc}")

@@ -1351,14 +1351,17 @@ def export_positions(positions: np.ndarray) -> np.ndarray:
 
 def export_head_positions(positions: np.ndarray) -> np.ndarray:
     """Convert right-handed Blender Z-up head coordinates ``[+X left, +Y forward, +Z up]``
-    into right-handed glTF 2.0 coordinates ``[-X, +Z(+Y up), +Y(+Z forward)]`` (det = +1),
-    preserving outward right-handed triangle winding while facing +Z."""
+    into glTF 2.0 Y-up coordinates ``[+X left, +Z(+Y up), +Y(+Z forward)]`` (det = -1).
+
+    Callers must reverse triangle winding (``tris[:, [0, 2, 1]]``) to preserve
+    outward right-handed normals while keeping ``Ear_L``/``Eyeball_L`` at ``+X``
+    and ``Ear_R``/``Eyeball_R`` at ``-X``."""
     arr = np.asarray(positions)
     if arr.ndim != 2 or arr.shape[1:] != (3,) or not len(arr):
         raise GeometryError(
             f"export_head_positions: positions must have non-empty shape (N, 3), got {arr.shape}"
         )
-    return np.stack([-arr[:, 0], arr[:, 2], arr[:, 1]], axis=1)
+    return arr[:, [0, 2, 1]]
 
 
 def signed_volume(
@@ -2964,9 +2967,10 @@ def _validate_and_prepare_mesh(
         # WITHOUT reversing triangle indices (restores outward right-handed winding).
         converted = export_positions(source_positions)
     elif coord_mode == "blender_zup":
-        # Convert Blender Z-up [+X left, +Y forward, +Z up] -> glTF [-X, +Z(+Y), +Y(+Z)]
-        # (proper rotation det = +1, preserves outward right-handed winding & +Z forward).
+        # Convert Blender Z-up [+X left, +Y forward, +Z up] -> glTF [+X left, +Z(+Y), +Y(+Z)]
+        # (det = -1); reverse triangle winding to preserve outward right-handed normals.
         converted = export_head_positions(source_positions)
+        source_triangles = source_triangles[:, [0, 2, 1]]
     else:
         converted = source_positions
     pos = np.ascontiguousarray(converted, dtype=np.float32)
@@ -3008,7 +3012,7 @@ def _validate_and_prepare_mesh(
             # so outward glTF normals negate the swapped Frame-1 normal: -S(n).
             fn = -fn_src[:, [0, 2, 1]]
         elif coord_mode == "blender_zup":
-            fn = np.stack([-fn_src[:, 0], fn_src[:, 2], fn_src[:, 1]], axis=1)
+            fn = fn_src[:, [0, 2, 1]]
         else:
             fn = fn_src
     else:
@@ -3070,6 +3074,7 @@ def write_glb(
     compute_missing_tangents: bool = True,
     head_meshes: dict[str, tuple[np.ndarray, np.ndarray]] | None = None,
     head_mount: dict[str, Any] | None = None,
+    head_material_map: dict[str, int] | None = None,
     extras: dict[str, Any] | None = None,
     skin: dict[str, Any] | None = None,
     skin_joints: np.ndarray | None = None,
@@ -3865,30 +3870,58 @@ def write_glb(
         nodes[armature_node_idx]["children"] = armature_children
 
     if head_meshes:
-        head_root_idx = len(nodes)
-        head_root_node: dict[str, Any] = {"name": "head_root", "children": []}
+        # Bake head_mount TRS directly into each head vertex buffer so skinned
+        # head nodes sit directly under the identity Armature (glTF 2.0 §3.7.3.1).
+        mount_scale = np.array([scale, scale, scale], dtype=np.float64)
+        mount_trans = np.zeros(3, dtype=np.float64)
+        mount_rot_mat: np.ndarray | None = None
         if head_mount:
             if "translation" in head_mount:
                 # Convert Frame-1 [x, depth, height] -> grounded & scaled glTF [x, height(+Y), depth(+Z)]
                 tx, ty_d, tz_h = (float(x) for x in head_mount["translation"])
                 wy = (tz_h - y_ground_shift) * scale if ground else tz_h * scale
-                head_root_node["translation"] = [float(tx * scale), float(wy), float(ty_d * scale)]
+                mount_trans = np.array([tx * scale, wy, ty_d * scale], dtype=np.float64)
             if "rotation" in head_mount:
-                head_root_node["rotation"] = [float(x) for x in head_mount["rotation"]]
+                qx, qy, qz, qw = (float(x) for x in head_mount["rotation"])
+                qn = math.sqrt(qx * qx + qy * qy + qz * qz + qw * qw)
+                if qn > 1e-12:
+                    qx, qy, qz, qw = qx / qn, qy / qn, qz / qn, qw / qn
+                rot_m = np.array(
+                    [
+                        [1.0 - 2.0 * (qy * qy + qz * qz), 2.0 * (qx * qy - qz * qw), 2.0 * (qx * qz + qy * qw)],
+                        [2.0 * (qx * qy + qz * qw), 1.0 - 2.0 * (qx * qx + qz * qz), 2.0 * (qy * qz - qx * qw)],
+                        [2.0 * (qx * qz - qy * qw), 2.0 * (qy * qz + qx * qw), 1.0 - 2.0 * (qx * qx + qy * qy)],
+                    ],
+                    dtype=np.float64,
+                )
+                if not np.allclose(rot_m, np.eye(3), atol=1e-9):
+                    mount_rot_mat = rot_m
             if "scale" in head_mount:
-                head_root_node["scale"] = [float(x) * scale for x in head_mount["scale"]]
-            elif scale != 1.0:
-                head_root_node["scale"] = [scale, scale, scale]
-        elif scale != 1.0:
-            head_root_node["scale"] = [scale, scale, scale]
+                mount_scale = np.array([float(x) * scale for x in head_mount["scale"]], dtype=np.float64)
 
-        nodes.append(head_root_node)
-        scene_roots.append(head_root_idx)
+        has_nonuniform_scale = bool(
+            np.max(np.abs(mount_scale - mount_scale[0])) > 1e-9
+        )
+        has_bake_xform = bool(
+            mount_rot_mat is not None
+            or np.any(np.abs(mount_scale - 1.0) > 1e-9)
+            or np.any(np.abs(mount_trans) > 1e-12)
+        )
+
         bone_idx_by_name = (
             {b: idx for idx, b in enumerate(skin["bone_names"])}
             if skin is not None
             else {}
         )
+        seam_rig = None
+        if skin is not None:
+            from .rig import BODY_SOMATIC_BONES, CONTRACT_BONES, RigSpec, compute_seam_unified_weights
+
+            if tuple(skin.get("bone_names") or ()) == CONTRACT_BONES and "inverse_bind_matrices" in skin:
+                ibm_arr = np.asarray(skin["inverse_bind_matrices"], dtype=np.float64).reshape(-1, 16)
+                if ibm_arr.shape == (len(CONTRACT_BONES), 16):
+                    seam_rig = RigSpec.from_world_positions(-ibm_arr[:, 12:15])
+
         for mname, (hpos, htris) in head_meshes.items():
             cached_h = None
             can_cache_head_id = (
@@ -3962,6 +3995,31 @@ def write_glb(
                             _HEAD_MESH_PREP_ID_CACHE.clear()
                         _HEAD_MESH_PREP_ID_CACHE[h_id_key] = (hpos, htris, packed_h)
 
+            if has_bake_xform:
+                hp64 = h_pos.astype(np.float64) * mount_scale
+                if mount_rot_mat is not None:
+                    hp64 = hp64 @ mount_rot_mat.T
+                hp64 = hp64 + mount_trans
+                h_pos = np.ascontiguousarray(hp64, dtype=np.float32)
+                h_pos_min = h_pos.min(axis=0).tolist()
+                h_pos_max = h_pos.max(axis=0).tolist()
+                if mount_rot_mat is not None or has_nonuniform_scale:
+                    inv_s = np.where(np.abs(mount_scale) > 1e-12, 1.0 / mount_scale, 1.0)
+                    hn64 = h_vn.astype(np.float64) * inv_s
+                    if mount_rot_mat is not None:
+                        hn64 = hn64 @ mount_rot_mat.T
+                    hn64 = _unit_rows(hn64)
+                    h_vn = np.ascontiguousarray(hn64, dtype=np.float32)
+
+                    ht_xyz = h_tan[:, :3].astype(np.float64) * mount_scale
+                    if mount_rot_mat is not None:
+                        ht_xyz = ht_xyz @ mount_rot_mat.T
+                    ht_xyz = _unit_rows(ht_xyz)
+                    h_tan = np.ascontiguousarray(
+                        np.column_stack([ht_xyz, h_tan[:, 3].astype(np.float64)]),
+                        dtype=np.float32,
+                    )
+
             h_pos_acc = _add_accessor(h_pos, 5126, "VEC3", 34962)
             accessors[h_pos_acc]["min"] = h_pos_min
             accessors[h_pos_acc]["max"] = h_pos_max
@@ -3977,45 +4035,60 @@ def write_glb(
                 "TANGENT": h_tan_acc,
             }
             if skin is not None:
-                if mname in ("Jaw", "TeethLower", "Tongue", "SkullMandible") and "Jaw" in bone_idx_by_name:
-                    b_i = bone_idx_by_name["Jaw"]
-                elif mname == "Ear_L" and "Ear_L" in bone_idx_by_name:
-                    b_i = bone_idx_by_name["Ear_L"]
-                elif mname == "Ear_R" and "Ear_R" in bone_idx_by_name:
-                    b_i = bone_idx_by_name["Ear_R"]
+                if mname in ("TissueHead", "NeckSocket") and seam_rig is not None:
+                    hj, hw = compute_seam_unified_weights(
+                        h_pos.astype(np.float64),
+                        seam_rig,
+                        allowed_bones=BODY_SOMATIC_BONES,
+                    )
                 else:
-                    b_i = bone_idx_by_name.get("Head", 0)
-                skin_key = (len(h_pos), b_i)
-                with _CACHE_LOCK:
-                    cached_skin = _HEAD_SKIN_CACHE.get(skin_key)
-                if cached_skin is not None:
-                    hj, hw = cached_skin
-                else:
-                    hj = np.zeros((len(h_pos), 4), dtype=np.uint16)
-                    hj[:, 0] = b_i
-                    hw = np.zeros((len(h_pos), 4), dtype=np.float32)
-                    hw[:, 0] = 1.0
-                    hj.setflags(write=False)
-                    hw.setflags(write=False)
+                    if mname in ("Jaw", "TeethLower", "Tongue", "SkullMandible") and "Jaw" in bone_idx_by_name:
+                        b_i = bone_idx_by_name["Jaw"]
+                    elif mname == "Ear_L" and "Ear_L" in bone_idx_by_name:
+                        b_i = bone_idx_by_name["Ear_L"]
+                    elif mname == "Ear_R" and "Ear_R" in bone_idx_by_name:
+                        b_i = bone_idx_by_name["Ear_R"]
+                    else:
+                        b_i = bone_idx_by_name.get("Head", 0)
+                    skin_key = (len(h_pos), b_i)
                     with _CACHE_LOCK:
-                        if len(_HEAD_SKIN_CACHE) > 256:
-                            _HEAD_SKIN_CACHE.clear()
-                        _HEAD_SKIN_CACHE[skin_key] = (hj, hw)
+                        cached_skin = _HEAD_SKIN_CACHE.get(skin_key)
+                    if cached_skin is not None:
+                        hj, hw = cached_skin
+                    else:
+                        hj = np.zeros((len(h_pos), 4), dtype=np.uint16)
+                        hj[:, 0] = b_i
+                        hw = np.zeros((len(h_pos), 4), dtype=np.float32)
+                        hw[:, 0] = 1.0
+                        hj.setflags(write=False)
+                        hw.setflags(write=False)
+                        with _CACHE_LOCK:
+                            if len(_HEAD_SKIN_CACHE) > 256:
+                                _HEAD_SKIN_CACHE.clear()
+                            _HEAD_SKIN_CACHE[skin_key] = (hj, hw)
                 h_attrs["JOINTS_0"] = _add_accessor(hj, 5123, "VEC4", 34962)
                 h_attrs["WEIGHTS_0"] = _add_accessor(hw, 5126, "VEC4", 34962)
+            h_mat_idx = 0
+            if head_material_map is not None and mname in head_material_map:
+                cand_mat = int(head_material_map[mname])
+                if 0 <= cand_mat < len(gltf_materials):
+                    h_mat_idx = cand_mat
             h_prim = {
                 "attributes": h_attrs,
                 "indices": _add_accessor(h_idx, 5125, "SCALAR", 34963),
                 "mode": 4,
-                "material": 0,
+                "material": h_mat_idx,
             }
             meshes.append({"name": mname, "primitives": [h_prim]})
             child_idx = len(nodes)
             child_node: dict[str, Any] = {"mesh": len(meshes) - 1, "name": mname}
             if skin is not None:
                 child_node["skin"] = 0
-            nodes.append(child_node)
-            head_root_node["children"].append(child_idx)
+                nodes.append(child_node)
+                nodes[armature_node_idx]["children"].append(child_idx)
+            else:
+                nodes.append(child_node)
+                scene_roots.append(child_idx)
 
     bin_byte_length = offset
     is_rigged = bool(skins_json)

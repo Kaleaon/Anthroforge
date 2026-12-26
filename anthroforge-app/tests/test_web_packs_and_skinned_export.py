@@ -276,6 +276,8 @@ def test_core_and_mcp_enforce_adult_content_gate_for_pelvis_genital(tmp_path):
         couplings=base_lib.couplings,
         bases=base_lib.bases,
         anatomy=AnatomyLibrary.from_folders([V2_ROOT, tmp_path / "adult_parts"], require_mesh_files=True),
+        materials=base_lib.materials,
+        fur=base_lib.fur,
     )
     char_dict = {
         "format": "anthroforge.character",

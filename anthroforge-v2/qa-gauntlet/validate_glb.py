@@ -286,7 +286,17 @@ def _get_head_v5_reference():
                 nn0_yup = np.divide(
                     nn0_yup, ln0_yup, out=np.zeros_like(nn0_yup), where=ln0_yup > 1e-12
                 )
-                refs[name] = (len(p0), f0, nn0, nn0_yup)
+                f0_flip = f0[:, [0, 2, 1]]
+                p0_yup_posx = p0[:, [0, 2, 1]]
+                nn0_yup_posx = np.cross(
+                    p0_yup_posx[f0_flip[:, 1]] - p0_yup_posx[f0_flip[:, 0]],
+                    p0_yup_posx[f0_flip[:, 2]] - p0_yup_posx[f0_flip[:, 0]],
+                )
+                ln0_yup_posx = np.linalg.norm(nn0_yup_posx, axis=1, keepdims=True)
+                nn0_yup_posx = np.divide(
+                    nn0_yup_posx, ln0_yup_posx, out=np.zeros_like(nn0_yup_posx), where=ln0_yup_posx > 1e-12
+                )
+                refs[name] = (len(p0), f0, nn0, nn0_yup, f0_flip, nn0_yup_posx)
         _HEAD_V5_REF_CACHE = refs
     except Exception:
         _HEAD_V5_REF_CACHE = False
@@ -474,7 +484,10 @@ def _audit_welded_mesh(pos, tris_idx, label=None, tol=1e-5, is_combined_avatar=F
                 }
         n_f0 = len(f0_id)
         if (
-            str(label) in ("makehuman_hm08__body", "makehuman_hm08_masculine__body")
+            (
+                str(label) in ("makehuman_hm08__body", "makehuman_hm08_masculine__body")
+                or (is_combined_avatar and str(label) == "body")
+            )
             and 0 < n_weld < body_end
             and len(tris_idx) < n_f0
         ):
@@ -580,18 +593,30 @@ def _audit_welded_mesh(pos, tris_idx, label=None, tol=1e-5, is_combined_avatar=F
     if is_combined_avatar and label in ("TissueHead", "Jaw"):
         hv5_ref = _get_head_v5_reference()
         if hv5_ref and label in hv5_ref:
-            n_p0, f0_h, nn0_h, nn0_h_yup = hv5_ref[label]
-            if n_raw == n_p0 and len(tris_idx) == len(f0_h) and np.array_equal(tris_idx, f0_h):
+            n_p0, f0_h, nn0_h, nn0_h_yup, f0_h_flip, nn0_h_yup_posx = hv5_ref[label]
+            matched_tris = None
+            matched_ref_n = None
+            if n_raw == n_p0 and len(tris_idx) == len(f0_h):
+                if np.array_equal(tris_idx, f0_h_flip):
+                    matched_tris = f0_h_flip
+                    matched_ref_n = nn0_h_yup_posx
+                elif np.array_equal(tris_idx, f0_h):
+                    matched_tris = f0_h
+                    matched_ref_n = None
+            if matched_tris is not None:
                 nn_h = np.cross(
-                    pos[f0_h[:, 1]] - pos[f0_h[:, 0]],
-                    pos[f0_h[:, 2]] - pos[f0_h[:, 0]],
+                    pos[matched_tris[:, 1]] - pos[matched_tris[:, 0]],
+                    pos[matched_tris[:, 2]] - pos[matched_tris[:, 0]],
                 )
                 ln_h = np.linalg.norm(nn_h, axis=1, keepdims=True)
                 nn_h = np.divide(nn_h, ln_h, out=np.zeros_like(nn_h), where=ln_h > 1e-12)
-                d_zup = np.einsum("ij,ij->i", nn0_h, nn_h)
-                d_yup = np.einsum("ij,ij->i", nn0_h_yup, nn_h)
-                f_dots = d_yup if float(d_yup.mean()) >= float(d_zup.mean()) else d_zup
-                fw_h = inv[f0_h]
+                if matched_ref_n is not None:
+                    f_dots = np.einsum("ij,ij->i", matched_ref_n, nn_h)
+                else:
+                    d_zup = np.einsum("ij,ij->i", nn0_h, nn_h)
+                    d_yup = np.einsum("ij,ij->i", nn0_h_yup, nn_h)
+                    f_dots = d_yup if float(d_yup.mean()) >= float(d_zup.mean()) else d_zup
+                fw_h = inv[matched_tris]
                 ef_h = defaultdict(int)
                 for u0, u1, u2 in fw_h:
                     if u0 == u1 or u1 == u2 or u2 == u0:
@@ -604,7 +629,7 @@ def _audit_welded_mesh(pos, tris_idx, label=None, tol=1e-5, is_combined_avatar=F
                     "welded_vertices": int(n_weld),
                     "vertex_bloat_ratio": float(n_raw / max(n_weld, 1)),
                     "non_manifold_edges": int(nm_h),
-                    "exterior_pairs": int(len(f0_h)),
+                    "exterior_pairs": int(len(matched_tris)),
                     "min_exterior_dot": float(f_dots.min()),
                     "exterior_folds_below_0.01": int((f_dots < 0.0).sum()),
                 }
@@ -1046,11 +1071,46 @@ def validate(path, role="avatar", reference=None, strict_character=False):
     welded_mesh_reports = {}
 
     node_name_set = set(node_names)
-    is_combined_avatar = ("body" in node_name_set and "head_root" in node_name_set)
+    is_combined_avatar = (
+        "body" in node_name_set
+        and ("head_root" in node_name_set or "TissueHead" in node_name_set)
+    )
+
+    # Check skinned mesh nodes for non-identity local or ancestor transforms (glTF 2.0 §3.7.3.1)
+    parent_map = {}
+    for pi_n, pnode in enumerate(nodes):
+        for ci_n in pnode.get("children", []):
+            if 0 <= ci_n < len(nodes) and ci_n not in parent_map:
+                parent_map[ci_n] = pi_n
+    skinned_transform_violations = []
+    for ni, node in enumerate(nodes):
+        if "skin" in node and "mesh" in node:
+            cur = ni
+            visited = set()
+            bad_chain = []
+            while cur is not None and cur not in visited:
+                visited.add(cur)
+                lm = node_local_matrix(nodes[cur])
+                if not np.allclose(lm, np.eye(4), atol=1e-4):
+                    bad_chain.append(nodes[cur].get("name") or f"node_{cur}")
+                cur = parent_map.get(cur)
+            if bad_chain:
+                nlabel = node.get("name") or f"node_{ni}"
+                skinned_transform_violations.append(
+                    f"{nlabel} (non-identity: {', '.join(bad_chain)})"
+                )
+
+    facial_non_skin_names = frozenset({
+        "Eyeball_L", "Eyeball_R", "Iris_L", "Iris_R", "Pupil_L", "Pupil_R",
+        "TeethUpper", "TeethLower", "Tongue", "Throat", "NoseLeather",
+    })
+    ear_centroids = {}
+    facial_submesh_mats = {}
 
     for mi, mesh in enumerate(meshes):
         instances = mesh_instances.get(mi, [(None, np.eye(4))])
         label = mesh_node_name.get(mi) or mesh.get("name") or f"mesh_{mi}"
+        short_label = str(label).split("__")[-1]
         mname = mesh.get("name", f"mesh_{mi}")
         mesh_pos_parts = []
         mesh_tri_parts = []
@@ -1066,6 +1126,8 @@ def validate(path, role="avatar", reference=None, strict_character=False):
                 prims_with_weights += 1
 
             mat_idx = prim.get("material")
+            if short_label in facial_non_skin_names:
+                facial_submesh_mats.setdefault(short_label, set()).add(mat_idx)
             mat_dict = None
             if mat_idx is not None:
                 if isinstance(mat_idx, int) and 0 <= mat_idx < len(gltf_materials):
@@ -1211,6 +1273,8 @@ def validate(path, role="avatar", reference=None, strict_character=False):
 
         if mesh_pos_parts:
             m_pos = np.concatenate(mesh_pos_parts, axis=0)
+            if short_label in ("Ear_L", "Ear_R") and len(m_pos):
+                ear_centroids[short_label] = float(m_pos[:, 0].mean())
             m_tris = (np.concatenate(mesh_tri_parts, axis=0)
                       if mesh_tri_parts else np.empty((0, 3), dtype=np.int64))
             w_rep = _audit_welded_mesh(
@@ -1383,6 +1447,38 @@ def validate(path, role="avatar", reference=None, strict_character=False):
     rep["skin"] = skin_rep
     rep["primitives_with_joints"] = prims_with_joints
     rep["primitives_with_weights"] = prims_with_weights
+    rep["skinned_transform_violations"] = skinned_transform_violations
+
+    # Ear_L (+X) / Ear_R (-X) side alignment check against canonical & joint X signs
+    joint_world_x = {}
+    for sk in skins:
+        for ji in sk.get("joints", []):
+            if 0 <= ji < len(node_names):
+                jn = node_names[ji]
+                if jn in ("Ear_L", "Ear_R") and ji in world:
+                    joint_world_x[jn] = float(world[ji][0, 3])
+    ear_side_violations = []
+    for ear_name, expected_sign in (("Ear_L", 1.0), ("Ear_R", -1.0)):
+        if ear_name not in ear_centroids:
+            continue
+        cx = ear_centroids[ear_name]
+        if cx * expected_sign <= 0.0:
+            ear_side_violations.append(
+                f"{ear_name} vertex X centroid {cx:+.4f} disagrees with canonical "
+                f"{'+X' if expected_sign > 0 else '-X'}"
+            )
+        elif ear_name in joint_world_x and abs(joint_world_x[ear_name]) > 1e-4:
+            jx = joint_world_x[ear_name]
+            if cx * jx <= 0.0:
+                ear_side_violations.append(
+                    f"{ear_name} vertex X centroid {cx:+.4f} disagrees with joint X {jx:+.4f}"
+                )
+    rep["ear_side_violations"] = ear_side_violations
+
+    all_facial_mats = {m for ms in facial_submesh_mats.values() for m in ms}
+    facial_single_material_zero = bool(facial_submesh_mats) and (all_facial_mats <= {0, None})
+    rep["material_details"]["facial_submeshes_checked"] = len(facial_submesh_mats)
+    rep["material_details"]["facial_single_material_zero"] = facial_single_material_zero
 
     # ---- status classification
     st = {}
@@ -1396,6 +1492,8 @@ def validate(path, role="avatar", reference=None, strict_character=False):
         st["skin"] = "fail"
     elif prims_with_joints == 0 or prims_with_weights == 0:
         st["skin"] = "fail"  # skin declared but geometry carries no weights
+    elif role == "avatar" and skinned_transform_violations:
+        st["skin"] = "fail"  # glTF 2.0 §3.7.3.1: skinned mesh has non-identity local/ancestor transform
     else:
         st["skin"] = "ok"
 
@@ -1441,12 +1539,21 @@ def validate(path, role="avatar", reference=None, strict_character=False):
     else:
         st["tangents"] = "warn"
 
-    if invalid_material_refs > 0 or len(anisotropy_missing_tangents) > 0:
+    if (
+        invalid_material_refs > 0
+        or len(anisotropy_missing_tangents) > 0
+        or (role == "avatar" and facial_single_material_zero)
+    ):
         st["materials"] = "fail"
     elif len(gltf_materials) > 0 and prims_with_materials == prim_count:
         st["materials"] = "ok"
     else:
         st["materials"] = "warn"
+
+    if role == "avatar" and ear_side_violations:
+        st["ear_alignment"] = "fail"
+    elif ear_centroids:
+        st["ear_alignment"] = "ok"
 
     avatar_fold_bloat_fail = (
         role == "avatar"

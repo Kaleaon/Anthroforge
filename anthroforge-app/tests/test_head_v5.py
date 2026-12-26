@@ -277,7 +277,9 @@ def test_multi_node_glb_anatomy_toggle_and_mcp_species_export(tmp_path):
     assert "head.muzzle.length" in res_with["applied"]
 
     nodes_with = _read_glb_node_names(glb_with)
-    for expected in ("body", "head_root", "TissueHead", "Jaw", "Ear_L", "Ear_R", "Skull", "Muscles", "SkullMandible"):
+    assert "head_root" not in nodes_with
+    assert "NeckSocketDisc" not in nodes_with
+    for expected in ("body", "TissueHead", "Jaw", "Ear_L", "Ear_R", "Skull", "Muscles", "SkullMandible"):
         assert expected in nodes_with
 
     glb_without = tmp_path / "alpha_surface_only.glb"
@@ -286,7 +288,6 @@ def test_multi_node_glb_anatomy_toggle_and_mcp_species_export(tmp_path):
         {
             "path": str(LIB / "presets" / "alpha.afchar.json"),
             "out": str(glb_without),
-            "include_anatomy_layers": False,
             "allow_study_tier": True,
             "run_qa": False,
         },
@@ -294,7 +295,7 @@ def test_multi_node_glb_anatomy_toggle_and_mcp_species_export(tmp_path):
     assert res_without["ok"] is True
     nodes_without = _read_glb_node_names(glb_without)
     assert "TissueHead" in nodes_without and "body" in nodes_without
-    assert {"Skull", "Muscles", "SkullMandible"}.isdisjoint(nodes_without)
+    assert {"head_root", "Skull", "Muscles", "SkullMandible", "NeckSocketDisc"}.isdisjoint(nodes_without)
 
 
 def test_combined_body_and_37_head_evaluation_runs_under_100_ms(library):
@@ -331,3 +332,87 @@ def test_combined_body_and_37_head_evaluation_runs_under_100_ms(library):
 
     median_ms = float(np.median(durations_ms))
     assert median_ms < 100.0, f"Combined body+head NumPy evaluation took {median_ms:.2f} ms (budget: < 100 ms)"
+
+
+def test_all_15_presets_bake_head_transforms_route_facial_pbr_and_pass_qa(tmp_path, library):
+    """Acceptance criteria: all 15 character presets bake head_mount into vertex buffers,
+    align Ear_L/Eyeball_L to +X and Ear_R/Eyeball_R to -X, trim HM08 head vertices,
+    apply seam-unified weights to TissueHead/NeckSocket, omit anatomy/NeckSocketDisc by default,
+    emit >= 5 distinct PBR materials, and pass validate_glb.py."""
+    import sys
+
+    gauntlet_dir = str(WS / "anthroforge-v2" / "qa-gauntlet")
+    if gauntlet_dir not in sys.path:
+        sys.path.insert(0, gauntlet_dir)
+    import validate_glb  # noqa: E402
+
+    from core.build import build_character
+
+    preset_paths = sorted((LIB / "presets").glob("*.afchar.json"))
+    assert len(preset_paths) == 15
+
+    for preset_path in preset_paths:
+        char = Character.load(preset_path)
+        out_glb = tmp_path / f"{preset_path.stem.replace('.afchar', '')}.glb"
+        rep = build_character(
+            char,
+            library,
+            out_path=out_glb,
+            allow_study_tier=True,
+            run_qa=True,
+        )
+        assert rep.ok is True, f"{preset_path.name}: build failed"
+        assert rep.qa is not None and rep.qa["blocked"] is False, f"{preset_path.name}: QA blocked {rep.qa}"
+        assert len(rep.material_ids) >= 5, f"{preset_path.name}: expected >=5 materials, got {rep.material_ids}"
+        nose_slot = ((char.materials or {}).get("slots") or {}).get("nose") or {}
+        expected_nose_mat = str(nose_slot.get("material") or "nose_leather")
+        for expected_mat in ("eye", "teeth_enamel", "tongue_mouth", expected_nose_mat):
+            assert expected_mat in rep.material_ids, f"{preset_path.name}: missing {expected_mat}"
+
+        gltf, binbuf = validate_glb.parse_glb(str(out_glb))
+        node_names = {n.get("name") for n in gltf.get("nodes", [])}
+        assert "head_root" not in node_names
+        assert {"Skull", "Muscles", "SkullMandible", "NeckSocketDisc"}.isdisjoint(node_names)
+
+        qa = validate_glb.validate(str(out_glb), role="avatar", strict_character=True)
+        assert qa["blocked"] is False
+        assert qa["skinned_transform_violations"] == []
+        assert qa["ear_side_violations"] == []
+        assert qa["material_details"]["facial_single_material_zero"] is False
+        assert qa["negative_volume_components"] == 0
+        assert qa["degenerate_triangles"] == 0
+        assert qa["nan_vertices"] == 0
+
+        mesh_by_name = {m["name"]: m for m in gltf["meshes"]}
+        mat_names = [m.get("name") for m in gltf.get("materials", [])]
+        assert len(mat_names) >= 5
+
+        ear_l_pos = validate_glb.read_accessor(gltf, binbuf, mesh_by_name["Ear_L"]["primitives"][0]["attributes"]["POSITION"])
+        ear_r_pos = validate_glb.read_accessor(gltf, binbuf, mesh_by_name["Ear_R"]["primitives"][0]["attributes"]["POSITION"])
+        eye_l_pos = validate_glb.read_accessor(gltf, binbuf, mesh_by_name["Eyeball_L"]["primitives"][0]["attributes"]["POSITION"])
+        eye_r_pos = validate_glb.read_accessor(gltf, binbuf, mesh_by_name["Eyeball_R"]["primitives"][0]["attributes"]["POSITION"])
+        assert float(ear_l_pos[:, 0].mean()) > 0.0
+        assert float(eye_l_pos[:, 0].mean()) > 0.0
+        assert float(ear_r_pos[:, 0].mean()) < 0.0
+        assert float(eye_r_pos[:, 0].mean()) < 0.0
+
+        # Facial PBR material routing
+        assert mat_names[mesh_by_name["Eyeball_L"]["primitives"][0]["material"]] == "eye"
+        assert mat_names[mesh_by_name["TeethUpper"]["primitives"][0]["material"]] == "teeth_enamel"
+        assert mat_names[mesh_by_name["Tongue"]["primitives"][0]["material"]] == "tongue_mouth"
+        assert mat_names[mesh_by_name["NoseLeather"]["primitives"][0]["material"]] == expected_nose_mat
+        assert mesh_by_name["TissueHead"]["primitives"][0]["material"] == 0
+
+        # Seam-unified weights on TissueHead and NeckSocket (not rigid 1.0)
+        for seam_mesh in ("TissueHead", "NeckSocket"):
+            w0 = validate_glb.read_accessor(
+                gltf, binbuf, mesh_by_name[seam_mesh]["primitives"][0]["attributes"]["WEIGHTS_0"]
+            )
+            assert int((w0[:, 1] > 0.01).sum()) > 0, f"{preset_path.name}: {seam_mesh} has rigid weights"
+
+        # Trimmed HM08 body: far fewer than untrimmed 13,380 vertices (rest-pose neck cut removes 4,187 head verts)
+        body_pos = validate_glb.read_accessor(
+            gltf, binbuf, mesh_by_name["body"]["primitives"][0]["attributes"]["POSITION"]
+        )
+        assert len(body_pos) < 11000, f"{preset_path.name}: body appears untrimmed ({len(body_pos)} verts)"
+

@@ -290,11 +290,20 @@ def test_all_15_presets_export_upright_outward_with_pbr_material(tmp_path, libra
         base = library.bases.load(rep.base_id)
         gltf, binbuf = v1.parse_glb(str(out))
         nrm = v1.read_accessor(gltf, binbuf, 1)
+        # Remap canonical navel vertex index through rest-pose HM08 neck trim
+        from core.geometry import export_positions
+        from core.rig import trim_body_for_anthro_head
+
+        base_yup = export_positions(base.positions).astype(np.float64, copy=True)
+        base_yup[:, 1] -= float(base.positions[:, 2].min())
+        used_v, _, _ = trim_body_for_anthro_head(base_yup, base.triangles, base.body_end)
+        navel_idx = int(np.searchsorted(used_v, base.navel))
+        assert used_v[navel_idx] == base.navel
         # Staged tissue/power-belly fields curve the abdomen, so navel normal
         # tilts upward while remaining strongly outward (+Z, never inverted -Z).
-        assert float(nrm[base.navel, 2]) > 0.70
+        assert float(nrm[navel_idx, 2]) > 0.70
         mats = gltf.get("materials", [])
-        assert len(mats) == 1 and mats[0].get("doubleSided") is False
+        assert len(mats) >= 5 and all(m.get("doubleSided") is False for m in mats)
 
 
 def test_run_qa_gauntlet_blocks_synthetic_inside_out_core_glb(tmp_path, library, monkeypatch):
@@ -565,15 +574,17 @@ def test_exported_glb_carries_single_body_shell_without_helpers(tmp_path, librar
     prims = gltf["meshes"][0]["primitives"]
     assert len(prims) == 1
     prim = prims[0]
-    assert gltf["accessors"][prim["indices"]]["count"] == 26756 * 3
+    # Multi-mesh anthro head is active by default, so HM08 head vertices above
+    # the neck cut and MakeHuman helper islands are both stripped (18,338 tris, 9,193 verts).
+    assert gltf["accessors"][prim["indices"]]["count"] == 18338 * 3
     pos_acc = gltf["accessors"][prim["attributes"]["POSITION"]]
     bv = gltf["bufferViews"][pos_acc["bufferView"]]
     bin_blob = raw[20 + json_len + 8:]
     off = bv.get("byteOffset", 0) + pos_acc.get("byteOffset", 0)
     pos = np.frombuffer(bin_blob, dtype="<f4", count=pos_acc["count"] * 3, offset=off).reshape(-1, 3)
     # UV seam splitting duplicates seam wedges without reintroducing helper islands
-    assert pos_acc["count"] >= 13380
-    assert len(np.unique(np.round(pos, 5), axis=0)) == 13380
+    assert pos_acc["count"] >= 9193
+    assert len(np.unique(np.round(pos, 5), axis=0)) == 9193
 
 
 def test_build_character_accepts_mpfb_target_with_helper_rows(tmp_path, library, monkeypatch):
