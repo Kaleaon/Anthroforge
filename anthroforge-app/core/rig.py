@@ -931,8 +931,9 @@ def load_head_v5_skinned(
         "Eyeball_L", "Eyeball_R", "Eyelid_L", "Eyelid_R",
         "Iris_L", "Iris_R", "Pupil_L", "Pupil_R",
         "LidMargin_L", "LidMargin_R", "NoseLeather", "TeethUpper",
+        "Skull", "Muscles",
     }
-    rigid_jaw_nodes = {"TeethLower"}
+    rigid_jaw_nodes = {"TeethLower", "SkullMandible"}
 
     out: list[dict[str, Any]] = []
     for p in prims:

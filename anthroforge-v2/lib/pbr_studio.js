@@ -619,6 +619,111 @@
   }
 
   /**
+   * Creates a PCF ShadowGenerator rig on keyLight with graceful fallback when shadow maps
+   * are unsupported (e.g. NullEngine or restricted WebGL contexts).
+   * Excludes shell-fur clones, transparent cornea shells, and underlayer/hidden meshes.
+   */
+  function createShadowRig(BABYLON, keyLight, options) {
+    var opts = options || {};
+    var isMobile = !!opts.isMobile;
+    var mapSize = typeof opts.mapSize === 'number' ? opts.mapSize : (isMobile ? 512 : 1024);
+    var shadowGenerator = null;
+
+    if (keyLight) {
+      keyLight.shadowMinZ = typeof opts.shadowMinZ === 'number' ? opts.shadowMinZ : 0.4;
+      keyLight.shadowMaxZ = typeof opts.shadowMaxZ === 'number' ? opts.shadowMaxZ : 14.0;
+      if (typeof keyLight.shadowOrthoScale === 'number') {
+        keyLight.shadowOrthoScale = typeof opts.shadowOrthoScale === 'number' ? opts.shadowOrthoScale : 0.18;
+      }
+      if (BABYLON && typeof BABYLON.ShadowGenerator === 'function') {
+        try {
+          shadowGenerator = new BABYLON.ShadowGenerator(mapSize, keyLight);
+          shadowGenerator.usePercentageCloserFiltering = true;
+          if (typeof BABYLON.ShadowGenerator.QUALITY_MEDIUM !== 'undefined') {
+            shadowGenerator.filteringQuality = isMobile && typeof BABYLON.ShadowGenerator.QUALITY_LOW !== 'undefined'
+              ? BABYLON.ShadowGenerator.QUALITY_LOW
+              : BABYLON.ShadowGenerator.QUALITY_MEDIUM;
+          }
+          shadowGenerator.bias = typeof opts.bias === 'number' ? opts.bias : 0.002;
+          shadowGenerator.normalBias = typeof opts.normalBias === 'number' ? opts.normalBias : 0.02;
+          shadowGenerator.darkness = typeof opts.darkness === 'number' ? opts.darkness : 0.25;
+        } catch (_err) {
+          shadowGenerator = null;
+        }
+      }
+    }
+
+    function isEligibleCaster(mesh) {
+      if (!mesh || (typeof mesh.isDisposed === 'function' && mesh.isDisposed())) return false;
+      if (mesh.isVisible === false) return false;
+      var meta = mesh.metadata;
+      if (meta && (meta.isShellFurClone || meta.underlayer)) return false;
+      if (/_shell\d+$|_fuzz$/.test(String(mesh.name || ''))) return false;
+      var mat = mesh.material;
+      if (mat) {
+        if (mat.name === 'matEyeCornea') return false;
+        if (typeof mat.alpha === 'number' && mat.alpha < 0.5) return false;
+        if (BABYLON && BABYLON.PBRMaterial && mat.transparencyMode === BABYLON.PBRMaterial.PBRMATERIAL_ALPHABLEND) {
+          return false;
+        }
+      }
+      return true;
+    }
+
+    function unregisterCaster(mesh) {
+      if (!shadowGenerator || !mesh) return;
+      try { shadowGenerator.removeShadowCaster(mesh, false); } catch (_e) {}
+    }
+
+    function registerCaster(mesh, receiveShadows) {
+      if (!mesh || (typeof mesh.isDisposed === 'function' && mesh.isDisposed())) return false;
+      if (!isEligibleCaster(mesh)) {
+        unregisterCaster(mesh);
+        mesh.receiveShadows = false;
+        return false;
+      }
+      if (shadowGenerator) {
+        try { shadowGenerator.addShadowCaster(mesh, false); } catch (_e) {}
+      }
+      if (receiveShadows !== false) {
+        mesh.receiveShadows = true;
+      }
+      return true;
+    }
+
+    function syncAvatarMeshes(meshes) {
+      if (shadowGenerator && typeof shadowGenerator.getShadowMap === 'function') {
+        var sm = shadowGenerator.getShadowMap();
+        if (sm && Array.isArray(sm.renderList)) {
+          sm.renderList.length = 0;
+        }
+      }
+      if (!Array.isArray(meshes)) return 0;
+      var count = 0;
+      for (var i = 0; i < meshes.length; i++) {
+        if (registerCaster(meshes[i], true)) count++;
+      }
+      return count;
+    }
+
+    function dispose() {
+      if (shadowGenerator && typeof shadowGenerator.dispose === 'function') {
+        try { shadowGenerator.dispose(); } catch (_e) {}
+      }
+      shadowGenerator = null;
+    }
+
+    return {
+      get shadowGenerator() { return shadowGenerator; },
+      isEligibleCaster: isEligibleCaster,
+      registerCaster: registerCaster,
+      unregisterCaster: unregisterCaster,
+      syncAvatarMeshes: syncAvatarMeshes,
+      dispose: dispose
+    };
+  }
+
+  /**
    * ShellFur lifecycle manager respecting budgets.json (8 desktop, 4 mobile high, 0 mobile low)
    * and deferred rebuilds during slider input drags.
    */
@@ -650,17 +755,24 @@
       handles.length = 0;
     }
 
-    function isFurredMesh(mesh, materials) {
+    function isFurredMesh(mesh, materials, state) {
       if (!mesh || mesh.isDisposed()) return false;
-      var defMat = mesh.metadata && mesh.metadata.defaultMaterial;
+      if (mesh.isVisible === false) return false;
+      var meta = mesh.metadata;
+      if (meta && meta.underlayer) return false;
+      if (state && state.showAnatomyUnderlayers && meta && meta.packCategory === 'head') return false;
+      if (meta && typeof meta.furEligible === 'boolean') {
+        return meta.furEligible === true;
+      }
+      var defMat = meta && meta.defaultMaterial;
       if (defMat === materials.organicSkin) return true;
       if (mesh.name === 'chestRuffLoft' && defMat === materials.secondary) return true;
       return false;
     }
 
     function getFurLengthForMesh(meshName) {
-      if (/tailSegLoft|chestRuffLoft/i.test(meshName)) return 0.020;
-      if (/headSnoutLoft|pinnaLoft/i.test(meshName)) return 0.008;
+      if (/tailSegLoft|chestRuffLoft|tail_canine|fur_chest_ruff/i.test(meshName)) return 0.020;
+      if (/headSnoutLoft|pinnaLoft|head_v5|ear_canine/i.test(meshName)) return 0.008;
       return 0.013;
     }
 
@@ -681,8 +793,8 @@
 
       for (var i = 0; i < avatarMeshGroup.length; i++) {
         var mesh = avatarMeshGroup[i];
-        if (!isFurredMesh(mesh, materials)) continue;
-        var isRuff = mesh.name === 'chestRuffLoft';
+        if (!isFurredMesh(mesh, materials, state)) continue;
+        var isRuff = mesh.name === 'chestRuffLoft' || (mesh.metadata && mesh.metadata.colorRole === 'tuft_secondary');
         var baseCol = isRuff ? cSecondary : cPrimary;
         var rootColor = baseCol.scale(0.58);
         var tipColor = isRuff ? cSecondary : BABYLON.Color3.Lerp(cPrimary, cSecondary, 0.22);
@@ -713,6 +825,7 @@
 
     return {
       getShellBudget: getShellBudget,
+      isFurredMesh: isFurredMesh,
       disposeAll: disposeAll,
       sync: sync,
       scheduleSync: scheduleSync,
@@ -734,6 +847,7 @@
     updatePBRMaterialsFromState: updatePBRMaterialsFromState,
     configureGlowLayer: configureGlowLayer,
     applyLightingPreset: applyLightingPreset,
+    createShadowRig: createShadowRig,
     createShellFurManager: createShellFurManager
   };
 
