@@ -1155,8 +1155,13 @@ Every export is a **job** (§2.3) running the same gauntlet:
 
 ### 11.3 DAE (Collada 1.4.1) — incl. the Second Life profile
 
-- **Path**: Blender sidecar (Blender's Collada exporter), post-processed
-  by a Python profile step.
+- **Path**: Dedicated standalone Python Collada 1.4.1 writer (prototyped in
+  `export-prototype/scripts/dump_interchange.py` → `scripts/write_dae.py`,
+  verified via `pycollada`), post-processed by a Python profile step.
+  **Platform finding (`export-prototype/SURVIVAL.md`)**: **Blender 5.2
+  removed Collada I/O entirely** (`bpy.ops.wm.collada_export` /
+  `collada_import` no longer exist), so Blender can no longer serve as the
+  DAE exporter.
 - **Generic DAE**: skinned mesh + skeleton + baked shape; morphs do NOT
   survive Collada in any interoperable way → baked, report says so.
   Fur → cards only.

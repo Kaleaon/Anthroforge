@@ -25,22 +25,22 @@
     // ============================================================================
     const BASE_BODY_PROFILES = {
       max: {
-        name: 'Max Neutral (RuthAndRoth Shared Base)',
+        name: 'Neutral (Balanced Base)',
         shoulderWidth: 1.00, chestDepth: 0.98, pecMass: 0.25, waistTaper: 0.80,
         hipWidth: 0.98, gluteProjection: 0.30, thighMass: 0.98, calfMass: 0.95, armMass: 0.95
       },
       maxine: {
-        name: 'Maxine Feminine (RuthAndRoth Sculpted Curves)',
+        name: 'Curvy (Sculpted Silhouette)',
         shoulderWidth: 0.92, chestDepth: 1.06, pecMass: 0.62, waistTaper: 0.66,
         hipWidth: 1.15, gluteProjection: 0.55, thighMass: 1.08, calfMass: 0.96, armMass: 0.86
       },
       maxwell: {
-        name: 'Maxwell Masculine (RuthAndRoth Athletic V-Taper)',
+        name: 'Athletic (V-Taper Build)',
         shoulderWidth: 1.16, chestDepth: 1.08, pecMass: 0.45, waistTaper: 0.78,
         hipWidth: 0.94, gluteProjection: 0.34, thighMass: 1.08, calfMass: 1.06, armMass: 1.10
       },
       bara: {
-        name: 'Bara Heroic (Heavy Muscular Anthro)',
+        name: 'Heroic (Broad Muscular Build)',
         shoulderWidth: 1.32, chestDepth: 1.26, pecMass: 0.82, waistTaper: 0.86,
         hipWidth: 1.06, gluteProjection: 0.50, thighMass: 1.30, calfMass: 1.22, armMass: 1.34
       }
@@ -64,7 +64,7 @@
       { id: 'ears_leopard', slot: 'ears', category: 'ears', name: 'Rounded Felid Ears', species: 'Leopard', badge: 'Cupped Feline', desc: 'Rounded concave mountain cat pinnae with dark dorsal tips', icon: '🐾' },
 
       // TORSOS
-      { id: 'torso_lithe', slot: 'torso', category: 'torso', name: 'Lithe Vulpine Torso', species: 'Fennec', badge: 'LBS Skinned', desc: 'Continuous pelvis-waist-ribcage-neck loft with sculpted collar ruff', icon: '🦺' },
+      { id: 'torso_lithe', slot: 'torso', category: 'torso', name: 'Lithe Vulpine Torso', species: 'Fennec', badge: 'Smooth Rigged', desc: 'Continuous pelvis-waist-ribcage-neck loft with sculpted collar ruff', icon: '🦺' },
       { id: 'torso_athletic', slot: 'torso', category: 'torso', name: 'Alpha Lupine Torso', species: 'Wolf', badge: 'Anatomical', desc: 'Sculpted pectorals, linea alba, latissimus V-taper & neck mane', icon: '🛡️' },
       { id: 'torso_protogen', slot: 'torso', category: 'torso', name: 'Cyber-Core Cuirass', species: 'Protogen', badge: 'Arc Core', desc: 'Contoured biomech thoracic armor with glowing sternum reactor', icon: '💠' },
       { id: 'torso_dragon', slot: 'torso', category: 'torso', name: 'Draconic Scaled Chest', species: 'Dragon', badge: 'Ventral Scutes', desc: 'Muscular draconic torso with overlapping ventral belly scutes', icon: '🔥' },
@@ -72,14 +72,14 @@
 
       // ARMS
       { id: 'arm_paw', slot: 'arm', category: 'arms', name: 'Furred Clawed Paws', species: 'Fennec/Wolf', badge: '5-Digit Loft', desc: 'Deltoid-bicep-forearm loft with 4 articulated fingers, thumb & paw pads', icon: '🐾' },
-      { id: 'arm_muscular', slot: 'arm', category: 'arms', name: 'Were-Beast Brawler Arms', species: 'Wolf/Leopard', badge: 'Bara Peak', desc: 'Heavy bicep/tricep & brachioradialis loft with forearm fur fringe', icon: '💪' },
-      { id: 'arm_cyber', slot: 'arm', category: 'arms', name: 'Bento Servo Prosthetic', species: 'Protogen', badge: 'Mecha Joint', desc: 'Contoured carbon-glass prosthetic limbs with glowing plasma cuffs', icon: '🦾' },
+      { id: 'arm_muscular', slot: 'arm', category: 'arms', name: 'Were-Beast Brawler Arms', species: 'Wolf/Leopard', badge: 'Heavy Peak', desc: 'Heavy bicep/tricep & brachioradialis loft with forearm fur fringe', icon: '💪' },
+      { id: 'arm_cyber', slot: 'arm', category: 'arms', name: 'Articulated Servo Prosthetic', species: 'Protogen', badge: 'Mecha Joint', desc: 'Contoured carbon-glass prosthetic limbs with glowing plasma cuffs', icon: '🦾' },
       { id: 'arm_dragon', slot: 'arm', category: 'arms', name: 'Scaled Draconic Arms', species: 'Dragon', badge: 'Elbow Spur', desc: 'Reptilian muscular forelimbs with swept elbow spurs & curved talons', icon: '🦎' },
       { id: 'arm_gryphon', slot: 'arm', category: 'arms', name: 'Raptor Talon Forelimbs', species: 'Gryphon', badge: 'Feathered', desc: 'Feathered upper arms transitioning into scaled golden eagle talons', icon: '🦅' },
 
       // LEGS
       { id: 'leg_digitigrade', slot: 'leg', category: 'legs', name: 'Digitigrade Vulpine Legs', species: 'Fennec/Wolf', badge: 'S-Curve Hock', desc: 'True anatomical thigh, gastrocnemius calf, raised tarsal hock & 4-toe paw', icon: '🦵' },
-      { id: 'leg_plantigrade', slot: 'leg', category: 'legs', name: 'Plantigrade Anthro Legs', species: 'Universal', badge: 'Max Biped', desc: 'RuthAndRoth Max bipedal thigh-knee-calf loft with 4 clawed toes', icon: '🦶' },
+      { id: 'leg_plantigrade', slot: 'leg', category: 'legs', name: 'Plantigrade Anthro Legs', species: 'Universal', badge: 'Biped Stance', desc: 'Balanced bipedal thigh-knee-calf loft with 4 clawed toes', icon: '🦶' },
       { id: 'leg_cyber', slot: 'leg', category: 'legs', name: 'Cyber Reverse-Joint Legs', species: 'Protogen', badge: 'Thruster Calf', desc: 'Contoured cybernetic thigh plates with neon hydraulic hock struts', icon: '🦿' },
       { id: 'leg_dragon', slot: 'leg', category: 'legs', name: 'Heavy Draconic Stompers', species: 'Dragon', badge: 'Armored Hock', desc: 'Massive scaled thighs with calcaneal heel spurs & heavy talons', icon: '🦖' },
       { id: 'leg_gryphon', slot: 'leg', category: 'legs', name: 'Avian Raptor Hindlegs', species: 'Gryphon', badge: 'Taloned', desc: 'Feathered femoral breeches over scaled golden raptor bird talons', icon: '⚡' },
@@ -99,12 +99,12 @@
       { id: 'tail_gryphon', slot: 'tail', category: 'tail', name: 'Avian Fan-Plume Tail', species: 'Gryphon', badge: 'Feather Fan', desc: '7-feather spread raptor tail fan with golden tip banding', icon: '🪶' },
       { id: 'tail_none', slot: 'tail', category: 'tail', name: 'No Tail', species: 'None', badge: 'Tailless', desc: 'Clean coccyx termination', icon: '🚫' },
 
-      // PELVIC / SOS ANATOMY ADDONS (BodySlide Zap / Addon System + XPMSE 6-Bone Chain)
-      { id: 'pelvis_smooth', slot: 'pelvis', category: 'pelvis', name: 'Smooth Null Pelvis', species: 'Universal', badge: 'SFW Default', desc: 'Clean anatomical pelvic floor with zeroed external addon geometry', icon: '🛡️' },
-      { id: 'pelvis_bulge', slot: 'pelvis', category: 'pelvis', adultOnly: true, name: 'Athletic Briefs Contour', species: 'Universal', badge: 'SAM Bulge', desc: 'Contoured pelvic bulge weighted to GenBase & GenScrot nodes', icon: '🩲' },
-      { id: 'pelvis_canine', slot: 'pelvis', category: 'pelvis', adultOnly: true, name: 'Canid/Vulpine Sheath & Knot', species: 'Wolf/Fennec', badge: 'SoS 6-Bone', desc: 'Rigged across GenBase, GenScrot & Gen01–Gen04 with knot swell & curve sliders', icon: '🐺' },
-      { id: 'pelvis_draconic', slot: 'pelvis', category: 'pelvis', adultOnly: true, name: 'Draconic Tapered Ridge Addon', species: 'Dragon', badge: 'SoS 6-Bone', desc: 'Ribbed draconic anatomical loft rigged to Gen01–Gen04 with dorsal crest', icon: '🐉' },
-      { id: 'pelvis_equine', slot: 'pelvis', category: 'pelvis', adultOnly: true, name: 'Flared Medial Ring Addon', species: 'Hybrid', badge: 'SoS 6-Bone', desc: 'Flared anatomical loft with medial ring & full Gen01–Gen04 pitch/curve rigging', icon: '⚡' }
+      // PELVIC ANATOMY STYLES (6-Bone Pelvic Chain)
+      { id: 'pelvis_smooth', slot: 'pelvis', category: 'pelvis', name: 'Smooth Pelvis', species: 'Universal', badge: 'SFW Default', desc: 'Clean anatomical pelvic contour with no external geometry', icon: '🛡️' },
+      { id: 'pelvis_bulge', slot: 'pelvis', category: 'pelvis', adultOnly: true, name: 'Athletic Briefs Contour', species: 'Universal', badge: 'Contoured', desc: 'Contoured athletic briefs silhouette weighted to the pelvic chain', icon: '🩲' },
+      { id: 'pelvis_canine', slot: 'pelvis', category: 'pelvis', adultOnly: true, name: 'Canid / Vulpine Sheath & Knot', species: 'Wolf/Fennec', badge: '6-Bone Chain', desc: 'Rigged across the 6-bone pelvic chain with fullness and curve sliders', icon: '🐺' },
+      { id: 'pelvis_draconic', slot: 'pelvis', category: 'pelvis', adultOnly: true, name: 'Draconic Tapered Ridge', species: 'Dragon', badge: '6-Bone Chain', desc: 'Ribbed draconic anatomical loft rigged to the 6-bone pelvic chain', icon: '🐉' },
+      { id: 'pelvis_equine', slot: 'pelvis', category: 'pelvis', adultOnly: true, name: 'Flared Medial Ring Style', species: 'Hybrid', badge: '6-Bone Chain', desc: 'Flared anatomical loft with medial ring and pitch/curve rigging', icon: '⚡' }
     ];
 
     const SPECIES_PRESETS = {
@@ -186,7 +186,7 @@
       { key: 'legL', label: 'Leg L' },
       { key: 'legR', label: 'Leg R' },
       { key: 'tail', label: 'Tail' },
-      { key: 'pelvis', label: 'Pelvis/SoS' }
+      { key: 'pelvis', label: 'Pelvis' }
     ];
 
     // ============================================================================
@@ -451,7 +451,7 @@
         }
 
         const activePreset = SPECIES_PRESETS[state.activeSpecies];
-        setViewportStatus('ready', `32-Bone LBS Rig Ready — ${activePreset ? activePreset.label : 'Fennec Fox Preset'}`);
+        setViewportStatus('ready', `36-Bone Rig Ready — ${activePreset ? activePreset.label : 'Fennec Fox Preset'}`);
       } catch (err) {
         if (engine && typeof engine.dispose === 'function') {
           try { engine.dispose(); } catch {}
@@ -2384,10 +2384,10 @@
       state.externalOverlayMode = false;
       updateExternalModelVisibility();
       const meshMode = document.getElementById('lbl-mesh-mode');
-      if (meshMode) meshMode.textContent = 'Real Skeleton • 4-Bone LBS';
+      if (meshMode) meshMode.textContent = 'Real Skeleton • 4-Bone Skinning';
       const preset = SPECIES_PRESETS[state.activeSpecies];
       const statusEl = document.getElementById('status-text');
-      if (statusEl) statusEl.textContent = `32-Bone LBS Rig Ready — ${(preset && preset.label) || state.activeSpecies}`;
+      if (statusEl) statusEl.textContent = `36-Bone Rig Ready — ${(preset && preset.label) || state.activeSpecies}`;
       updatePolyCounter();
       showToast('🧹 Cleared external 3D model — restored procedural avatar');
     }
@@ -2485,7 +2485,7 @@
         showToast('⚠️ 3D viewport is unavailable — cannot import .GLB');
         return;
       }
-      showToast(`📂 Loading ${file.name} into Babylon.js Studio...`);
+      showToast(`📂 Loading ${file.name}...`);
       if (onDemandBabylonPlugins) {
         try {
           await ensureBabylonPlugin('loaders');
@@ -2663,6 +2663,49 @@
     // ============================================================================
     // 9. UI RENDERING, DRAG-AND-DROP & EVENT HANDLERS
     // ============================================================================
+    function setSliderAriaValue(id, text) {
+      const el = document.getElementById(id);
+      if (el && typeof el.setAttribute === 'function') {
+        el.setAttribute('aria-valuetext', text);
+      }
+    }
+
+    function setTablistSelection(container, activeEl) {
+      if (!container || typeof container.querySelectorAll !== 'function') return;
+      const tabs = Array.from(container.querySelectorAll('[role="tab"]'));
+      tabs.forEach((tab) => {
+        const selected = tab === activeEl;
+        tab.setAttribute('aria-selected', selected ? 'true' : 'false');
+        tab.tabIndex = selected ? 0 : -1;
+      });
+    }
+
+    function setupTablistKeyboard(container) {
+      if (!container || typeof container.addEventListener !== 'function') return;
+      container.addEventListener('keydown', (e) => {
+        const tabs = Array.from(container.querySelectorAll('[role="tab"]'));
+        if (!tabs.length) return;
+        const idx = tabs.indexOf(document.activeElement);
+        if (idx === -1) return;
+        let nextIdx = -1;
+        if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+          nextIdx = (idx + 1) % tabs.length;
+        } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+          nextIdx = (idx - 1 + tabs.length) % tabs.length;
+        } else if (e.key === 'Home') {
+          nextIdx = 0;
+        } else if (e.key === 'End') {
+          nextIdx = tabs.length - 1;
+        }
+        if (nextIdx >= 0) {
+          e.preventDefault();
+          const target = tabs[nextIdx];
+          if (typeof target.focus === 'function') target.focus();
+          if (typeof target.click === 'function') target.click();
+        }
+      });
+    }
+
     function showToast(msg, options) {
       const box = document.getElementById('toast-box');
       if (!box) return;
@@ -2777,7 +2820,7 @@
       renderPartsGrid();
       renderSocketDropzones();
       if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
-      document.getElementById('status-text').textContent = `Equipped ${part.name} (${part.badge})`;
+      document.getElementById('status-text').textContent = `Equipped ${part.name} (${part.species})`;
       showToast(`✨ Equipped: ${part.name}`);
     }
 
@@ -2837,6 +2880,8 @@
 
     function renderPartsGrid() {
       const grid = document.getElementById('parts-grid');
+      const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+      const focusedPartId = activeEl && activeEl.dataset && activeEl.dataset.partId ? activeEl.dataset.partId : null;
       grid.innerHTML = '';
       const touch = isTouchLayout();
 
@@ -2846,36 +2891,45 @@
       );
       filtered.forEach(part => {
         const equipped = isPartEquipped(part);
-        const card = document.createElement('div');
-        card.className = `part-card rounded-lg p-2.5 bg-slate-900/90 border border-slate-800 flex flex-col justify-between ${equipped ? 'equipped' : ''}`;
+        const card = document.createElement('button');
+        card.type = 'button';
+        card.className = `part-card text-left rounded-lg p-2.5 bg-slate-900/90 border border-slate-800 flex flex-col justify-between ${equipped ? 'equipped' : ''}`;
         if (!touch) card.setAttribute('draggable', 'true');
+        card.setAttribute('aria-pressed', equipped ? 'true' : 'false');
+        card.setAttribute('aria-label', `${part.name} (${part.slot} slot)${equipped ? ', equipped' : ''}`);
         card.dataset.partId = part.id;
 
         card.innerHTML = `
           <div>
             <div class="flex items-center justify-between gap-1 mb-1">
-              <span class="text-base">${part.icon}</span>
-              <span class="text-[9px] font-mono-code px-1.5 py-0.5 rounded bg-slate-800 text-amber-300 border border-amber-500/20">${part.badge}</span>
+              <span class="text-base" aria-hidden="true">${part.icon}</span>
+              <span class="text-[11px] font-mono-code px-1.5 py-0.5 rounded bg-slate-800 text-amber-300 border border-amber-500/20">${part.badge}</span>
             </div>
             <h4 class="text-xs font-semibold text-slate-100 leading-tight">${part.name}</h4>
-            <p class="text-[10px] text-slate-400 mt-1 line-clamp-2">${part.desc}</p>
+            <p class="text-[11px] text-slate-300 mt-1 line-clamp-2">${part.desc}</p>
           </div>
-          <div class="mt-2 pt-1.5 border-t border-slate-800/80 flex items-center justify-between text-[10px]">
+          <div class="mt-2 pt-1.5 border-t border-slate-800/80 flex items-center justify-between text-[11px]">
             <span class="text-cyan-400 font-mono-code uppercase">${part.slot}</span>
-            <span class="${equipped ? 'text-amber-400 font-semibold' : 'text-slate-400'}">${equipped ? '● Equipped' : (touch ? 'Tap to Equip' : 'Drag / Click')}</span>
+            <span class="${equipped ? 'text-amber-400 font-semibold' : 'text-slate-300'}">${equipped ? '● Equipped' : (touch ? 'Tap to Equip' : 'Drag / Click')}</span>
           </div>
         `;
 
         card.addEventListener('click', () => {
           const targetSlot = socketMatchesPart(state.selectedSocketKey, part.slot) ? state.selectedSocketKey : null;
           equipPart(part.id, targetSlot);
+          if (typeof grid.querySelector === 'function') {
+            const refreshed = grid.querySelector(`[data-part-id="${part.id}"]`);
+            if (refreshed && typeof refreshed.focus === 'function') refreshed.focus();
+          }
         });
         card.addEventListener('dragstart', (e) => {
           state.draggedPartId = part.id;
+          if (document.body && document.body.classList) document.body.classList.add('af-dragging');
           e.dataTransfer.setData('text/plain', part.id);
           setDragHighlight3D(part.id, true);
         });
         card.addEventListener('dragend', () => {
+          if (document.body && document.body.classList) document.body.classList.remove('af-dragging');
           setDragHighlight3D(null, false);
           state.draggedPartId = null;
         });
@@ -2883,10 +2937,29 @@
         grid.appendChild(card);
       });
       if (window.AFStudioLoader) window.AFStudioLoader.decoratePartCardsDom();
+
+      if (focusedPartId && typeof grid.querySelector === 'function') {
+        const refreshed = grid.querySelector(`[data-part-id="${focusedPartId}"]`);
+        if (refreshed && typeof refreshed.focus === 'function') refreshed.focus();
+      }
+    }
+
+    function cycleSocketPart(slotKey) {
+      const baseSlot = (slotKey === 'armL' || slotKey === 'armR') ? 'arm'
+        : (slotKey === 'legL' || slotKey === 'legR') ? 'leg'
+        : slotKey;
+      const compatible = PART_CATALOG.filter(p => p.slot === baseSlot);
+      if (!compatible.length) return;
+      const currentId = state.equipped[slotKey];
+      const idx = compatible.findIndex(p => p.id === currentId);
+      const next = compatible[(idx + 1) % compatible.length];
+      equipPart(next.id, slotKey);
     }
 
     function renderSocketDropzones() {
       const container = document.getElementById('socket-dropzones');
+      const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+      const focusedSlotKey = activeEl && activeEl.dataset && activeEl.dataset.slotKey ? activeEl.dataset.slotKey : null;
       container.innerHTML = '';
 
       SOCKET_LABELS.filter(sock => state.adultContentEnabled || sock.key !== 'pelvis').forEach(sock => {
@@ -2895,12 +2968,13 @@
         const isSelected = state.selectedSocketKey === sock.key;
         const slotEl = document.createElement('button');
         slotEl.type = 'button';
-        slotEl.className = `drop-slot rounded bg-slate-900/95 border border-slate-800 p-1.5 flex flex-col justify-between text-left cursor-pointer hover:border-amber-400/50 ${isSelected ? 'af-socket-selected' : ''}`;
+        slotEl.className = `drop-slot text-left rounded bg-slate-900/95 border border-slate-800 p-1.5 flex flex-col justify-between cursor-pointer hover:border-amber-400/50 ${isSelected ? 'af-socket-selected' : ''}`;
         slotEl.dataset.slotKey = sock.key;
         slotEl.setAttribute('aria-pressed', isSelected ? 'true' : 'false');
+        slotEl.setAttribute('aria-label', `${sock.label} socket: ${part ? part.name : 'None'}. Activate to target this slot.`);
         slotEl.innerHTML = `
-          <span class="text-[9px] text-slate-400 uppercase font-mono-code truncate">${sock.label}</span>
-          <span class="text-[10px] text-amber-300 font-medium truncate mt-0.5">${part ? part.icon + ' ' + part.species : 'None'}</span>
+          <span class="text-[11px] text-slate-300 uppercase font-mono-code truncate">${sock.label}</span>
+          <span class="text-[11px] text-amber-300 font-medium truncate mt-0.5">${part ? part.icon + ' ' + part.species : 'None'}</span>
         `;
 
         slotEl.addEventListener('click', () => {
@@ -2908,14 +2982,22 @@
           const cat = SOCKET_TO_CATEGORY[sock.key];
           if (state.selectedSocketKey && cat) {
             state.activeCategory = cat;
+            let activeTab = null;
             document.querySelectorAll('.cat-tab').forEach(t => {
-              t.className = t.dataset.cat === state.activeCategory
+              const isMatch = t.dataset.cat === state.activeCategory;
+              if (isMatch) activeTab = t;
+              t.className = isMatch
                 ? 'cat-tab px-2.5 py-1 rounded text-xs font-medium bg-amber-500 text-slate-950 shrink-0'
                 : 'cat-tab px-2.5 py-1 rounded text-xs font-medium bg-slate-800/90 text-slate-300 hover:text-white shrink-0';
             });
+            if (activeTab) setTablistSelection(document.getElementById('category-tabs'), activeTab);
             renderPartsGrid();
           }
           renderSocketDropzones();
+          if (typeof container.querySelector === 'function') {
+            const refreshed = container.querySelector(`[data-slot-key="${sock.key}"]`);
+            if (refreshed && typeof refreshed.focus === 'function') refreshed.focus();
+          }
         });
         slotEl.addEventListener('dragover', (e) => {
           e.preventDefault();
@@ -2934,6 +3016,11 @@
 
         container.appendChild(slotEl);
       });
+
+      if (focusedSlotKey && typeof container.querySelector === 'function') {
+        const refreshed = container.querySelector(`[data-slot-key="${focusedSlotKey}"]`);
+        if (refreshed && typeof refreshed.focus === 'function') refreshed.focus();
+      }
     }
 
     function initBoneInspectorUI() {
@@ -2955,12 +3042,24 @@
         if (b.name === state.selectedBone) opt.selected = true;
         sel.appendChild(opt);
 
-        const row = document.createElement('button');
-        row.type = 'button';
+        const row = document.createElement('div');
+        row.setAttribute('role', 'button');
+        row.tabIndex = 0;
+        row.setAttribute('aria-pressed', b.name === state.selectedBone ? 'true' : 'false');
         row.dataset.bone = b.name;
-        row.className = `bone-row w-full text-left px-2 py-1 rounded flex items-center justify-between transition ${b.name === state.selectedBone ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40' : 'hover:bg-slate-800 text-slate-300'}`;
-        row.innerHTML = `<span>🦴 ${b.name}</span><span class="text-[10px] text-slate-500">${b.parent || 'Origin'}</span>`;
-        row.addEventListener('click', () => selectBoneInUI(b.name));
+        row.className = `bone-row w-full text-left px-2 py-1 rounded flex items-center justify-between transition cursor-pointer ${b.name === state.selectedBone ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40' : 'hover:bg-slate-800 text-slate-300'}`;
+        row.innerHTML = `<span class="selectable-text">🦴 ${b.name}</span><span class="text-[11px] text-slate-300 selectable-text">${b.parent || 'Origin'}</span>`;
+        row.addEventListener('click', () => {
+          const selection = typeof window.getSelection === 'function' ? window.getSelection() : null;
+          if (selection && selection.toString().length > 0) return;
+          selectBoneInUI(b.name);
+        });
+        row.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            selectBoneInUI(b.name);
+          }
+        });
         tree.appendChild(row);
       });
     }
@@ -2976,10 +3075,14 @@
       document.getElementById('val-bone-rx').textContent = `${offset.rx}°`;
       document.getElementById('val-bone-ry').textContent = `${offset.ry}°`;
       document.getElementById('val-bone-rz').textContent = `${offset.rz}°`;
+      setSliderAriaValue('rng-bone-rx', `${offset.rx}°`);
+      setSliderAriaValue('rng-bone-ry', `${offset.ry}°`);
+      setSliderAriaValue('rng-bone-rz', `${offset.rz}°`);
 
       document.querySelectorAll('.bone-row').forEach(btn => {
         const active = btn.dataset.bone === boneName;
-        btn.className = `bone-row w-full text-left px-2 py-1 rounded flex items-center justify-between transition ${active ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40' : 'hover:bg-slate-800 text-slate-300'}`;
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+        btn.className = `bone-row w-full text-left px-2 py-1 rounded flex items-center justify-between transition cursor-pointer ${active ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40' : 'hover:bg-slate-800 text-slate-300'}`;
       });
 
       updateBoneOverlayVisibility();
@@ -2989,6 +3092,8 @@
     function updateBaseBodyButtons() {
       document.querySelectorAll('.base-body-btn').forEach(btn => {
         const active = btn.dataset.base === state.baseBody;
+        btn.setAttribute('aria-selected', active ? 'true' : 'false');
+        btn.tabIndex = active ? 0 : -1;
         btn.className = active
           ? 'base-body-btn py-1 px-1.5 rounded text-[11px] font-medium bg-cyan-500/20 text-cyan-200 border border-cyan-400/60 transition'
           : 'base-body-btn py-1 px-1.5 rounded text-[11px] font-medium bg-slate-800 text-slate-300 border border-slate-700 hover:border-cyan-400/40 transition';
@@ -2998,6 +3103,7 @@
     function updateSpeciesButtons() {
       document.querySelectorAll('.species-btn').forEach(btn => {
         const isCurrent = btn.dataset.species === state.activeSpecies;
+        btn.setAttribute('aria-pressed', isCurrent ? 'true' : 'false');
         btn.className = isCurrent
           ? 'species-btn px-2.5 py-1 rounded-md text-xs font-medium bg-amber-500/20 text-amber-300 border border-amber-400/50 hover:bg-amber-500/30 transition'
           : 'species-btn px-2.5 py-1 rounded-md text-xs font-medium bg-slate-800/80 text-slate-300 border border-slate-700 hover:border-amber-400/40 transition';
@@ -3026,7 +3132,7 @@
       renderSocketDropzones();
       if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
 
-      if (scene) setViewportStatus('ready', `32-Bone LBS Rig Ready — ${preset.label}`);
+      if (scene) setViewportStatus('ready', `36-Bone Rig Ready — ${preset.label}`);
       showToast(`🧬 Loaded ${preset.label} (${BASE_BODY_PROFILES[state.baseBody].name.split(' ')[0]})`, {
         actionLabel: 'Undo',
         onAction: () => { if (window.__AFHistory) window.__AFHistory.undo(); }
@@ -3056,24 +3162,30 @@
       ['height', 'torso', 'shoulders', 'muzzle', 'ears', 'limbs', 'tail', 'wings'].forEach(m => {
         const rng = document.getElementById('rng-morph-' + m);
         const val = document.getElementById('val-morph-' + m);
+        const text = Number(state.morphs[m]).toFixed(2) + 'x';
         if (rng) rng.value = state.morphs[m];
-        if (val) val.textContent = Number(state.morphs[m]).toFixed(2) + 'x';
+        if (val) val.textContent = text;
+        setSliderAriaValue('rng-morph-' + m, text);
       });
 
       ['width', 'height', 'muzzleWidth', 'muzzleHeight', 'jawWidth', 'cheek', 'brow'].forEach(k => {
         const domId = k === 'muzzleWidth' ? 'muzzle-width' : k === 'muzzleHeight' ? 'muzzle-height' : k === 'jawWidth' ? 'jaw-width' : k;
         const rng = document.getElementById('rng-head-' + domId);
         const val = document.getElementById('val-head-' + domId);
+        const text = Number(state.headShape[k]).toFixed(2) + 'x';
         if (rng) rng.value = state.headShape[k];
-        if (val) val.textContent = Number(state.headShape[k]).toFixed(2) + 'x';
+        if (val) val.textContent = text;
+        setSliderAriaValue('rng-head-' + domId, text);
       });
 
-      // Sync BodySlide .OSD Sliders
+      // Sync Torso & Muscle Sculpting Sliders
       ['samson', 'samuel', 'samael', 'glutes', 'traps', 'meaner'].forEach(k => {
         const rng = document.getElementById('rng-bsd-' + k);
         const val = document.getElementById('val-bsd-' + k);
+        const text = `${state.bodyslide[k]}%`;
         if (rng) rng.value = state.bodyslide[k];
-        if (val) val.textContent = `${state.bodyslide[k]}%`;
+        if (val) val.textContent = text;
+        setSliderAriaValue('rng-bsd-' + k, text);
       });
 
       // Sync Procedural Pose Drivers
@@ -3089,20 +3201,38 @@
         if (val) val.textContent = `${state.drivers[d.key]}%`;
       });
 
-      // Sync SoS Sliders
+      // Sync Pelvic Sliders
       document.getElementById('sel-pelvis-addon').value = state.equipped.pelvis || 'pelvis_smooth';
       document.getElementById('rng-sos-length').value = state.sos.length;
       document.getElementById('val-sos-length').textContent = state.sos.length.toFixed(2) + 'x';
+      setSliderAriaValue('rng-sos-length', state.sos.length.toFixed(2) + 'x');
       document.getElementById('rng-sos-girth').value = state.sos.girth;
       document.getElementById('val-sos-girth').textContent = state.sos.girth.toFixed(2) + 'x';
+      setSliderAriaValue('rng-sos-girth', state.sos.girth.toFixed(2) + 'x');
       document.getElementById('rng-sos-knot').value = state.sos.knot;
       document.getElementById('val-sos-knot').textContent = `${state.sos.knot}%`;
+      setSliderAriaValue('rng-sos-knot', `${state.sos.knot}%`);
       document.getElementById('rng-sos-lift').value = state.sos.lift;
       document.getElementById('val-sos-lift').textContent = `${state.sos.lift}°`;
+      setSliderAriaValue('rng-sos-lift', `${state.sos.lift}°`);
       document.getElementById('rng-sos-curve').value = state.sos.curve;
       document.getElementById('val-sos-curve').textContent = `${state.sos.curve}°`;
+      setSliderAriaValue('rng-sos-curve', `${state.sos.curve}°`);
       document.getElementById('rng-sos-scrot').value = state.sos.scrot;
       document.getElementById('val-sos-scrot').textContent = state.sos.scrot.toFixed(2) + 'x';
+      setSliderAriaValue('rng-sos-scrot', state.sos.scrot.toFixed(2) + 'x');
+
+      // Sync Drivers, Weight Falloff & Anim Speed aria-valuetext
+      setSliderAriaValue('rng-jaw-open', `${state.drivers.jawOpen}%`);
+      setSliderAriaValue('rng-ear-perk', `${state.drivers.earPerk}%`);
+      setSliderAriaValue('rng-wing-spread', `${state.drivers.wingSpread}%`);
+      setSliderAriaValue('rng-tail-curl', `${state.drivers.tailCurl}%`);
+      setSliderAriaValue('rng-weight-falloff', state.weightFalloffSigma.toFixed(2));
+      setSliderAriaValue('rng-anim-speed', state.animSpeed.toFixed(1) + 'x');
+      const offset = state.manualBoneOffsets[state.selectedBone] || { rx: 0, ry: 0, rz: 0 };
+      setSliderAriaValue('rng-bone-rx', `${offset.rx}°`);
+      setSliderAriaValue('rng-bone-ry', `${offset.ry}°`);
+      setSliderAriaValue('rng-bone-rz', `${offset.rz}°`);
       if (state.selectedBone && document.getElementById('sel-bone')) {
         selectBoneInUI(state.selectedBone);
       }
@@ -3119,8 +3249,8 @@
       if (badge) {
         badge.textContent = enabled ? 'ADULT' : 'SFW';
         badge.className = enabled
-          ? 'text-[9px] font-mono-code px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30'
-          : 'text-[9px] font-mono-code px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30';
+          ? 'text-[11px] font-mono-code px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30'
+          : 'text-[11px] font-mono-code px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30';
       }
       const sosPanel = document.getElementById('sos-controls-panel');
       if (sosPanel) sosPanel.classList.toggle('hidden', !enabled);
@@ -3169,6 +3299,27 @@
     }
 
     function bindUIEvents() {
+      setupTablistKeyboard(document.getElementById('base-body-tabs'));
+      setupTablistKeyboard(document.getElementById('category-tabs'));
+      setupTablistKeyboard(document.getElementById('anim-tabs'));
+      setupTablistKeyboard(document.getElementById('inspector-tabs'));
+
+      const renderCanvasEl = document.getElementById('renderCanvas');
+      if (renderCanvasEl && typeof renderCanvasEl.addEventListener === 'function') {
+        renderCanvasEl.addEventListener('pointerdown', () => {
+          if (document.body && document.body.classList) document.body.classList.add('af-dragging');
+        });
+      }
+      const clearDragging = () => {
+        if (document.body && document.body.classList) document.body.classList.remove('af-dragging');
+      };
+      if (typeof window.addEventListener === 'function') {
+        window.addEventListener('pointerup', clearDragging);
+        window.addEventListener('pointercancel', clearDragging);
+        window.addEventListener('dragend', clearDragging);
+        window.addEventListener('drop', clearDragging);
+      }
+
       const adultChk = document.getElementById('chk-adult-content');
       if (adultChk) {
         adultChk.addEventListener('change', (e) => {
@@ -3187,7 +3338,7 @@
           rebuildAvatarGeometry();
           if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
           const profile = BASE_BODY_PROFILES[state.baseBody];
-          if (scene) setViewportStatus('ready', `Base Topology: ${profile.name}`);
+          if (scene) setViewportStatus('ready', `Base Proportions: ${profile.name}`);
           showToast(`📐 Applied ${profile.name}`);
         });
       });
@@ -3230,6 +3381,7 @@
       document.querySelectorAll('.cat-tab').forEach(tab => {
         tab.addEventListener('click', () => {
           state.activeCategory = tab.dataset.cat;
+          setTablistSelection(document.getElementById('category-tabs'), tab);
           document.querySelectorAll('.cat-tab').forEach(t => {
             t.className = t.dataset.cat === state.activeCategory
               ? 'cat-tab px-2.5 py-1 rounded text-xs font-medium bg-amber-500 text-slate-950 shrink-0'
@@ -3270,6 +3422,7 @@
       document.querySelectorAll('.anim-btn').forEach(btn => {
         btn.addEventListener('click', () => {
           state.animMode = btn.dataset.anim;
+          setTablistSelection(document.getElementById('anim-tabs'), btn);
           document.querySelectorAll('.anim-btn').forEach(b => {
             b.className = b.dataset.anim === state.animMode
               ? 'anim-btn px-2 py-1 rounded text-xs font-medium bg-amber-500 text-slate-950 transition'
@@ -3282,13 +3435,16 @@
 
       document.getElementById('rng-anim-speed').addEventListener('input', (e) => {
         state.animSpeed = parseFloat(e.target.value);
-        document.getElementById('lbl-anim-speed').textContent = state.animSpeed.toFixed(1) + 'x';
+        const text = state.animSpeed.toFixed(1) + 'x';
+        document.getElementById('lbl-anim-speed').textContent = text;
+        setSliderAriaValue('rng-anim-speed', text);
       });
 
       // Skin Weight Heatmap Toggle & Falloff Envelope Slider
       document.getElementById('btn-toggle-weights').addEventListener('click', (e) => {
         state.showWeightHeatmap = !state.showWeightHeatmap;
         e.currentTarget.textContent = `🔥 Skin Weights: ${state.showWeightHeatmap ? 'ON' : 'OFF'}`;
+        e.currentTarget.setAttribute('aria-pressed', state.showWeightHeatmap ? 'true' : 'false');
         document.getElementById('weight-legend-banner').classList.toggle('hidden', !state.showWeightHeatmap);
         refreshSkinWeightHeatmapView();
       });
@@ -3296,24 +3452,28 @@
       document.getElementById('rng-weight-falloff').addEventListener('input', (e) => {
         state.weightFalloffSigma = parseFloat(e.target.value);
         document.getElementById('val-weight-falloff').textContent = state.weightFalloffSigma.toFixed(2) + 'σ';
+        setSliderAriaValue('rng-weight-falloff', state.weightFalloffSigma.toFixed(2));
         scheduleAvatarUpdate({ skinWeights: true });
       });
 
       document.getElementById('btn-toggle-smoothing').addEventListener('click', (e) => {
         state.highSubD = !state.highSubD;
-        e.currentTarget.textContent = `✨ SubD Loft: ${state.highSubD ? 'HIGH' : 'BASE'}`;
+        e.currentTarget.textContent = `✨ Mesh Detail: ${state.highSubD ? 'HIGH' : 'BASE'}`;
+        e.currentTarget.setAttribute('aria-pressed', state.highSubD ? 'true' : 'false');
         rebuildAvatarGeometry();
       });
 
       document.getElementById('btn-toggle-skeleton').addEventListener('click', (e) => {
         state.showSkeleton = !state.showSkeleton;
         e.currentTarget.textContent = `🦴 Skeleton Overlay: ${state.showSkeleton ? 'ON' : 'OFF'}`;
+        e.currentTarget.setAttribute('aria-pressed', state.showSkeleton ? 'true' : 'false');
         updateBoneOverlayVisibility();
       });
 
       document.getElementById('btn-toggle-wireframe').addEventListener('click', (e) => {
         state.wireframe = !state.wireframe;
         e.currentTarget.classList.toggle('border-amber-400', state.wireframe);
+        e.currentTarget.setAttribute('aria-pressed', state.wireframe ? 'true' : 'false');
         updateMaterialsFromState();
       });
 
@@ -3335,6 +3495,7 @@
       document.querySelectorAll('.rtab-btn').forEach(btn => {
         btn.addEventListener('click', () => {
           const target = btn.dataset.rtab;
+          setTablistSelection(document.getElementById('inspector-tabs'), btn);
           ['rig', 'morphs', 'materials'].forEach(k => {
             document.getElementById('rtab-content-' + k).classList.toggle('hidden', k !== target);
           });
@@ -3355,7 +3516,9 @@
           if (window.__AFHistory) window.__AFHistory.scheduleGesture(`Rotate ${state.selectedBone}`);
           const val = parseFloat(e.target.value);
           state.manualBoneOffsets[state.selectedBone][axis] = val;
-          document.getElementById('val-bone-' + axis).textContent = `${val}°`;
+          const text = `${val}°`;
+          document.getElementById('val-bone-' + axis).textContent = text;
+          setSliderAriaValue('rng-bone-' + axis, text);
           if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
         });
       });
@@ -3378,7 +3541,7 @@
         });
         selectBoneInUI(state.selectedBone);
         if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
-        showToast('🦴 Reset all 32 bones to rest pose', {
+        showToast('🦴 Reset all 36 bones to rest pose', {
           actionLabel: 'Undo',
           onAction: () => { if (window.__AFHistory) window.__AFHistory.undo(); }
         });
@@ -3394,7 +3557,9 @@
         document.getElementById('rng-' + d.id).addEventListener('input', (e) => {
           if (window.__AFHistory) window.__AFHistory.scheduleGesture(`Driver ${d.key}`);
           state.drivers[d.key] = parseFloat(e.target.value);
-          document.getElementById('val-' + d.id).textContent = `${state.drivers[d.key]}%`;
+          const text = `${state.drivers[d.key]}%`;
+          document.getElementById('val-' + d.id).textContent = text;
+          setSliderAriaValue('rng-' + d.id, text);
           if (d.key === 'jawOpen') updateFangVisibility();
           if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
         });
@@ -3406,7 +3571,9 @@
         el.addEventListener('input', (e) => {
           if (window.__AFHistory) window.__AFHistory.scheduleGesture(`Head ${key}`);
           state.headShape[key] = parseFloat(e.target.value);
-          document.getElementById('val-head-' + k).textContent = state.headShape[key].toFixed(2) + 'x';
+          const text = state.headShape[key].toFixed(2) + 'x';
+          document.getElementById('val-head-' + k).textContent = text;
+          setSliderAriaValue('rng-head-' + k, text);
           if (window.AFStudioLoader) window.AFStudioLoader.applyLiveSliders();
           else scheduleAvatarUpdate({ slots: ['head'] });
           if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
@@ -3445,7 +3612,9 @@
         el.addEventListener('input', (e) => {
           if (window.__AFHistory) window.__AFHistory.scheduleGesture(`Morph ${m}`);
           state.morphs[m] = parseFloat(e.target.value);
-          document.getElementById('val-morph-' + m).textContent = state.morphs[m].toFixed(2) + 'x';
+          const text = state.morphs[m].toFixed(2) + 'x';
+          document.getElementById('val-morph-' + m).textContent = text;
+          setSliderAriaValue('rng-morph-' + m, text);
           if (window.AFStudioLoader) window.AFStudioLoader.applyLiveSliders();
           else scheduleAvatarUpdate(MORPH_DIRTY_MAP[m]);
           if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
@@ -3453,7 +3622,7 @@
         el.addEventListener('change', () => { flushPendingAvatarUpdates(); rebuildShellFur(); });
       });
 
-      // BodySlide .OSD Sliders — live coupled morph target influences (zero mesh rebuilds)
+      // Torso & Muscle Sculpting Sliders — live coupled morph target influences (zero mesh rebuilds)
       const BODYSLIDE_DIRTY_MAP = {
         samson: { rigPose: true, slots: ['torso', 'armL', 'armR', 'legL', 'legR'] },
         samuel: { rigPose: true, slots: ['torso', 'legL', 'legR'] },
@@ -3467,7 +3636,9 @@
         el.addEventListener('input', (e) => {
           if (window.__AFHistory) window.__AFHistory.scheduleGesture(`BodySlide ${k}`);
           state.bodyslide[k] = parseFloat(e.target.value);
-          document.getElementById('val-bsd-' + k).textContent = `${state.bodyslide[k]}%`;
+          const text = `${state.bodyslide[k]}%`;
+          document.getElementById('val-bsd-' + k).textContent = text;
+          setSliderAriaValue('rng-bsd-' + k, text);
           if (window.AFStudioLoader) window.AFStudioLoader.applyLiveSliders();
           else scheduleAvatarUpdate(BODYSLIDE_DIRTY_MAP[k]);
           if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
@@ -3475,7 +3646,7 @@
         el.addEventListener('change', () => { flushPendingAvatarUpdates(); rebuildShellFur(); });
       });
 
-      // SoS / XPMSE Pelvic Chain Controls
+      // Pelvic Anatomy Sliders
       document.getElementById('sel-pelvis-addon').addEventListener('change', (e) => {
         equipPart(e.target.value, 'pelvis');
       });
@@ -3483,7 +3654,9 @@
       document.getElementById('rng-sos-length').addEventListener('input', (e) => {
         if (window.__AFHistory) window.__AFHistory.scheduleGesture('SoS Length');
         state.sos.length = parseFloat(e.target.value);
-        document.getElementById('val-sos-length').textContent = state.sos.length.toFixed(2) + 'x';
+        const text = state.sos.length.toFixed(2) + 'x';
+        document.getElementById('val-sos-length').textContent = text;
+        setSliderAriaValue('rng-sos-length', text);
         scheduleAvatarUpdate({ rigPose: true, slots: ['pelvis'] });
         if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
       });
@@ -3491,7 +3664,9 @@
       document.getElementById('rng-sos-girth').addEventListener('input', (e) => {
         if (window.__AFHistory) window.__AFHistory.scheduleGesture('SoS Girth');
         state.sos.girth = parseFloat(e.target.value);
-        document.getElementById('val-sos-girth').textContent = state.sos.girth.toFixed(2) + 'x';
+        const text = state.sos.girth.toFixed(2) + 'x';
+        document.getElementById('val-sos-girth').textContent = text;
+        setSliderAriaValue('rng-sos-girth', text);
         if (state.equipped.pelvis && state.equipped.pelvis !== 'pelvis_smooth') {
           scheduleAvatarUpdate({ slots: ['pelvis'] });
         }
@@ -3501,7 +3676,9 @@
       document.getElementById('rng-sos-knot').addEventListener('input', (e) => {
         if (window.__AFHistory) window.__AFHistory.scheduleGesture('SoS Knot');
         state.sos.knot = parseFloat(e.target.value);
-        document.getElementById('val-sos-knot').textContent = `${state.sos.knot}%`;
+        const text = `${state.sos.knot}%`;
+        document.getElementById('val-sos-knot').textContent = text;
+        setSliderAriaValue('rng-sos-knot', text);
         if (state.equipped.pelvis && state.equipped.pelvis !== 'pelvis_smooth') {
           scheduleAvatarUpdate({ slots: ['pelvis'] });
         }
@@ -3511,21 +3688,27 @@
       document.getElementById('rng-sos-lift').addEventListener('input', (e) => {
         if (window.__AFHistory) window.__AFHistory.scheduleGesture('SoS Lift');
         state.sos.lift = parseFloat(e.target.value);
-        document.getElementById('val-sos-lift').textContent = `${state.sos.lift}°`;
+        const text = `${state.sos.lift}°`;
+        document.getElementById('val-sos-lift').textContent = text;
+        setSliderAriaValue('rng-sos-lift', text);
         if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
       });
 
       document.getElementById('rng-sos-curve').addEventListener('input', (e) => {
         if (window.__AFHistory) window.__AFHistory.scheduleGesture('SoS Curve');
         state.sos.curve = parseFloat(e.target.value);
-        document.getElementById('val-sos-curve').textContent = `${state.sos.curve}°`;
+        const text = `${state.sos.curve}°`;
+        document.getElementById('val-sos-curve').textContent = text;
+        setSliderAriaValue('rng-sos-curve', text);
         if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
       });
 
       document.getElementById('rng-sos-scrot').addEventListener('input', (e) => {
         if (window.__AFHistory) window.__AFHistory.scheduleGesture('SoS Scrot');
         state.sos.scrot = parseFloat(e.target.value);
-        document.getElementById('val-sos-scrot').textContent = state.sos.scrot.toFixed(2) + 'x';
+        const text = state.sos.scrot.toFixed(2) + 'x';
+        document.getElementById('val-sos-scrot').textContent = text;
+        setSliderAriaValue('rng-sos-scrot', text);
         scheduleAvatarUpdate({ rigPose: true, slots: ['pelvis'] });
         if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
       });

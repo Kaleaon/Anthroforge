@@ -65,10 +65,9 @@ from .geometry import (
     compose_body_fields,
     compose_head_fields,
     count_flips,
-    degenerate_face_mask,
     export_positions,
     face_normals,
-    face_normals_and_degenerate_mask,
+    face_normals_and_degeneracy,
     get_rest_mesh_metrics,
     load_instance,
     signed_volume,
@@ -1455,26 +1454,22 @@ def build_character(
             code=EXPORT_VALIDATION,
             recovery="Check slider values and target instances for non-finite coordinates.",
         )
-    body_rest_m = get_rest_mesh_metrics(base.positions, base.triangles)
-    body_def_normals, body_def_dmask, body_def_cross = face_normals_and_degenerate_mask(
+    deformed_normals, body_def_dmask, body_def_cross = face_normals_and_degeneracy(
         positions, base.triangles, return_cross=True
     )
-    base_degenerate_faces = body_rest_m["degen_count"]
+    base_degenerate_faces = base.degenerate_faces
     degenerate_faces = int(body_def_dmask.sum())
-    new_degenerate_faces = int((body_def_dmask & ~body_rest_m["degen_mask"]).sum())
+    new_degenerate_faces = int((body_def_dmask & ~base.degenerate_face_mask).sum())
     if head_res is not None:
         base_degenerate_faces += head_res.base_degenerate_faces
         degenerate_faces += head_res.degenerate_faces
         new_degenerate_faces += head_res.new_degenerate_faces
 
-    dots = np.einsum(
-        "ij,ij->i",
-        body_rest_m["normals"],
-        body_def_normals,
-    )
-    body_dots = dots[base.body_face_mask]
-    flips_body = int((body_dots < 0).sum())
-    flips_body_all = int((dots < 0).sum())
+    dots = np.einsum("ij,ij->i", base.face_normals, deformed_normals)
+    body_mask = base.body_face_mask
+    body_dots = dots[body_mask]
+    flips_body = count_flips(base.positions, positions, base.triangles, body_mask, dots=dots)
+    flips_body_all = count_flips(base.positions, positions, base.triangles, dots=dots)
     flips_head = head_res.flips_surface if head_res is not None else 0
     flips_all = flips_body_all + (head_res.flips_all if head_res is not None else 0)
     min_body_dot = float(body_dots.min()) if len(body_dots) else None
@@ -1485,7 +1480,7 @@ def build_character(
     # export_positions permutes (x, y, z) -> (x, z, y) with det = -1, so
     # (P a) x (P b) = -P (a x b). Reuse body_def_cross for signed_volume & vertex normals.
     body_def_cross_yup = -body_def_cross[:, [0, 2, 1]]
-    body_tris = base.triangles[base.body_face_mask]
+    body_tris = base.triangles[body_mask]
     body_volume_m3 = (
         signed_volume(
             pos_yup_unscaled,
@@ -1759,11 +1754,17 @@ def build_character(
                     convert_frame1=False,
                 )
         else:
+            canonical_normals = compute_vertex_normals(
+                export_pos_yup,
+                base.triangles,
+                face_cross=body_def_cross_yup if export_pos_yup is pos_yup else None,
+            )
             export_tris = clean_nondegenerate_triangles(export_pos_yup, base.triangles)
             glb = write_glb(
                 out_path,
                 export_pos_yup,
                 export_tris,
+                normals=canonical_normals,
                 skin=skin_dict,
                 morph_targets=glb_morph_targets,
                 morph_weights=glb_morph_weights,

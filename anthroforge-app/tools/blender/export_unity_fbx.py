@@ -16,10 +16,15 @@ from __future__ import annotations
 
 import argparse
 import json
+import struct
 import sys
 from pathlib import Path
+try:
+    import bpy
+except ImportError:  # pragma: no cover - outside Blender
+    bpy = None
 
-import bpy
+LEGACY_BONE_PREFIX = "bone_"
 
 # Legacy AnthroForge -> canonical Unity/VRM 54-Humanoid bone rename map.
 # Canonical joint names are preserved 1:1 when already present.
@@ -166,6 +171,60 @@ HUMANOID_54_BONES = (
 )
 
 
+def read_glb_json(path: Path) -> dict | None:
+    """Return the parsed glTF JSON chunk of a GLB file, or None if unavailable."""
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return None
+    if len(data) < 20:
+        return None
+    magic, version, _ = struct.unpack_from("<III", data, 0)
+    if magic != 0x46546C67 or version != 2:
+        return None
+    chunk_len, chunk_type = struct.unpack_from("<II", data, 12)
+    if chunk_type != 0x4E4F534A or 20 + chunk_len > len(data):
+        return None
+    try:
+        return json.loads(data[20:20 + chunk_len].decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None
+
+
+def describe_unskinned_glb_error(source: Path, armature_count: int) -> str:
+    """Return an actionable error message when the GLB does not contain one armature."""
+    if armature_count != 0:
+        return f"Expected exactly one armature in GLB; found {armature_count}."
+    gltf = read_glb_json(source) or {}
+    asset = gltf.get("asset") if isinstance(gltf.get("asset"), dict) else {}
+    extras = asset.get("extras") if isinstance(asset.get("extras"), dict) else {}
+    generator = str(asset.get("generator") or "")
+    is_unskinned_core = extras.get("rigged") is False or generator.startswith("AnthroForge core.")
+    if is_unskinned_core:
+        return (
+            "Input GLB is an unskinned static mesh from AnthroForge Core "
+            "(asset.extras.rigged=false, 0 armatures/skins) and cannot be converted directly "
+            "to a rigged Unity/VRChat FBX. Recovery: export a rigged 36-bone GLB from the web "
+            "studio (anthroforge-v2/anthroforge_3d_pro_v2.html or anthroforge-app/telegram-miniapp/index.html), "
+            "or rig the mesh with an armature in Blender first."
+        )
+    return (
+        "Expected exactly one armature in GLB; found 0 (unskinned static mesh). "
+        "Export a rigged 36-bone GLB from the web studio or rig the mesh in Blender first."
+    )
+
+
+def legacy_bone_strip_map(source_names: set[str]) -> dict[str, str]:
+    """Build a rename map stripping optional legacy 'bone_' prefixes without collisions."""
+    strip_map: dict[str, str] = {}
+    for name in sorted(source_names):
+        if name.startswith(LEGACY_BONE_PREFIX):
+            stripped = name[len(LEGACY_BONE_PREFIX):]
+            if stripped and stripped not in source_names and stripped not in strip_map.values():
+                strip_map[name] = stripped
+    return strip_map
+
+
 def strip_genital_weights_on_mesh(
     obj,
     genital_names: tuple[str, ...] = GENITAL_BONES,
@@ -296,6 +355,8 @@ def _count_mesh_tris(mesh_obj) -> int:
 
 
 def main():
+    if bpy is None:
+        raise RuntimeError("export_unity_fbx.py must be run inside Blender (bpy unavailable).")
     args = parse_args()
     source, output = args.input.expanduser().resolve(), args.output.expanduser().resolve()
     if not source.is_file():
@@ -311,17 +372,33 @@ def main():
     armatures = [o for o in imported if o.type == "ARMATURE"]
     meshes = [o for o in imported if o.type == "MESH"]
     if len(armatures) != 1:
-        raise RuntimeError(f"Expected exactly one armature in GLB; found {len(armatures)}.")
+        raise RuntimeError(describe_unskinned_glb_error(source, len(armatures)))
     if not meshes:
         raise RuntimeError("GLB contains no mesh objects.")
     armature = armatures[0]
     # 1. Strip any legacy 'bone_' prefix, strip residual genital bones on SFW exports,
     #    and normalize legacy names -> canonical 54-Humanoid
-    _strip_bone_prefix(armature, meshes)
+    source_names = {b.name for b in armature.data.bones}
+    legacy_strip = legacy_bone_strip_map(source_names)
+    if legacy_strip:
+        for obj in meshes:
+            for old, new in legacy_strip.items():
+                group = obj.vertex_groups.get(old)
+                if group:
+                    group.name = new
+        for bone in armature.data.bones:
+            if bone.name in legacy_strip:
+                bone.name = "__AF_LEGACY__" + bone.name
+        for old, new in legacy_strip.items():
+            bone = armature.data.bones.get("__AF_LEGACY__" + old)
+            if bone:
+                bone.name = new
+        source_names = {b.name for b in armature.data.bones}
     stripped_genital_bones: list[str] = []
     if not args.adult_content:
         stripped_genital_bones = strip_genital_bones_from_armature(armature, meshes, bpy_mod=bpy)
-    source_names = {b.name for b in armature.data.bones}
+        if stripped_genital_bones:
+            source_names = {b.name for b in armature.data.bones}
     active_renames = {
         old: new for old, new in BONE_RENAME.items()
         if old in source_names and old != new and new not in source_names
@@ -339,7 +416,6 @@ def main():
             bone = armature.data.bones.get("__AF_TMP__" + old)
             if bone:
                 bone.name = new
-
     final_names = {b.name for b in armature.data.bones}
     genital_present = sorted(final_names & set(GENITAL_BONES))
     if not args.adult_content and genital_present:
@@ -432,6 +508,7 @@ def main():
         "head_blendshapes": head_morphs,
         "body_blendshapes": body_morphs,
         "mapped_bones": BONE_RENAME,
+        "legacy_bone_prefix_stripped": bool(legacy_strip),
         "adult_content_enabled": bool(args.adult_content),
         "stripped_genital_bones": stripped_genital_bones,
         "genital_bones_present": genital_present,
