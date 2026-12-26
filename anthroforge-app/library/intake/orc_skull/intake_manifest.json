@@ -1,0 +1,62 @@
+{
+  "format": "anthroforge.intake_manifest",
+  "version": 1,
+  "pack_name": "orc_skull",
+  "slug": "orc_skull",
+  "part_id": "intake.skull.orc_skull",
+  "formats_found": {
+    ".txt": 1,
+    ".gltf": 1
+  },
+  "supported_mesh_files": [
+    "scene.gltf"
+  ],
+  "unsupported_files_count": 0,
+  "chunk_manifests": [
+    {
+      "manifest": "scene.bin.CHUNKS.json",
+      "original_name": "scene.bin",
+      "expected_size": 48182416,
+      "expected_sha256": "e5943c656e23f0cd93588b457d25a21d6dabcc91d612383fd73d2c9719f699a6",
+      "chunk_count": 2,
+      "verified": true,
+      "error": null
+    }
+  ],
+  "license": {
+    "tier": "build",
+    "license_type": "CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)",
+    "redistribution_allowed": true,
+    "source_files": [
+      "license.txt"
+    ],
+    "title": "Orc Skull",
+    "source_url": "https://sketchfab.com/3d-models/orc-skull-f573ca3eb84246d1aa2f5caf763a4dff",
+    "author": "DynoRyno (https://sketchfab.com/DynoRyno)",
+    "requirements": "Author must be credited. Commercial use is allowed."
+  },
+  "primary_mesh": "scene.gltf",
+  "original_vertices": 1598904,
+  "original_triangles": 799388,
+  "compiled_vertices": 4500,
+  "compiled_triangles": 1500,
+  "unit_normalization": {
+    "detected_units": "decimetres",
+    "scale_applied": 0.026346,
+    "axis_convention": "glTF Y-up metres (+Y up, grounded y=0, centered XZ)",
+    "source_max_extent": 10.6278,
+    "normalized_bbox_m": [
+      0.2291,
+      0.2697,
+      0.28
+    ]
+  },
+  "warnings": [],
+  "artifacts": {
+    "part_manifest": "part.json",
+    "lod0_glb": "lod0.glb",
+    "lod0_bytes": 235860,
+    "lod0_sha256": "fdfb055548e464364c510cee4bb98dc87a6abdac320a9ee5c30b2df0fcb95cff",
+    "primary_source_sha256": "56b66b1b5ba1fa3a409cb15296615ae5e50cbaf05c2d4a73c12703e27376cec0"
+  }
+}
