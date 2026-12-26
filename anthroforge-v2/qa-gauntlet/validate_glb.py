@@ -144,41 +144,88 @@ def read_buffer_view(gltf, binbuf, bv_idx):
 def read_accessor(gltf, binbuf, idx):
     """Read an accessor into a numpy array shaped (count, ncomp)."""
     acc = gltf["accessors"][idx]
-    if "sparse" in acc:
-        raise GLBError(f"accessor {idx}: sparse accessors unsupported")
-    bv_idx = acc.get("bufferView")
-    if bv_idx is None:
-        # Draco-compressed or all-zeros accessor.
-        raise GLBError(f"accessor {idx}: no bufferView (draco?)")
-    bv = gltf["bufferViews"][bv_idx]
-    if bv.get("buffer", 0) != 0:
-        raise GLBError(f"accessor {idx}: external buffer (not a self-contained GLB)")
     dtype, dsize = COMP[acc["componentType"]]
     ncomp = NCOMP[acc["type"]]
     count = acc["count"]
-    start = bv.get("byteOffset", 0) + acc.get("byteOffset", 0)
-    stride = bv.get("byteStride")
     elem = dsize * ncomp
-    if stride is None or stride == elem:
-        end = start + elem * count
-        if end > len(binbuf):
-            raise GLBError(f"accessor {idx}: overruns BIN chunk")
-        arr = np.frombuffer(binbuf, dtype=dtype, count=count * ncomp,
-                            offset=start)
+    bv_idx = acc.get("bufferView")
+    sparse = acc.get("sparse")
+    if bv_idx is None:
+        if sparse is None:
+            # Draco-compressed or missing bufferView accessor.
+            raise GLBError(f"accessor {idx}: no bufferView (draco?)")
+        arr = np.zeros((count, ncomp), dtype=dtype)
     else:
-        # Interleaved: gather element by element via strided view.
-        if count == 0:
-            arr = np.empty(0, dtype=dtype)
+        bv = gltf["bufferViews"][bv_idx]
+        if bv.get("buffer", 0) != 0:
+            raise GLBError(f"accessor {idx}: external buffer (not a self-contained GLB)")
+        start = bv.get("byteOffset", 0) + acc.get("byteOffset", 0)
+        stride = bv.get("byteStride")
+        if stride is None or stride == elem:
+            end = start + elem * count
+            if end > len(binbuf):
+                raise GLBError(f"accessor {idx}: overruns BIN chunk")
+            arr = np.frombuffer(binbuf, dtype=dtype, count=count * ncomp,
+                                offset=start)
         else:
-            span = stride * (count - 1) + elem
-            if start + span > len(binbuf):
-                raise GLBError(f"accessor {idx}: overruns BIN chunk (strided)")
-            base = np.frombuffer(binbuf, dtype=np.uint8,
-                                 count=span, offset=start)
-            arr = np.lib.stride_tricks.as_strided(
-                base, shape=(count, elem), strides=(stride, 1))
-            arr = arr.copy().view(dtype).reshape(count * ncomp)
-    arr = arr.reshape(count, ncomp)
+            # Interleaved: gather element by element via strided view.
+            if count == 0:
+                arr = np.empty(0, dtype=dtype)
+            else:
+                span = stride * (count - 1) + elem
+                if start + span > len(binbuf):
+                    raise GLBError(f"accessor {idx}: overruns BIN chunk (strided)")
+                base = np.frombuffer(binbuf, dtype=np.uint8,
+                                     count=span, offset=start)
+                arr = np.lib.stride_tricks.as_strided(
+                    base, shape=(count, elem), strides=(stride, 1))
+                arr = arr.copy().view(dtype).reshape(count * ncomp)
+        arr = arr.reshape(count, ncomp)
+        if sparse is not None:
+            arr = arr.copy()
+
+    if sparse is not None:
+        sp_count = int(sparse.get("count", -1))
+        if sp_count < 0 or sp_count > count:
+            raise GLBError(f"accessor {idx}: invalid sparse count {sp_count} (count={count})")
+        if sp_count > 0:
+            sp_idx_obj = sparse.get("indices")
+            sp_val_obj = sparse.get("values")
+            if not isinstance(sp_idx_obj, dict) or not isinstance(sp_val_obj, dict):
+                raise GLBError(f"accessor {idx}: sparse missing indices or values")
+            idx_ct = sp_idx_obj.get("componentType")
+            if idx_ct not in (5121, 5123, 5125):
+                raise GLBError(f"accessor {idx}: unsupported sparse index componentType {idx_ct}")
+            idx_dtype, idx_dsize = COMP[idx_ct]
+            idx_bv_i = sp_idx_obj.get("bufferView")
+            val_bv_i = sp_val_obj.get("bufferView")
+            bvs = gltf.get("bufferViews", [])
+            if not isinstance(idx_bv_i, int) or not (0 <= idx_bv_i < len(bvs)):
+                raise GLBError(f"accessor {idx}: sparse indices bufferView out of range")
+            if not isinstance(val_bv_i, int) or not (0 <= val_bv_i < len(bvs)):
+                raise GLBError(f"accessor {idx}: sparse values bufferView out of range")
+            idx_bv = bvs[idx_bv_i]
+            val_bv = bvs[val_bv_i]
+            if idx_bv.get("buffer", 0) != 0 or val_bv.get("buffer", 0) != 0:
+                raise GLBError(f"accessor {idx}: sparse external buffer unsupported")
+            idx_off = sp_idx_obj.get("byteOffset", 0)
+            val_off = sp_val_obj.get("byteOffset", 0)
+            idx_start = idx_bv.get("byteOffset", 0) + idx_off
+            val_start = val_bv.get("byteOffset", 0) + val_off
+            idx_end = idx_start + idx_dsize * sp_count
+            val_end = val_start + elem * sp_count
+            if idx_off < 0 or idx_start < 0 or idx_end > len(binbuf) or idx_off + idx_dsize * sp_count > idx_bv["byteLength"]:
+                raise GLBError(f"accessor {idx}: sparse indices overrun bufferView/BIN chunk")
+            if val_off < 0 or val_start < 0 or val_end > len(binbuf) or val_off + elem * sp_count > val_bv["byteLength"]:
+                raise GLBError(f"accessor {idx}: sparse values overrun bufferView/BIN chunk")
+            sp_indices = np.frombuffer(binbuf, dtype=idx_dtype, count=sp_count, offset=idx_start)
+            if int(sp_indices.max()) >= count:
+                raise GLBError(f"accessor {idx}: sparse index {int(sp_indices.max())} >= count {count}")
+            sp_values = np.frombuffer(
+                binbuf, dtype=dtype, count=sp_count * ncomp, offset=val_start
+            ).reshape(sp_count, ncomp)
+            arr[sp_indices] = sp_values
+
     if acc.get("normalized"):
         info = np.iinfo(dtype) if np.issubdtype(dtype, np.integer) else None
         if info is not None:

@@ -270,14 +270,45 @@ print(json.dumps(out))
 
     function readAccessor(accIdx) {
       const acc = gltf.accessors[accIdx];
-      const bv = gltf.bufferViews[acc.bufferView];
-      const byteOff = binStart + (bv.byteOffset || 0) + (acc.byteOffset || 0);
       const ncomp = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4, MAT4: 16 }[acc.type];
       const len = acc.count * ncomp;
-      if (acc.componentType === 5126) return new Float32Array(buf.buffer, byteOff, len);
-      if (acc.componentType === 5125) return new Uint32Array(buf.buffer, byteOff, len);
-      if (acc.componentType === 5123) return new Uint16Array(buf.buffer, byteOff, len);
-      throw new Error(`Unsupported componentType ${acc.componentType}`);
+      const TypedArr =
+        acc.componentType === 5126 ? Float32Array :
+        acc.componentType === 5125 ? Uint32Array :
+        acc.componentType === 5123 ? Uint16Array :
+        acc.componentType === 5121 ? Uint8Array : null;
+      if (!TypedArr) throw new Error(`Unsupported componentType ${acc.componentType}`);
+      let out;
+      if (acc.bufferView !== undefined && acc.bufferView !== null) {
+        const bv = gltf.bufferViews[acc.bufferView];
+        const byteOff = binStart + (bv.byteOffset || 0) + (acc.byteOffset || 0);
+        out = new TypedArr(buf.buffer, byteOff, len);
+        if (acc.sparse) out = new TypedArr(out);
+      } else {
+        out = new TypedArr(len);
+      }
+      if (acc.sparse && acc.sparse.count > 0) {
+        const sp = acc.sparse;
+        const idxBv = gltf.bufferViews[sp.indices.bufferView];
+        const idxOff = binStart + (idxBv.byteOffset || 0) + (sp.indices.byteOffset || 0);
+        const IdxArr =
+          sp.indices.componentType === 5125 ? Uint32Array :
+          sp.indices.componentType === 5123 ? Uint16Array :
+          sp.indices.componentType === 5121 ? Uint8Array : null;
+        if (!IdxArr) throw new Error(`Unsupported sparse index componentType ${sp.indices.componentType}`);
+        const spIndices = new IdxArr(buf.buffer, idxOff, sp.count);
+        const valBv = gltf.bufferViews[sp.values.bufferView];
+        const valOff = binStart + (valBv.byteOffset || 0) + (sp.values.byteOffset || 0);
+        const spValues = new TypedArr(buf.buffer, valOff, sp.count * ncomp);
+        for (let i = 0; i < sp.count; i++) {
+          const dst = spIndices[i] * ncomp;
+          const src = i * ncomp;
+          for (let c = 0; c < ncomp; c++) {
+            out[dst + c] = spValues[src + c];
+          }
+        }
+      }
+      return out;
     }
 
     const mesh = gltf.meshes[0];

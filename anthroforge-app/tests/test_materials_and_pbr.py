@@ -487,17 +487,18 @@ def test_hm08_export_has_outward_normals_ccw_winding_and_anterior_markings(
             bin_blob, dtype="<f4", count=acc["count"] * cols, offset=off
         ).reshape(acc["count"], cols)
 
-    def read_u32(acc_idx: int) -> np.ndarray:
+    def read_indices(acc_idx: int) -> np.ndarray:
         acc = gltf["accessors"][acc_idx]
         bv = gltf["bufferViews"][acc["bufferView"]]
         off = bv.get("byteOffset", 0) + acc.get("byteOffset", 0)
-        return np.frombuffer(bin_blob, dtype="<u4", count=acc["count"], offset=off)
+        dt = {5121: "<u1", 5123: "<u2", 5125: "<u4"}[acc["componentType"]]
+        return np.frombuffer(bin_blob, dtype=dt, count=acc["count"], offset=off).astype(np.int64)
 
     body_prim = gltf["meshes"][0]["primitives"][0]
     pos = read_f32(body_prim["attributes"]["POSITION"], 3)
     nrm = read_f32(body_prim["attributes"]["NORMAL"], 3)
     uv = read_f32(body_prim["attributes"]["TEXCOORD_0"], 2)
-    tris = read_u32(body_prim["indices"]).reshape(-1, 3)
+    tris = read_indices(body_prim["indices"]).reshape(-1, 3)
 
     # 1. Exported body triangles are wound CCW outward from centroid
     tri_pos = pos[tris]

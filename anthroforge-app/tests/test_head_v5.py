@@ -436,10 +436,27 @@ def _load_glb_with_morph_accessors(glb_path: Path) -> tuple[dict, bytes]:
 def _read_vec3_f32(gltf: dict, blob: bytes, acc_idx: int) -> np.ndarray:
     acc = gltf["accessors"][acc_idx]
     assert acc["componentType"] == 5126 and acc["type"] == "VEC3"
-    assert "sparse" not in acc
-    bv = gltf["bufferViews"][acc["bufferView"]]
-    off = int(bv.get("byteOffset", 0)) + int(acc.get("byteOffset", 0))
-    return np.frombuffer(blob, dtype="<f4", count=int(acc["count"]) * 3, offset=off).reshape(-1, 3)
+    count = int(acc["count"])
+    if "bufferView" in acc:
+        bv = gltf["bufferViews"][acc["bufferView"]]
+        off = int(bv.get("byteOffset", 0)) + int(acc.get("byteOffset", 0))
+        arr = np.frombuffer(blob, dtype="<f4", count=count * 3, offset=off).reshape(-1, 3).copy()
+    else:
+        arr = np.zeros((count, 3), dtype=np.float32)
+    sparse = acc.get("sparse")
+    if sparse is not None:
+        sp_count = int(sparse["count"])
+        idx_info = sparse["indices"]
+        idx_bv = gltf["bufferViews"][idx_info["bufferView"]]
+        idx_off = int(idx_bv.get("byteOffset", 0)) + int(idx_info.get("byteOffset", 0))
+        idx_dtype = {5121: "<u1", 5123: "<u2", 5125: "<u4"}[int(idx_info["componentType"])]
+        sp_indices = np.frombuffer(blob, dtype=idx_dtype, count=sp_count, offset=idx_off)
+        val_info = sparse["values"]
+        val_bv = gltf["bufferViews"][val_info["bufferView"]]
+        val_off = int(val_bv.get("byteOffset", 0)) + int(val_info.get("byteOffset", 0))
+        sp_values = np.frombuffer(blob, dtype="<f4", count=sp_count * 3, offset=val_off).reshape(-1, 3)
+        arr[sp_indices] = sp_values
+    return arr
 
 
 def test_web_pack_head_v5_bakes_all_37_layered_morphs_with_compose_parity(library):
