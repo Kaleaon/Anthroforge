@@ -623,7 +623,7 @@ def load_glb_primitives(path: str | Path) -> list[dict[str, Any]]:
 
             uvs = None
             if "TEXCOORD_0" in attrs:
-                uv_raw = _read_glb_accessor(gltf, blob, attrs["TEXCOORD_0"]).astype(np.float32)
+                uv_raw = read_glb_accessor(gltf, blob, attrs["TEXCOORD_0"]).astype(np.float32)
                 if uv_raw.ndim == 2 and uv_raw.shape == (len(wpos), 2) and np.isfinite(uv_raw).all():
                     uvs = np.ascontiguousarray(np.clip(uv_raw, 0.0, 1.0), dtype=np.float32)
 
