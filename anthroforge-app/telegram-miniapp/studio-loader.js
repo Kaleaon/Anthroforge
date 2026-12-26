@@ -811,7 +811,14 @@
       }
 
       var isTissueHead = (packCategory === 'head' && m.name.indexOf('TissueHead') >= 0);
+      var weldedTissueHead = false;
       if (isTissueHead) {
+        if (window.AFSculpt && typeof window.AFSculpt.weldMeshVertices === 'function') {
+          window.AFSculpt.weldMeshVertices(BABYLON, m, 1e-5);
+          mIndices = m.getVerticesData(BABYLON.VertexBuffer.MatricesIndicesKind);
+          mWeights = m.getVerticesData(BABYLON.VertexBuffer.MatricesWeightsKind);
+          weldedTissueHead = !!(m.metadata && m.metadata.weldedPrimitive);
+        }
         var pos = m.getVerticesData(BABYLON.VertexBuffer.PositionKind);
         var nrm = m.getVerticesData(BABYLON.VertexBuffer.NormalKind);
         if (pos) m.setVerticesData(BABYLON.VertexBuffer.PositionKind, pos.slice(), true);
@@ -827,7 +834,8 @@
         defaultMaterial: appearance.mat,
         matricesIndices: mIndices ? new Float32Array(mIndices) : null,
         matricesWeights: mWeights ? new Float32Array(mWeights) : null,
-        sculptable: isTissueHead
+        sculptable: isTissueHead,
+        weldedPrimitive: weldedTissueHead
       };
 
       var coatColors = computeMeshCoatColors(m, appearance.role);
@@ -836,14 +844,27 @@
         m.metadata.coatColors = coatColors;
       }
 
-      // Replay saved direct-sculpt offsets if present on TissueHead
-      if (isTissueHead && ctx.state.headSculpt && Array.isArray(ctx.state.headSculpt[m.name])) {
+      // Replay saved direct-sculpt offsets if present on TissueHead (safely ignore legacy unwelded lengths)
+      if (isTissueHead && ctx.state.headSculpt) {
+        var savedEntry = ctx.state.headSculpt[m.name];
         var curPos = m.getVerticesData(BABYLON.VertexBuffer.PositionKind);
-        var offsets = ctx.state.headSculpt[m.name];
-        if (curPos && offsets.length === curPos.length) {
-          var nextPos = new Float32Array(curPos.length);
-          for (var j = 0; j < curPos.length; j++) nextPos[j] = curPos[j] + offsets[j];
-          m.setVerticesData(BABYLON.VertexBuffer.PositionKind, nextPos, true);
+        if (savedEntry && curPos) {
+          var offsets = null;
+          if (Array.isArray(savedEntry) || ArrayBuffer.isView(savedEntry)) {
+            if (savedEntry.length === curPos.length) {
+              offsets = savedEntry;
+            }
+          } else if (typeof savedEntry === 'object' && window.AFSculpt && typeof window.AFSculpt.expandSavedOffsets === 'function') {
+            var expectedVerts = (curPos.length / 3) | 0;
+            if (savedEntry.vertexCount === undefined || savedEntry.vertexCount === expectedVerts) {
+              offsets = window.AFSculpt.expandSavedOffsets(savedEntry, curPos.length);
+            }
+          }
+          if (offsets && offsets.length === curPos.length) {
+            var nextPos = new Float32Array(curPos.length);
+            for (var j = 0; j < curPos.length; j++) nextPos[j] = curPos[j] + offsets[j];
+            m.setVerticesData(BABYLON.VertexBuffer.PositionKind, nextPos, true);
+          }
         }
       }
 

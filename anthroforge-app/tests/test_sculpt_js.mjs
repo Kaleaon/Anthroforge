@@ -1259,6 +1259,192 @@ const summary = {};
   engine.dispose();
 }
 
+// ============================================================================
+// 9. rAF POINTER COALESCING, LOCAL NORMAL PARITY & SKINNED VERTEX WELDING
+// ============================================================================
+{
+  // 9a. rAF pointer move coalescing & POINTERUP cancellation
+  {
+    const h = createTestRigHarness('head_wolf');
+    const head = h.getMesh('headSnoutLoft');
+    h.state.sculptEnabled = true;
+    h.state.sculptTool = 'inflate';
+    h.state.sculptRadius = 0.06;
+    h.state.sculptStrength = 0.4;
+
+    const pickedCoords = [];
+    const origCreatePickingRay = h.scene.createPickingRay.bind(h.scene);
+    // Map pointerX to horizontal offset along the front of the wolf head so every ray hits headSnoutLoft
+    h.scene.createPickingRay = (x, y, world, cam) => {
+      pickedCoords.push({ x, y });
+      const rx = (x - 200) * 0.0005;
+      const ry = 2.02 + (y - 200) * 0.0002;
+      return new BABYLON.Ray(new BABYLON.Vector3(rx, ry, 0.75), new BABYLON.Vector3(0, 0, -1), 10);
+    };
+
+    const origRaf = globalThis.requestAnimationFrame;
+    const origCancelRaf = globalThis.cancelAnimationFrame;
+    let nextRafId = 1;
+    const pendingRafs = new Map();
+    const cancelledIds = [];
+    globalThis.requestAnimationFrame = (cb) => {
+      const id = nextRafId++;
+      pendingRafs.set(id, cb);
+      return id;
+    };
+    globalThis.cancelAnimationFrame = (id) => {
+      cancelledIds.push(id);
+      pendingRafs.delete(id);
+    };
+
+    try {
+      h.sculpt.bindPointerHandlers();
+
+      // Start stroke with POINTERDOWN
+      h.scene.pointerX = 200;
+      h.scene.pointerY = 200;
+      h.scene.onPointerObservable.notifyObservers({ type: BABYLON.PointerEventTypes.POINTERDOWN });
+      assert.equal(pickedCoords.length, 1, 'POINTERDOWN must perform 1 initial pick');
+
+      // Fire 5 rapid POINTERMOVE events within one animation frame (simulating 240 Hz input)
+      for (const [px, py] of [[210, 200], [220, 202], [230, 204], [240, 206], [250, 208]]) {
+        h.scene.pointerX = px;
+        h.scene.pointerY = py;
+        h.scene.onPointerObservable.notifyObservers({ type: BABYLON.PointerEventTypes.POINTERMOVE });
+      }
+      assert.equal(pendingRafs.size, 1, 'Multiple POINTERMOVE events in one frame must schedule at most 1 rAF');
+      assert.equal(pickedCoords.length, 1, 'Coalesced POINTERMOVE must not execute synchronously before rAF fires');
+
+      // Flush the single animation frame -> must execute at most 1 tick with the latest coordinates (250, 208)
+      const [[frameId1, frameCb1]] = Array.from(pendingRafs.entries());
+      pendingRafs.delete(frameId1);
+      frameCb1(16.67);
+      assert.equal(pickedCoords.length, 2, 'Flushing rAF must execute exactly 1 brush tick');
+      assert.deepEqual(pickedCoords[1], { x: 250, y: 208 }, 'Coalesced brush tick must use the latest pointer coordinates');
+
+      // Queue another move, then fire POINTERUP before the frame runs -> must cancel pending rAF
+      h.scene.pointerX = 260;
+      h.scene.pointerY = 210;
+      h.scene.onPointerObservable.notifyObservers({ type: BABYLON.PointerEventTypes.POINTERMOVE });
+      assert.equal(pendingRafs.size, 1, 'Second frame POINTERMOVE must schedule a new rAF');
+      const [[frameId2, frameCb2]] = Array.from(pendingRafs.entries());
+
+      h.scene.onPointerObservable.notifyObservers({ type: BABYLON.PointerEventTypes.POINTERUP });
+      assert.ok(cancelledIds.includes(frameId2), 'POINTERUP must cancel pending rAF callback');
+      assert.equal(pendingRafs.size, 0, 'Pending rAF queue must be empty after POINTERUP');
+
+      // Even if a stale callback fires after POINTERUP, it must be a no-op
+      frameCb2(33.33);
+      assert.equal(pickedCoords.length, 2, 'Cancelled rAF callback must not execute a brush tick after POINTERUP');
+    } finally {
+      globalThis.requestAnimationFrame = origRaf;
+      globalThis.cancelAnimationFrame = origCancelRaf;
+      h.scene.createPickingRay = origCreatePickingRay;
+      h.dispose();
+    }
+  }
+
+  // 9b. Local incident-triangle normal updates match full computeNormalsInto (< 1e-5)
+  {
+    const h = createTestRigHarness('head_wolf');
+    const head = h.getMesh('headSnoutLoft');
+    const cache = head.metadata.sculptCache;
+    const target = new BABYLON.Vector3(0.09, 2.02, 0.14);
+
+    let maxLocalNormalErr = 0;
+    for (const tool of ['inflate', 'clay_strips', 'smooth', 'scrape', 'grab']) {
+      h.sculpt.applyBrushTick(
+        { pickedMesh: head, pickedPoint: target },
+        { space: 'bind', tool, radius: 0.045, strength: 0.45, bindDelta: { x: 0.003, y: 0.002, z: 0.004 } }
+      );
+      const curPos = head.getVerticesData(BABYLON.VertexBuffer.PositionKind);
+      const curNrm = head.getVerticesData(BABYLON.VertexBuffer.NormalKind);
+      const refNrm = new Float32Array(curNrm.length);
+      AFSculpt.computeNormalsInto(curPos, cache.indices, refNrm);
+      for (let i = 0; i < curNrm.length; i++) {
+        const err = Math.abs(curNrm[i] - refNrm[i]);
+        if (err > maxLocalNormalErr) maxLocalNormalErr = err;
+      }
+    }
+    assert.ok(maxLocalNormalErr < 1e-5, `Local normal update diverged from computeNormalsInto by ${maxLocalNormalErr}`);
+    summary.localNormalMaxError = Number(maxLocalNormalErr.toExponential(3));
+    h.dispose();
+  }
+
+  // 9c. weldMeshVertices preserves 4-bone skinning weights & morph targets on skinned meshes
+  {
+    const engine = new BABYLON.NullEngine();
+    const scene = new BABYLON.Scene(engine);
+    const mesh = new BABYLON.Mesh('skinnedWeldTest', scene);
+    // 6 vertices where vertex 3 duplicates vertex 0 and vertex 4 duplicates vertex 1
+    const rawPos = new Float32Array([
+      0.05, 0.0, 0.0,
+      -0.05, 0.0, 0.0,
+      0.0, 0.08, 0.0,
+      0.05, 0.0, 0.0,   // dup of 0
+      -0.05, 0.0, 0.0,  // dup of 1
+      0.0, 0.0, 0.08,
+    ]);
+    const rawIdx = new Uint32Array([0, 1, 2, 3, 4, 5, 0, 2, 5, 1, 5, 2]);
+    const rawMatIdx = new Float32Array([
+      5, 4, 6, 0,
+      5, 4, 6, 0,
+      5, 6, 0, 0,
+      5, 4, 6, 0,
+      5, 4, 6, 0,
+      6, 5, 0, 0,
+    ]);
+    const rawMatWgt = new Float32Array([
+      0.7, 0.2, 0.1, 0.0,
+      0.65, 0.25, 0.1, 0.0,
+      0.8, 0.2, 0.0, 0.0,
+      0.7, 0.2, 0.1, 0.0,
+      0.65, 0.25, 0.1, 0.0,
+      0.5, 0.5, 0.0, 0.0,
+    ]);
+    const vd = new BABYLON.VertexData();
+    vd.positions = rawPos;
+    vd.indices = rawIdx;
+    vd.applyToMesh(mesh, true);
+    mesh.setVerticesData(BABYLON.VertexBuffer.MatricesIndicesKind, rawMatIdx, true);
+    mesh.setVerticesData(BABYLON.VertexBuffer.MatricesWeightsKind, rawMatWgt, true);
+    mesh.metadata = {
+      matricesIndices: new Float32Array(rawMatIdx),
+      matricesWeights: new Float32Array(rawMatWgt),
+    };
+
+    const mtm = new BABYLON.MorphTargetManager(scene);
+    const mt = new BABYLON.MorphTarget('smile', 0.0, scene);
+    const mtPos = new Float32Array(rawPos.length);
+    for (let i = 0; i < rawPos.length; i++) mtPos[i] = rawPos[i] + 0.005;
+    mt.setPositions(mtPos);
+    mtm.addTarget(mt);
+    mesh.morphTargetManager = mtm;
+
+    AFSculpt.weldMeshVertices(BABYLON, mesh, 1e-5);
+    assert.equal(mesh.getTotalVertices(), 4, 'Skinned mesh must weld 6 vertices down to 4 unique vertices');
+
+    const weldedIdx = mesh.getVerticesData(BABYLON.VertexBuffer.MatricesIndicesKind);
+    const weldedWgt = mesh.getVerticesData(BABYLON.VertexBuffer.MatricesWeightsKind);
+    assert.equal(weldedIdx.length, 16, 'MatricesIndicesKind must be remapped to 4 * 4 floats');
+    assert.equal(weldedWgt.length, 16, 'MatricesWeightsKind must be remapped to 4 * 4 floats');
+    assert.equal(mesh.metadata.matricesIndices.length, 16, 'metadata.matricesIndices must be updated');
+    assert.equal(mesh.metadata.matricesWeights.length, 16, 'metadata.matricesWeights must be updated');
+
+    // Vertex 3 (formerly index 5) must preserve bone indices [6, 5, 0, 0] and weights [0.5, 0.5, 0, 0]
+    assert.deepEqual(Array.from(weldedIdx.slice(12, 16)), [6, 5, 0, 0]);
+    assert.deepEqual(Array.from(weldedWgt.slice(12, 16)), [0.5, 0.5, 0, 0]);
+    for (let v = 0; v < 4; v++) {
+      const sum = weldedWgt[v * 4] + weldedWgt[v * 4 + 1] + weldedWgt[v * 4 + 2] + weldedWgt[v * 4 + 3];
+      assert.ok(Math.abs(sum - 1.0) < 1e-5, `Welded vertex ${v} weights must sum to 1.0 (got ${sum})`);
+    }
+    assert.equal(mt.getPositions().length, 12, 'MorphTarget positions must be remapped to welded vertex count');
+
+    scene.dispose();
+    engine.dispose();
+  }
+}
+
 if (process.argv.includes('--json')) {
   console.log(JSON.stringify(summary));
 } else {
