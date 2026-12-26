@@ -34,16 +34,20 @@ const miniPbrSrc = readFileSync(path.join(APP_ROOT, 'telegram-miniapp', 'pbr_stu
 const v2PbrSrc = readFileSync(path.join(REPO_ROOT, 'anthroforge-v2', 'lib', 'pbr_studio.js'));
 assert.ok(miniPbrSrc.equals(v2PbrSrc), 'telegram-miniapp/pbr_studio.js and anthroforge-v2/lib/pbr_studio.js must be byte-identical');
 
-// 2. Both HTML Studios pass rebuildShellFur into AFStudioLoader.init
+// 2. Shared studio-engine.js passes rebuildShellFur into AFStudioLoader.init and both HTML Studios load it
+const studioEngineSrc = readFileSync(path.join(APP_ROOT, 'telegram-miniapp', 'studio-engine.js'), 'utf8');
+const loaderInitIdx = studioEngineSrc.indexOf('function ensureStudioLoaderInit()');
+assert.ok(loaderInitIdx >= 0, 'studio-engine.js: missing ensureStudioLoaderInit');
+const loaderInitBlock = studioEngineSrc.slice(loaderInitIdx, loaderInitIdx + 1400);
+assert.ok(loaderInitBlock.includes('window.AFStudioLoader.init('), 'studio-engine.js: missing AFStudioLoader.init call');
+assert.ok(loaderInitBlock.includes('rebuildShellFur'), 'studio-engine.js: AFStudioLoader.init must pass rebuildShellFur');
+
 for (const htmlRel of [
   path.join('anthroforge-app', 'telegram-miniapp', 'index.html'),
   path.join('anthroforge-v2', 'anthroforge_3d_pro_v2.html'),
 ]) {
   const html = readFileSync(path.join(REPO_ROOT, htmlRel), 'utf8');
-  const initIdx = html.indexOf('window.AFStudioLoader.init({');
-  assert.ok(initIdx >= 0, `${htmlRel}: missing AFStudioLoader.init call`);
-  const initBlock = html.slice(initIdx, initIdx + 1200);
-  assert.ok(initBlock.includes('rebuildShellFur'), `${htmlRel}: AFStudioLoader.init must pass rebuildShellFur`);
+  assert.ok(html.includes('studio-engine.js'), `${htmlRel}: must load shared studio-engine.js`);
 }
 
 // 3. Init Babylon NullEngine scene & AFPBRStudio materials

@@ -17,8 +17,7 @@ ext = os.path.splitext(SRC)[1].lower()
 if ext == ".blend":
     bpy.ops.wm.open_mainfile(filepath=SRC)
 elif ext == ".dae":
-    bpy.ops.wm.read_factory_settings(use_empty=True)
-    bpy.ops.wm.collada_import(filepath=SRC, auto_connect=True, find_chains=True)
+    raise SystemExit("Blender 5.2 removed Collada import; verify .dae exports with anthroforge-v2/export-prototype/scripts/verify_dae.py")
 elif ext == ".fbx":
     bpy.ops.wm.read_factory_settings(use_empty=True)
     bpy.ops.import_scene.fbx(
