@@ -65,8 +65,109 @@
       metallic: 0.0,
       ior: 1.376,
       transmission: 1.0
+    },
+    tongue_mouth: {
+      baseHex: '#b85c68',
+      roughness: 0.20,
+      metallic: 0.0,
+      ior: 1.38,
+      coatWeight: 0.45,
+      coatRoughness: 0.12
     }
   };
+
+  /**
+   * Exact IEC 61966-2-1 sRGB <-> linear transfer functions for PBR vertex colors.
+   */
+  function clamp01(v) {
+    return v < 0 ? 0 : (v > 1 ? 1 : v);
+  }
+
+  function srgbChannelToLinear(c) {
+    var v = clamp01(Number(c) || 0);
+    return v <= 0.04045 ? (v / 12.92) : Math.pow((v + 0.055) / 1.055, 2.4);
+  }
+
+  function linearChannelToSrgb(c) {
+    var v = clamp01(Number(c) || 0);
+    return v <= 0.0031308 ? (v * 12.92) : (1.055 * Math.pow(v, 1.0 / 2.4) - 0.055);
+  }
+
+  function srgbColorToLinearColor3(BABYLON, c3) {
+    return new BABYLON.Color3(
+      srgbChannelToLinear(c3.r),
+      srgbChannelToLinear(c3.g),
+      srgbChannelToLinear(c3.b)
+    );
+  }
+
+  function isSolidAlbedoMaterial(material, options) {
+    if (!material || !material.albedoColor || (options && options.useCoatVertexColors === true)) {
+      return false;
+    }
+    var ac = material.albedoColor;
+    return (
+      Math.abs(ac.r - 1.0) > 1e-4 ||
+      Math.abs(ac.g - 1.0) > 1e-4 ||
+      Math.abs(ac.b - 1.0) > 1e-4
+    );
+  }
+
+  /**
+   * Converts an RGBA sRGB float buffer into IEC 61966-2-1 linear floats for
+   * BABYLON.VertexBuffer.ColorKind, writing neutral (1, 1, 1, 1) when paired
+   * with a solid non-white albedoColor material to avoid double-tinting.
+   */
+  function linearizeColorBuffer(src, material, options) {
+    if (!src || !src.length) return null;
+    var useSolidAlbedo = isSolidAlbedoMaterial(material, options);
+    var count = Math.floor(src.length / 4);
+    var target = (options && options.targetBuffer && options.targetBuffer.length >= count * 4)
+      ? options.targetBuffer
+      : new Float32Array(count * 4);
+    for (var i = 0; i < count; i++) {
+      var o = i * 4;
+      if (useSolidAlbedo) {
+        target[o] = 1.0;
+        target[o + 1] = 1.0;
+        target[o + 2] = 1.0;
+        target[o + 3] = 1.0;
+      } else {
+        target[o] = srgbChannelToLinear(src[o]);
+        target[o + 1] = srgbChannelToLinear(src[o + 1]);
+        target[o + 2] = srgbChannelToLinear(src[o + 2]);
+        target[o + 3] = src[o + 3] !== undefined ? src[o + 3] : 1.0;
+      }
+    }
+    return target;
+  }
+
+  /**
+   * Linearizes vertex colors on a Babylon mesh before upload to ColorKind.
+   * Preserves mesh.metadata.coatColors and avoids double-tinting solid albedo materials.
+   */
+  function linearizeVertexColors(BABYLON, mesh, material, options) {
+    if (!mesh || !mesh.getVerticesData) return null;
+    var opts = options || {};
+    var src = opts.sourceColors || mesh.getVerticesData(BABYLON.VertexBuffer.ColorKind);
+    var linear = linearizeColorBuffer(src, material || mesh.material, opts);
+    if (!linear) return null;
+
+    if (!opts.skipVertexUpload) {
+      var hasBuf = typeof mesh.isVerticesDataPresent === 'function'
+        ? mesh.isVerticesDataPresent(BABYLON.VertexBuffer.ColorKind)
+        : !!mesh.getVerticesData(BABYLON.VertexBuffer.ColorKind);
+      if (opts.preferUpdate && hasBuf && typeof mesh.updateVerticesData === 'function') {
+        mesh.updateVerticesData(BABYLON.VertexBuffer.ColorKind, linear, true);
+      } else {
+        mesh.setVerticesData(BABYLON.VertexBuffer.ColorKind, linear, true);
+      }
+    }
+    mesh.hasVertexAlpha = false;
+    mesh.metadata = mesh.metadata || {};
+    mesh.metadata.coatColors = linear;
+    return linear;
+  }
 
   /**
    * Procedural neutral studio softbox EnvironmentTexture (offline-safe, zero network fetch).
@@ -350,6 +451,29 @@
     eyeCornea.backFaceCulling = true;
     materials.eyeCornea = eyeCornea;
 
+    // Eye Sclera & Pupil (non-furred wet dielectric; vertex colors drive sclera ivory vs pupil dark)
+    var eyeSclera = new BABYLON.PBRMaterial('matEyeSclera', scene);
+    eyeSclera.albedoColor = new BABYLON.Color3(1, 1, 1);
+    eyeSclera.metallic = 0.0;
+    eyeSclera.roughness = 0.08;
+    eyeSclera.indexOfRefraction = MATERIAL_RECORDS.eye_cornea.ior;
+    eyeSclera.clearCoat.isEnabled = true;
+    eyeSclera.clearCoat.intensity = 0.85;
+    eyeSclera.clearCoat.roughness = 0.05;
+    materials.eyeSclera = eyeSclera;
+
+    // Tongue & Mouth Interior (materials.json: tongue_mouth)
+    var tongueMouth = new BABYLON.PBRMaterial('matTongueMouth', scene);
+    tongueMouth.albedoColor = BABYLON.Color3.FromHexString(MATERIAL_RECORDS.tongue_mouth.baseHex);
+    tongueMouth.metallic = MATERIAL_RECORDS.tongue_mouth.metallic;
+    tongueMouth.roughness = MATERIAL_RECORDS.tongue_mouth.roughness;
+    tongueMouth.indexOfRefraction = MATERIAL_RECORDS.tongue_mouth.ior;
+    tongueMouth.clearCoat.isEnabled = true;
+    tongueMouth.clearCoat.intensity = MATERIAL_RECORDS.tongue_mouth.coatWeight;
+    tongueMouth.clearCoat.roughness = MATERIAL_RECORDS.tongue_mouth.coatRoughness;
+    tongueMouth.backFaceCulling = false;
+    materials.tongueMouth = tongueMouth;
+
     // Emissive LED / Bioluminescence (Protogen visor LEDs, cyber cuffs, plasma core)
     var glow = new BABYLON.PBRMaterial('matGlow', scene);
     glow.metallic = 0.0;
@@ -428,6 +552,22 @@
     if (materials.teeth) {
       materials.teeth.metallic = 0.0;
       materials.teeth.wireframe = state.wireframe;
+    }
+
+    // Tongue & mouth mucosa
+    if (materials.tongueMouth) {
+      materials.tongueMouth.metallic = 0.0;
+      materials.tongueMouth.wireframe = state.wireframe;
+    }
+
+    // Eye sclera / pupil & iris (strictly dielectric, never emissive)
+    if (materials.eyeSclera) {
+      materials.eyeSclera.metallic = 0.0;
+      materials.eyeSclera.wireframe = state.wireframe;
+    }
+    if (materials.eyeIris) {
+      materials.eyeIris.metallic = 0.0;
+      materials.eyeIris.wireframe = state.wireframe;
     }
 
     // Glow / LED parts
@@ -774,15 +914,21 @@
       if (changed) refreshHandleList();
     }
 
+    var NON_FURRED_NAME_RE = /eyeball|iris|pupil|teeth|tongue|throat|noseleather|lidmargin|eyelid|pads|claws|horn|visor|cornea/i;
+
     function isFurredMesh(mesh, materials, state) {
       if (!mesh || mesh.isDisposed()) return false;
       if (mesh.isVisible === false) return false;
       var meta = mesh.metadata;
       if (meta && meta.underlayer) return false;
       if (state && state.showAnatomyUnderlayers && meta && meta.packCategory === 'head') return false;
+      if (meta && typeof meta.isFurred === 'boolean') {
+        return meta.isFurred === true;
+      }
       if (meta && typeof meta.furEligible === 'boolean') {
         return meta.furEligible === true;
       }
+      if (NON_FURRED_NAME_RE.test(mesh.name || '')) return false;
       if (!BUDGETED_SILHOUETTE_ZONE_RE.test(mesh.name || '')) return false;
       var defMat = meta && meta.defaultMaterial;
       if (defMat === materials.organicSkin) return true;
@@ -790,9 +936,19 @@
       return false;
     }
 
-    function getFurLengthForMesh(meshName) {
-      if (/tailSegLoft|chestRuffLoft|tail_canine|fur_chest_ruff/i.test(meshName)) return 0.020;
-      if (/headSnoutLoft|pinnaLoft|head_v5|ear_canine/i.test(meshName)) return 0.008;
+    function getFurLengthForMesh(meshOrName) {
+      var role = (meshOrName && typeof meshOrName === 'object' && meshOrName.metadata)
+        ? String(meshOrName.metadata.colorRole || '')
+        : '';
+      var meshName = (meshOrName && typeof meshOrName === 'object')
+        ? String(meshOrName.name || '')
+        : String(meshOrName || '');
+      if (role === 'tail' || role === 'tuft_secondary' || /tail|chestRuff|ruff|tuft/i.test(meshName)) {
+        return 0.020;
+      }
+      if (role === 'head' || role === 'ear_inner' || role === 'ear_outer' || /head|snout|pinna|ear|jaw|neck/i.test(meshName)) {
+        return 0.008;
+      }
       return 0.013;
     }
 
@@ -838,7 +994,7 @@
         var baseCol = isRuff ? cSecondary : cPrimary;
         var rootColor = baseCol.scale(0.58);
         var tipColor = isRuff ? cSecondary : BABYLON.Color3.Lerp(cPrimary, cSecondary, 0.22);
-        var furLength = getFurLengthForMesh(mesh.name);
+        var furLength = getFurLengthForMesh(mesh);
 
         var existing = handleMap.get(mesh);
         if (existing) {
@@ -897,6 +1053,12 @@
   var api = {
     IRIS_AMBER_DATA_URL: IRIS_AMBER_DATA_URL,
     MATERIAL_RECORDS: MATERIAL_RECORDS,
+    srgbChannelToLinear: srgbChannelToLinear,
+    linearChannelToSrgb: linearChannelToSrgb,
+    srgbColorToLinearColor3: srgbColorToLinearColor3,
+    linearizeColorBuffer: linearizeColorBuffer,
+    linearizeVertexColors: linearizeVertexColors,
+    linearizeLoftVertexColors: linearizeVertexColors,
     createStudioEnvironmentTexture: createStudioEnvironmentTexture,
     createProceduralNormalTexture: createProceduralNormalTexture,
     initPBRMaterials: initPBRMaterials,

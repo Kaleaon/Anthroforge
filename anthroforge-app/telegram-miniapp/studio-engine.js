@@ -784,10 +784,12 @@
         shellFurManager.disposeAll();
       }
 
+      let exitedHeatmap = false;
       targetMeshes.forEach(mesh => {
         if (!mesh.metadata || !mesh.metadata.coatColors) return;
         if (!state.showWeightHeatmap) {
           if (!mesh.metadata.heatmapActive) return;
+          exitedHeatmap = true;
           mesh.material = mesh.metadata.defaultMaterial || materials.organicSkin;
           sculptController.refreshMeshMaskColors(mesh);
           mesh.metadata.heatmapActive = false;
@@ -834,6 +836,10 @@
         mesh.material = materials.weightHeatmap;
         mesh.metadata.heatmapActive = true;
       });
+
+      if (exitedHeatmap && !state.showWeightHeatmap) {
+        rebuildShellFur();
+      }
 
       const statsEl = document.getElementById('lbl-bone-weight-stats');
       if (statsEl) {
@@ -995,6 +1001,7 @@
         updateMaterialsFromState,
         refreshSkinWeightHeatmapView,
         updateBoneOverlayVisibility,
+        rebuildShellFur,
         updatePolyCounter,
         renderSocketDropzones,
         rebuildShellFur,
