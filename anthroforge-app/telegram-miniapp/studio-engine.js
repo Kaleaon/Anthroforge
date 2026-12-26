@@ -2824,6 +2824,14 @@
         changedSlots = [part.slot];
       }
 
+      if (part.slot === 'head' && part.id.startsWith('head_')) {
+        const spKey = part.id.slice(5);
+        if (SPECIES_PRESETS[spKey]) {
+          state.activeSpecies = spKey;
+          if (typeof updateSpeciesButtons === 'function') updateSpeciesButtons();
+        }
+      }
+
       if (part.slot === 'pelvis') {
         const sel = document.getElementById('sel-pelvis-addon');
         if (sel) sel.value = part.id;
