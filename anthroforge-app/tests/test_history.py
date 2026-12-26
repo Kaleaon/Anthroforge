@@ -28,12 +28,14 @@ def test_both_studios_wire_history_module_and_controls():
     assert '<script src="../anthroforge-app/telegram-miniapp/history.js"></script>' in v2_html
     assert '<script src="history.js"></script>' in mini_html
 
+    studio_engine_js = (APP_ROOT / "telegram-miniapp" / "studio-engine.js").read_text(encoding="utf-8")
+    assert "onStrokeCommit:" in studio_engine_js, "studio-engine.js missing sculpt stroke commit wiring"
+
     for name, html in [("desktop", v2_html), ("miniapp", mini_html)]:
         assert 'id="btn-undo"' in html, f"{name} missing Undo button"
         assert 'id="btn-redo"' in html, f"{name} missing Redo button"
         assert 'id="btn-clear-draft"' in html, f"{name} missing Reset Draft button"
         assert "AFHistory.createHistoryManager(" in html, f"{name} missing AFHistory wiring"
-        assert "onStrokeCommit:" in html, f"{name} missing sculpt stroke commit wiring"
 
     # Mini App flushes localStorage draft right before tg.sendData(code).
     send_idx = mini_html.index("tg.sendData(code)")

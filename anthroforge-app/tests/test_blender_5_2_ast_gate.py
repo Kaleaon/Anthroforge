@@ -12,6 +12,7 @@ BSDF_V2_GUARD_SOCKETS = {
 SHIM_GETATTR_NAMES = {
     "use_nodes", "blend_method", "shadow_method",
     "fcurves", "channelbag", "channelbags", "layers",
+    "collada_import", "collada_export",
 }
 
 
@@ -48,6 +49,12 @@ def find_blender_5_2_violations(source: str, filename: str = "<script>") -> list
                 issues.append(f"{filename}:{node.lineno}: removed Material.{node.attr}")
             elif node.attr == "channelbag":
                 issues.append(f"{filename}:{node.lineno}: pre-5.0 .channelbag shim")
+            elif node.attr in {"collada_import", "collada_export"}:
+                issues.append(f"{filename}:{node.lineno}: removed Collada operator .{node.attr}")
+            elif (node.attr == "stl"
+                  and ((isinstance(node.value, ast.Attribute) and node.value.attr == "export_mesh")
+                       or (isinstance(node.value, ast.Name) and node.value.id == "export_mesh"))):
+                issues.append(f"{filename}:{node.lineno}: removed bpy.ops.export_mesh.stl operator")
             elif node.attr == "fcurves":
                 is_cb = ((isinstance(node.value, ast.Name) and node.value.id in cb_vars)
                          or (isinstance(node.value, ast.Subscript)
@@ -57,6 +64,10 @@ def find_blender_5_2_violations(source: str, filename: str = "<script>") -> list
                     issues.append(f"{filename}:{node.lineno}: pre-5.0 Action.fcurves access")
         elif isinstance(node, ast.Constant) and node.value == "BLENDER_EEVEE_NEXT":
             issues.append(f"{filename}:{node.lineno}: removed BLENDER_EEVEE_NEXT engine")
+        elif isinstance(node, ast.Constant) and node.value == "ShaderNodeMixRGB":
+            issues.append(f"{filename}:{node.lineno}: removed ShaderNodeMixRGB node (use ShaderNodeMix)")
+        elif isinstance(node, ast.Constant) and node.value == "io_mesh_stl":
+            issues.append(f"{filename}:{node.lineno}: removed io_mesh_stl legacy addon (use bpy.ops.wm.stl_export)")
         elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
               and node.func.id in {"getattr", "hasattr"} and len(node.args) >= 2
               and isinstance(node.args[1], ast.Constant) and node.args[1].value in SHIM_GETATTR_NAMES):
@@ -109,6 +120,11 @@ def test_ast_gate_rejects_deprecated_fixtures():
         "import bpy\nfcs = list(act.fcurves)\n",
         "import bpy\ncbs = getattr(strip, 'channelbags', [])\n",
         "import bpy\nif 'Specular IOR Level' in bsdf.inputs:\n    pass\n",
+        "import bpy\nnt.nodes.new('ShaderNodeMixRGB')\n",
+        "import bpy\nbpy.ops.wm.collada_import(filepath='model.dae')\n",
+        "import bpy\nbpy.ops.wm.collada_export(filepath='model.dae')\n",
+        "import bpy\naddon_utils.enable('io_mesh_stl', default_set=False)\n",
+        "import bpy\nbpy.ops.export_mesh.stl(filepath='out.stl', use_selection=True)\n",
     ]
     for snippet in bad_fixtures:
         assert find_blender_5_2_violations(snippet), f"Expected violation for:\n{snippet}"
@@ -119,6 +135,11 @@ def test_ast_gate_rejects_deprecated_fixtures():
         "scene.render.use_compositing = False\n"
         "if mat.node_tree:\n"
         "    bsdf = mat.node_tree.nodes['Principled BSDF']\n"
+        "    mix = mat.node_tree.nodes.new('ShaderNodeMix')\n"
+        "    mix.data_type = 'RGBA'\n"
+        "    mix.blend_type = 'MULTIPLY'\n"
+        "    mix.inputs['Factor'].default_value = 1.0\n"
+        "bpy.ops.wm.stl_export(filepath='out.stl', export_selected_objects=True)\n"
         "for layer in act.layers:\n"
         "    for strip in layer.strips:\n"
         "        for cb in strip.channelbags:\n"

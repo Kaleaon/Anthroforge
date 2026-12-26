@@ -394,5 +394,248 @@ class ValidateGlbFoldAndBloatTests(unittest.TestCase):
             validate_glb.read_accessor(gltf, binbuf, 2)
 
 
+class AuditWeldedMeshVectorizedTests(unittest.TestCase):
+    @staticmethod
+    def _reference_generic_audit(pos, tris_idx, tol=1e-5, cset=None):
+        """Pure-Python defaultdict reference implementation of the generic _audit_welded_mesh path."""
+        from collections import defaultdict
+
+        n_raw = len(pos)
+        if n_raw == 0 or not np.isfinite(pos).all():
+            return {
+                "raw_vertices": int(n_raw),
+                "welded_vertices": int(n_raw),
+                "vertex_bloat_ratio": 1.0,
+                "non_manifold_edges": 0,
+                "exterior_pairs": 0,
+                "min_exterior_dot": None,
+                "exterior_folds_below_0.01": 0,
+            }
+        q = np.round(pos / tol).astype(np.int64)
+        uniq, inv = np.unique(q, axis=0, return_inverse=True)
+        n_weld = len(uniq)
+        vw = np.zeros((n_weld, 3), dtype=np.float64)
+        cnt = np.bincount(inv)
+        for ax in range(3):
+            vw[:, ax] = np.bincount(inv, weights=pos[:, ax]) / cnt
+        if len(tris_idx) == 0:
+            return {
+                "raw_vertices": int(n_raw),
+                "welded_vertices": int(n_weld),
+                "vertex_bloat_ratio": float(n_raw / max(n_weld, 1)),
+                "non_manifold_edges": 0,
+                "exterior_pairs": 0,
+                "min_exterior_dot": None,
+                "exterior_folds_below_0.01": 0,
+            }
+        fw = inv[tris_idx]
+        keep = (fw[:, 0] != fw[:, 1]) & (fw[:, 1] != fw[:, 2]) & (fw[:, 2] != fw[:, 0])
+        fw = fw[keep]
+        cset = set(cset or ())
+        cface = [all(int(v) in cset for v in t) for t in fw] if cset else [False] * len(fw)
+        a, b, c = vw[fw[:, 0]], vw[fw[:, 1]], vw[fw[:, 2]]
+        nn = np.cross(b - a, c - a)
+        ln = np.linalg.norm(nn, axis=1)
+        nn = nn / np.maximum(ln[:, None], 1e-12)
+        ef = defaultdict(list)
+        for fi, (u0, u1, u2) in enumerate(fw):
+            for u, v in ((u0, u1), (u1, u2), (u2, u0)):
+                ef[(min(int(u), int(v)), max(int(u), int(v)))].append(fi)
+        non_manifold = sum(1 for fs in ef.values() if len(fs) > 2)
+        ext_dots = [
+            float(nn[fs[0]] @ nn[fs[1]])
+            for fs in ef.values()
+            if len(fs) == 2
+            and ln[fs[0]] > 1e-10
+            and ln[fs[1]] > 1e-10
+            and not (cface[fs[0]] or cface[fs[1]])
+        ]
+        ext_arr = np.array(ext_dots) if ext_dots else np.array([])
+        return {
+            "raw_vertices": int(n_raw),
+            "welded_vertices": int(n_weld),
+            "vertex_bloat_ratio": float(n_raw / max(n_weld, 1)),
+            "non_manifold_edges": int(non_manifold),
+            "exterior_pairs": int(len(ext_dots)),
+            "min_exterior_dot": (float(ext_arr.min()) if len(ext_dots) else None),
+            "exterior_folds_below_0.01": (
+                int((ext_arr < validate_glb.EXTERIOR_FOLD_DOT_MIN).sum())
+                if len(ext_dots) else 0
+            ),
+        }
+
+    def test_empty_meshes_and_zero_triangles(self):
+        empty_pos = np.empty((0, 3), dtype=np.float64)
+        empty_tris = np.empty((0, 3), dtype=np.int64)
+        rep_empty = validate_glb._audit_welded_mesh(empty_pos, empty_tris)
+        self.assertEqual(rep_empty["raw_vertices"], 0)
+        self.assertEqual(rep_empty["welded_vertices"], 0)
+        self.assertEqual(rep_empty["non_manifold_edges"], 0)
+        self.assertEqual(rep_empty["exterior_pairs"], 0)
+        self.assertIsNone(rep_empty["min_exterior_dot"])
+        self.assertEqual(rep_empty["exterior_folds_below_0.01"], 0)
+
+        verts = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]], dtype=np.float64)
+        rep_no_tris = validate_glb._audit_welded_mesh(verts, empty_tris)
+        self.assertEqual(rep_no_tris["raw_vertices"], 2)
+        self.assertEqual(rep_no_tris["welded_vertices"], 2)
+        self.assertEqual(rep_no_tris["non_manifold_edges"], 0)
+        self.assertEqual(rep_no_tris["exterior_pairs"], 0)
+        self.assertIsNone(rep_no_tris["min_exterior_dot"])
+        self.assertEqual(validate_glb._count_non_manifold_edges(empty_tris, 2), 0)
+
+    def test_all_degenerate_welded_triangles(self):
+        # Distinct raw vertices that collapse to coincident welded positions
+        pos = np.array(
+            [
+                [0.0, 0.0, 0.0],
+                [1e-7, 0.0, 0.0],  # welds onto vertex 0
+                [1.0, 0.0, 0.0],
+            ],
+            dtype=np.float64,
+        )
+        tris = np.array([[0, 1, 2], [2, 2, 0]], dtype=np.int64)
+        rep = validate_glb._audit_welded_mesh(pos, tris)
+        self.assertEqual(rep["raw_vertices"], 3)
+        self.assertEqual(rep["welded_vertices"], 2)
+        self.assertEqual(rep["non_manifold_edges"], 0)
+        self.assertEqual(rep["exterior_pairs"], 0)
+        self.assertIsNone(rep["min_exterior_dot"])
+        self.assertEqual(rep["exterior_folds_below_0.01"], 0)
+        self.assertEqual(validate_glb._count_non_manifold_edges(np.array([[0, 0, 1], [1, 2, 2]]), 3), 0)
+
+    def test_open_boundary_edges_only(self):
+        # Single triangle: 3 open boundary edges, 0 interior pairs
+        pos = np.array(
+            [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            dtype=np.float64,
+        )
+        tris = np.array([[0, 1, 2]], dtype=np.int64)
+        rep = validate_glb._audit_welded_mesh(pos, tris)
+        self.assertEqual(rep["non_manifold_edges"], 0)
+        self.assertEqual(rep["exterior_pairs"], 0)
+        self.assertIsNone(rep["min_exterior_dot"])
+        self.assertEqual(rep["exterior_folds_below_0.01"], 0)
+
+    def test_non_manifold_edges_three_and_four_incident_triangles(self):
+        # Edge (0, 1) shared by 3 triangles; edge (0, 2) shared by 4 triangles
+        pos = np.array(
+            [
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.5, 0.5, 1.0],
+                [0.5, 0.5, -1.0],
+                [-1.0, 0.5, 0.5],
+                [-1.0, 0.5, -0.5],
+            ],
+            dtype=np.float64,
+        )
+        tris = np.array(
+            [
+                [0, 1, 2],
+                [0, 1, 3],
+                [0, 1, 4],  # 3rd triangle on edge (0, 1)
+                [0, 2, 5],
+                [0, 2, 6],
+                [0, 2, 3],  # 4th triangle on edge (0, 2)
+            ],
+            dtype=np.int64,
+        )
+        rep = validate_glb._audit_welded_mesh(pos, tris)
+        ref = self._reference_generic_audit(pos, tris)
+        self.assertEqual(rep["non_manifold_edges"], 2)
+        self.assertEqual(rep, ref)
+        self.assertEqual(validate_glb._count_non_manifold_edges(tris, len(pos)), 2)
+
+    def test_exterior_fold_and_lipcage_face_exclusion(self):
+        # Two triangles sharing edge (0, 1) with a sharp fold (dot < 0.01)
+        pos = np.array(
+            [
+                [0.0, 0.0, 0.0],
+                [0.5, 0.0, 0.0],
+                [0.25, 0.4, 0.0],
+                [0.25, 0.35, 0.05],
+            ],
+            dtype=np.float64,
+        )
+        tris = np.array([[0, 1, 2], [1, 0, 3]], dtype=np.int64)
+
+        rep_plain = validate_glb._audit_welded_mesh(pos, tris, label="GenericMesh")
+        self.assertEqual(rep_plain["non_manifold_edges"], 0)
+        self.assertEqual(rep_plain["exterior_pairs"], 1)
+        self.assertEqual(rep_plain["exterior_folds_below_0.01"], 1)
+        self.assertLess(rep_plain["min_exterior_dot"], 0.01)
+
+        # When _detect_lipcage_verts marks all 3 vertices of triangle 0 as lip-cage,
+        # the shared edge pair must be excluded on TissueHead/Jaw.
+        orig_detect = validate_glb._detect_lipcage_verts
+        try:
+            q = np.round(pos / 1e-5).astype(np.int64)
+            _, inv = np.unique(q, axis=0, return_inverse=True)
+            tri0_verts = {int(inv[0]), int(inv[1]), int(inv[2])}
+            validate_glb._detect_lipcage_verts = lambda _fw: tri0_verts
+            rep_lip = validate_glb._audit_welded_mesh(pos, tris, label="TissueHead")
+            self.assertEqual(rep_lip["exterior_pairs"], 0)
+            self.assertEqual(rep_lip["exterior_folds_below_0.01"], 0)
+            self.assertIsNone(rep_lip["min_exterior_dot"])
+
+            # Partial overlap (only 2 of 3 vertices in lip-cage) must NOT exclude the face.
+            partial_verts = {int(inv[0]), int(inv[1])}
+            validate_glb._detect_lipcage_verts = lambda _fw: partial_verts
+            rep_partial = validate_glb._audit_welded_mesh(pos, tris, label="Jaw")
+            self.assertEqual(rep_partial["exterior_pairs"], 1)
+            self.assertEqual(rep_partial["exterior_folds_below_0.01"], 1)
+        finally:
+            validate_glb._detect_lipcage_verts = orig_detect
+
+    def test_void_view_fallback_and_reference_equivalence(self):
+        rng = np.random.default_rng(42)
+        pos = rng.uniform(-1.0, 1.0, size=(80, 3))
+        # Include some duplicate positions to exercise welding
+        pos[5] = pos[0]
+        pos[12] = pos[1] + np.array([1e-8, 0.0, 0.0])
+        tris = rng.integers(0, len(pos), size=(140, 3), dtype=np.int64)
+        # Force a known non-manifold edge and a known folded pair
+        tris[0] = [0, 1, 2]
+        tris[1] = [0, 1, 3]
+        tris[2] = [0, 1, 4]
+        tris[3] = [10, 10, 11]  # degenerate
+
+        ref = self._reference_generic_audit(pos, tris)
+        rep_packed = validate_glb._audit_welded_mesh(pos, tris)
+        self.assertEqual(rep_packed["non_manifold_edges"], ref["non_manifold_edges"])
+        self.assertEqual(rep_packed["exterior_pairs"], ref["exterior_pairs"])
+        self.assertEqual(rep_packed["exterior_folds_below_0.01"], ref["exterior_folds_below_0.01"])
+        if ref["min_exterior_dot"] is None:
+            self.assertIsNone(rep_packed["min_exterior_dot"])
+        else:
+            self.assertAlmostEqual(rep_packed["min_exterior_dot"], ref["min_exterior_dot"], places=12)
+
+        # Force the 2-column np.void fallback path by lowering _MAX_EDGE_KEY_BITS
+        orig_bits = validate_glb._MAX_EDGE_KEY_BITS
+        try:
+            validate_glb._MAX_EDGE_KEY_BITS = 1
+            rep_void = validate_glb._audit_welded_mesh(pos, tris)
+            self.assertEqual(rep_void["non_manifold_edges"], rep_packed["non_manifold_edges"])
+            self.assertEqual(rep_void["exterior_pairs"], rep_packed["exterior_pairs"])
+            self.assertEqual(
+                rep_void["exterior_folds_below_0.01"],
+                rep_packed["exterior_folds_below_0.01"],
+            )
+            if rep_packed["min_exterior_dot"] is None:
+                self.assertIsNone(rep_void["min_exterior_dot"])
+            else:
+                self.assertAlmostEqual(
+                    rep_void["min_exterior_dot"], rep_packed["min_exterior_dot"], places=12
+                )
+            self.assertEqual(
+                validate_glb._count_non_manifold_edges(tris, len(pos)),
+                rep_packed["non_manifold_edges"],
+            )
+        finally:
+            validate_glb._MAX_EDGE_KEY_BITS = orig_bits
+
+
 if __name__ == "__main__":
     unittest.main()
