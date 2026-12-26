@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Repeatable Tailwind 3.4.17 build script for Studio v2 (anthroforge_3d_pro_v2.html).
-// Scans Studio v2 markup/templates and lib/sculpt.js, compiles minified CSS with
+// Scans Studio v2 markup/templates and ../anthroforge-app/telegram-miniapp/sculpt.js, compiles minified CSS with
 // Tailwind 3.4.17, and updates (or checks via --check) <style id="tailwind-built">.
 //
 // Usage:
@@ -16,19 +16,20 @@ import { fileURLToPath } from 'node:url';
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const V2_DIR = path.resolve(SCRIPT_DIR, '..');
 const HTML_PATH = path.join(V2_DIR, 'anthroforge_3d_pro_v2.html');
-const SCULPT_PATH = path.join(V2_DIR, 'lib', 'sculpt.js');
+const SCULPT_PATH = path.resolve(V2_DIR, '..', 'anthroforge-app', 'telegram-miniapp', 'sculpt.js');
+const ENGINE_PATH = path.resolve(V2_DIR, '..', 'anthroforge-app', 'telegram-miniapp', 'studio-engine.js');
 
 const STYLE_BLOCK_RE = /<style id="tailwind-built">[\s\S]*?<\/style>/;
 const PLAY_CDN_RE = /<script\s+src=["']https:\/\/cdn\.tailwindcss\.com\/3\.4\.17["']\s*><\/script>/;
 
 const HEADER_COMMENT = [
-  '/* Tailwind 3.4.17 compiled at build time from Studio v2 markup and lib/sculpt.js',
+  '/* Tailwind 3.4.17 compiled at build time from Studio v2 markup, ../anthroforge-app/telegram-miniapp/sculpt.js, and ../anthroforge-app/telegram-miniapp/studio-engine.js',
   '   (replaces runtime Play CDN JIT). Regenerate: node anthroforge-v2/scripts/build_tailwind.mjs */',
 ].join('\n');
 
 const checkOnly = process.argv.includes('--check');
 
-function compileTailwindCss(htmlSource, sculptPath) {
+function compileTailwindCss(htmlSource, extraPaths) {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'af-tailwind-'));
   try {
     // Strip any existing precompiled CSS block so dead utilities are not self-retained.
@@ -44,7 +45,7 @@ function compileTailwindCss(htmlSource, sculptPath) {
       'utf8',
     );
 
-    const contentArg = `${tmpHtml},${sculptPath}`;
+    const contentArg = [tmpHtml, ...extraPaths].join(',');
     execFileSync(
       'npx',
       [
@@ -68,7 +69,7 @@ function compileTailwindCss(htmlSource, sculptPath) {
 }
 
 const originalHtml = fs.readFileSync(HTML_PATH, 'utf8');
-const compiledCss = compileTailwindCss(originalHtml, SCULPT_PATH);
+const compiledCss = compileTailwindCss(originalHtml, [SCULPT_PATH, ENGINE_PATH]);
 const styleBlock = `<style id="tailwind-built">\n${HEADER_COMMENT}\n${compiledCss}\n</style>`;
 
 let updatedHtml;
