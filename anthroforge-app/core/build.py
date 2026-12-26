@@ -2797,6 +2797,8 @@ def build_web_bundle(
         out_path / glb_name,
         base.positions,
         base.triangles,
+        uvs=base.uvs if (base.uvs is not None and base.uv_triangles is not None) else None,
+        uv_triangles=base.uv_triangles if (base.uvs is not None and base.uv_triangles is not None) else None,
         morph_targets=m_targets,
         morph_weights=[0.0] * len(m_targets),
     )

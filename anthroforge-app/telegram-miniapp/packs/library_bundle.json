@@ -5426,6 +5426,8 @@
     "all_contract_36_ok": true,
     "all_geometry_ok": true,
     "all_scale_ok": true,
+    "all_uvs_ok": true,
+    "all_tangents_ok": true,
     "neck_seam_matched_vertices": 46,
     "neck_seam_max_l1_divergence": 0.0,
     "part_seam_max_l1_divergence": 0.0

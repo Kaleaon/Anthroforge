@@ -16,9 +16,15 @@ from __future__ import annotations
 
 import argparse
 import json
-import struct
 import sys
 from pathlib import Path
+
+_APP_ROOT = str(Path(__file__).resolve().parents[2])
+if _APP_ROOT not in sys.path:
+    sys.path.insert(0, _APP_ROOT)
+
+from core.errors import GeometryError  # noqa: E402
+from core.glb_io import read_glb_json as _read_glb_json  # noqa: E402
 try:
     import bpy
 except ImportError:  # pragma: no cover - outside Blender
@@ -174,20 +180,8 @@ HUMANOID_54_BONES = (
 def read_glb_json(path: Path) -> dict | None:
     """Return the parsed glTF JSON chunk of a GLB file, or None if unavailable."""
     try:
-        data = path.read_bytes()
-    except OSError:
-        return None
-    if len(data) < 20:
-        return None
-    magic, version, _ = struct.unpack_from("<III", data, 0)
-    if magic != 0x46546C67 or version != 2:
-        return None
-    chunk_len, chunk_type = struct.unpack_from("<II", data, 12)
-    if chunk_type != 0x4E4F534A or 20 + chunk_len > len(data):
-        return None
-    try:
-        return json.loads(data[20:20 + chunk_len].decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError):
+        return _read_glb_json(path)
+    except (OSError, GeometryError):
         return None
 
 
