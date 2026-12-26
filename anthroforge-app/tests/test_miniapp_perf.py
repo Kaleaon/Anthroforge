@@ -52,17 +52,25 @@ def test_miniapp_head_has_zero_parser_blocking_scripts() -> None:
 
 def test_miniapp_wires_lazy_plugins_stl_export_and_valid_js_syntax() -> None:
     html = MINIAPP_HTML.read_text(encoding="utf-8")
-    assert "function ensureBabylonPlugin(" in html
-    assert "lib/babylonjs.loaders.min.js" in html
-    assert "lib/babylonjs.serializers.min.js" in html
-    assert "'print_stl.js'" in html
-    assert "await ensureBabylonPlugin('loaders')" in html
-    assert "ensureBabylonPlugin('serializers')" in html
-    assert "ensureBabylonPlugin('print_stl')" in html
-    assert "ensureLoaders: function () { return ensureBabylonPlugin('loaders'); }" in html
-    assert "if (stlBtn && typeof AFPrintSTL !== 'undefined')" not in html
+    engine_path = MINIAPP_DIR / "studio-engine.js"
+    engine_js = engine_path.read_text(encoding="utf-8")
 
-    # Verify the 7 moved startup scripts remain in <body> before the main inline script.
+    assert '<script src="studio-engine.js"></script>' in html
+    assert "onDemandBabylonPlugins: true" in html
+    assert "localOnlyBabylonPlugins: true" in html
+    assert "'lib/babylonjs.loaders.min.js'" in html
+    assert "'lib/babylonjs.serializers.min.js'" in html
+    assert "'print_stl.js'" in html
+    assert "ensureLoaders:" in html
+    assert "studio.ensureBabylonPlugin('loaders')" in html
+
+    assert "function ensureBabylonPlugin(" in engine_js
+    assert "await ensureBabylonPlugin('loaders')" in engine_js
+    assert "ensureBabylonPlugin('serializers')" in engine_js
+    assert "ensureBabylonPlugin('print_stl')" in engine_js
+    assert "if (stlBtn && typeof AFPrintSTL !== 'undefined')" not in engine_js
+
+    # Verify the 7 moved startup scripts remain in <body> before studio-engine.js.
     body_match = re.search(r"<body\b[^>]*>([\s\S]*?)</body>", html, re.IGNORECASE)
     assert body_match is not None
     body = body_match.group(1)
@@ -74,11 +82,14 @@ def test_miniapp_wires_lazy_plugins_stl_export_and_valid_js_syntax() -> None:
         'src="packs/library_bundle.js"',
         'src="couplings.js"',
         'src="studio-loader.js"',
+        'src="studio-engine.js"',
     ):
         assert body_script in body, f"Expected {body_script} in <body>"
 
     node_bin = shutil.which("node")
     if node_bin:
+        engine_res = subprocess.run([node_bin, "--check", str(engine_path)], capture_output=True, text=True)
+        assert engine_res.returncode == 0, f"studio-engine.js syntax check failed: {engine_res.stderr}"
         inline_blocks = re.findall(r"<script>([\s\S]*?)</script>", html)
         assert len(inline_blocks) >= 2, "Expected Mini App inline <script> blocks"
         for idx, block in enumerate(inline_blocks):

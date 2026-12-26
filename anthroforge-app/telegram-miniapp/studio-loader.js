@@ -31,6 +31,7 @@
   var ctx = null;
   var lastCouplingEval = null;
   var liveSliderBuildCount = 0;
+  var lastBuiltHeadSlot = null;
 
   // Regional head morph presets per species (seam-safe morph targets on neutral_base_head_v5)
   var SPECIES_HEAD_MORPHS = {
@@ -226,6 +227,9 @@
 
     if (typeof ctx.refreshSkeletonBindPose === 'function') {
       ctx.refreshSkeletonBindPose();
+    }
+    if (ctx.sculptController && typeof ctx.sculptController.captureBindPoseMatrices === 'function') {
+      ctx.sculptController.captureBindPoseMatrices();
     }
 
     // Ensure materials support glTF CCW / two-sided lighting cleanly without serializer warnings
@@ -810,24 +814,29 @@
         m.numBoneInfluencers = 4;
       }
 
-      var isTissueHead = (packCategory === 'head' && m.name.indexOf('TissueHead') >= 0);
-      if (isTissueHead) {
+      var isSculptableHeadMesh = (packCategory === 'head' && /^head_v5__(TissueHead|Jaw|NoseLeather)$/i.test(m.name));
+      if (isSculptableHeadMesh) {
         var pos = m.getVerticesData(BABYLON.VertexBuffer.PositionKind);
         var nrm = m.getVerticesData(BABYLON.VertexBuffer.NormalKind);
         if (pos) m.setVerticesData(BABYLON.VertexBuffer.PositionKind, pos.slice(), true);
         if (nrm) m.setVerticesData(BABYLON.VertexBuffer.NormalKind, nrm.slice(), true);
       }
 
+      var headBoneName = (packCategory === 'head')
+        ? ((m.name.indexOf('Jaw') >= 0 || m.name.indexOf('TeethLower') >= 0 || m.name.indexOf('Tongue') >= 0) ? 'Jaw' : 'Head')
+        : null;
+
       m.metadata = {
         authoredPack: true,
         assetSource: 'authored_glb',
         packPath: relPath,
         packCategory: packCategory,
+        boneName: headBoneName,
         colorRole: appearance.role,
         defaultMaterial: appearance.mat,
         matricesIndices: mIndices ? new Float32Array(mIndices) : null,
         matricesWeights: mWeights ? new Float32Array(mWeights) : null,
-        sculptable: isTissueHead
+        sculptable: isSculptableHeadMesh
       };
 
       var coatColors = computeMeshCoatColors(m, appearance.role);
@@ -836,15 +845,29 @@
         m.metadata.coatColors = coatColors;
       }
 
-      // Replay saved direct-sculpt offsets if present on TissueHead
-      if (isTissueHead && ctx.state.headSculpt && Array.isArray(ctx.state.headSculpt[m.name])) {
-        var curPos = m.getVerticesData(BABYLON.VertexBuffer.PositionKind);
-        var offsets = ctx.state.headSculpt[m.name];
-        if (curPos && offsets.length === curPos.length) {
-          var nextPos = new Float32Array(curPos.length);
-          for (var j = 0; j < curPos.length; j++) nextPos[j] = curPos[j] + offsets[j];
-          m.setVerticesData(BABYLON.VertexBuffer.PositionKind, nextPos, true);
+      if (packCategory === 'head' && ctx.sculptController && typeof ctx.sculptController.registerPartOnAttach === 'function') {
+        var preBakeInfo = null;
+        if (/^head_v5__(Eyeball|Iris)_[LR]$/i.test(m.name)) {
+          var eyePos = m.getVerticesData(BABYLON.VertexBuffer.PositionKind);
+          if (eyePos && eyePos.length >= 3) {
+            var minX = Infinity, minY = Infinity, minZ = Infinity;
+            var maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+            for (var ei = 0; ei < eyePos.length; ei += 3) {
+              var ex = eyePos[ei], ey = eyePos[ei + 1], ez = eyePos[ei + 2];
+              if (ex < minX) minX = ex; if (ex > maxX) maxX = ex;
+              if (ey < minY) minY = ey; if (ey > maxY) maxY = ey;
+              if (ez < minZ) minZ = ez; if (ez > maxZ) maxZ = ez;
+            }
+            preBakeInfo = {
+              worldCenter: new BABYLON.Vector3(0.5 * (minX + maxX), 0.5 * (minY + maxY), 0.5 * (minZ + maxZ)),
+              rx: Math.max(1e-4, 0.5 * (maxX - minX)),
+              ry: Math.max(1e-4, 0.5 * (maxY - minY)),
+              rz: Math.max(1e-4, 0.5 * (maxZ - minZ)),
+              rotY: 0
+            };
+          }
         }
+        ctx.sculptController.registerPartOnAttach(m, headBoneName, preBakeInfo);
       }
 
       kept.push(m);
@@ -1409,7 +1432,13 @@
 
     // Align rig nodes & skeleton bind pose cleanly to canonical 36-bone positions
     alignCanonicalRig();
-    state.sculptUndo = [];
+    var currentHeadSlot = (state.equipped && state.equipped.head) || null;
+    if (lastBuiltHeadSlot !== null && lastBuiltHeadSlot !== currentHeadSlot) {
+      state.sculptUndo = [];
+    } else if (!Array.isArray(state.sculptUndo)) {
+      state.sculptUndo = [];
+    }
+    lastBuiltHeadSlot = currentHeadSlot;
     if (typeof ctx.onBeginHeadRebuild === 'function') {
       ctx.onBeginHeadRebuild();
     } else if (ctx.sculptController && typeof ctx.sculptController.beginHeadRebuild === 'function') {
@@ -1793,6 +1822,7 @@
 
   function init(hostContext) {
     ctx = hostContext;
+    lastBuiltHeadSlot = null;
     ctx.state.adultContentEnabled = !!ctx.state.adultContentEnabled;
     ctx.state.bellyContactVariant = !!ctx.state.bellyContactVariant;
     if (!ctx.state.accessories) {

@@ -54,7 +54,6 @@
     if (code.length > MAX_CODE_CHARS) throw new Error('encoded share code exceeds the size limit');
     return code;
   }
-  function encodeShareCodeWith(record, compBytes) { return frameFromCompressed(compBytes); }
   function canonicalBytes(record) {
     var bytes = new TextEncoder().encode(canonicalStringify(record));
     if (bytes.length > MAX_DECOMPRESSED_BYTES) throw new Error('character record exceeds the share-code size limit');
@@ -463,7 +462,7 @@
 
   var api = { canonicalStringify: canonicalStringify, canonicalBytes: canonicalBytes, crc32: crc32,
     base64urlEncode: base64urlEncode, base64urlDecode: base64urlDecode, frameFromCompressed: frameFromCompressed,
-    encodeShareCodeWith: encodeShareCodeWith, encodeShareCode: encodeShareCode,
+    encodeShareCode: encodeShareCode,
     decodeShareCode: decodeShareCode, newCharacterId: newCharacterId,
     packHeadSculpt: packHeadSculpt, unpackHeadSculpt: unpackHeadSculpt,
     resampleLoftOffsets: resampleLoftOffsets };

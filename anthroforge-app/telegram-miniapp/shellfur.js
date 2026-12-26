@@ -146,12 +146,34 @@
   }
 
   function isMobileTier(options) {
-    if (options && (options.platform === 'webgl_mobile' || options.mobile === true)) return true;
-    if (options && (options.platform === 'desktop_glb' || options.mobile === false)) return false;
-    if (typeof global !== 'undefined' && global.AFStudioPBR && global.AFStudioPBR.detectFurPlatformTier) {
-      return !global.AFStudioPBR.detectFurPlatformTier(options).shellsEnabled;
+    const opts = options || {};
+    const forced = opts.forcePlatform || opts.platform || null;
+    if (forced) {
+      return forced === 'webgl_mobile' || forced === 'mobile' || forced === 'low';
     }
-    if (typeof global !== 'undefined' && global.innerWidth && global.innerWidth <= 900) return true;
+    if (typeof opts.mobile === 'boolean') return opts.mobile;
+    if (typeof opts.isMobile === 'boolean') return opts.isMobile;
+    if (typeof global !== 'undefined' && global.location && global.location.search) {
+      try {
+        const params = new URLSearchParams(global.location.search);
+        const q = params.get('furTier') || params.get('platform');
+        if (q === 'mobile' || q === 'webgl_mobile' || q === 'low') return true;
+        if (q === 'desktop' || q === 'desktop_glb') return false;
+      } catch (_e) { /* ignore */ }
+    }
+    if (typeof global !== 'undefined') {
+      const tgMobile = !!(global.Telegram && global.Telegram.WebApp &&
+        /android|ios/i.test(String(global.Telegram.WebApp.platform || '')));
+      if (tgMobile) return true;
+      if (global.innerWidth) {
+        const narrow = global.innerWidth <= 900;
+        let coarse = false;
+        try {
+          coarse = !!(global.matchMedia && global.matchMedia('(pointer: coarse)').matches && global.innerWidth <= 1024);
+        } catch (_e2) { /* ignore */ }
+        if (narrow || coarse) return true;
+      }
+    }
     return false;
   }
 

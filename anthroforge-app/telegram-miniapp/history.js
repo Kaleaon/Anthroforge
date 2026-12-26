@@ -47,18 +47,91 @@
     return outObj;
   }
 
-  function cloneSculptMap(map) {
+  var sculptHashCache = typeof WeakMap === 'function' ? new WeakMap() : null;
+
+  function normalizeFloat32Bits(u) {
+    if (u === 0x80000000 || (u & 0x7f800000) === 0x7f800000) return 0;
+    return u >>> 0;
+  }
+
+  function hashFloat32Array(f32) {
+    if (sculptHashCache) {
+      var cached = sculptHashCache.get(f32);
+      if (cached !== undefined) return cached;
+    }
+    var u32 = new Uint32Array(f32.buffer, f32.byteOffset, f32.length);
+    var h1 = 0x811c9dc5;
+    var h2 = 0x9e3779b9;
+    for (var i = 0; i < u32.length; i++) {
+      var u = normalizeFloat32Bits(u32[i]);
+      h1 = Math.imul(h1 ^ u, 0x01000193);
+      h2 = Math.imul(h2 ^ (u + i), 0x85ebca6b);
+      h2 = (h2 << 13) | (h2 >>> 19);
+    }
+    h1 ^= u32.length;
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 0x85ebca6b);
+    h2 ^= u32.length;
+    h2 = Math.imul(h2 ^ (h2 >>> 13), 0xc2b2ae35);
+    var digest = (h1 >>> 0).toString(16) + ':' + (h2 >>> 0).toString(16);
+    if (sculptHashCache) sculptHashCache.set(f32, digest);
+    return digest;
+  }
+
+  function float32ArraysEqualNormalized(live, prev) {
+    if (live.length !== prev.length) return false;
+    var liveU32 = new Uint32Array(live.buffer, live.byteOffset, live.length);
+    var prevU32 = new Uint32Array(prev.buffer, prev.byteOffset, prev.length);
+    for (var i = 0; i < liveU32.length; i++) {
+      if (normalizeFloat32Bits(liveU32[i]) !== prevU32[i]) return false;
+    }
+    return true;
+  }
+
+  function copyNormalizedFloat32Array(entry) {
+    var copy = entry instanceof Float32Array ? new Float32Array(entry) : Float32Array.from(entry);
+    var u32 = new Uint32Array(copy.buffer, copy.byteOffset, copy.length);
+    var h1 = 0x811c9dc5;
+    var h2 = 0x9e3779b9;
+    for (var i = 0; i < u32.length; i++) {
+      var u = normalizeFloat32Bits(u32[i]);
+      if (u !== u32[i]) u32[i] = u;
+      h1 = Math.imul(h1 ^ u, 0x01000193);
+      h2 = Math.imul(h2 ^ (u + i), 0x85ebca6b);
+      h2 = (h2 << 13) | (h2 >>> 19);
+    }
+    h1 ^= u32.length;
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 0x85ebca6b);
+    h2 ^= u32.length;
+    h2 = Math.imul(h2 ^ (h2 >>> 13), 0xc2b2ae35);
+    if (sculptHashCache) {
+      sculptHashCache.set(copy, (h1 >>> 0).toString(16) + ':' + (h2 >>> 0).toString(16));
+    }
+    return copy;
+  }
+
+  function cloneSculptMap(map, prevMap) {
     var out = {};
     if (!map || typeof map !== 'object') return out;
+    var prev = (prevMap && typeof prevMap === 'object') ? prevMap : null;
     var keys = Object.keys(map);
     for (var i = 0; i < keys.length; i++) {
       var key = keys[i];
       var entry = map[key];
       if (!entry) continue;
-      if (ArrayBuffer.isView(entry)) {
-        out[key] = Array.prototype.slice.call(entry);
-      } else if (Array.isArray(entry)) {
-        out[key] = entry.slice();
+      var prevEntry = prev ? prev[key] : null;
+      if (entry instanceof Float32Array) {
+        if (prevEntry instanceof Float32Array && entry !== prevEntry && float32ArraysEqualNormalized(entry, prevEntry)) {
+          out[key] = prevEntry;
+        } else {
+          out[key] = copyNormalizedFloat32Array(entry);
+        }
+      } else if (ArrayBuffer.isView(entry) || Array.isArray(entry)) {
+        var copy = copyNormalizedFloat32Array(entry);
+        if (prevEntry instanceof Float32Array && float32ArraysEqualNormalized(copy, prevEntry)) {
+          out[key] = prevEntry;
+        } else {
+          out[key] = copy;
+        }
       } else if (typeof entry === 'object') {
         out[key] = clonePlain(entry);
       }
@@ -66,9 +139,151 @@
     return out;
   }
 
-  function restoreSculptMap(map) {
+  function digestSculptMap(map) {
     var out = {};
     if (!map || typeof map !== 'object') return out;
+    var keys = Object.keys(map).sort();
+    for (var i = 0; i < keys.length; i++) {
+      var key = keys[i];
+      var entry = map[key];
+      if (!entry) continue;
+      if (entry instanceof Float32Array) {
+        out[key] = entry.length + ':' + hashFloat32Array(entry);
+      } else {
+        out[key] = entry;
+      }
+    }
+    return out;
+  }
+
+  function hasNonZeroFloat(arr) {
+    for (var i = 0; i < arr.length; i++) {
+      var v = arr[i];
+      if (typeof v === 'number' && isFinite(v) && v !== 0) return true;
+    }
+    return false;
+  }
+
+  function packSparseSculptEntry(entry) {
+    var len = entry.length;
+    if (!len) return null;
+    if (len % 3 === 0) {
+      var nVerts = len / 3;
+      var scale = 10000;
+      var indices = [];
+      var deltas = [];
+      for (var v = 0; v < nVerts; v++) {
+        var b = v * 3;
+        var x = entry[b], y = entry[b + 1], z = entry[b + 2];
+        var qx = (typeof x === 'number' && isFinite(x)) ? Math.round(x * scale) : 0;
+        var qy = (typeof y === 'number' && isFinite(y)) ? Math.round(y * scale) : 0;
+        var qz = (typeof z === 'number' && isFinite(z)) ? Math.round(z * scale) : 0;
+        if (qx !== 0 || qy !== 0 || qz !== 0) {
+          indices.push(v);
+          deltas.push(qx, qy, qz);
+        }
+      }
+      if (!indices.length) return null;
+      return {
+        format: 'sparse_v1',
+        vertexCount: nVerts,
+        scale: scale,
+        indices: indices,
+        deltas: deltas
+      };
+    }
+    var idx = [];
+    var vals = [];
+    for (var i = 0; i < len; i++) {
+      var val = entry[i];
+      if (typeof val === 'number' && isFinite(val) && val !== 0) {
+        idx.push(i);
+        vals.push(val);
+      }
+    }
+    if (!idx.length) return null;
+    return {
+      format: 'sparse_f32',
+      length: len,
+      indices: idx,
+      values: vals
+    };
+  }
+
+  function unpackSparseSculptEntry(entry) {
+    if (!entry || typeof entry !== 'object') return null;
+    if (entry.format === 'sparse_v1' && Array.isArray(entry.indices) && Array.isArray(entry.deltas)) {
+      var vc = entry.vertexCount;
+      var sc = (typeof entry.scale === 'number' && isFinite(entry.scale) && entry.scale > 0) ? entry.scale : 1;
+      if (typeof vc !== 'number' || !isFinite(vc) || vc <= 0 || Math.floor(vc) !== vc) return null;
+      var out = new Float32Array(vc * 3);
+      for (var si = 0; si < entry.indices.length; si++) {
+        var vi = entry.indices[si];
+        if (typeof vi !== 'number' || !isFinite(vi) || Math.floor(vi) !== vi || vi < 0 || vi >= vc) continue;
+        for (var c = 0; c < 3; c++) {
+          var rawD = entry.deltas[si * 3 + c];
+          if (typeof rawD === 'number' && isFinite(rawD) && rawD !== 0) {
+            out[vi * 3 + c] = rawD / sc;
+          }
+        }
+      }
+      return out;
+    }
+    if (entry.format === 'sparse_f32' && Array.isArray(entry.indices) && Array.isArray(entry.values)) {
+      var len = entry.length;
+      if (typeof len !== 'number' || !isFinite(len) || len <= 0 || Math.floor(len) !== len) return null;
+      var outF32 = new Float32Array(len);
+      for (var fi = 0; fi < entry.indices.length; fi++) {
+        var idx = entry.indices[fi];
+        var v = entry.values[fi];
+        if (typeof idx === 'number' && idx >= 0 && idx < len && Math.floor(idx) === idx && typeof v === 'number' && isFinite(v)) {
+          outF32[idx] = v;
+        }
+      }
+      return outF32;
+    }
+    return null;
+  }
+
+  function packSculptMapForDraft(map, shareCode) {
+    var out = {};
+    if (!map || typeof map !== 'object') return out;
+    var keys = Object.keys(map);
+    if (!keys.length) return out;
+    var sc = shareCode !== undefined
+      ? shareCode
+      : (typeof global.AFShareCode !== 'undefined' ? global.AFShareCode : null);
+    var packedByShareCode = null;
+    if (sc && typeof sc.packHeadSculpt === 'function') {
+      try {
+        packedByShareCode = sc.packHeadSculpt(map, { step: 1e-4, maxChars: 512000 });
+      } catch (_err) {
+        packedByShareCode = null;
+      }
+    }
+    for (var i = 0; i < keys.length; i++) {
+      var key = keys[i];
+      var entry = map[key];
+      if (!entry) continue;
+      if (packedByShareCode && Object.prototype.hasOwnProperty.call(packedByShareCode, key)) {
+        out[key] = packedByShareCode[key];
+      } else if (ArrayBuffer.isView(entry) || Array.isArray(entry)) {
+        if (!hasNonZeroFloat(entry)) continue;
+        var sparse = packSparseSculptEntry(entry);
+        if (sparse) out[key] = sparse;
+      } else if (typeof entry === 'object') {
+        out[key] = clonePlain(entry);
+      }
+    }
+    return out;
+  }
+
+  function restoreSculptMap(map, shareCode) {
+    var out = {};
+    if (!map || typeof map !== 'object') return out;
+    var sc = shareCode !== undefined
+      ? shareCode
+      : (typeof global.AFShareCode !== 'undefined' ? global.AFShareCode : null);
     var keys = Object.keys(map);
     for (var i = 0; i < keys.length; i++) {
       var key = keys[i];
@@ -79,7 +294,19 @@
       } else if (ArrayBuffer.isView(entry)) {
         out[key] = new Float32Array(entry);
       } else if (typeof entry === 'object') {
-        out[key] = clonePlain(entry);
+        var sparseDecoded = unpackSparseSculptEntry(entry);
+        if (sparseDecoded) {
+          out[key] = sparseDecoded;
+        } else if (typeof entry.b === 'string' && typeof entry.n === 'number' && sc && typeof sc.unpackHeadSculpt === 'function') {
+          var single = {};
+          single[key] = entry;
+          var unpacked = sc.unpackHeadSculpt(single);
+          if (unpacked && unpacked[key]) {
+            out[key] = Float32Array.from(unpacked[key]);
+          }
+        } else {
+          out[key] = clonePlain(entry);
+        }
       }
     }
     return out;
@@ -132,6 +359,9 @@
     var onButtonsSync = typeof opts.onButtonsSync === 'function' ? opts.onButtonsSync : function () {};
     var setTimer = typeof opts.setTimeout === 'function' ? opts.setTimeout : global.setTimeout.bind(global);
     var clearTimer = typeof opts.clearTimeout === 'function' ? opts.clearTimeout : global.clearTimeout.bind(global);
+    var shareCode = opts.shareCode !== undefined
+      ? opts.shareCode
+      : (typeof global.AFShareCode !== 'undefined' ? global.AFShareCode : null);
 
     var stack = [];
     var cursor = -1;
@@ -144,6 +374,11 @@
       var tiers = state.headSculptTiers && typeof state.headSculptTiers === 'object'
         ? state.headSculptTiers
         : { high: {}, base: {} };
+      var prevData = (cursor >= 0 && stack[cursor] && stack[cursor].data) ? stack[cursor].data : null;
+      var prevTiers = (prevData && prevData.headSculptTiers) ? prevData.headSculptTiers : null;
+      var clonedHeadSculpt = cloneSculptMap(state.headSculpt || {}, prevData ? prevData.headSculpt : null);
+      var clonedHighTier = cloneSculptMap(tiers.high || {}, prevTiers ? prevTiers.high : null);
+      var clonedBaseTier = cloneSculptMap(tiers.base || {}, prevTiers ? prevTiers.base : null);
       var snap = {
         label: label || 'edit',
         activeSpecies: state.activeSpecies || 'fennec',
@@ -159,10 +394,10 @@
         drivers: clonePlain(state.drivers || {}),
         coreSliders: clonePlain(state.coreSliders || {}),
         manualBoneOffsets: clonePlain(state.manualBoneOffsets || {}),
-        headSculpt: cloneSculptMap(state.headSculpt || {}),
+        headSculpt: clonedHeadSculpt,
         headSculptTiers: {
-          high: cloneSculptMap(tiers.high || {}),
-          base: cloneSculptMap(tiers.base || {})
+          high: clonedHighTier,
+          base: clonedBaseTier
         }
       };
       var fp = JSON.stringify({
@@ -179,8 +414,11 @@
         drivers: snap.drivers,
         coreSliders: snap.coreSliders,
         manualBoneOffsets: snap.manualBoneOffsets,
-        headSculpt: snap.headSculpt,
-        headSculptTiers: snap.headSculptTiers
+        headSculpt: digestSculptMap(clonedHeadSculpt),
+        headSculptTiers: {
+          high: digestSculptMap(clonedHighTier),
+          base: digestSculptMap(clonedBaseTier)
+        }
       });
       return { data: snap, fingerprint: fp };
     }
@@ -202,11 +440,11 @@
         state.drivers = clonePlain(snap.drivers || {});
         state.coreSliders = clonePlain(snap.coreSliders || {});
         state.manualBoneOffsets = clonePlain(snap.manualBoneOffsets || {});
-        state.headSculpt = restoreSculptMap(snap.headSculpt || {});
+        state.headSculpt = restoreSculptMap(snap.headSculpt || {}, shareCode);
         var t = snap.headSculptTiers || { high: {}, base: {} };
         state.headSculptTiers = {
-          high: restoreSculptMap(t.high || {}),
-          base: restoreSculptMap(t.base || {})
+          high: restoreSculptMap(t.high || {}, shareCode),
+          base: restoreSculptMap(t.base || {}, shareCode)
         };
         onAfterRestore(snap);
       } finally {
@@ -245,8 +483,43 @@
       onButtonsSync({ canUndo: canUndo(), canRedo: canRedo(), cursor: cursor, length: stack.length });
     }
 
-    function buildDraftPayload() {
-      var snap = captureSnapshot('autosave');
+    function resolveCurrentSnapshotEntry() {
+      var captured = captureSnapshot('autosave');
+      if (cursor >= 0 && stack[cursor] && stack[cursor].fingerprint === captured.fingerprint) {
+        return stack[cursor];
+      }
+      return captured;
+    }
+
+    function packStudioStateForDraft(snapData) {
+      var tiers = (snapData && snapData.headSculptTiers && typeof snapData.headSculptTiers === 'object')
+        ? snapData.headSculptTiers
+        : { high: {}, base: {} };
+      return {
+        label: snapData.label,
+        activeSpecies: snapData.activeSpecies,
+        baseBody: snapData.baseBody,
+        highSubD: snapData.highSubD,
+        characterName: snapData.characterName,
+        equipped: snapData.equipped,
+        colors: snapData.colors,
+        morphs: snapData.morphs,
+        headShape: snapData.headShape,
+        bodyslide: snapData.bodyslide,
+        sos: snapData.sos,
+        drivers: snapData.drivers,
+        coreSliders: snapData.coreSliders,
+        manualBoneOffsets: snapData.manualBoneOffsets,
+        headSculpt: packSculptMapForDraft(snapData.headSculpt || {}, shareCode),
+        headSculptTiers: {
+          high: packSculptMapForDraft(tiers.high || {}, shareCode),
+          base: packSculptMapForDraft(tiers.base || {}, shareCode)
+        }
+      };
+    }
+
+    function buildDraftPayload(snapEntry) {
+      var snap = snapEntry || resolveCurrentSnapshotEntry();
       var rec = null;
       try {
         rec = buildRecord();
@@ -257,7 +530,7 @@
         version: 1,
         savedAt: new Date().toISOString(),
         record: rec,
-        studioState: snap.data,
+        studioState: packStudioStateForDraft(snap.data),
         fingerprint: snap.fingerprint
       };
     }
@@ -268,8 +541,9 @@
         autosaveTimer = null;
       }
       if (!storage || typeof storage.setItem !== 'function') return false;
-      var payload = buildDraftPayload();
-      if (payload.fingerprint === lastSavedFingerprint) return true;
+      var currentEntry = resolveCurrentSnapshotEntry();
+      if (currentEntry.fingerprint === lastSavedFingerprint) return true;
+      var payload = buildDraftPayload(currentEntry);
       try {
         storage.setItem(storageKey, JSON.stringify({
           version: payload.version,
@@ -386,9 +660,8 @@
         } finally {
           isRestoring = false;
         }
-        var current = captureSnapshot('restored_draft');
+        var current = seed('restored_draft');
         lastSavedFingerprint = current.fingerprint;
-        seed('restored_draft');
         toastFn('💾 Restored unsaved local draft');
         return true;
       } catch (_err) {

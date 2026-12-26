@@ -79,7 +79,7 @@
         "min": 0.0,
         "max": 2.0,
         "default": 0.0,
-        "safe_min": null,
+        "safe_min": 0.0,
         "safe_max": 2.0,
         "units": "normalised"
       },

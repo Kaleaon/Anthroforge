@@ -31,10 +31,12 @@ import numpy as np
 
 from .bases import BasePackage
 from .errors import GeometryError
+from .glb_io import _pack_glb_prefix, pack_glb
 
 DM_M = 0.1  # .target deltas are decimetres
 
 DEFAULT_FIELD_ORDER: tuple[str, ...] = (
+    "bone_cage",
     "base",
     "muscle_field",
     "tissue_field",
@@ -65,6 +67,7 @@ _HEAD_BINDING_CACHE: dict[str, tuple[BasePackage, dict[str, Any]]] = {}
 _REST_METRICS_CACHE: dict[tuple[int, int], dict[str, Any]] = {}
 _REPAIR_TOPO_CACHE: dict[tuple[int, int, int, int], dict[str, Any]] = {}
 _TANGENT_UV_CACHE: dict[tuple[int, int], dict[str, Any]] = {}
+_BONE_CAGE_CACHE: dict[tuple[int, int, float], Any] = {}
 _RESOLVED_PATH_CACHE: dict[tuple[str, str], Path] = {}
 _MAX_DERIVED_CACHE_ENTRIES = 64
 
@@ -1535,6 +1538,12 @@ def repair_inc(
     min_dot: float = 0.0015,
     max_iters: int = 60,
     max_repair_fraction: float = 0.15,
+    att_bad: float = 0.78,
+    att_nbr: float = 0.93,
+    apply_slope_limit: bool = True,
+    check_margin_on_entry: bool = False,
+    min_step_tol: float = 0.0,
+    raise_on_nonconvergence: bool = False,
 ) -> np.ndarray:
     """Staged increment fold repair (COUPLING_VALIDATION.md &
     build_coupling_validation.py:L760-L793).
@@ -1560,13 +1569,23 @@ def repair_inc(
     sub_pos = base_positions if current_delta is None else (base_positions + current_delta)
     cand_pos = sub_pos + inc
     cx, cy, cz, cross_dot = _tri_cross_dot_soa(cand_pos, t0, t1, t2, bn0, bn1, bn2)
-    if not np.any(cross_dot < 0.0):
-        return inc
-    if int((cross_dot < 0.0).sum()) > max_repair_fraction * len(active_tris):
-        return inc
+    entry_dots: np.ndarray | None = None
+    if check_margin_on_entry:
+        entry_len = np.sqrt(cx * cx + cy * cy + cz * cz)
+        entry_dots = np.divide(cross_dot, entry_len, out=np.zeros_like(cross_dot), where=entry_len > 0.0)
+        entry_bad = entry_dots < min_dot
+        if not np.any(entry_bad):
+            return inc
+        if int(entry_bad.sum()) > max_repair_fraction * len(active_tris):
+            return inc
+    else:
+        if not np.any(cross_dot < 0.0):
+            return inc
+        if int((cross_dot < 0.0).sum()) > max_repair_fraction * len(active_tris):
+            return inc
 
     n_verts = len(base_positions)
-    work = inc.copy()
+    work = np.array(inc, dtype=np.float64, copy=True)
     v_nbr_off = topo["v_nbr_off"]
     v_nbr_idx = topo["v_nbr_idx"]
     v_tri_off = topo["v_tri_off"]
@@ -1574,7 +1593,7 @@ def repair_inc(
 
     # Slope limiter on steep local steps (KAPPA = 0.55 from build_coupling_validation.py)
     smoothed = False
-    if len(edges):
+    if apply_slope_limit and len(edges):
         wx = np.ascontiguousarray(work[:, 0])
         wy = np.ascontiguousarray(work[:, 1])
         wz = np.ascontiguousarray(work[:, 2])
@@ -1604,11 +1623,14 @@ def repair_inc(
     att = np.ones(n_verts, dtype=np.float64)
     if smoothed:
         cx, cy, cz, cur_dot_raw = _tri_cross_dot_soa(sub_pos + work, t0, t1, t2, bn0, bn1, bn2)
+        cur_len = np.sqrt(cx * cx + cy * cy + cz * cz)
+        cur_dots = np.divide(cur_dot_raw, cur_len, out=np.zeros_like(cur_dot_raw), where=cur_len > 0.0)
+    elif entry_dots is not None:
+        cur_dots = entry_dots
     else:
-        cur_dot_raw = cross_dot
+        cur_len = np.sqrt(cx * cx + cy * cy + cz * cz)
+        cur_dots = np.divide(cross_dot, cur_len, out=np.zeros_like(cross_dot), where=cur_len > 0.0)
 
-    cur_len = np.sqrt(cx * cx + cy * cy + cz * cz)
-    cur_dots = np.divide(cur_dot_raw, cur_len, out=np.zeros_like(cur_dot_raw), where=cur_len > 0.0)
     bad_f_mask = cur_dots < min_dot
     v_bad = np.zeros(n_verts, dtype=bool)
     v_nbr = np.zeros(n_verts, dtype=bool)
@@ -1620,12 +1642,15 @@ def repair_inc(
             break
         v_bad[active_tris[bad_f_idx]] = True
         bad_verts = np.flatnonzero(v_bad)
+        if min_step_tol > 0.0 and float(np.abs(work[bad_verts] * att[bad_verts, None]).max()) < min_step_tol:
+            v_bad[bad_verts] = False
+            break
         v_nbr[_gather_csr(v_nbr_off, v_nbr_idx, bad_verts)] = True
         v_nbr[bad_verts] = False
         only_nbr = np.flatnonzero(v_nbr)
-        att[bad_verts] *= 0.78
+        att[bad_verts] *= att_bad
         if len(only_nbr):
-            att[only_nbr] *= 0.93
+            att[only_nbr] *= att_nbr
         v_nbr[bad_verts] = True
         changed_verts = np.flatnonzero(v_nbr)
         t_dirty[_gather_csr(v_tri_off, v_tri_idx, changed_verts)] = True
@@ -1646,6 +1671,9 @@ def repair_inc(
             t_dirty[dirty_tris] = False
         v_bad[bad_verts] = False
         v_nbr[changed_verts] = False
+    else:
+        if raise_on_nonconvergence and np.any(bad_f_mask):
+            raise GeometryError(f"repair_inc did not converge within {max_iters} iterations")
     return work * att[:, None]
 
 
@@ -1747,6 +1775,402 @@ def enforce_circumferential_wrap(
     return out
 
 
+@dataclass(frozen=True)
+class BoneProxyPrimitive:
+    """One parametric skeletal proxy (capsule or ellipsoid) in Frame-1 metres."""
+
+    name: str
+    kind: str  # "capsule" | "ellipsoid"
+    bone_names: tuple[str, ...]
+    p0: np.ndarray  # (3,) capsule start or ellipsoid center
+    p1: np.ndarray  # (3,) capsule end or ellipsoid semi-axes (rx, ry, rz)
+    radius: float   # capsule radius (0.0 for ellipsoid)
+    clearance_m: float = 0.004
+
+
+@dataclass(frozen=True)
+class BoneCage:
+    """Parametric Stage 0 skeletal proxy derived from the 36-bone RigSpec."""
+
+    primitives: tuple[BoneProxyPrimitive, ...]
+    clearance_m: float = 0.004
+    joint_positions_f1: dict[str, np.ndarray] = field(default_factory=dict)
+
+
+def _frame1_joints_from_base(base: BasePackage, rig: Any | None = None) -> dict[str, np.ndarray]:
+    """Resolve somatic 36-bone rest joint positions in Frame-1 [X, depth(+fwd), height(+up)]."""
+    from .rig import BODY_SOMATIC_BONES, CONTRACT_BONES, RigSpec
+
+    joints: dict[str, np.ndarray] = {}
+    if rig is not None and hasattr(rig, "world_pos"):
+        z_floor = float(base.positions[:, 2].min()) if len(base.positions) else 0.0
+        for b in BODY_SOMATIC_BONES:
+            if b in rig.world_pos:
+                wp = np.asarray(rig.world_pos[b], dtype=np.float64)
+                joints[b] = np.array([wp[0], wp[2], wp[1] + z_floor], dtype=np.float64)
+        return joints
+
+    if base.joint_rest_positions is not None and len(base.joint_rest_positions) >= len(CONTRACT_BONES):
+        jp = np.asarray(base.joint_rest_positions, dtype=np.float64)
+        for idx, b in enumerate(CONTRACT_BONES):
+            if b in BODY_SOMATIC_BONES:
+                joints[b] = jp[idx].copy()
+        return joints
+
+    # Fallback: derive Frame-1 rest joints from canonical RigSpec scaled to base height
+    z_min = float(base.positions[:, 2].min()) if len(base.positions) else 0.0
+    z_max = float(base.positions[:, 2].max()) if len(base.positions) else 1.70
+    height_scale = max((z_max - z_min) / 1.70, 0.25)
+    canon = RigSpec.canonical(height_scale=height_scale)
+    for b in BODY_SOMATIC_BONES:
+        wp = canon.world_pos[b]
+        joints[b] = np.array([wp[0], wp[2], wp[1] + z_min], dtype=np.float64)
+    return joints
+
+
+def _capsule_sdf(pts: np.ndarray, a: np.ndarray, b: np.ndarray, r: float) -> tuple[np.ndarray, np.ndarray]:
+    """Signed distance and outward unit direction from a capsule (a, b, r)."""
+    ab = b - a
+    ab_sq = float(np.dot(ab, ab))
+    ap = pts - a
+    if ab_sq <= 1e-12:
+        closest = np.broadcast_to(a, pts.shape)
+    else:
+        t = np.clip((ap @ ab) / ab_sq, 0.0, 1.0)
+        closest = a + t[:, None] * ab
+    diff = pts - closest
+    dist = np.linalg.norm(diff, axis=1)
+    safe = np.where(dist > 1e-12, dist, 1.0)
+    grad = np.where((dist > 1e-12)[:, None], diff / safe[:, None], np.array([0.0, 1.0, 0.0]))
+    return dist - r, grad
+
+
+def _ellipsoid_sdf(pts: np.ndarray, center: np.ndarray, radii: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Approximate metric signed distance and outward unit normal for an axis-aligned ellipsoid."""
+    r = np.maximum(np.asarray(radii, dtype=np.float64), 1e-6)
+    d = pts - center
+    q = d / r
+    k0 = np.linalg.norm(q, axis=1)
+    g = d / (r * r)
+    g_norm = np.linalg.norm(g, axis=1)
+    safe_g = np.where(g_norm > 1e-12, g_norm, 1.0)
+    # Exact surface at k0 == 1; gradient-normalized metric depth near boundary
+    k1 = np.linalg.norm(q / r, axis=1)
+    safe_k1 = np.where(k1 > 1e-12, k1, 1.0)
+    sdf = np.where(k0 > 1e-12, k0 * (k0 - 1.0) / safe_k1, -float(r.min()))
+    grad = np.where((g_norm > 1e-12)[:, None], g / safe_g[:, None], np.array([0.0, 1.0, 0.0]))
+    return sdf, grad
+
+
+def build_parametric_bone_cage(
+    base: BasePackage,
+    *,
+    rig: Any | None = None,
+    clearance_m: float = 0.004,
+) -> BoneCage:
+    """Derive a Stage 0 parametric skeletal proxy (ribcage, pelvis, spine, limb shafts)
+    directly from the 36-bone RigSpec rest joints, calibrated to fit strictly inside
+    the rest body surface with at least ``clearance_m`` minimum tissue floor."""
+    cache_key = (
+        id(base.positions),
+        id(base.joint_rest_positions) if base.joint_rest_positions is not None else 0,
+        round(float(clearance_m), 6),
+    )
+    if rig is None:
+        with _CACHE_LOCK:
+            cached = _BONE_CAGE_CACHE.get(cache_key)
+            if cached is not None:
+                return cached
+
+    jp = _frame1_joints_from_base(base, rig=rig)
+    body_pts = np.asarray(base.positions[: base.body_end], dtype=np.float64)
+    clr = max(float(clearance_m), 0.0)
+    rest_margin = 0.005  # 5 mm safety margin below rest surface for zero-fur bit-exactness
+
+    def _fit_capsule(name: str, b0: str, b1: str, nominal_r: float) -> BoneProxyPrimitive | None:
+        if b0 not in jp or b1 not in jp:
+            return None
+        p0, p1 = jp[b0], jp[b1]
+        # Inset endpoints (15%) so shaft proxies sit cleanly in the diaphysis away from joint creases
+        ab = p1 - p0
+        seg_len = float(np.linalg.norm(ab))
+        if seg_len < 1e-4:
+            return None
+        a = p0 + 0.15 * ab
+        b = p1 - 0.15 * ab
+        r = float(nominal_r)
+        prim_clr = clr
+        if len(body_pts):
+            dist_rest, _ = _capsule_sdf(body_pts, a, b, 0.0)
+            min_d = float(dist_rest.min())
+            avail = min_d - rest_margin
+            if avail <= 0.002:
+                return None
+            if avail < prim_clr + 0.002:
+                prim_clr = max(avail * 0.5, 0.001)
+                r = max(avail - prim_clr, 0.001)
+            else:
+                r = min(r, avail - prim_clr)
+        return BoneProxyPrimitive(
+            name=name,
+            kind="capsule",
+            bone_names=(b0, b1),
+            p0=a,
+            p1=b,
+            radius=r,
+            clearance_m=prim_clr,
+        )
+
+    def _fit_ellipsoid(
+        name: str,
+        bone_names: tuple[str, ...],
+        center: np.ndarray,
+        nominal_radii: np.ndarray,
+    ) -> BoneProxyPrimitive:
+        radii = np.asarray(nominal_radii, dtype=np.float64).copy()
+        prim_clr = clr
+        if len(body_pts):
+            for _ in range(8):
+                sd_rest, _ = _ellipsoid_sdf(body_pts, center, radii + prim_clr)
+                min_sd = float(sd_rest.min())
+                if min_sd >= rest_margin:
+                    break
+                total_r = radii + prim_clr
+                deficit = (rest_margin - min_sd) + 0.0005
+                scale = max(0.25, 1.0 - deficit / max(float(total_r.min()), 0.02))
+                radii = np.maximum(total_r * scale - prim_clr, 0.006)
+        return BoneProxyPrimitive(
+            name=name,
+            kind="ellipsoid",
+            bone_names=bone_names,
+            p0=center,
+            p1=radii,
+            radius=0.0,
+            clearance_m=prim_clr,
+        )
+
+    prims: list[BoneProxyPrimitive] = []
+
+    # 1. Ribcage ellipsoid (Spine1 -> Chest, spanned by Shoulder_L / Shoulder_R)
+    if all(b in jp for b in ("Spine1", "Chest", "Shoulder_L", "Shoulder_R")):
+        rib_center = 0.35 * jp["Spine1"] + 0.65 * jp["Chest"]
+        sh_span = float(abs(jp["Shoulder_L"][0] - jp["Shoulder_R"][0]))
+        ch_span = float(abs(jp["Chest"][2] - jp["Spine1"][2]))
+        rib_radii = np.array([
+            max(0.28 * sh_span, 0.055),
+            max(0.18 * sh_span, 0.042),
+            max(0.52 * ch_span, 0.070),
+        ], dtype=np.float64)
+        prims.append(_fit_ellipsoid("ribcage", ("Spine1", "Chest"), rib_center, rib_radii))
+
+    # 2. Pelvis ellipsoid (Pelvis, Hip_L, Hip_R)
+    if all(b in jp for b in ("Pelvis", "Hip_L", "Hip_R")):
+        hip_mid = 0.5 * (jp["Hip_L"] + jp["Hip_R"])
+        pel_center = 0.55 * jp["Pelvis"] + 0.45 * hip_mid
+        hip_span = float(abs(jp["Hip_L"][0] - jp["Hip_R"][0]))
+        pel_radii = np.array([
+            max(0.52 * hip_span, 0.050),
+            max(0.28 * hip_span, 0.036),
+            max(0.32 * hip_span, 0.042),
+        ], dtype=np.float64)
+        prims.append(_fit_ellipsoid("pelvis", ("Pelvis", "Hip_L", "Hip_R"), pel_center, pel_radii))
+
+    # 3. Spine capsules (Pelvis -> Spine1 -> Chest -> Neck)
+    for name, b0, b1, r in (
+        ("spine_lumbar", "Pelvis", "Spine1", 0.024),
+        ("spine_thoracic", "Spine1", "Chest", 0.024),
+        ("spine_cervical", "Chest", "Neck", 0.018),
+    ):
+        cap = _fit_capsule(name, b0, b1, r)
+        if cap is not None:
+            prims.append(cap)
+
+    # 4. Limb shaft capsules (humerus, forearm, femur, tibia)
+    for name, b0, b1, r in (
+        ("humerus_L", "Shoulder_L", "Elbow_L", 0.018),
+        ("humerus_R", "Shoulder_R", "Elbow_R", 0.018),
+        ("forearm_L", "Elbow_L", "Wrist_L", 0.014),
+        ("forearm_R", "Elbow_R", "Wrist_R", 0.014),
+        ("femur_L", "Hip_L", "Knee_L", 0.024),
+        ("femur_R", "Hip_R", "Knee_R", 0.024),
+        ("tibia_L", "Knee_L", "Ankle_L", 0.018),
+        ("tibia_R", "Knee_R", "Ankle_R", 0.018),
+    ):
+        cap = _fit_capsule(name, b0, b1, r)
+        if cap is not None:
+            prims.append(cap)
+
+    cage = BoneCage(
+        primitives=tuple(prims),
+        clearance_m=clr,
+        joint_positions_f1=jp,
+    )
+    if rig is None:
+        with _CACHE_LOCK:
+            if len(_BONE_CAGE_CACHE) >= _MAX_DERIVED_CACHE_ENTRIES:
+                _BONE_CAGE_CACHE.pop(next(iter(_BONE_CAGE_CACHE)))
+            _BONE_CAGE_CACHE[cache_key] = cage
+    return cage
+
+
+def signed_distance_to_bone_cage(
+    positions: np.ndarray,
+    cage: BoneCage,
+    *,
+    return_gradients: bool = False,
+    inside_only: bool = False,
+) -> np.ndarray | tuple[np.ndarray, np.ndarray]:
+    """Vectorized signed distance from Frame-1 vertices to the bone-cage clearance surface.
+
+    Negative values indicate penetration inside the bone proxy + minimum tissue clearance.
+    When ``inside_only=True``, vertices outside a primitive's bounding box are skipped
+    (returning ``+inf`` for guaranteed-outside vertices) for sub-millisecond clearance checks.
+    """
+    pts = np.asarray(positions, dtype=np.float64)
+    n = len(pts)
+    if n == 0 or not cage.primitives:
+        empty_sd = np.full(n, np.inf, dtype=np.float64)
+        if return_gradients:
+            return empty_sd, np.zeros((n, 3), dtype=np.float64)
+        return empty_sd
+
+    min_sd = np.full(n, np.inf, dtype=np.float64)
+    min_grad = np.zeros((n, 3), dtype=np.float64) if return_gradients else None
+
+    px, py, pz = pts[:, 0], pts[:, 1], pts[:, 2]
+    for prim in cage.primitives:
+        if inside_only:
+            if prim.kind == "capsule":
+                pad = prim.radius + prim.clearance_m
+                lo = np.minimum(prim.p0, prim.p1) - pad
+                hi = np.maximum(prim.p0, prim.p1) + pad
+            else:
+                pad_v = prim.p1 + prim.clearance_m
+                lo = prim.p0 - pad_v
+                hi = prim.p0 + pad_v
+            cand_idx = np.flatnonzero(
+                (px >= lo[0]) & (px <= hi[0])
+                & (py >= lo[1]) & (py <= hi[1])
+                & (pz >= lo[2]) & (pz <= hi[2])
+            )
+            if len(cand_idx) == 0:
+                continue
+            sub_pts = pts[cand_idx]
+            if prim.kind == "capsule":
+                sd_sub, grad_sub = _capsule_sdf(sub_pts, prim.p0, prim.p1, prim.radius + prim.clearance_m)
+            else:
+                sd_sub, grad_sub = _ellipsoid_sdf(sub_pts, prim.p0, prim.p1 + prim.clearance_m)
+            closer_sub = sd_sub < min_sd[cand_idx]
+            if np.any(closer_sub):
+                hit = cand_idx[closer_sub]
+                min_sd[hit] = sd_sub[closer_sub]
+                if min_grad is not None:
+                    min_grad[hit] = grad_sub[closer_sub]
+        else:
+            if prim.kind == "capsule":
+                sd, grad = _capsule_sdf(pts, prim.p0, prim.p1, prim.radius + prim.clearance_m)
+            else:
+                sd, grad = _ellipsoid_sdf(pts, prim.p0, prim.p1 + prim.clearance_m)
+            closer = sd < min_sd
+            if np.any(closer):
+                min_sd = np.where(closer, sd, min_sd)
+                if min_grad is not None:
+                    min_grad[closer] = grad[closer]
+
+    if return_gradients:
+        assert min_grad is not None
+        return min_sd, min_grad
+    return min_sd
+
+
+def _outward_frame1_vertex_normals(
+    positions: np.ndarray,
+    triangles: np.ndarray,
+    face_mask: np.ndarray | None = None,
+) -> np.ndarray:
+    """Compute outward unit vertex normals in Frame-1 coordinates.
+
+    Frame-1 triangles have inward cross-product winding (restored to outward CCW
+    when Y/Z are swapped in glTF Y-up), so negating the Frame-1 cross product
+    yields outward Frame-1 surface normals.
+    """
+    tris = triangles[face_mask] if face_mask is not None else triangles
+    v0 = positions[tris[:, 0]]
+    v1 = positions[tris[:, 1]]
+    v2 = positions[tris[:, 2]]
+    fc = -_cross3(v1 - v0, v2 - v0)
+    vn = np.zeros_like(positions, dtype=np.float64)
+    np.add.at(vn, tris[:, 0], fc)
+    np.add.at(vn, tris[:, 1], fc)
+    np.add.at(vn, tris[:, 2], fc)
+    return _unit_rows(vn)
+
+
+def enforce_bone_cage_clearance(
+    base_positions: np.ndarray,
+    current_delta: np.ndarray,
+    stage_inc: np.ndarray,
+    triangles: np.ndarray,
+    cage: BoneCage,
+    *,
+    body_end: int,
+    body_face_mask: np.ndarray | None = None,
+    max_iters: int = 4,
+) -> tuple[np.ndarray, int]:
+    """Project any body vertex that crosses inside the bone-cage clearance surface
+    outward along its surface normal before fold repair.
+
+    When zero vertices violate clearance, returns ``(stage_inc, 0)`` untouched
+    for bit-for-bit regression compatibility.
+    """
+    if not cage.primitives or body_end <= 0:
+        return stage_inc, 0
+
+    inc_body = stage_inc[:body_end]
+    moved_idx = np.flatnonzero((inc_body[:, 0] != 0.0) | (inc_body[:, 1] != 0.0) | (inc_body[:, 2] != 0.0))
+    if len(moved_idx) == 0:
+        return stage_inc, 0
+
+    cand_moved = base_positions[moved_idx] + current_delta[moved_idx] + inc_body[moved_idx]
+    sd_moved = signed_distance_to_bone_cage(
+        cand_moved, cage, return_gradients=False, inside_only=True
+    )
+    if not np.any(sd_moved < 0.0):
+        return stage_inc, 0
+
+    cand = base_positions + current_delta + stage_inc
+    sd, grad = signed_distance_to_bone_cage(
+        cand[:body_end], cage, return_gradients=True, inside_only=True
+    )
+
+    out_inc = stage_inc.copy()
+    clamped_mask = np.zeros(body_end, dtype=bool)
+    surf_nrm = _outward_frame1_vertex_normals(cand, triangles, face_mask=body_face_mask)[:body_end]
+
+    for _ in range(max_iters):
+        idx = np.flatnonzero(sd < 0.0)
+        if len(idx) == 0:
+            break
+        clamped_mask[idx] = True
+        n_v = surf_nrm[idx]
+        g_v = grad[idx]
+        # Project outward along the surface normal when aligned with the proxy outward
+        # gradient; blend toward the proxy gradient when oblique to guarantee exit.
+        align = np.einsum("ij,ij->i", n_v, g_v)
+        use_surf = align >= 0.35
+        push_dir = np.where(use_surf[:, None], n_v, g_v)
+        push_dir = _unit_rows(push_dir)
+        denom = np.maximum(np.einsum("ij,ij->i", push_dir, g_v), 0.35)
+        push_dist = (-sd[idx] / denom) + 1e-4
+        out_inc[idx] += push_dir * push_dist[:, None]
+        cand_body = base_positions[:body_end] + current_delta[:body_end] + out_inc[:body_end]
+        sd, grad = signed_distance_to_bone_cage(
+            cand_body, cage, return_gradients=True, inside_only=True
+        )
+
+    return out_inc, int(clamped_mask.sum())
+
+
 @dataclass
 class BodyCompositionResult:
     positions: np.ndarray
@@ -1754,6 +2178,7 @@ class BodyCompositionResult:
     unapplied: list[str]
     stage_order_used: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    bone_cage_clamped_verts: int = 0
 
 
 def compose_body_fields(
@@ -1856,9 +2281,15 @@ def compose_body_fields(
     total_delta = np.zeros_like(base.positions, dtype=np.float64)
     body_Moved = False
     chest_mf = float(derived.get("distribution.muscle.chest", 1.0))
+    bone_cage: BoneCage | None = None
+    bone_cage_clamped_total = 0
 
     for stage in field_order:
         stage_inc: np.ndarray | None = None
+
+        if stage == "bone_cage":
+            bone_cage = build_parametric_bone_cage(base)
+            continue
 
         if stage == "base":
             for sid, val, fld in stage_instances.get("base", ()):
@@ -1970,6 +2401,17 @@ def compose_body_fields(
 
         if stage_inc is not None and np.any(stage_inc):
             body_Moved = True
+            if bone_cage is not None and stage in ("muscle_field", "tissue_field", "gravity_drape"):
+                stage_inc, n_clamped = enforce_bone_cage_clearance(
+                    base.positions,
+                    total_delta,
+                    stage_inc,
+                    base.triangles,
+                    bone_cage,
+                    body_end=base.body_end,
+                    body_face_mask=base.body_face_mask,
+                )
+                bone_cage_clamped_total += n_clamped
             if base.body_end == base.n_verts or not np.any(stage_inc[base.body_end:]):
                 stage_inc = repair_inc(
                     base.positions,
@@ -2001,6 +2443,7 @@ def compose_body_fields(
         unapplied=unapplied,
         stage_order_used=list(field_order),
         warnings=instance_warnings,
+        bone_cage_clamped_verts=bone_cage_clamped_total,
     )
 
 
@@ -3028,29 +3471,6 @@ def _validate_and_prepare_mesh(
     return pos, vn, idx
 
 
-def _pack_glb_prefix(gltf: dict[str, Any], bin_byte_length: int) -> bytes:
-    """Build the 4-byte-aligned GLB v2 header, JSON chunk, and BIN chunk header."""
-    raw_json = _json.dumps(gltf, separators=(",", ":")).encode("utf-8")
-    json_pad = b" " * (-len(raw_json) % 4)
-    json_len = len(raw_json) + len(json_pad)
-    total = 12 + 8 + json_len + 8 + bin_byte_length
-    return b"".join((
-        struct.pack("<4sII", b"glTF", 2, total),
-        struct.pack("<I4s", json_len, b"JSON"),
-        raw_json,
-        json_pad,
-        struct.pack("<I4s", bin_byte_length, b"BIN\x00"),
-    ))
-
-
-def pack_glb(gltf: dict[str, Any], bin_blob: bytes | bytearray | memoryview) -> bytes:
-    """Pack a glTF 2.0 JSON dict and BIN payload into 4-byte-aligned GLB bytes."""
-    bin_bytes = bytes(bin_blob)
-    bin_pad = b"\x00" * (-len(bin_bytes) % 4)
-    bin_len = len(bin_bytes) + len(bin_pad)
-    return b"".join((_pack_glb_prefix(gltf, bin_len), bin_bytes, bin_pad))
-
-
 def write_glb(
     path: str | Path,
     positions: np.ndarray,
@@ -3731,11 +4151,13 @@ def write_glb(
     meshes: list[dict[str, Any]] = [body_mesh_entry]
 
     # Attached modular part meshes (each part primitive becomes a named skinned mesh object)
-    # Give extra_primitives a dedicated untextured vertex-color PBR material when custom
-    # body materials are present so parts never inherit the body's skin texture or sheen
-    # (which also avoids Blender 4.0.2's KHR_materials_sheen mutation bug on COLOR_0 meshes).
+    # Give extra_primitives without an explicit material index a dedicated untextured
+    # vertex-color PBR material when custom body materials are present so parts never
+    # inherit the body's skin texture or sheen (which also avoids Blender 4.0.2's
+    # KHR_materials_sheen mutation bug on COLOR_0 meshes).
     extra_mat_idx = 0
-    if extra_primitives and materials:
+    needs_default_extra_mat = any(ep.get("material") is None for ep in (extra_primitives or []))
+    if extra_primitives and materials and needs_default_extra_mat:
         extra_mat_idx = len(gltf_materials)
         gltf_materials.append({
             "name": "parts_vertex_color",
@@ -3768,20 +4190,41 @@ def write_glb(
                 0.0,
                 1.0,
             ).astype(np.float32)
+        ep_mat = extra_mat_idx if ep.get("material") is None else int(ep["material"])
+        if not (0 <= ep_mat < len(gltf_materials)):
+            raise GeometryError(f"write_glb: extra primitive material index {ep_mat} out of range")
         ep_prep = _validate_and_prepare_prim(
             {
                 "positions": ep["positions"],
                 "triangles": ep["triangles"],
+                "normals": ep.get("normals"),
                 "uvs": ep_uvs,
+                "tangents": ep.get("tangents"),
                 "colors": ep.get("colors"),
                 "joints_0": ep.get("joints_0") if ep_skinned else None,
                 "weights_0": ep.get("weights_0") if ep_skinned else None,
                 "morph_targets": ep.get("morph_targets"),
-                "material": extra_mat_idx,
+                "material": ep_mat,
                 "convert_frame1": False,
             }
         )
         ep_prim = _emit_prepared_prim(ep_prep)
+        # Enforce KHR_materials_anisotropy guardrail on extra primitives too.
+        ep_mat_obj = gltf_materials[ep_mat]
+        ep_exts = ep_mat_obj.get("extensions") or {}
+        if (
+            "KHR_materials_anisotropy" in ep_exts
+            and "TANGENT" not in ep_prim["attributes"]
+            and "normalTexture" not in ep_mat_obj
+        ):
+            cloned = copy.deepcopy(ep_mat_obj)
+            cloned["name"] = f"{ep_mat_obj['name']}_no_aniso"
+            cloned_exts = cloned.get("extensions") or {}
+            cloned_exts.pop("KHR_materials_anisotropy", None)
+            if not cloned_exts:
+                cloned.pop("extensions", None)
+            ep_prim["material"] = len(gltf_materials)
+            gltf_materials.append(cloned)
         ep_name = str(ep.get("name", f"part_{len(meshes)}"))
         ep_mesh: dict[str, Any] = {"name": ep_name, "primitives": [ep_prim]}
         if ep_prep["targets"]:

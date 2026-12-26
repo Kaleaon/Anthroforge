@@ -162,6 +162,7 @@ function runNoBabylonSmoke(htmlPath, html, { withDeferredTelegram = false } = {}
   const scriptBlocks = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
   assert.ok(scriptBlocks.length >= 1, `expected inline script blocks in ${htmlPath}`);
   vm.createContext(context);
+  vm.runInContext(readFileSync(path.join(APP_ROOT, 'telegram-miniapp', 'studio-engine.js'), 'utf8'), context);
   vm.runInContext(readFileSync(path.join(APP_ROOT, 'telegram-miniapp', 'record.js'), 'utf8'), context);
   for (const block of scriptBlocks) {
     vm.runInContext(block, context);
