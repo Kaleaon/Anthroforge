@@ -117,10 +117,10 @@ nt.links.new(ramp.outputs["Color"], mul.inputs[0]); nt.links.new(zone, mul.input
 mul2 = nt.nodes.new("ShaderNodeMath"); mul2.operation = 'MULTIPLY'; mul2.location = (-320, 160)
 mul2.inputs[1].default_value = 0.60
 nt.links.new(mul.outputs["Value"], mul2.inputs[0])
-mixc = nt.nodes.new("ShaderNodeMixRGB"); mixc.location = (-140, 240)
-mixc.inputs[1].default_value = COAT; mixc.inputs[2].default_value = FUZZ
-nt.links.new(mul2.outputs["Value"], mixc.inputs["Fac"])
-nt.links.new(mixc.outputs["Color"], p.inputs["Base Color"])
+mixc = nt.nodes.new("ShaderNodeMix"); mixc.data_type = "RGBA"; mixc.location = (-140, 240)
+mixc.inputs[6].default_value = COAT; mixc.inputs[7].default_value = FUZZ
+nt.links.new(mul2.outputs["Value"], mixc.inputs["Factor"])
+nt.links.new(mixc.outputs[2], p.inputs["Base Color"])
 sh = nt.nodes.new("ShaderNodeMath"); sh.operation = 'MULTIPLY_ADD'; sh.location = (-500, 330)
 sh.inputs[1].default_value = 0.85; sh.inputs[2].default_value = 0.15
 nt.links.new(zone, sh.inputs[0])
@@ -202,10 +202,10 @@ for i in range(NSHELL):
     cmin = nt.nodes.new("ShaderNodeMath"); cmin.operation = 'MINIMUM'; cmin.location = (-380, -60)
     cmin.inputs[1].default_value = 1.0
     nt.links.new(cmax.outputs["Value"], cmin.inputs[0])
-    mixc = nt.nodes.new("ShaderNodeMixRGB"); mixc.location = (-160, 60)
-    mixc.inputs[1].default_value = SROOT; mixc.inputs[2].default_value = STIP
-    nt.links.new(cmin.outputs["Value"], mixc.inputs["Fac"])
-    nt.links.new(mixc.outputs["Color"], p.inputs["Base Color"])
+    mixc = nt.nodes.new("ShaderNodeMix"); mixc.data_type = "RGBA"; mixc.location = (-160, 60)
+    mixc.inputs[6].default_value = SROOT; mixc.inputs[7].default_value = STIP
+    nt.links.new(cmin.outputs["Value"], mixc.inputs["Factor"])
+    nt.links.new(mixc.outputs[2], p.inputs["Base Color"])
     transp = nt.nodes.new("ShaderNodeBsdfTransparent"); transp.location = (-160, 320)
     mixsh = nt.nodes.new("ShaderNodeMixShader"); mixsh.location = (80, 200)
     nt.links.new(k2.outputs["Value"], mixsh.inputs[0])

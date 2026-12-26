@@ -994,4 +994,338 @@ def test_v2_common_blender_scene_helpers(monkeypatch, capsys):
     assert available_lib_objs["Ear_L"] in linked_objects
 
 
+def _synthetic_grid_mesh(nx: int = 3, ny: int = 3, spacing: float = 0.1):
+    """Build a small planar triangulated grid plus adjacency / dense Laplacian."""
+    xs = np.arange(nx, dtype=np.float64) * spacing
+    ys = np.arange(ny, dtype=np.float64) * spacing
+    verts = np.array([[x, y, 0.0] for y in ys for x in xs], dtype=np.float64)
+    tris = []
+    for j in range(ny - 1):
+        for i in range(nx - 1):
+            v00 = j * nx + i
+            v10 = v00 + 1
+            v01 = v00 + nx
+            v11 = v01 + 1
+            tris.append([v00, v10, v01])
+            tris.append([v10, v11, v01])
+    faces = np.array(tris, dtype=np.int64)
+    edges = bm.body_edges(faces)
+    n = len(verts)
+    adj = np.zeros((n, n), dtype=np.float64)
+    adj[edges[:, 0], edges[:, 1]] = 1.0
+    adj[edges[:, 1], edges[:, 0]] = 1.0
+    deg = np.maximum(adj.sum(axis=1), 1.0)
+    lap_op = adj / deg[:, None]
+    nbrs = [np.flatnonzero(adj[v]) for v in range(n)]
+    return verts, faces, edges, nbrs, lap_op
+
+
+def test_repair_quantised_unit_and_equivalence():
+    pos_a, faces, edges, _, _ = _synthetic_grid_mesh()
+    pos_b = pos_a.copy()
+    pos_b[:, 0] *= 1.05
+    # Push centre vertex (4) past neighbours to flip incident triangles.
+    delta = np.zeros_like(pos_a)
+    delta[4] = np.array([0.14, 0.14, 0.0])
+    q0 = bm.quantise(delta)
+
+    # Reference implementation matching replaced build_hyper_proof.py:fold_repair_q
+    q_ref = q0.copy()
+    rounds_ref = 600
+    ok_ref = False
+    for rnd in range(1, 601):
+        cur = bm.dequantise(q_ref)
+        d_raw = bm.face_dots(pos_a, faces, cur)
+        d_mac = bm.face_dots(pos_b, faces, cur)
+        if d_raw.min() >= 0.01 and d_mac.min() >= 0.01:
+            rounds_ref, ok_ref = rnd - 1, True
+            break
+        weak = np.where((d_raw < 0.02) | (d_mac < 0.02))[0]
+        badv = np.unique(faces[weak].ravel())
+        nbr = np.unique(
+            edges[np.isin(edges[:, 0], badv) | np.isin(edges[:, 1], badv)].ravel()
+        )
+        att = np.ones(len(pos_a))
+        att[badv] *= 0.90
+        att[np.setdiff1d(nbr, badv)] *= 0.97
+        q_ref = np.round(q_ref * att[:, None], 3)
+
+    q_out, rounds_out, ok_out = bm.repair_quantised(
+        q0, (pos_a, pos_b), faces, edges, margin_floor=0.01, margin_band=0.02
+    )
+    assert ok_out is True and ok_out == ok_ref
+    assert rounds_out == rounds_ref and rounds_out > 0
+    assert np.array_equal(q_out, q_ref)
+    cur_out = bm.dequantise(q_out)
+    assert bm.face_dots(pos_a, faces, cur_out).min() >= 0.01
+    assert bm.face_dots(pos_b, faces, cur_out).min() >= 0.01
+
+    # Non-convergence when max_rounds is too tight.
+    _, rounds_nc, ok_nc = bm.repair_quantised(
+        q0, (pos_a, pos_b), faces, edges, max_rounds=1
+    )
+    assert ok_nc is False and rounds_nc == 1
+
+
+def test_graph_smooth_and_repair_attenuated_unit_and_equivalence():
+    pos_a, faces, _, nbrs, lap_op = _synthetic_grid_mesh()
+    pos_b = pos_a.copy()
+    pos_b[:, 1] *= 1.04
+
+    # graph_smooth: 2D and 1D equivalence against replaced helper
+    vec = np.zeros_like(pos_a)
+    vec[4] = np.array([0.2, -0.1, 0.05])
+    mask = np.zeros(len(pos_a), dtype=bool)
+    mask[[1, 3, 4, 5, 7]] = True
+
+    ref_2d = vec.copy()
+    for _ in range(3):
+        sm = lap_op @ ref_2d
+        ref_2d = np.where(mask[:, None], 0.65 * ref_2d + 0.35 * sm, ref_2d)
+    out_2d = bm.graph_smooth(vec, lap_op, mask, passes=3, blend=0.35)
+    assert np.allclose(out_2d, ref_2d, atol=0.0, rtol=0.0)
+    assert np.array_equal(out_2d[~mask], vec[~mask])
+
+    scalar = np.ones(len(pos_a))
+    scalar[4] = 0.5
+    out_1d = bm.graph_smooth(scalar, lap_op, mask, passes=2, blend=0.5)
+    ref_1d = scalar.copy()
+    for _ in range(2):
+        ref_1d = np.where(mask, 0.5 * ref_1d + 0.5 * (lap_op @ ref_1d), ref_1d)
+    assert np.allclose(out_1d, ref_1d, atol=0.0, rtol=0.0)
+
+    # repair_attenuated: exact equivalence with v2 (2 passes, 0.5 blend) and v3 (1 pass, 0.35 blend),
+    # including overlap semantics where vertices in both bad_verts and ring receive both 0.82 and 0.94.
+    base_delta = np.zeros_like(pos_a)
+    inc_raw = np.zeros_like(pos_a)
+    inc_raw[4] = np.array([0.14, 0.14, 0.0])
+
+    for passes, blend, max_r in ((2, 0.5, 80), (1, 0.35, 60)):
+        att_ref = np.ones(len(pos_a))
+        av_ref = inc_raw.copy()
+        ok_ref, rnd_ref = False, max_r
+        for rnd in range(max_r):
+            D = base_delta + av_ref
+            d0 = bm.face_dots(pos_a, faces, D)
+            d1 = bm.face_dots(pos_b, faces, D)
+            if not np.any(d0 < 0.0) and not np.any(d1 < 0.0):
+                ok_ref, rnd_ref = True, rnd
+                break
+            bad = (d0 < 0.01) | (d1 < 0.01)
+            bv = np.unique(faces[bad])
+            ring = np.unique(np.concatenate([nbrs[v] for v in bv]))
+            att_ref[bv] *= 0.82
+            att_ref[ring] *= 0.94
+            for _ in range(passes):
+                att_ref = np.where(
+                    mask, (1.0 - blend) * att_ref + blend * (lap_op @ att_ref), att_ref
+                )
+            att_ref = np.clip(att_ref, 0.10, 1.0)
+            av_ref = att_ref[:, None] * inc_raw
+
+        av_out, att_out, ok_out, rnd_out = bm.repair_attenuated(
+            base_delta,
+            inc_raw,
+            (pos_a, pos_b),
+            faces,
+            nbrs,
+            lap_op,
+            mask,
+            max_rounds=max_r,
+            smooth_passes=passes,
+            smooth_blend=blend,
+        )
+        assert ok_out is True and ok_out == ok_ref
+        assert rnd_out == rnd_ref and rnd_out > 0
+        assert np.allclose(att_out, att_ref, atol=1e-14)
+        assert np.allclose(av_out, av_ref, atol=1e-14)
+        # Verify overlap semantics: centre vertex 4 was in both bad_verts and ring.
+        assert att_out[4] < 0.82 * 0.94 + 1e-6
+
+    # face_support_mask (v52 pattern): inherited low-dot face outside support is ignored.
+    base_low = np.zeros_like(pos_a)
+    # Tilt corner vertex 0 so face [0, 1, 3] sits near dot ~0.005 (> 0, < 0.01) permanently.
+    base_low[0] = np.array([0.049, 0.049, 0.0])
+    supp = np.zeros(len(pos_a), dtype=bool)
+    supp[[4, 5, 7, 8]] = True
+    inc_v52 = np.zeros_like(pos_a)
+    inc_v52[8] = np.array([-0.14, -0.14, 0.0])  # flips face incident to vertex 8
+    _, att_masked, ok_masked, _ = bm.repair_attenuated(
+        base_low,
+        inc_v52,
+        (pos_a, pos_b),
+        faces,
+        nbrs,
+        lap_op,
+        supp,
+        max_rounds=60,
+        smooth_passes=1,
+        smooth_blend=0.35,
+        face_support_mask=supp,
+    )
+    assert ok_masked is True
+    # Vertex 0 is outside supp and its low-dot face was filtered out, so att[0] stays 1.0.
+    assert att_masked[0] == pytest.approx(1.0)
+
+
+def test_bad_faces_and_relax_folds_unit_and_equivalence():
+    pos_a, faces, _, nbrs, lap_op = _synthetic_grid_mesh()
+    pos_b = pos_a.copy()
+    pos_b[:, 0] *= 1.05
+
+    delta = np.zeros_like(pos_a)
+    delta[4] = np.array([0.13, 0.13, 0.0])
+    weight = np.zeros(len(pos_a), dtype=np.float64)
+    weight[[1, 3, 4, 5, 7]] = 0.8
+
+    bad, mind = bm.bad_faces(delta, (pos_a, pos_b), faces, thresh=0.03)
+    assert bad.any() and mind < 0.0
+
+    # Reference implementation matching build_target.py / build_masculine.py
+    ref = delta.copy()
+    rnd_ref, ok_ref = 60, False
+    for rnd in range(60):
+        b_mask, m_dot = bm.bad_faces(ref, (pos_a, pos_b), faces, thresh=0.03)
+        if not b_mask.any():
+            rnd_ref, ok_ref = rnd, True
+            break
+        bv = np.unique(faces[b_mask])
+        grow = np.unique(np.concatenate([nbrs[v] for v in bv]))
+        grow = grow[weight[grow] > 0.003]
+        sm = lap_op @ ref
+        ref[grow] = ref[grow] + 0.5 * weight[grow][:, None] * (sm[grow] - ref[grow])
+
+    out, rnd_out, mind_out, ok_out = bm.relax_folds(
+        delta, (pos_a, pos_b), faces, nbrs, lap_op, weight, thresh=0.03, max_rounds=60
+    )
+    assert ok_out is True and ok_out == ok_ref
+    assert rnd_out == rnd_ref and rnd_out > 0
+    assert mind_out >= 0.03
+    assert np.allclose(out, ref, atol=1e-14)
+    # Vertices with weight <= weight_floor are untouched.
+    assert np.array_equal(out[weight <= 0.003], delta[weight <= 0.003])
+
+    # Non-convergence when max_rounds is too tight.
+    _, rnd_nc, _, ok_nc = bm.relax_folds(
+        delta, (pos_a, pos_b), faces, nbrs, lap_op, weight, max_rounds=1
+    )
+    assert ok_nc is False and rnd_nc == 1
+
+
+def test_core_geometry_repair_inc_extended_kwargs_and_equivalence():
+    from core.errors import GeometryError
+    from core.geometry import repair_inc as app_repair_inc
+
+    pos, faces, edges, _, _ = _synthetic_grid_mesh()
+    base_delta = np.zeros_like(pos)
+    inc_flip = np.zeros_like(pos)
+    inc_flip[4] = np.array([0.14, 0.14, 0.0])
+
+    # Reference implementation matching replaced build_instance_packs.py:_repair_increment
+    nb = face_normals(pos, faces)
+    inc_ref = inc_flip.copy()
+    for _ in range(600):
+        nn = face_normals(pos + base_delta + inc_ref, faces)
+        dots = np.einsum("ij,ij->i", nb, nn)
+        weak = np.where(dots < 0.01)[0]
+        if len(weak) == 0:
+            break
+        badv = np.unique(faces[weak].ravel())
+        if np.abs(inc_ref[badv]).max() < 1e-12:
+            break
+        nbr = np.unique(
+            edges[np.isin(edges[:, 0], badv) | np.isin(edges[:, 1], badv)].ravel()
+        )
+        att = np.ones(len(pos), dtype=np.float64)
+        att[badv] *= 0.90
+        att[np.setdiff1d(nbr, badv)] *= 0.97
+        inc_ref = inc_ref * att[:, None]
+
+    inc_out = app_repair_inc(
+        pos,
+        base_delta,
+        inc_flip,
+        faces,
+        min_dot=0.01,
+        max_iters=600,
+        att_bad=0.90,
+        att_nbr=0.97,
+        apply_slope_limit=False,
+        check_margin_on_entry=True,
+        max_repair_fraction=1.0,
+        min_step_tol=1e-12,
+        raise_on_nonconvergence=True,
+    )
+    assert np.allclose(inc_out, inc_ref, atol=1e-14)
+    assert count_flips(pos, pos + inc_out, faces) == 0
+
+    # check_margin_on_entry: face with 0 < dot < min_dot is untouched by default,
+    # but repaired when check_margin_on_entry=True.
+    inc_graze = np.zeros_like(pos)
+    # Tilt vertex 4 so triangle [4, 5, 7] is nearly perpendicular (~89.7 deg, dot ~0.005).
+    inc_graze[4] = np.array([0.0, 0.0, 0.0])
+    # Move vertex 4 close to edge (5, 7) in-plane? In-plane keeps normal +Z; tilt in Z instead.
+    # Triangle [1, 4, 3]: rest normal +Z. Moving v4 to (0.05, 0.05, 0.0) keeps normal +Z;
+    # rotating v4 around edge (1, 3) by ~89.6 deg yields dot ~0.007 > 0 and < 0.01.
+    inc_graze[4] = np.array([-0.0497, -0.0497, 0.0707])
+    dots_graze = np.einsum("ij,ij->i", nb, face_normals(pos + inc_graze, faces))
+    assert dots_graze.min() > 0.0 and dots_graze.min() < 0.01
+
+    default_out = app_repair_inc(pos, None, inc_graze, faces, min_dot=0.01)
+    assert np.array_equal(default_out, inc_graze)
+
+    margin_out = app_repair_inc(
+        pos,
+        None,
+        inc_graze,
+        faces,
+        min_dot=0.01,
+        att_bad=0.90,
+        att_nbr=0.97,
+        apply_slope_limit=False,
+        check_margin_on_entry=True,
+        max_repair_fraction=1.0,
+    )
+    dots_repaired = np.einsum("ij,ij->i", nb, face_normals(pos + margin_out, faces))
+    assert dots_repaired.min() >= 0.01
+
+    # raise_on_nonconvergence raises GeometryError when max_iters is exhausted.
+    with pytest.raises(GeometryError, match="did not converge"):
+        app_repair_inc(
+            pos,
+            base_delta,
+            inc_flip,
+            faces,
+            min_dot=0.01,
+            max_iters=1,
+            att_bad=0.90,
+            att_nbr=0.97,
+            apply_slope_limit=False,
+            check_margin_on_entry=True,
+            max_repair_fraction=1.0,
+            raise_on_nonconvergence=True,
+        )
+
+    # min_step_tol stops cleanly without raising when increment on bad_verts is below tol.
+    tiny_inc = np.zeros_like(pos)
+    tiny_inc[0] = np.array([1e-14, 0.0, 0.0])
+    # Already-flipped base_delta so bad_f_mask is non-empty, but tiny_inc on bad_verts < 1e-12.
+    res_tol = app_repair_inc(
+        pos,
+        inc_flip,
+        tiny_inc,
+        faces,
+        min_dot=0.01,
+        max_iters=5,
+        att_bad=0.90,
+        att_nbr=0.97,
+        apply_slope_limit=False,
+        check_margin_on_entry=True,
+        max_repair_fraction=1.0,
+        min_step_tol=1e-12,
+        raise_on_nonconvergence=True,
+    )
+    assert np.array_equal(res_tol, tiny_inc)
+
+
 
