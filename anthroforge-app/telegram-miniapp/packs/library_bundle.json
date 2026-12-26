@@ -449,7 +449,7 @@
       "makehuman_hm08": {
         "id": "makehuman_hm08",
         "glb": "packs/makehuman_hm08_body.glb",
-        "vertex_count": 9193,
+        "vertex_count": 10182,
         "triangle_count": 18338,
         "morph_target_count": 13,
         "instanced_sliders": [
@@ -545,12 +545,40 @@
             "gamma": 1.0,
             "variants": {}
           }
+        },
+        "substrates": {
+          "bin": "packs/makehuman_hm08_substrates.bin",
+          "format": "AFSB",
+          "version": 1,
+          "vertex_count": 10182,
+          "byte_length": 743310,
+          "flags": 511,
+          "macro_names": [
+            "chest",
+            "waist",
+            "hips_glutes",
+            "thighs"
+          ],
+          "tissue_region_names": [
+            "abdomen",
+            "back",
+            "calf",
+            "chest",
+            "flanks",
+            "foot",
+            "forearm",
+            "glutes",
+            "hand",
+            "neck",
+            "thigh",
+            "upper_arm"
+          ]
         }
       },
       "makehuman_hm08_masculine": {
         "id": "makehuman_hm08_masculine",
         "glb": "packs/makehuman_hm08_masculine_body.glb",
-        "vertex_count": 8972,
+        "vertex_count": 9952,
         "triangle_count": 17892,
         "morph_target_count": 1,
         "instanced_sliders": [
@@ -564,6 +592,34 @@
             "gamma": 1.0,
             "variants": {}
           }
+        },
+        "substrates": {
+          "bin": "packs/makehuman_hm08_masculine_substrates.bin",
+          "format": "AFSB",
+          "version": 1,
+          "vertex_count": 9952,
+          "byte_length": 726520,
+          "flags": 511,
+          "macro_names": [
+            "chest",
+            "waist",
+            "hips_glutes",
+            "thighs"
+          ],
+          "tissue_region_names": [
+            "abdomen",
+            "back",
+            "calf",
+            "chest",
+            "flanks",
+            "foot",
+            "forearm",
+            "glutes",
+            "hand",
+            "neck",
+            "thigh",
+            "upper_arm"
+          ]
         }
       }
     },

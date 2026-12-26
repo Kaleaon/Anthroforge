@@ -411,6 +411,31 @@ def test_static_web_packs_bundle_qa_gauntlet_and_seam_weights(tmp_path):
     assert "neutral_base_head_v5" in bundle["bases"]["heads"]
     assert tuple(bundle["rig"]["bone_names"]) == CONTRACT_BONES
 
+    # Verify compact AFSB binary substrate packs and unchanged GLB morph target counts
+    expected_morph_counts = {"makehuman_hm08": 13, "makehuman_hm08_masculine": 1}
+    bundle_js_text = bundle_js.read_text(encoding="utf-8")
+    for base_id, exp_morphs in expected_morph_counts.items():
+        body_meta = bundle["bases"]["bodies"][base_id]
+        assert body_meta["morph_target_count"] == exp_morphs
+        sub_meta = body_meta.get("substrates")
+        assert isinstance(sub_meta, dict), f"{base_id} missing substrates metadata"
+        assert sub_meta["format"] == "AFSB"
+        assert sub_meta["version"] == 1
+        assert sub_meta["vertex_count"] == body_meta["vertex_count"]
+        assert len(sub_meta["macro_names"]) == 4
+        assert len(sub_meta["tissue_region_names"]) == 12
+        sub_path = APP_ROOT / "telegram-miniapp" / sub_meta["bin"]
+        assert sub_path.is_file(), f"missing substrate pack {sub_path}"
+        raw_sub = sub_path.read_bytes()
+        assert len(raw_sub) == sub_meta["byte_length"]
+        assert len(raw_sub) < 750_000, f"{sub_path.name} exceeds 750 KB budget ({len(raw_sub)} bytes)"
+        magic, ver, v_cnt, m_cnt, r_cnt, flags = struct.unpack_from("<4sIIIII", raw_sub, 0)
+        assert magic == b"AFSB" and ver == 1
+        assert v_cnt == body_meta["vertex_count"]
+        assert m_cnt == 4 and r_cnt == 12
+        assert flags == 0x1FF
+        assert sub_meta["bin"] in bundle_js_text
+
     # Verify both instanced geometric sliders and vocabulary-only sliders are explicitly flagged
     geom_sliders = [s for s in bundle["sliders"] if not s["vocabulary_only"]]
     vocab_only_sliders = [s for s in bundle["sliders"] if s["vocabulary_only"]]
