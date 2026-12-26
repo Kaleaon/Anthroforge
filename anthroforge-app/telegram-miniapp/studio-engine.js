@@ -1014,10 +1014,12 @@
       rafId: null,
       materials: false,
       coatColors: false,
+      allColors: false,
       rigPose: false,
       skinWeights: false,
       fullRebuild: false,
-      slots: new Set()
+      slots: new Set(),
+      colors: new Set()
     };
 
     function clearPendingAvatarUpdates() {
@@ -1029,10 +1031,12 @@
       }
       avatarUpdateScheduler.materials = false;
       avatarUpdateScheduler.coatColors = false;
+      avatarUpdateScheduler.allColors = false;
       avatarUpdateScheduler.rigPose = false;
       avatarUpdateScheduler.skinWeights = false;
       avatarUpdateScheduler.fullRebuild = false;
       avatarUpdateScheduler.slots.clear();
+      avatarUpdateScheduler.colors.clear();
     }
 
     function hasPendingAvatarUpdates() {
@@ -1041,17 +1045,24 @@
         avatarUpdateScheduler.coatColors ||
         avatarUpdateScheduler.rigPose ||
         avatarUpdateScheduler.skinWeights ||
-        avatarUpdateScheduler.slots.size > 0;
+        avatarUpdateScheduler.slots.size > 0 ||
+        avatarUpdateScheduler.colors.size > 0;
     }
 
     function scheduleAvatarUpdate(opts = {}) {
       if (opts.fullRebuild) avatarUpdateScheduler.fullRebuild = true;
       if (opts.materials) avatarUpdateScheduler.materials = true;
-      if (opts.coatColors) avatarUpdateScheduler.coatColors = true;
+      if (opts.coatColors) {
+        avatarUpdateScheduler.coatColors = true;
+        if (!opts.colors) avatarUpdateScheduler.allColors = true;
+      }
       if (opts.rigPose) avatarUpdateScheduler.rigPose = true;
       if (opts.skinWeights) avatarUpdateScheduler.skinWeights = true;
       if (opts.slots) {
         for (const s of opts.slots) avatarUpdateScheduler.slots.add(s);
+      }
+      if (opts.colors) {
+        for (const c of opts.colors) avatarUpdateScheduler.colors.add(c);
       }
       if (!hasPendingAvatarUpdates()) return;
       if (avatarUpdateScheduler.rafId === null) {
@@ -1078,15 +1089,19 @@
       const doFull = avatarUpdateScheduler.fullRebuild;
       const doMaterials = avatarUpdateScheduler.materials;
       const doCoatColors = avatarUpdateScheduler.coatColors;
+      const doAllColors = avatarUpdateScheduler.allColors;
       const doRigPose = avatarUpdateScheduler.rigPose;
       const doSkinWeights = avatarUpdateScheduler.skinWeights;
       const dirtySlots = Array.from(avatarUpdateScheduler.slots);
+      const dirtyColors = Array.from(avatarUpdateScheduler.colors);
       avatarUpdateScheduler.fullRebuild = false;
       avatarUpdateScheduler.materials = false;
       avatarUpdateScheduler.coatColors = false;
+      avatarUpdateScheduler.allColors = false;
       avatarUpdateScheduler.rigPose = false;
       avatarUpdateScheduler.skinWeights = false;
       avatarUpdateScheduler.slots.clear();
+      avatarUpdateScheduler.colors.clear();
 
       if (!scene) return;
       if (doFull) {
@@ -1099,11 +1114,16 @@
       if (doMaterials) {
         updateMaterialsFromState();
       }
-      if (doCoatColors) {
+      if (doCoatColors || dirtyColors.length > 0) {
+        const effectiveDirtyColors = (!doAllColors && dirtyColors.length > 0) ? dirtyColors : undefined;
         if (window.AFStudioLoader) {
-          window.AFStudioLoader.applyLiveColors();
+          window.AFStudioLoader.applyLiveColors(effectiveDirtyColors, { skipMaterials: doMaterials });
         } else {
-          updateAvatarCoatColorsFromState();
+          const hasCoatKey = !effectiveDirtyColors ||
+            effectiveDirtyColors.some(c => c === 'primary' || c === 'secondary' || c === 'accent');
+          if (hasCoatKey) {
+            updateAvatarCoatColorsFromState();
+          }
         }
       }
       if (doSkinWeights) {
@@ -2613,13 +2633,7 @@
           if (window.__AFHistory) window.__AFHistory.scheduleGesture(`Color ${k}`);
           state.colors[k] = e.target.value;
           document.getElementById('hex-' + k).textContent = e.target.value.toUpperCase();
-          if (window.AFStudioLoader) {
-            window.AFStudioLoader.applyLiveColors();
-          } else if (k === 'glow' || k === 'claws') {
-            scheduleAvatarUpdate({ materials: true });
-          } else {
-            scheduleAvatarUpdate({ materials: true, coatColors: true });
-          }
+          scheduleAvatarUpdate({ materials: true, coatColors: true, colors: [k] });
           if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
         });
       });

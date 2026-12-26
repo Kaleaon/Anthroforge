@@ -596,6 +596,13 @@
     return mesh;
   }
 
+  function invalidateAuthoredCoatWeights(mesh) {
+    if (mesh && mesh.metadata && mesh.metadata.authoredPack) {
+      mesh.metadata.coatBlendWeights = null;
+      mesh.metadata.coatBlendWeightsMeta = null;
+    }
+  }
+
   function writeMeshColors(BABYLON, mesh, colors) {
     var hasBuf = typeof mesh.isVerticesDataPresent === 'function'
       ? mesh.isVerticesDataPresent(BABYLON.VertexBuffer.ColorKind)
@@ -1045,6 +1052,7 @@
     }
     if (symAdjusted) {
       mesh.updateVerticesData(BABYLON.VertexBuffer.PositionKind, positions, true);
+      invalidateAuthoredCoatWeights(mesh);
     }
 
     var normalSign = 1;
@@ -2107,6 +2115,7 @@
               tiers[tier][sculptKey] = new Float32Array(denseOffsets);
             }
             mesh.updateVerticesData(BABYLON.VertexBuffer.PositionKind, positions, true);
+            invalidateAuthoredCoatWeights(mesh);
             cache.posVersion++;
             computeNormalsInto(positions, cache.indices, cache.workNormals, cache.normalSign);
             mesh.updateVerticesData(BABYLON.VertexBuffer.NormalKind, cache.workNormals, true);
@@ -2273,6 +2282,7 @@
           }
           if (pos) {
             mesh.updateVerticesData(BABYLON.VertexBuffer.PositionKind, pos, true);
+            invalidateAuthoredCoatWeights(mesh);
             if (cache) {
               cache.posVersion++;
               computeNormalsInto(pos, cache.indices, cache.workNormals, cache.normalSign);
@@ -2326,6 +2336,7 @@
         var resetPos = new Float32Array(cache.basePositions);
         cache.sculptMask.fill(0);
         mesh.updateVerticesData(BABYLON.VertexBuffer.PositionKind, resetPos, true);
+        invalidateAuthoredCoatWeights(mesh);
         cache.posVersion++;
         computeNormalsInto(resetPos, cache.indices, cache.workNormals, cache.normalSign);
         mesh.updateVerticesData(BABYLON.VertexBuffer.NormalKind, cache.workNormals, true);
@@ -2804,6 +2815,7 @@
       }
 
       mesh.updateVerticesData(BABYLON.VertexBuffer.PositionKind, positions, true);
+      invalidateAuthoredCoatWeights(mesh);
       cache.posVersion++;
       if (canPatchPosed) {
         patchPosedPositionsForTouched(mesh, cache, positions, touchedList, touchedCount);

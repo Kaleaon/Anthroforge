@@ -313,23 +313,27 @@ function createHarness(htmlRelPath) {
         buildAvatar();
       },
       buildAvatar,
-      applyLiveColors() {
+      applyLiveColors(dirtyColors, options) {
         if (!hostCtx) return;
         const curr = snapshotCoatColors();
         const coatChanged = !lastCoatColors ||
           curr.primary !== lastCoatColors.primary ||
           curr.secondary !== lastCoatColors.secondary ||
           curr.accent !== lastCoatColors.accent;
-        if (coatColorsQueued) {
+        const hasCoatDirty = !Array.isArray(dirtyColors) ||
+          dirtyColors.some((c) => c === 'primary' || c === 'secondary' || c === 'accent');
+        if (coatColorsQueued || (options && options.skipMaterials)) {
           coatColorsQueued = false;
-          for (const m of hostCtx.getAvatarMeshes()) {
-            const cols = computeCoatColors(m.getTotalVertices(), hostCtx.state.colors);
-            m.metadata.coatColors = Float32Array.from(cols);
-            if (!m.metadata.heatmapActive) {
-              m.updateVerticesData('color', cols);
+          if (hasCoatDirty && coatChanged) {
+            for (const m of hostCtx.getAvatarMeshes()) {
+              const cols = computeCoatColors(m.getTotalVertices(), hostCtx.state.colors);
+              m.metadata.coatColors = Float32Array.from(cols);
+              if (!m.metadata.heatmapActive) {
+                m.updateVerticesData('color', cols);
+              }
             }
+            lastCoatColors = curr;
           }
-          lastCoatColors = curr;
           return;
         }
         if (coatChanged) {

@@ -712,124 +712,275 @@
     syncAdultGateUI();
   }
 
-  function computeMeshCoatColors(mesh, colorRole) {
+  var CONSTANT_COLOR_ROLES = {
+    underlayer: true,
+    sclera: true,
+    teeth: true,
+    nose: true,
+    pads: true,
+    eyelid: true,
+    tongue: true,
+    pupil: true
+  };
+
+  function invalidateCoatBlendWeights(mesh) {
+    if (!mesh || !mesh.metadata) return;
+    mesh.metadata.coatBlendWeights = null;
+    mesh.metadata.coatBlendWeightsMeta = null;
+  }
+
+  function writeMeshColors(mesh, colors) {
     var BABYLON = window.BABYLON;
-    var positions = mesh.getVerticesData(BABYLON.VertexBuffer.PositionKind);
-    if (!positions) return null;
+    var hasBuf = typeof mesh.isVerticesDataPresent === 'function'
+      ? mesh.isVerticesDataPresent(BABYLON.VertexBuffer.ColorKind)
+      : !!mesh.getVerticesData(BABYLON.VertexBuffer.ColorKind);
+    if (hasBuf && typeof mesh.updateVerticesData === 'function') {
+      mesh.updateVerticesData(BABYLON.VertexBuffer.ColorKind, colors, true);
+    } else {
+      mesh.setVerticesData(BABYLON.VertexBuffer.ColorKind, colors, true);
+    }
+  }
 
-    var cPrimary = BABYLON.Color3.FromHexString(ctx.state.colors.primary || '#e09f5a');
-    var cSecondary = BABYLON.Color3.FromHexString(ctx.state.colors.secondary || '#fff3e0');
-    var cAccent = BABYLON.Color3.FromHexString(ctx.state.colors.accent || '#3b2314');
-    var cGlow = BABYLON.Color3.FromHexString(ctx.state.colors.glow || '#06b6d4');
-    var cClaws = BABYLON.Color3.FromHexString(ctx.state.colors.claws || '#d4af37');
+  function normalizeDirtyColorSet(dirtyColors) {
+    if (dirtyColors === undefined || dirtyColors === null) return null;
+    var set = new Set();
+    if (typeof dirtyColors === 'string') {
+      if (dirtyColors) set.add(dirtyColors);
+    } else if (dirtyColors instanceof Set) {
+      dirtyColors.forEach(function (k) { if (k) set.add(k); });
+    } else if (Array.isArray(dirtyColors)) {
+      for (var i = 0; i < dirtyColors.length; i++) {
+        if (dirtyColors[i]) set.add(dirtyColors[i]);
+      }
+    } else {
+      return null;
+    }
+    return set.size > 0 ? set : null;
+  }
 
-    var count = positions.length / 3;
-    var cols = new Float32Array(count * 4);
+  function isRoleAffectedByColors(colorRole, dirtySet, activeSpecies) {
+    if (CONSTANT_COLOR_ROLES[colorRole]) return false;
+    if (!dirtySet) return true;
+    if (colorRole === 'iris') return dirtySet.has('glow');
+    if (colorRole === 'claws') return dirtySet.has('claws');
+    if (colorRole === 'head' || colorRole === 'ear_inner' || colorRole === 'tuft_secondary') {
+      return dirtySet.has('primary') || dirtySet.has('secondary');
+    }
+    if (colorRole === 'ear_outer' || colorRole === 'limb_lower') {
+      return dirtySet.has('primary') || dirtySet.has('accent');
+    }
+    if (colorRole === 'tail') {
+      if (activeSpecies === 'fennec' || activeSpecies === 'wolf') {
+        return dirtySet.has('primary') || dirtySet.has('secondary');
+      }
+      return dirtySet.has('primary') || dirtySet.has('secondary') || dirtySet.has('accent');
+    }
+    if (colorRole === 'body') {
+      return dirtySet.has('primary') || dirtySet.has('secondary') || dirtySet.has('accent');
+    }
+    return dirtySet.has('primary');
+  }
 
-    if (colorRole === 'underlayer') {
-      var isMuscle = String(mesh.name || '').toLowerCase().indexOf('muscle') >= 0;
-      var ulR = isMuscle ? 0.76 : 0.91;
-      var ulG = isMuscle ? 0.24 : 0.87;
-      var ulB = isMuscle ? 0.26 : 0.78;
-      for (var u = 0; u < count; u++) {
-        cols[u * 4] = ulR; cols[u * 4 + 1] = ulG; cols[u * 4 + 2] = ulB; cols[u * 4 + 3] = 1;
-      }
-      return cols;
+  function parseLiveColorsPalette() {
+    var BABYLON = window.BABYLON;
+    var colors = (ctx && ctx.state && ctx.state.colors) || {};
+    return {
+      primary: BABYLON.Color3.FromHexString(colors.primary || '#e09f5a'),
+      secondary: BABYLON.Color3.FromHexString(colors.secondary || '#fff3e0'),
+      accent: BABYLON.Color3.FromHexString(colors.accent || '#3b2314'),
+      glow: BABYLON.Color3.FromHexString(colors.glow || '#06b6d4'),
+      claws: BABYLON.Color3.FromHexString(colors.claws || '#d4af37')
+    };
+  }
+
+  function fillUniformColor(cols, count, r, g, b) {
+    for (var i = 0; i < count; i++) {
+      var o = i * 4;
+      cols[o] = r;
+      cols[o + 1] = g;
+      cols[o + 2] = b;
+      cols[o + 3] = 1.0;
     }
-    if (colorRole === 'teeth' || colorRole === 'nose' || colorRole === 'pads' || colorRole === 'eyelid') {
-      // Dedicated AFPBRStudio PBR materials (teeth, noseLeather, eyelid) supply calibrated albedo
-      for (var d = 0; d < count; d++) {
-        cols[d * 4] = 1; cols[d * 4 + 1] = 1; cols[d * 4 + 2] = 1; cols[d * 4 + 3] = 1;
-      }
-      return cols;
-    }
-    if (colorRole === 'sclera') {
-      var ivory = new BABYLON.Color3(0.95, 0.96, 0.98);
-      for (var i = 0; i < count; i++) {
-        cols[i * 4] = ivory.r; cols[i * 4 + 1] = ivory.g; cols[i * 4 + 2] = ivory.b; cols[i * 4 + 3] = 1;
-      }
-      return cols;
-    }
-    if (colorRole === 'tongue') {
-      for (var t = 0; t < count; t++) {
-        cols[t * 4] = 0.78; cols[t * 4 + 1] = 0.34; cols[t * 4 + 2] = 0.38; cols[t * 4 + 3] = 1;
-      }
-      return cols;
-    }
-    if (colorRole === 'pupil') {
-      for (var p = 0; p < count; p++) {
-        cols[p * 4] = 0.05; cols[p * 4 + 1] = 0.05; cols[p * 4 + 2] = 0.07; cols[p * 4 + 3] = 1;
-      }
-      return cols;
-    }
-    if (colorRole === 'iris') {
-      for (var ir = 0; ir < count; ir++) {
-        cols[ir * 4] = cGlow.r; cols[ir * 4 + 1] = cGlow.g; cols[ir * 4 + 2] = cGlow.b; cols[ir * 4 + 3] = 1;
-      }
-      return cols;
-    }
-    if (colorRole === 'claws') {
-      for (var cl = 0; cl < count; cl++) {
-        cols[cl * 4] = cClaws.r; cols[cl * 4 + 1] = cClaws.g; cols[cl * 4 + 2] = cClaws.b; cols[cl * 4 + 3] = 1;
-      }
-      return cols;
-    }
-    if (colorRole === 'pads' || colorRole === 'nose') {
-      for (var np = 0; np < count; np++) {
-        cols[np * 4] = cAccent.r; cols[np * 4 + 1] = cAccent.g; cols[np * 4 + 2] = cAccent.b; cols[np * 4 + 3] = 1;
-      }
-      return cols;
-    }
-    if (colorRole === 'tuft_secondary') {
-      for (var ts = 0; ts < count; ts++) {
-        var mix = BABYLON.Color3.Lerp(cPrimary, cSecondary, 0.72);
-        cols[ts * 4] = mix.r; cols[ts * 4 + 1] = mix.g; cols[ts * 4 + 2] = mix.b; cols[ts * 4 + 3] = 1;
-      }
-      return cols;
+    return cols;
+  }
+
+  function ensureCoatBlendWeights(mesh, colorRole, count, activeSpecies, existingPositions) {
+    var BABYLON = window.BABYLON;
+    var meta = mesh.metadata || (mesh.metadata = {});
+    var weights = meta.coatBlendWeights;
+    var wMeta = meta.coatBlendWeightsMeta;
+    if (
+      weights &&
+      weights instanceof Float32Array &&
+      weights.length === count * 2 &&
+      wMeta &&
+      wMeta.colorRole === colorRole &&
+      wMeta.vertexCount === count &&
+      (colorRole !== 'tail' || wMeta.activeSpecies === activeSpecies)
+    ) {
+      return weights;
     }
 
-    // Organic coat countershading (body, head, ears, tail, digitigrade legs, paw hands)
+    var positions = existingPositions || mesh.getVerticesData(BABYLON.VertexBuffer.PositionKind);
+    if (!positions || positions.length < count * 3) return null;
+
+    if (!weights || !(weights instanceof Float32Array) || weights.length !== count * 2) {
+      weights = new Float32Array(count * 2);
+    }
+
+    var isLightTailTip = (activeSpecies === 'fennec' || activeSpecies === 'wolf');
     for (var v = 0; v < count; v++) {
       var px = positions[v * 3];
       var py = positions[v * 3 + 1];
       var pz = positions[v * 3 + 2];
-      var col = cPrimary.clone();
+      var wS = 0;
+      var wA = 0;
 
       if (colorRole === 'body') {
         // Ventral chest/belly countershading + lower forearm/ankle sock accents
         var ventral = clamp((pz - 0.03) * 6.5, 0, 1) * clamp(1 - Math.abs(px) / 0.145, 0, 1) * clamp((py - 0.78) * 3.0, 0, 1);
-        col = BABYLON.Color3.Lerp(col, cSecondary, ventral * 0.78);
+        var tS = ventral * 0.78;
         var wristSock = clamp((Math.abs(px) - 0.34) / 0.16, 0, 1);
         var ankleSock = clamp((0.28 - py) / 0.24, 0, 1);
-        col = BABYLON.Color3.Lerp(col, cAccent, Math.max(wristSock, ankleSock) * 0.65);
+        var tA = Math.max(wristSock, ankleSock) * 0.65;
+        wS = tS * (1 - tA);
+        wA = tA;
       } else if (colorRole === 'head') {
         // Muzzle bridge/underside & cheek countershading
         var muzzleShade = clamp((pz - 0.055) * 7.5, 0, 1) * clamp((1.505 - py) * 10.0, 0, 1);
         var throatShade = clamp((pz - 0.015) * 6.0, 0, 1) * clamp((1.455 - py) * 12.0, 0, 1);
-        col = BABYLON.Color3.Lerp(col, cSecondary, Math.max(muzzleShade * 0.75, throatShade * 0.78));
-      } else if (colorRole === 'ear_inner') {
-        col = BABYLON.Color3.Lerp(cPrimary, cSecondary, 0.80);
+        wS = Math.max(muzzleShade * 0.75, throatShade * 0.78);
       } else if (colorRole === 'ear_outer') {
         var earTip = clamp((py - 1.59) / 0.07, 0, 1);
-        col = BABYLON.Color3.Lerp(cPrimary, cAccent, earTip * 0.82);
+        wA = earTip * 0.82;
       } else if (colorRole === 'tail') {
         var distBack = clamp((-pz - 0.12) / 0.38, 0, 1);
         var under = clamp((0.88 - py) * 4.0, 0, 1) * 0.55;
-        col = BABYLON.Color3.Lerp(col, cSecondary, under);
-        var tipCol = ctx.state.activeSpecies === 'fennec' || ctx.state.activeSpecies === 'wolf' ? cSecondary : cAccent;
         var tailTip = clamp((distBack - 0.62) / 0.38, 0, 1);
-        col = BABYLON.Color3.Lerp(col, tipCol, tailTip * 0.88);
+        var tTip = tailTip * 0.88;
+        if (isLightTailTip) {
+          wS = under * (1 - tTip) + tTip;
+        } else {
+          wS = under * (1 - tTip);
+          wA = tTip;
+        }
       } else if (colorRole === 'limb_lower') {
         var pawSock = clamp((0.35 - py) / 0.30, 0, 1);
-        col = BABYLON.Color3.Lerp(col, cAccent, pawSock * 0.68);
+        wA = pawSock * 0.68;
       }
 
-      cols[v * 4] = col.r;
-      cols[v * 4 + 1] = col.g;
-      cols[v * 4 + 2] = col.b;
-      cols[v * 4 + 3] = 1.0;
+      weights[v * 2] = wS;
+      weights[v * 2 + 1] = wA;
     }
-    return cols;
+
+    meta.coatBlendWeights = weights;
+    meta.coatBlendWeightsMeta = {
+      colorRole: colorRole,
+      vertexCount: count,
+      activeSpecies: activeSpecies
+    };
+    return weights;
+  }
+
+  function computeMeshCoatColors(mesh, colorRole, parsedPalette) {
+    var BABYLON = window.BABYLON;
+    var meta = mesh.metadata || (mesh.metadata = {});
+    var count = (typeof mesh.getTotalVertices === 'function') ? mesh.getTotalVertices() : 0;
+    var positions = null;
+    if (!count) {
+      positions = mesh.getVerticesData(BABYLON.VertexBuffer.PositionKind);
+      if (!positions) return null;
+      count = (positions.length / 3) | 0;
+    }
+    if (count <= 0) return null;
+
+    var cols = meta.coatColors;
+    if (!cols || !(cols instanceof Float32Array) || cols.length !== count * 4) {
+      cols = new Float32Array(count * 4);
+      meta.coatColors = cols;
+    }
+
+    if (colorRole === 'underlayer') {
+      var isMuscle = String(mesh.name || '').toLowerCase().indexOf('muscle') >= 0;
+      return fillUniformColor(
+        cols, count,
+        isMuscle ? 0.76 : 0.91,
+        isMuscle ? 0.24 : 0.87,
+        isMuscle ? 0.26 : 0.78
+      );
+    }
+    if (colorRole === 'teeth' || colorRole === 'nose' || colorRole === 'pads' || colorRole === 'eyelid') {
+      // Dedicated AFPBRStudio PBR materials (teeth, noseLeather, eyelid) supply calibrated albedo
+      return fillUniformColor(cols, count, 1, 1, 1);
+    }
+    if (colorRole === 'sclera') {
+      return fillUniformColor(cols, count, 0.95, 0.96, 0.98);
+    }
+    if (colorRole === 'tongue') {
+      return fillUniformColor(cols, count, 0.78, 0.34, 0.38);
+    }
+    if (colorRole === 'pupil') {
+      return fillUniformColor(cols, count, 0.05, 0.05, 0.07);
+    }
+
+    var palette = parsedPalette || parseLiveColorsPalette();
+    var cPrimary = palette.primary;
+    var cSecondary = palette.secondary;
+    var cAccent = palette.accent;
+    var cGlow = palette.glow;
+    var cClaws = palette.claws;
+
+    if (colorRole === 'iris') {
+      return fillUniformColor(cols, count, cGlow.r, cGlow.g, cGlow.b);
+    }
+    if (colorRole === 'claws') {
+      return fillUniformColor(cols, count, cClaws.r, cClaws.g, cClaws.b);
+    }
+    if (colorRole === 'tuft_secondary') {
+      return fillUniformColor(
+        cols, count,
+        cPrimary.r + (cSecondary.r - cPrimary.r) * 0.72,
+        cPrimary.g + (cSecondary.g - cPrimary.g) * 0.72,
+        cPrimary.b + (cSecondary.b - cPrimary.b) * 0.72
+      );
+    }
+    if (colorRole === 'ear_inner') {
+      return fillUniformColor(
+        cols, count,
+        cPrimary.r + (cSecondary.r - cPrimary.r) * 0.80,
+        cPrimary.g + (cSecondary.g - cPrimary.g) * 0.80,
+        cPrimary.b + (cSecondary.b - cPrimary.b) * 0.80
+      );
+    }
+
+    // Organic coat countershading (body, head, ear_outer, tail, limb_lower) via cached coatBlendWeights
+    if (
+      colorRole === 'body' ||
+      colorRole === 'head' ||
+      colorRole === 'ear_outer' ||
+      colorRole === 'tail' ||
+      colorRole === 'limb_lower'
+    ) {
+      var activeSpecies = ctx && ctx.state ? ctx.state.activeSpecies : null;
+      var weights = ensureCoatBlendWeights(mesh, colorRole, count, activeSpecies, positions);
+      if (!weights) return null;
+      var pR = cPrimary.r, pG = cPrimary.g, pB = cPrimary.b;
+      var sR = cSecondary.r, sG = cSecondary.g, sB = cSecondary.b;
+      var aR = cAccent.r, aG = cAccent.g, aB = cAccent.b;
+      for (var v = 0; v < count; v++) {
+        var wS = weights[v * 2];
+        var wA = weights[v * 2 + 1];
+        var wP = 1 - wS - wA;
+        var o = v * 4;
+        cols[o] = pR * wP + sR * wS + aR * wA;
+        cols[o + 1] = pG * wP + sG * wS + aG * wA;
+        cols[o + 2] = pB * wP + sB * wS + aB * wA;
+        cols[o + 3] = 1.0;
+      }
+      return cols;
+    }
+
+    return fillUniformColor(cols, count, cPrimary.r, cPrimary.g, cPrimary.b);
   }
 
   function classifySubmeshAppearance(meshName, packCategory) {
@@ -1409,20 +1560,44 @@
     }
   }
 
-  function applyLiveColors() {
+  function applyLiveColors(dirtyColors, options) {
     if (!ctx) return;
-    if (typeof ctx.updateMaterialsFromState === 'function') {
+    if (!(options && options.skipMaterials) && typeof ctx.updateMaterialsFromState === 'function') {
       ctx.updateMaterialsFromState();
     }
     var BABYLON = window.BABYLON;
+    var dirtySet = normalizeDirtyColorSet(dirtyColors);
+    var activeSpecies = ctx.state ? ctx.state.activeSpecies : null;
+    var palette = parseLiveColorsPalette();
     var meshes = ctx.getAvatarMeshes();
     meshes.forEach(function (m) {
-      if (m.metadata && m.metadata.authoredPack && m.metadata.colorRole) {
-        var cols = computeMeshCoatColors(m, m.metadata.colorRole);
-        if (cols) {
-          m.metadata.coatColors = cols;
-          if (!ctx.state.showWeightHeatmap) {
-            m.setVerticesData(BABYLON.VertexBuffer.ColorKind, cols, true);
+      if (!m || !m.metadata || !m.metadata.authoredPack || !m.metadata.colorRole) return;
+      var role = m.metadata.colorRole;
+      if (CONSTANT_COLOR_ROLES[role]) {
+        var hasColors = !!m.metadata.coatColors && (
+          typeof m.isVerticesDataPresent === 'function'
+            ? m.isVerticesDataPresent(BABYLON.VertexBuffer.ColorKind)
+            : !!m.getVerticesData(BABYLON.VertexBuffer.ColorKind)
+        );
+        if (hasColors) return;
+      } else if (!isRoleAffectedByColors(role, dirtySet, activeSpecies)) {
+        return;
+      }
+      var cols = computeMeshCoatColors(m, role, palette);
+      if (cols) {
+        m.metadata.coatColors = cols;
+        if (!ctx.state.showWeightHeatmap) {
+          var hasMask = false;
+          if (m.metadata.sculptCache && m.metadata.sculptCache.sculptMask) {
+            var mask = m.metadata.sculptCache.sculptMask;
+            for (var mi = 0; mi < mask.length; mi++) {
+              if (mask[mi] > 1e-4) { hasMask = true; break; }
+            }
+          }
+          if (hasMask && ctx.sculptController && typeof ctx.sculptController.refreshMeshMaskColors === 'function') {
+            ctx.sculptController.refreshMeshMaskColors(m);
+          } else {
+            writeMeshColors(m, cols);
           }
         }
       }
@@ -2148,6 +2323,8 @@
     buildAvatar: buildAvatar,
     applyLiveSliders: applyLiveSliders,
     applyLiveColors: applyLiveColors,
+    computeMeshCoatColors: computeMeshCoatColors,
+    invalidateCoatBlendWeights: invalidateCoatBlendWeights,
     applyUnderlayerVisibility: applyUnderlayerVisibility,
     setAnatomyUnderlayersVisible: setAnatomyUnderlayersVisible,
     handleEquipPart: handleEquipPart,
