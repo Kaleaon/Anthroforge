@@ -28,6 +28,8 @@
       attribute vec2 uv;
       #endif
       #include<bonesDeclaration>
+      #include<morphTargetsVertexGlobalDeclaration>
+      #include<morphTargetsVertexDeclaration>[0..maxSimultaneousMorphTargets]
 
       uniform mat4 world;
       uniform mat4 viewProjection;
@@ -45,9 +47,13 @@
       #endif
 
       void main(void) {
-        float t = uShellT;
-        vec3 positionUpdated = position + normal * (t * uFurLength) + uBendDir * (t * t * uFurLength);
+        vec3 positionUpdated = position;
         vec3 normalUpdated = normal;
+        #include<morphTargetsVertexGlobal>
+        #include<morphTargetsVertex>[0..maxSimultaneousMorphTargets]
+
+        float t = uShellT;
+        positionUpdated = positionUpdated + normalUpdated * (t * uFurLength) + uBendDir * (t * t * uFurLength);
 
         mat4 finalWorld = world;
         #include<bonesVertex>
@@ -485,7 +491,10 @@
     }
 
     function buildShells() {
-      for (const m of group.meshes) m.dispose(false, false);
+      for (const m of group.meshes) {
+        m.morphTargetManager = null;
+        m.dispose(false, false);
+      }
       for (const entry of group.entries) releaseShellMaterial(entry);
       group.meshes.length = 0;
       group.materials.length = 0;
@@ -510,9 +519,14 @@
           shell.skeleton = source.skeleton;
           shell.numBoneInfluencers = numInfluencers;
         }
+        if (source.morphTargetManager) {
+          shell.morphTargetManager = source.morphTargetManager;
+        }
         const entry = acquireShellMaterial(t, isFuzz);
         shell.material = entry.material;
         shell.isPickable = false;
+        shell.receiveShadows = false;
+        shell.metadata = { isShellFurClone: true, furSource: source.name };
         shell.setBoundingInfo(new B.BoundingInfo(bmin, bmax));
         // IMPORTANT: Do NOT call shell.freezeWorldMatrix() — shells must follow skeletal poses & transforms live!
         group.meshes.push(shell);
@@ -565,7 +579,10 @@
       dispose() {
         if (disposed) return;
         disposed = true;
-        for (const m of group.meshes) m.dispose(false, false);
+        for (const m of group.meshes) {
+          m.morphTargetManager = null;
+          m.dispose(false, false);
+        }
         for (const entry of group.entries) releaseShellMaterial(entry);
         group.meshes.length = 0;
         group.materials.length = 0;

@@ -34,7 +34,7 @@ WORKSPACE_ROOT = APP_ROOT.parent
 sys.path.insert(0, str(APP_ROOT))
 
 from core.build import Library  # noqa: E402
-from core.geometry import load_instance, write_glb  # noqa: E402
+from core.geometry import load_instance, smoothstep, write_glb  # noqa: E402
 from core.rig import (  # noqa: E402
     BODY_SOMATIC_BONES,
     RigSpec,
@@ -265,11 +265,6 @@ HEAD_V5_MORPH_SLIDERS = (
 )
 
 
-def _sstep(x: np.ndarray, e0: float, e1: float) -> np.ndarray:
-    t = np.clip((x - e0) / (e1 - e0), 0.0, 1.0)
-    return t * t * (3.0 - 2.0 * t)
-
-
 def _attach_head_v5_morph_targets(prims: list[dict[str, Any]]) -> list[str]:
     """Attach smooth, seam-preserving regional float32 morph targets to head_v5 submeshes."""
     deformable = {"TissueHead", "Jaw", "NoseLeather", "TeethUpper", "TeethLower", "Tongue"}
@@ -284,30 +279,30 @@ def _attach_head_v5_morph_targets(prims: list[dict[str, Any]]) -> list[str]:
         x, y, z = pos[:, 0], pos[:, 1], pos[:, 2]
 
         # Seam & orbit protection masks: 0.0 at neck seam (y <= 1.445) and around eye sockets
-        neck_safe = _sstep(y, 1.445, 1.468)
+        neck_safe = smoothstep(1.445, 1.468, y)
         d_el = np.linalg.norm(pos - eye_l, axis=1)
         d_er = np.linalg.norm(pos - eye_r, axis=1)
-        orbit_safe = _sstep(np.minimum(d_el, d_er), 0.024, 0.042)
+        orbit_safe = smoothstep(0.024, 0.042, np.minimum(d_el, d_er))
 
-        muzzle_mask = _sstep(z, 0.118, 0.155) * (1.0 if nname != "TissueHead" else neck_safe)
-        skull_mask = (1.0 - _sstep(z, 0.085, 0.120)) * neck_safe * orbit_safe
-        vault_mask = _sstep(y, 1.505, 1.545) * skull_mask
-        jaw_mask = (1.0 - _sstep(y, 1.455, 1.485)) * _sstep(z, 0.015, 0.065) * neck_safe
+        muzzle_mask = smoothstep(0.118, 0.155, z) * (1.0 if nname != "TissueHead" else neck_safe)
+        skull_mask = (1.0 - smoothstep(0.085, 0.120, z)) * neck_safe * orbit_safe
+        vault_mask = smoothstep(1.505, 1.545, y) * skull_mask
+        jaw_mask = (1.0 - smoothstep(1.455, 1.485, y)) * smoothstep(0.015, 0.065, z) * neck_safe
         cheek_mask = (
-            _sstep(np.abs(x), 0.025, 0.052)
-            * _sstep(y, 1.448, 1.470)
-            * (1.0 - _sstep(y, 1.492, 1.515))
-            * _sstep(z, 0.015, 0.055)
-            * (1.0 - _sstep(z, 0.095, 0.125))
+            smoothstep(0.025, 0.052, np.abs(x))
+            * smoothstep(1.448, 1.470, y)
+            * (1.0 - smoothstep(1.492, 1.515, y))
+            * smoothstep(0.015, 0.055, z)
+            * (1.0 - smoothstep(0.095, 0.125, z))
             * orbit_safe
         )
         brow_mask = (
-            _sstep(y, 1.508, 1.522)
-            * (1.0 - _sstep(y, 1.545, 1.565))
-            * _sstep(z, 0.085, 0.108)
-            * _sstep(np.abs(x), 0.008, 0.022)
-            * (1.0 - _sstep(np.abs(x), 0.052, 0.066))
-            * _sstep(np.minimum(d_el, d_er), 0.021, 0.032)
+            smoothstep(1.508, 1.522, y)
+            * (1.0 - smoothstep(1.545, 1.565, y))
+            * smoothstep(0.085, 0.108, z)
+            * smoothstep(0.008, 0.022, np.abs(x))
+            * (1.0 - smoothstep(0.052, 0.066, np.abs(x)))
+            * smoothstep(0.021, 0.032, np.minimum(d_el, d_er))
         )
 
         targets: list[dict[str, Any]] = []
@@ -324,7 +319,7 @@ def _attach_head_v5_morph_targets(prims: list[dict[str, Any]]) -> list[str]:
             elif sid == "head.muzzle.depth" and nname in ("TissueHead", "Jaw", "NoseLeather"):
                 d[:, 1] = (y - 1.452) * 0.42 * muzzle_mask
             elif sid == "head.jaw.width" and nname in ("Jaw", "TissueHead"):
-                w_jaw = jaw_mask if nname == "TissueHead" else (_sstep(z, 0.01, 0.05) * _sstep(y, 1.395, 1.415))
+                w_jaw = jaw_mask if nname == "TissueHead" else (smoothstep(0.01, 0.05, z) * smoothstep(1.395, 1.415, y))
                 d[:, 0] = x * 0.38 * w_jaw
             elif sid == "head.cheek.width" and nname in ("TissueHead", "Jaw"):
                 d[:, 0] = np.sign(x) * 0.020 * cheek_mask
@@ -356,6 +351,10 @@ def _write_single_or_multi_prim_glb(
     first = prims[0]
     first_targets = first.get("morph_targets")
     skin_dict = rig.to_skin_dict(first["joints_0"], first["weights_0"])
+    extra_prims = [
+        {**p, "compute_missing_tangents": True} if p.get("tangents") is None else p
+        for p in prims[1:]
+    ]
     return write_glb(
         out_path,
         first["positions"],
@@ -366,7 +365,7 @@ def _write_single_or_multi_prim_glb(
         morph_targets=first_targets,
         morph_weights=[0.0] * len(first_targets) if first_targets else None,
         colors=first.get("colors"),
-        extra_primitives=prims[1:],
+        extra_primitives=extra_prims,
         mesh_name=first["name"],
         convert_frame1=False,
     )
