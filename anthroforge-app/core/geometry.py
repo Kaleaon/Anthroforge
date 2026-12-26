@@ -23,6 +23,7 @@ import os
 import stat
 import struct
 import threading
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -105,8 +106,9 @@ def _freeze_head_instance_field(hfld: HeadInstanceField) -> HeadInstanceField:
     return hfld
 
 
-_HEAD_MESH_PREP_CACHE: dict[tuple[str, tuple[int, ...], tuple[int, ...], bytes], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[float], list[float], list[float], list[float]]] = {}
-_HEAD_MESH_PREP_ID_CACHE: dict[tuple[str, int, int], tuple[np.ndarray, np.ndarray, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[float], list[float], list[float], list[float]]]] = {}
+_MAX_HEAD_MESH_PREP_CACHE_ENTRIES = 512
+_HEAD_MESH_PREP_CACHE: OrderedDict[tuple[str, tuple[int, ...], tuple[int, ...], bytes], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[float], list[float], list[float], list[float]]] = OrderedDict()
+_HEAD_MESH_PREP_ID_CACHE: OrderedDict[tuple[str, int, int], tuple[np.ndarray, np.ndarray, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[float], list[float], list[float], list[float]]]] = OrderedDict()
 _HEAD_SKIN_CACHE: dict[tuple[int, int], tuple[np.ndarray, np.ndarray]] = {}
 _UV_SEAM_SPLIT_CACHE: dict[
     tuple[int, int, int, int], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]
@@ -4291,6 +4293,11 @@ def write_glb(
                 1.0,
             ).astype(np.float32)
         ep_mat = _resolve_extra_prim_material(ep)
+        ep_mat_obj = gltf_materials[ep_mat]
+        extra_mat_needs_tangents = (
+            "normalTexture" in ep_mat_obj
+            or "KHR_materials_anisotropy" in (ep_mat_obj.get("extensions") or {})
+        )
         ep_prep = _validate_and_prepare_prim(
             {
                 "positions": ep["positions"],
@@ -4304,11 +4311,14 @@ def write_glb(
                 "morph_targets": ep.get("morph_targets"),
                 "material": ep_mat,
                 "convert_frame1": False,
+                "compute_missing_tangents": ep.get(
+                    "compute_missing_tangents",
+                    compute_missing_tangents and extra_mat_needs_tangents,
+                ),
             }
         )
         ep_prim = _emit_prepared_prim(ep_prep)
         # Enforce KHR_materials_anisotropy guardrail on extra primitives too.
-        ep_mat_obj = gltf_materials[ep_mat]
         ep_exts = ep_mat_obj.get("extensions") or {}
         if (
             "KHR_materials_anisotropy" in ep_exts
@@ -4443,6 +4453,7 @@ def write_glb(
                 with _CACHE_LOCK:
                     id_entry = _HEAD_MESH_PREP_ID_CACHE.get(h_id_key)
                     if id_entry is not None and id_entry[0] is hpos and id_entry[1] is htris:
+                        _HEAD_MESH_PREP_ID_CACHE.move_to_end(h_id_key)
                         cached_h = id_entry[2]
             if cached_h is None:
                 hpos_c = np.ascontiguousarray(hpos)
@@ -4454,11 +4465,14 @@ def write_glb(
                 h_key = (mname, hpos_c.shape, htris_c.shape, h_digest.digest())
                 with _CACHE_LOCK:
                     cached_h = _HEAD_MESH_PREP_CACHE.get(h_key)
+                    if cached_h is not None:
+                        _HEAD_MESH_PREP_CACHE.move_to_end(h_key)
                 if cached_h is not None and can_cache_head_id:
                     with _CACHE_LOCK:
-                        if len(_HEAD_MESH_PREP_ID_CACHE) >= 128:
-                            _HEAD_MESH_PREP_ID_CACHE.clear()
                         _HEAD_MESH_PREP_ID_CACHE[h_id_key] = (hpos, htris, cached_h)
+                        _HEAD_MESH_PREP_ID_CACHE.move_to_end(h_id_key)
+                        while len(_HEAD_MESH_PREP_ID_CACHE) > _MAX_HEAD_MESH_PREP_CACHE_ENTRIES:
+                            _HEAD_MESH_PREP_ID_CACHE.popitem(last=False)
             if cached_h is not None:
                 h_pos, h_vn, h_uv, h_tan, h_idx, h_pos_min, h_pos_max, h_uv_min, h_uv_max = cached_h
             else:
@@ -4495,13 +4509,15 @@ def write_glb(
                     arr.setflags(write=False)
                 packed_h = (h_pos, h_vn, h_uv, h_tan, h_idx, h_pos_min, h_pos_max, h_uv_min, h_uv_max)
                 with _CACHE_LOCK:
-                    if len(_HEAD_MESH_PREP_CACHE) >= 128:
-                        _HEAD_MESH_PREP_CACHE.clear()
                     _HEAD_MESH_PREP_CACHE[h_key] = packed_h
+                    _HEAD_MESH_PREP_CACHE.move_to_end(h_key)
+                    while len(_HEAD_MESH_PREP_CACHE) > _MAX_HEAD_MESH_PREP_CACHE_ENTRIES:
+                        _HEAD_MESH_PREP_CACHE.popitem(last=False)
                     if can_cache_head_id:
-                        if len(_HEAD_MESH_PREP_ID_CACHE) >= 128:
-                            _HEAD_MESH_PREP_ID_CACHE.clear()
                         _HEAD_MESH_PREP_ID_CACHE[h_id_key] = (hpos, htris, packed_h)
+                        _HEAD_MESH_PREP_ID_CACHE.move_to_end(h_id_key)
+                        while len(_HEAD_MESH_PREP_ID_CACHE) > _MAX_HEAD_MESH_PREP_CACHE_ENTRIES:
+                            _HEAD_MESH_PREP_ID_CACHE.popitem(last=False)
 
             h_pos_acc = _add_accessor(h_pos, 5126, "VEC3", 34962)
             accessors[h_pos_acc]["min"] = h_pos_min
