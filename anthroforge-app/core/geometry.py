@@ -3568,9 +3568,14 @@ def write_glb(
         return acc_idx
 
     def _emit_prepared_prim(prep: dict[str, Any]) -> dict[str, Any]:
+        n_verts = len(prep["pos"])
         pos_acc = _add_accessor(prep["pos"], 5126, "VEC3", 34962, with_minmax=True)
         nrm_acc = _add_accessor(prep["nrm"], 5126, "VEC3", 34962)
-        idx_acc = _add_accessor(prep["idx"].ravel(), 5125, "SCALAR", 34963)
+        flat_idx = prep["idx"].ravel()
+        if n_verts <= 65535:
+            idx_acc = _add_accessor(np.ascontiguousarray(flat_idx, dtype=np.uint16), 5123, "SCALAR", 34963)
+        else:
+            idx_acc = _add_accessor(flat_idx, 5125, "SCALAR", 34963)
         attrs: dict[str, int] = {"POSITION": pos_acc, "NORMAL": nrm_acc}
         if prep["uv"] is not None:
             attrs["TEXCOORD_0"] = _add_accessor(prep["uv"], 5126, "VEC2", 34962, with_minmax=True)
@@ -3579,7 +3584,13 @@ def write_glb(
         if prep["col"] is not None:
             attrs["COLOR_0"] = _add_accessor(prep["col"], 5126, "VEC4", 34962)
         if prep["joints"] is not None and prep["weights"] is not None:
-            attrs["JOINTS_0"] = _add_accessor(prep["joints"], 5123, "VEC4", 34962)
+            joints_arr = prep["joints"]
+            if joints_arr.size == 0 or int(joints_arr.max()) <= 255:
+                attrs["JOINTS_0"] = _add_accessor(
+                    np.ascontiguousarray(joints_arr, dtype=np.uint8), 5121, "VEC4", 34962
+                )
+            else:
+                attrs["JOINTS_0"] = _add_accessor(joints_arr, 5123, "VEC4", 34962)
             attrs["WEIGHTS_0"] = _add_accessor(prep["weights"], 5126, "VEC4", 34962)
         prim_entry: dict[str, Any] = {"attributes": attrs, "indices": idx_acc, "mode": 4}
         if prep["material"] is not None:
@@ -3587,19 +3598,53 @@ def write_glb(
         if prep["targets"]:
             target_entries: list[dict[str, int]] = []
             for t in prep["targets"]:
-                if "raw_bytes" in t:
+                tdelta = t["positions"]
+                v_count = int(len(tdelta))
+                nz_idx = np.flatnonzero(np.any(tdelta != 0.0, axis=1))
+                nz_count = int(len(nz_idx))
+                use_u16_sparse = v_count <= 65535
+                sparse_entry_bytes = 14 if use_u16_sparse else 16
+                if 0 < nz_count and (sparse_entry_bytes * nz_count < 12 * v_count):
+                    sp_idx_arr = np.ascontiguousarray(
+                        nz_idx, dtype=np.uint16 if use_u16_sparse else np.uint32
+                    )
+                    sp_val_arr = np.ascontiguousarray(tdelta[nz_idx], dtype=np.float32)
+                    # Per glTF 2.0 §3.6.2, sparse bufferViews MUST NOT set bufferView.target
+                    sp_idx_bv = _add_buffer_view(memoryview(sp_idx_arr).cast("B"), target=None)
+                    sp_val_bv = _add_buffer_view(memoryview(sp_val_arr).cast("B"), target=None)
+                    tmin = t["min"] if "min" in t else tdelta.min(axis=0).tolist()
+                    tmax = t["max"] if "max" in t else tdelta.max(axis=0).tolist()
+                    t_acc = len(accessors)
+                    accessors.append({
+                        "componentType": 5126,
+                        "count": v_count,
+                        "type": "VEC3",
+                        "min": tmin,
+                        "max": tmax,
+                        "sparse": {
+                            "count": nz_count,
+                            "indices": {
+                                "bufferView": sp_idx_bv,
+                                "componentType": 5123 if use_u16_sparse else 5125,
+                            },
+                            "values": {
+                                "bufferView": sp_val_bv,
+                            },
+                        },
+                    })
+                elif "raw_bytes" in t:
                     bv_idx = _add_buffer_view(t["raw_bytes"], target=34962)
                     t_acc = len(accessors)
                     accessors.append({
                         "bufferView": bv_idx,
                         "componentType": 5126,
-                        "count": int(len(t["positions"])),
+                        "count": v_count,
                         "type": "VEC3",
                         "min": t["min"],
                         "max": t["max"],
                     })
                 else:
-                    t_acc = _add_accessor(t["positions"], 5126, "VEC3", 34962, with_minmax=True)
+                    t_acc = _add_accessor(tdelta, 5126, "VEC3", 34962, with_minmax=True)
                 target_entries.append({"POSITION": t_acc})
             prim_entry["targets"] = target_entries
         return prim_entry
@@ -3755,7 +3800,7 @@ def write_glb(
             and ep.get("weights_0") is not None
         )
         ep_uvs = ep.get("uvs")
-        if ep_uvs is None:
+        if ep_uvs is None and (materials is not None or uvs is not None):
             ep_p = np.asarray(ep["positions"], dtype=np.float64)
             ax = np.abs(ep_p[:, 0])
             up = ep_p[:, 1]
@@ -4001,11 +4046,20 @@ def write_glb(
                         if len(_HEAD_SKIN_CACHE) > 256:
                             _HEAD_SKIN_CACHE.clear()
                         _HEAD_SKIN_CACHE[skin_key] = (hj, hw)
-                h_attrs["JOINTS_0"] = _add_accessor(hj, 5123, "VEC4", 34962)
+                if hj.size == 0 or int(hj.max()) <= 255:
+                    h_attrs["JOINTS_0"] = _add_accessor(
+                        np.ascontiguousarray(hj, dtype=np.uint8), 5121, "VEC4", 34962
+                    )
+                else:
+                    h_attrs["JOINTS_0"] = _add_accessor(hj, 5123, "VEC4", 34962)
                 h_attrs["WEIGHTS_0"] = _add_accessor(hw, 5126, "VEC4", 34962)
+            if len(h_pos) <= 65535:
+                h_idx_acc = _add_accessor(np.ascontiguousarray(h_idx, dtype=np.uint16), 5123, "SCALAR", 34963)
+            else:
+                h_idx_acc = _add_accessor(h_idx, 5125, "SCALAR", 34963)
             h_prim = {
                 "attributes": h_attrs,
-                "indices": _add_accessor(h_idx, 5125, "SCALAR", 34963),
+                "indices": h_idx_acc,
                 "mode": 4,
                 "material": 0,
             }

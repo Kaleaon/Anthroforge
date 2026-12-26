@@ -582,6 +582,135 @@ def clean_nondegenerate_triangles(positions: np.ndarray, triangles: np.ndarray) 
     return np.ascontiguousarray(tris[keep], dtype=np.uint32)
 
 
+def weld_primitive_vertices(
+    positions: np.ndarray,
+    triangles: np.ndarray,
+    *,
+    uvs: Optional[np.ndarray] = None,
+    normals: Optional[np.ndarray] = None,
+    colors: Optional[np.ndarray] = None,
+    joints_0: Optional[np.ndarray] = None,
+    weights_0: Optional[np.ndarray] = None,
+    pos_tol: float = 1e-5,
+    uv_tol: float = 1e-5,
+    normal_tol: float = 1e-4,
+    color_tol: float = 1e-3,
+    weight_tol: float = 1e-4,
+) -> dict[str, Any]:
+    """Weld coincident vertices while preserving UV, normal, color, and skin-weight seams.
+
+    Merges vertices whose quantized positions and present attributes match within
+    tight tolerances, remaps triangle indices, drops collapsed/zero-area triangles,
+    and compacts any unreferenced vertices.
+    """
+    pos = np.asarray(positions, dtype=np.float64)
+    tris = np.asarray(triangles, dtype=np.int64).reshape(-1, 3)
+    n = len(pos)
+    if n == 0 or len(tris) == 0:
+        return {
+            "positions": pos.astype(np.float32),
+            "triangles": np.zeros((0, 3), dtype=np.uint32),
+            "uvs": uvs,
+            "normals": normals,
+            "colors": colors,
+            "joints_0": joints_0,
+            "weights_0": weights_0,
+        }
+
+    key_cols: list[np.ndarray] = [np.round(pos / pos_tol).astype(np.int64)]
+    if uvs is not None:
+        key_cols.append(np.round(np.asarray(uvs, dtype=np.float64) / uv_tol).astype(np.int64))
+    if normals is not None:
+        key_cols.append(np.round(np.asarray(normals, dtype=np.float64) / normal_tol).astype(np.int64))
+    if colors is not None:
+        key_cols.append(np.round(np.asarray(colors, dtype=np.float64) / color_tol).astype(np.int64))
+    if joints_0 is not None and weights_0 is not None:
+        j_arr = np.asarray(joints_0, dtype=np.int64)
+        w_arr = np.asarray(weights_0, dtype=np.float64)
+        w_q = np.round(w_arr / weight_tol).astype(np.int64)
+        # Mask joint IDs for zero-weight slots so unused slots do not split identical weights
+        j_masked = np.where(w_q > 0, j_arr, 0)
+        key_cols.append(j_masked)
+        key_cols.append(w_q)
+
+    keys = np.ascontiguousarray(np.hstack(key_cols), dtype=np.int64)
+    _, first_idx, inv_raw = np.unique(keys, axis=0, return_index=True, return_inverse=True)
+
+    # Preserve deterministic first-occurrence vertex ordering
+    order = np.argsort(first_idx, kind="mergesort")
+    rank = np.empty(len(order), dtype=np.int64)
+    rank[order] = np.arange(len(order), dtype=np.int64)
+    first_ordered = first_idx[order]
+    inv = rank[inv_raw]
+    n_weld = len(first_ordered)
+
+    # Average coincident positions within tolerance
+    counts = np.bincount(inv, minlength=n_weld).astype(np.float64)
+    new_pos = np.empty((n_weld, 3), dtype=np.float64)
+    for ax in range(3):
+        new_pos[:, ax] = np.bincount(inv, weights=pos[:, ax], minlength=n_weld) / counts
+
+    new_uvs = np.ascontiguousarray(np.asarray(uvs)[first_ordered]) if uvs is not None else None
+    new_colors = np.ascontiguousarray(np.asarray(colors)[first_ordered]) if colors is not None else None
+    new_joints = np.ascontiguousarray(np.asarray(joints_0)[first_ordered]) if joints_0 is not None else None
+    new_weights = np.ascontiguousarray(np.asarray(weights_0)[first_ordered]) if weights_0 is not None else None
+
+    new_normals = None
+    if normals is not None:
+        nrm_in = np.asarray(normals, dtype=np.float64)
+        avg_n = np.empty((n_weld, 3), dtype=np.float64)
+        for ax in range(3):
+            avg_n[:, ax] = np.bincount(inv, weights=nrm_in[:, ax], minlength=n_weld)
+        lens = np.linalg.norm(avg_n, axis=1, keepdims=True)
+        safe = lens > 1e-12
+        avg_n = np.divide(avg_n, lens, out=np.zeros_like(avg_n), where=safe)
+        if not np.all(safe):
+            avg_n[~safe[:, 0]] = nrm_in[first_ordered[~safe[:, 0]]]
+        new_normals = np.ascontiguousarray(avg_n, dtype=np.float32)
+
+    remapped = inv[tris]
+    distinct = (remapped[:, 0] != remapped[:, 1]) & (remapped[:, 1] != remapped[:, 2]) & (remapped[:, 2] != remapped[:, 0])
+    remapped_tris = clean_nondegenerate_triangles(new_pos, remapped[distinct])
+    if len(remapped_tris) == 0:
+        return {
+            "positions": np.zeros((0, 3), dtype=np.float32),
+            "triangles": np.zeros((0, 3), dtype=np.uint32),
+            "uvs": new_uvs[:0] if new_uvs is not None else None,
+            "normals": new_normals[:0] if new_normals is not None else None,
+            "colors": new_colors[:0] if new_colors is not None else None,
+            "joints_0": new_joints[:0] if new_joints is not None else None,
+            "weights_0": new_weights[:0] if new_weights is not None else None,
+        }
+
+    # Compact any vertices orphaned by dropping degenerate triangles
+    used = np.unique(remapped_tris)
+    if len(used) < n_weld:
+        compact_map = np.full(n_weld, -1, dtype=np.int64)
+        compact_map[used] = np.arange(len(used), dtype=np.int64)
+        remapped_tris = np.ascontiguousarray(compact_map[remapped_tris], dtype=np.uint32)
+        new_pos = new_pos[used]
+        if new_uvs is not None:
+            new_uvs = np.ascontiguousarray(new_uvs[used])
+        if new_normals is not None:
+            new_normals = np.ascontiguousarray(new_normals[used])
+        if new_colors is not None:
+            new_colors = np.ascontiguousarray(new_colors[used])
+        if new_joints is not None:
+            new_joints = np.ascontiguousarray(new_joints[used])
+        if new_weights is not None:
+            new_weights = np.ascontiguousarray(new_weights[used])
+
+    return {
+        "positions": np.ascontiguousarray(new_pos, dtype=np.float32),
+        "triangles": remapped_tris,
+        "uvs": new_uvs,
+        "normals": new_normals,
+        "colors": new_colors,
+        "joints_0": new_joints,
+        "weights_0": new_weights,
+    }
+
+
 def _read_glb_accessor(gltf: dict, blob: bytes, acc_idx: int) -> np.ndarray:
     acc = gltf["accessors"][acc_idx]
     bv = gltf["bufferViews"][acc["bufferView"]]
@@ -873,15 +1002,25 @@ def assemble_part_primitives(
                     pos, rig, allowed_bones=skin_bones or BODY_SOMATIC_BONES
                 )
 
+            welded = weld_primitive_vertices(
+                pos,
+                tris,
+                colors=p["colors"],
+                joints_0=j0,
+                weights_0=w0,
+            )
+            if len(welded["triangles"]) == 0:
+                continue
+
             assembled.append({
                 "name": f"{part_id}__{p['node_name']}",
                 "part_id": part_id,
                 "slot": slot,
-                "positions": pos.astype(np.float32),
-                "triangles": tris,
-                "colors": p["colors"],
-                "joints_0": j0,
-                "weights_0": w0,
+                "positions": welded["positions"],
+                "triangles": welded["triangles"],
+                "colors": welded["colors"],
+                "joints_0": welded["joints_0"],
+                "weights_0": welded["weights_0"],
             })
     return assembled
 
@@ -965,14 +1104,24 @@ def load_head_v5_skinned(
             # TissueHead, NeckSocket, Throat use the EXACT body somatic field -> 0.0 seam divergence!
             j0, w0 = compute_seam_unified_weights(pos, rig, allowed_bones=BODY_SOMATIC_BONES)
 
+        welded = weld_primitive_vertices(
+            pos,
+            tris,
+            colors=p["colors"],
+            joints_0=j0,
+            weights_0=w0,
+        )
+        if len(welded["triangles"]) == 0:
+            continue
+
         out.append({
             "name": f"head_v5__{nname}",
             "node_name": nname,
-            "positions": pos.astype(np.float32),
-            "triangles": tris,
-            "colors": p["colors"],
-            "joints_0": j0,
-            "weights_0": w0,
+            "positions": welded["positions"],
+            "triangles": welded["triangles"],
+            "colors": welded["colors"],
+            "joints_0": welded["joints_0"],
+            "weights_0": welded["weights_0"],
         })
     return out
 

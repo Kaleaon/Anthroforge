@@ -447,6 +447,117 @@ def test_static_web_packs_bundle_qa_gauntlet_and_seam_weights(tmp_path):
     assert max_l1 <= 1e-6
 
 
+def test_web_packs_welded_uint16_uint8_and_sparse_morphs():
+    """All static web packs emit uint16 indices, uint8 JOINTS_0, core glTF 2.0
+    only, sparse morph targets when sparse saves bytes, and < 1.25x vertex bloat
+    on neutral_base_head_v5.glb and all 7 previously unwelded part packs."""
+    sys.path.insert(0, str(V2_ROOT / "qa-gauntlet"))
+    import validate_glb as vglb
+
+    unwelded_targets = {
+        "neutral_base_head_v5.glb",
+        "ear_canine_upright_L.glb",
+        "ear_canine_upright_R.glb",
+        "fur_cheek_tufts.glb",
+        "fur_chest_ruff.glb",
+        "fur_ear_tufts.glb",
+        "horns_curved_pair.glb",
+        "tail_canine_bushy.glb",
+    }
+
+    glb_files = sorted(PACKS_DIR.rglob("*.glb"))
+    assert len(glb_files) >= 16
+    sparse_morphs_seen = 0
+
+    for glb_path in glb_files:
+        gltf, blob = vglb.parse_glb(str(glb_path))
+        assert not gltf.get("extensionsRequired"), f"{glb_path.name} must stay within core glTF 2.0"
+
+        for mesh in gltf.get("meshes", []):
+            for prim in mesh.get("primitives", []):
+                v_count = gltf["accessors"][prim["attributes"]["POSITION"]]["count"]
+                idx_acc = gltf["accessors"][prim["indices"]]
+                if v_count <= 65535:
+                    assert idx_acc["componentType"] == 5123, (
+                        f"{glb_path.name}:{mesh.get('name')} expected uint16 (5123) indices, got {idx_acc['componentType']}"
+                    )
+                if "JOINTS_0" in prim["attributes"]:
+                    j_acc = gltf["accessors"][prim["attributes"]["JOINTS_0"]]
+                    assert j_acc["componentType"] == 5121, (
+                        f"{glb_path.name}:{mesh.get('name')} expected uint8 (5121) JOINTS_0, got {j_acc['componentType']}"
+                    )
+                for targ in prim.get("targets", []):
+                    t_idx = targ["POSITION"]
+                    t_acc = gltf["accessors"][t_idx]
+                    decoded = vglb.read_accessor(gltf, blob, t_idx)
+                    assert decoded.shape == (v_count, 3)
+                    assert np.isfinite(decoded).all()
+                    nz = int(np.count_nonzero(np.any(decoded != 0.0, axis=1)))
+                    if 0 < nz and 14 * nz < 12 * v_count:
+                        assert "sparse" in t_acc and "bufferView" not in t_acc, (
+                            f"{glb_path.name}:{mesh.get('name')} target should use zero-base accessor.sparse"
+                        )
+                        sparse_morphs_seen += 1
+                    np.testing.assert_allclose(t_acc["min"], decoded.min(axis=0).tolist(), atol=1e-6)
+                    np.testing.assert_allclose(t_acc["max"], decoded.max(axis=0).tolist(), atol=1e-6)
+
+        if glb_path.name in unwelded_targets:
+            rep = vglb.validate(str(glb_path), role="part")
+            assert rep["vertex_bloat_ratio"] < 1.25, (
+                f"{glb_path.name} vertex bloat {rep['vertex_bloat_ratio']:.3f}x >= 1.25x"
+            )
+
+    assert sparse_morphs_seen >= 20
+
+
+def test_weld_primitive_vertices_preserves_attribute_seams_and_drops_degenerate():
+    from core.rig import weld_primitive_vertices
+
+    # Two triangles sharing an edge with duplicate vertices, plus a degenerate triangle
+    pos = np.array([
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [1.0, 0.0, 0.0],  # duplicate of 1
+        [1.0, 1.0, 0.0],
+        [0.0, 1.0, 0.0],  # duplicate of 2
+        [0.0, 0.0, 0.0],  # duplicate of 0 (used in degenerate tri)
+    ], dtype=np.float32)
+    tris = np.array([[0, 1, 2], [3, 4, 5], [0, 6, 1]], dtype=np.uint32)
+
+    # Identical attributes -> welds 7 -> 4 verts, drops degenerate tri (3 -> 2 tris)
+    w_plain = weld_primitive_vertices(pos, tris)
+    assert len(w_plain["positions"]) == 4
+    assert len(w_plain["triangles"]) == 2
+
+    # Distinct UV seam on vertex 3 vs vertex 1 -> keeps vertex 3 split (5 verts)
+    uvs = np.array([
+        [0.0, 0.0],
+        [1.0, 0.0],
+        [0.0, 1.0],
+        [0.5, 0.0],  # distinct UV at same position as vertex 1
+        [1.0, 1.0],
+        [0.0, 1.0],
+        [0.0, 0.0],
+    ], dtype=np.float32)
+    w_uv = weld_primitive_vertices(pos, tris, uvs=uvs)
+    assert len(w_uv["positions"]) == 5
+
+    # Distinct color seam on vertex 5 vs vertex 2 -> keeps vertex 5 split (5 verts)
+    cols = np.ones((7, 4), dtype=np.float32)
+    cols[5] = [0.2, 0.2, 0.2, 1.0]
+    w_col = weld_primitive_vertices(pos, tris, colors=cols)
+    assert len(w_col["positions"]) == 5
+
+    # Distinct skin-weight seam on vertex 3 vs vertex 1 -> keeps vertex 3 split (5 verts)
+    j0 = np.zeros((7, 4), dtype=np.uint16)
+    w0 = np.zeros((7, 4), dtype=np.float32)
+    w0[:, 0] = 1.0
+    j0[3, 0] = 5
+    w_skin = weld_primitive_vertices(pos, tris, joints_0=j0, weights_0=w0)
+    assert len(w_skin["positions"]) == 5
+
+
 @pytest.mark.skipif(shutil.which("node") is None, reason="Node.js CLI not installed in environment")
 def test_js_coupling_evaluator_matches_python_couplings():
     proc = subprocess.run(

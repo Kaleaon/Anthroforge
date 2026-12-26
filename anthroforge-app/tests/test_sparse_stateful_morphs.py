@@ -265,8 +265,13 @@ def test_sparse_200_sliders_45k_vertices_full_recompute_under_100ms():
 
 def test_glb_morph_targets_and_default_morphless_export(tmp_path):
     """Default write_glb/build_character stays morphless; include_morphs=True
-    emits standard bufferView float32 morph targets (no accessor.sparse),
+    emits glTF 2.0 float32 morph targets (using accessor.sparse when it saves bytes),
     zeros solver dust <= 1e-7 m, and passes validate_glb.py."""
+    import sys
+
+    sys.path.insert(0, str(WORKSPACE / "anthroforge-v2" / "qa-gauntlet"))
+    import validate_glb as vglb
+
     lib = Library.load()
     char = Character.from_dict({
         "format": "anthroforge.character",
@@ -292,13 +297,18 @@ def test_glb_morph_targets_and_default_morphless_export(tmp_path):
     assert rep.qa["parses"] is True
     assert rep.qa["status"]["morphs"] == "ok"
 
-    morph_gltf = _read_glb_json(morph_path)
+    morph_gltf, morph_bin = vglb.parse_glb(str(morph_path))
     prim = morph_gltf["meshes"][0]["primitives"][0]
     assert "targets" in prim and len(prim["targets"]) == 13
     assert len(morph_gltf["meshes"][0]["weights"]) == 13
     assert len(morph_gltf["meshes"][0]["extras"]["targetNames"]) == 13
-    for acc in morph_gltf["accessors"]:
-        assert "sparse" not in acc, "accessor.sparse must not be emitted"
+    sparse_targets = [
+        t["POSITION"] for t in prim["targets"] if "sparse" in morph_gltf["accessors"][t["POSITION"]]
+    ]
+    assert len(sparse_targets) >= 1, "Zero-heavy morph targets should emit glTF 2.0 accessor.sparse"
+    for t in prim["targets"]:
+        arr_t = vglb.read_accessor(morph_gltf, morph_bin, t["POSITION"])
+        assert np.isfinite(arr_t).all()
 
     # Solver dust <= 1e-7 m is zeroed before float32 cast in write_glb
     base = lib.bases.load("makehuman_hm08")
@@ -315,15 +325,11 @@ def test_glb_morph_targets_and_default_morphless_export(tmp_path):
     )
     qa = _run_qa(dust_path, tmp_path)
     assert qa["parses"] is True and qa["status"]["morphs"] == "ok"
-    data = dust_path.read_bytes()
-    jlen = struct.unpack_from("<I", data, 12)[0]
-    gltf = json.loads(data[20 : 20 + jlen].decode("utf-8"))
-    bin_off = 20 + jlen + 8
-    t_acc = gltf["accessors"][gltf["meshes"][0]["primitives"][0]["targets"][0]["POSITION"]]
-    bv = gltf["bufferViews"][t_acc["bufferView"]]
-    arr = np.frombuffer(
-        data, dtype="<f4", count=t_acc["count"] * 3, offset=bin_off + bv.get("byteOffset", 0)
-    ).reshape(-1, 3)
+    gltf, binbuf = vglb.parse_glb(str(dust_path))
+    t_acc_idx = gltf["meshes"][0]["primitives"][0]["targets"][0]["POSITION"]
+    t_acc = gltf["accessors"][t_acc_idx]
+    assert "sparse" in t_acc and t_acc["sparse"]["count"] == 1
+    arr = vglb.read_accessor(gltf, binbuf, t_acc_idx)
     np.testing.assert_array_equal(arr[0], np.zeros(3, dtype=np.float32))
     assert abs(float(arr[1, 0]) - 0.01) < 1e-6
 
