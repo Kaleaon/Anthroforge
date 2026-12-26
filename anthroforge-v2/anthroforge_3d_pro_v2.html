@@ -2315,7 +2315,11 @@
           ensureStudioLoaderInit();
           return;
         }
-        window.AFStudioLoader.buildAvatar();
+        if (typeof window.AFStudioLoader.syncAvatarSlots === 'function') {
+          window.AFStudioLoader.syncAvatarSlots(slotNames, options);
+        } else {
+          window.AFStudioLoader.buildAvatar();
+        }
         return;
       }
       const slotSet = new Set(slotNames || []);

@@ -26,11 +26,46 @@
   'use strict';
 
   var glbBufferCache = new Map();
-  var activeBuildToken = 0;
+  var mountedSlots = new Map();
+  var slotTokens = new Map();
+  var pendingSpecs = new Map();
+  var lastBodyMaskKey = null;
+  var lastCoatColorSig = null;
   var initialized = false;
   var ctx = null;
   var lastCouplingEval = null;
   var liveSliderBuildCount = 0;
+
+  var AUTHORED_SLOT_ORDER = [
+    'body', 'head', 'ears', 'cheekTufts', 'chestRuff', 'earTufts',
+    'handL', 'handR', 'legL', 'legR', 'tail'
+  ];
+
+  var SCAFFOLDING_SLOT_ORDER = [
+    'scaff:head', 'scaff:ears', 'scaff:torso', 'scaff:armL', 'scaff:armR',
+    'scaff:legL', 'scaff:legR', 'scaff:wings', 'scaff:tail', 'scaff:pelvis'
+  ];
+
+  var SLOT_ORDER = AUTHORED_SLOT_ORDER.concat(SCAFFOLDING_SLOT_ORDER);
+
+  var UI_SLOT_EXPANSION = {
+    body: ['body'],
+    head: ['head', 'scaff:head'],
+    ears: ['ears', 'scaff:ears', 'head', 'earTufts'],
+    torso: ['body', 'scaff:torso'],
+    armL: ['handL', 'scaff:armL'],
+    armR: ['handR', 'scaff:armR'],
+    handL: ['handL'],
+    handR: ['handR'],
+    legL: ['legL', 'scaff:legL'],
+    legR: ['legR', 'scaff:legR'],
+    wings: ['scaff:wings'],
+    tail: ['tail', 'scaff:tail'],
+    pelvis: ['scaff:pelvis'],
+    cheekTufts: ['cheekTufts'],
+    chestRuff: ['chestRuff'],
+    earTufts: ['earTufts']
+  };
 
   // Regional head morph presets per species (seam-safe morph targets on neutral_base_head_v5)
   var SPECIES_HEAD_MORPHS = {
@@ -531,7 +566,7 @@
         var hadAdult = isPartAdultOnly(ctx.state.equipped.pelvis);
         syncAdultGateUI();
         if (!ctx.state.adultContentEnabled && hadAdult) {
-          buildAvatar();
+          syncAvatarSlots(['pelvis']);
           if (typeof ctx.renderSocketDropzones === 'function') ctx.renderSocketDropzones();
           if (typeof ctx.showToast === 'function') {
             ctx.showToast('🔒 Adult anatomy disabled — reverted pelvic slot to SFW Smooth');
@@ -753,15 +788,16 @@
     bodyMesh.setIndices(filtered);
   }
 
-  async function importPackMeshes(relPath, packCategory, filterFn, buildToken) {
+  async function importPackMeshes(relPath, packCategory, filterFn, isStaleFn) {
     var BABYLON = window.BABYLON;
+    var checkStale = typeof isStaleFn === 'function' ? isStaleFn : function () { return false; };
     if (ctx && typeof ctx.ensureBabylonPlugin === 'function') {
       await ctx.ensureBabylonPlugin('loaders');
     } else if (typeof window.ensureBabylonPlugin === 'function') {
       await window.ensureBabylonPlugin('loaders');
     }
     var ab = await fetchGlbBuffer(relPath);
-    if (buildToken !== activeBuildToken) return [];
+    if (checkStale()) return [];
 
     var blob = new Blob([ab], { type: 'model/gltf-binary' });
     var blobUrl = URL.createObjectURL(blob);
@@ -772,7 +808,7 @@
       URL.revokeObjectURL(blobUrl);
     }
 
-    if (buildToken !== activeBuildToken) {
+    if (checkStale()) {
       result.meshes.forEach(function (m) { m.dispose(); });
       result.skeletons.forEach(function (s) { s.dispose(); });
       result.transformNodes.forEach(function (t) { t.dispose(); });
@@ -1396,207 +1432,398 @@
     });
   }
 
-  async function buildAvatar() {
-    if (!ctx) return;
-    var myToken = ++activeBuildToken;
+  function computeCoatColorSignature() {
+    if (!ctx || !ctx.state) return '';
+    var c = ctx.state.colors || {};
+    return [
+      c.primary || '',
+      c.secondary || '',
+      c.accent || '',
+      c.glow || '',
+      c.claws || '',
+      ctx.state.activeSpecies || ''
+    ].join('|');
+  }
+
+  function nextSlotToken(slotName) {
+    var next = (slotTokens.get(slotName) || 0) + 1;
+    slotTokens.set(slotName, next);
+    return next;
+  }
+
+  function disposeMeshes(meshes) {
+    if (!Array.isArray(meshes)) return;
+    for (var i = 0; i < meshes.length; i++) {
+      var m = meshes[i];
+      if (m && !m.isDisposed()) m.dispose();
+    }
+  }
+
+  function isMountedSlotAlive(entry) {
+    if (!entry || !Array.isArray(entry.meshes)) return false;
+    for (var i = 0; i < entry.meshes.length; i++) {
+      var m = entry.meshes[i];
+      if (!m || m.isDisposed()) return false;
+    }
+    return true;
+  }
+
+  function expandTargetSlots(slotNames) {
+    if (!slotNames || !slotNames.length) {
+      return new Set(SLOT_ORDER);
+    }
+    var out = new Set();
+    for (var i = 0; i < slotNames.length; i++) {
+      var name = slotNames[i];
+      if (UI_SLOT_EXPANSION[name]) {
+        var expanded = UI_SLOT_EXPANSION[name];
+        for (var j = 0; j < expanded.length; j++) {
+          out.add(expanded[j]);
+        }
+      } else if (SLOT_ORDER.indexOf(name) >= 0) {
+        out.add(name);
+      }
+    }
+    return out;
+  }
+
+  function syncGenitalRigNodes() {
+    if (!ctx || !ctx.rigNodes) return;
+    var rn = ctx.rigNodes;
+    var sos = (ctx.state && ctx.state.sos) || {};
+    var morphs = (ctx.state && ctx.state.morphs) || {};
+    var sosLen = typeof sos.length === 'number' ? sos.length : 1.0;
+    var sosScrot = typeof sos.scrot === 'number' ? sos.scrot : 1.0;
+    var torsoScale = typeof morphs.torso === 'number' ? morphs.torso : 1.0;
+    if (rn.GenBase) rn.GenBase.position.set(0, -0.08, 0.135 * torsoScale);
+    if (rn.GenScrot) rn.GenScrot.position.set(0, -0.04 * sosScrot, 0.01);
+    if (rn.Gen01) rn.Gen01.position.set(0, 0.005, 0.03 * sosLen);
+    if (rn.Gen02) rn.Gen02.position.set(0, -0.005, 0.055 * sosLen);
+    if (rn.Gen03) rn.Gen03.position.set(0, 0.00, 0.055 * sosLen);
+    if (rn.Gen04) rn.Gen04.position.set(0, 0.005, 0.045 * sosLen);
+  }
+
+  function computeDesiredSlotPlan() {
     var state = ctx.state;
-
-    // Enforce adult content gate before assembling
-    if (!state.adultContentEnabled && isPartAdultOnly(state.equipped.pelvis)) {
-      state.equipped.pelvis = 'pelvis_smooth';
-      syncAdultGateUI();
-    }
-
-    // Align rig nodes & skeleton bind pose cleanly to canonical 36-bone positions
-    alignCanonicalRig();
-    state.sculptUndo = [];
-    if (typeof ctx.onBeginHeadRebuild === 'function') {
-      ctx.onBeginHeadRebuild();
-    } else if (ctx.sculptController && typeof ctx.sculptController.beginHeadRebuild === 'function') {
-      ctx.sculptController.beginHeadRebuild();
-    }
-
     var eq = state.equipped || {};
     var acc = state.accessories || {};
+    var sos = state.sos || {};
+    var morphs = state.morphs || {};
     var bodySpec = resolveBodySpec(state.baseBody);
-    if (!bodySpec) return;
+    var bundle = getBundle();
+    var headSpec = bundle && bundle.bases && bundle.bases.heads && bundle.bases.heads.neutral_base_head_v5;
 
-    var tasks = [];
-
-    // 1. Authored Base Body GLB (makehuman_hm08 or makehuman_hm08_masculine)
-    tasks.push(importPackMeshes(bodySpec.glb, 'body', null, myToken));
-
-    // 2. Authored Head GLB (neutral_base_head_v5) for all organic species heads
     var useAuthoredHead = (eq.head !== 'head_protogen');
     var hideBuiltInEars = (eq.ears !== 'ears_dragon');
-    if (useAuthoredHead) {
-      var headSpec = getBundle().bases.heads.neutral_base_head_v5;
-      tasks.push(importPackMeshes(headSpec.glb, 'head', function (m) {
-        if (hideBuiltInEars && (m.name.indexOf('Ear_L') >= 0 || m.name.indexOf('Ear_R') >= 0)) {
-          return false;
-        }
-        return true;
-      }, myToken));
-    }
-
-    // 3. Authored Ears / Horns GLB packs
-    if (eq.ears === 'ears_dragon' || eq.ears === 'horns_curved_pair') {
-      tasks.push(importPackMeshes('packs/parts/horns_curved_pair.glb', 'horns', null, myToken));
-    } else if (eq.ears !== 'ears_protogen') {
-      tasks.push(importPackMeshes('packs/parts/ear_canine_upright_L.glb', 'ears', null, myToken));
-      tasks.push(importPackMeshes('packs/parts/ear_canine_upright_R.glb', 'ears', null, myToken));
-    }
-
-    // 4. Authored Fur Tuft GLB packs
-    if (acc.cheekTufts) {
-      tasks.push(importPackMeshes('packs/parts/fur_cheek_tufts.glb', 'tufts', null, myToken));
-    }
-    if (acc.chestRuff) {
-      tasks.push(importPackMeshes('packs/parts/fur_chest_ruff.glb', 'tufts', null, myToken));
-    }
-    if (acc.earTufts && eq.ears !== 'ears_protogen') {
-      tasks.push(importPackMeshes('packs/parts/fur_ear_tufts.glb', 'tufts', null, myToken));
-    }
-
-    // 5. Authored Paw Hands (arm_paw)
     var usePawHandL = (eq.armL === 'arm_paw');
     var usePawHandR = (eq.armR === 'arm_paw');
-    if (usePawHandL) {
-      tasks.push(importPackMeshes('packs/parts/paw_hand_L.glb', 'hand', null, myToken));
-    }
-    if (usePawHandR) {
-      tasks.push(importPackMeshes('packs/parts/paw_hand_R.glb', 'hand', null, myToken));
-    }
-
-    // 6. Authored Digitigrade Legs (legs_digitigrade already includes full hock, paw & pads)
     var useDigiL = (eq.legL === 'leg_digitigrade');
     var useDigiR = (eq.legR === 'leg_digitigrade');
-    if (useDigiL) {
-      tasks.push(importPackMeshes('packs/parts/legs_digitigrade_l.glb', 'leg', null, myToken));
-    } else if (eq.legL === 'paw_foot_digi') {
-      tasks.push(importPackMeshes('packs/parts/paw_foot_digi_L.glb', 'foot', null, myToken));
-    }
-    if (useDigiR) {
-      tasks.push(importPackMeshes('packs/parts/legs_digitigrade_r.glb', 'leg', null, myToken));
-    } else if (eq.legR === 'paw_foot_digi') {
-      tasks.push(importPackMeshes('packs/parts/paw_foot_digi_R.glb', 'foot', null, myToken));
-    }
-
-    // 7. Authored Canine/Vulpine/Feline Tail (tail_canine_bushy)
     var useAuthoredTail = (eq.tail === 'tail_fennec' || eq.tail === 'tail_wolf' || eq.tail === 'tail_leopard' || eq.tail === 'tail_canine_bushy');
-    if (useAuthoredTail) {
-      tasks.push(importPackMeshes('packs/parts/tail_canine_bushy.glb', 'tail', null, myToken));
-    }
-
-    var groups = await Promise.all(tasks);
-    if (myToken !== activeBuildToken) return;
-
-    // Dispose previous avatar meshes atomically once the new GLB packs are ready
-    var prevMeshes = ctx.getAvatarMeshes();
-    prevMeshes.forEach(function (m) {
-      if (m && !m.isDisposed()) m.dispose();
-    });
-    var nextMeshes = [];
-    groups.forEach(function (list) {
-      list.forEach(function (m) { nextMeshes.push(m); });
-    });
-    ctx.setAvatarMeshes(nextMeshes);
-
-    // Mask replaced limb regions on the authored base body mesh
     var procArmL = (eq.armL === 'arm_cyber' || eq.armL === 'arm_dragon' || eq.armL === 'arm_gryphon');
     var procArmR = (eq.armR === 'arm_cyber' || eq.armR === 'arm_dragon' || eq.armR === 'arm_gryphon');
     var procLegL = (eq.legL === 'leg_cyber' || eq.legL === 'leg_dragon' || eq.legL === 'leg_gryphon');
     var procLegR = (eq.legR === 'leg_cyber' || eq.legR === 'leg_dragon' || eq.legR === 'leg_gryphon');
 
-    var bodyMesh = nextMeshes.find(function (m) { return m.metadata && m.metadata.packCategory === 'body'; });
-    if (bodyMesh) {
-      applyBodySlotTriangleMask(bodyMesh, {
-        hideLegL: useDigiL || procLegL,
-        hideLegR: useDigiR || procLegR,
-        hideHandL: usePawHandL,
-        hideHandR: usePawHandR,
-        hideArmL: procArmL,
-        hideArmR: procArmR
-      });
+    var slots = {};
+
+    // Authored GLB slots
+    slots.body = bodySpec ? {
+      kind: 'authored',
+      specKey: 'body:' + bodySpec.id + ':' + bodySpec.glb,
+      packs: [{ relPath: bodySpec.glb, category: 'body', filterFn: null }]
+    } : { kind: 'authored', specKey: null, packs: [] };
+
+    slots.head = (useAuthoredHead && headSpec) ? {
+      kind: 'authored',
+      specKey: 'head:' + headSpec.glb + ':hideBuiltInEars=' + (hideBuiltInEars ? '1' : '0'),
+      packs: [{
+        relPath: headSpec.glb,
+        category: 'head',
+        filterFn: function (m) {
+          if (hideBuiltInEars && (m.name.indexOf('Ear_L') >= 0 || m.name.indexOf('Ear_R') >= 0)) {
+            return false;
+          }
+          return true;
+        }
+      }]
+    } : { kind: 'authored', specKey: null, packs: [] };
+
+    if (eq.ears === 'ears_dragon' || eq.ears === 'horns_curved_pair') {
+      slots.ears = {
+        kind: 'authored',
+        specKey: 'horns:packs/parts/horns_curved_pair.glb',
+        packs: [{ relPath: 'packs/parts/horns_curved_pair.glb', category: 'horns', filterFn: null }]
+      };
+    } else if (eq.ears !== 'ears_protogen') {
+      slots.ears = {
+        kind: 'authored',
+        specKey: 'ears:packs/parts/ear_canine_upright_L.glb+packs/parts/ear_canine_upright_R.glb',
+        packs: [
+          { relPath: 'packs/parts/ear_canine_upright_L.glb', category: 'ears', filterFn: null },
+          { relPath: 'packs/parts/ear_canine_upright_R.glb', category: 'ears', filterFn: null }
+        ]
+      };
+    } else {
+      slots.ears = { kind: 'authored', specKey: null, packs: [] };
     }
 
-    // 8. Procedural Preview Scaffolding ONLY for unauthored fantasy/cyber slots
-    var scaffoldingSlots = [];
+    slots.cheekTufts = acc.cheekTufts ? {
+      kind: 'authored',
+      specKey: 'tufts:packs/parts/fur_cheek_tufts.glb',
+      packs: [{ relPath: 'packs/parts/fur_cheek_tufts.glb', category: 'tufts', filterFn: null }]
+    } : { kind: 'authored', specKey: null, packs: [] };
 
-    if (!useAuthoredHead) {
-      var idxH = ctx.getAvatarMeshes().length;
-      buildScaffoldingProtogenHead();
-      tagProceduralMeshes(idxH, 'head:' + eq.head);
-      scaffoldingSlots.push('Visor Head');
+    slots.chestRuff = acc.chestRuff ? {
+      kind: 'authored',
+      specKey: 'tufts:packs/parts/fur_chest_ruff.glb',
+      packs: [{ relPath: 'packs/parts/fur_chest_ruff.glb', category: 'tufts', filterFn: null }]
+    } : { kind: 'authored', specKey: null, packs: [] };
+
+    slots.earTufts = (acc.earTufts && eq.ears !== 'ears_protogen') ? {
+      kind: 'authored',
+      specKey: 'tufts:packs/parts/fur_ear_tufts.glb',
+      packs: [{ relPath: 'packs/parts/fur_ear_tufts.glb', category: 'tufts', filterFn: null }]
+    } : { kind: 'authored', specKey: null, packs: [] };
+
+    slots.handL = usePawHandL ? {
+      kind: 'authored',
+      specKey: 'hand:packs/parts/paw_hand_L.glb',
+      packs: [{ relPath: 'packs/parts/paw_hand_L.glb', category: 'hand', filterFn: null }]
+    } : { kind: 'authored', specKey: null, packs: [] };
+
+    slots.handR = usePawHandR ? {
+      kind: 'authored',
+      specKey: 'hand:packs/parts/paw_hand_R.glb',
+      packs: [{ relPath: 'packs/parts/paw_hand_R.glb', category: 'hand', filterFn: null }]
+    } : { kind: 'authored', specKey: null, packs: [] };
+
+    if (useDigiL) {
+      slots.legL = {
+        kind: 'authored',
+        specKey: 'leg:packs/parts/legs_digitigrade_l.glb',
+        packs: [{ relPath: 'packs/parts/legs_digitigrade_l.glb', category: 'leg', filterFn: null }]
+      };
+    } else if (eq.legL === 'paw_foot_digi') {
+      slots.legL = {
+        kind: 'authored',
+        specKey: 'foot:packs/parts/paw_foot_digi_L.glb',
+        packs: [{ relPath: 'packs/parts/paw_foot_digi_L.glb', category: 'foot', filterFn: null }]
+      };
+    } else {
+      slots.legL = { kind: 'authored', specKey: null, packs: [] };
     }
-    if (eq.ears === 'ears_protogen') {
-      var idxE = ctx.getAvatarMeshes().length;
-      buildScaffoldingProtogenEars();
-      tagProceduralMeshes(idxE, 'ears:' + eq.ears);
-      scaffoldingSlots.push('Cyber Ears');
+
+    if (useDigiR) {
+      slots.legR = {
+        kind: 'authored',
+        specKey: 'leg:packs/parts/legs_digitigrade_r.glb',
+        packs: [{ relPath: 'packs/parts/legs_digitigrade_r.glb', category: 'leg', filterFn: null }]
+      };
+    } else if (eq.legR === 'paw_foot_digi') {
+      slots.legR = {
+        kind: 'authored',
+        specKey: 'foot:packs/parts/paw_foot_digi_R.glb',
+        packs: [{ relPath: 'packs/parts/paw_foot_digi_R.glb', category: 'foot', filterFn: null }]
+      };
+    } else {
+      slots.legR = { kind: 'authored', specKey: null, packs: [] };
     }
-    if (eq.torso === 'torso_protogen') {
-      var idxT = ctx.getAvatarMeshes().length;
-      buildScaffoldingProtogenTorso();
-      tagProceduralMeshes(idxT, 'torso:' + eq.torso);
-      scaffoldingSlots.push('Cyber Cuirass');
-    }
-    if (procArmL) {
-      var idxAL = ctx.getAvatarMeshes().length;
-      buildScaffoldingArm(eq.armL, 'L', 1);
-      tagProceduralMeshes(idxAL, 'armL:' + eq.armL);
-      scaffoldingSlots.push('Arm L');
-    }
-    if (procArmR) {
-      var idxAR = ctx.getAvatarMeshes().length;
-      buildScaffoldingArm(eq.armR, 'R', -1);
-      tagProceduralMeshes(idxAR, 'armR:' + eq.armR);
-      scaffoldingSlots.push('Arm R');
-    }
-    if (procLegL) {
-      var idxLL = ctx.getAvatarMeshes().length;
-      buildScaffoldingLeg(eq.legL, 'L', 1);
-      tagProceduralMeshes(idxLL, 'legL:' + eq.legL);
-      scaffoldingSlots.push('Leg L');
-    }
-    if (procLegR) {
-      var idxLR = ctx.getAvatarMeshes().length;
-      buildScaffoldingLeg(eq.legR, 'R', -1);
-      tagProceduralMeshes(idxLR, 'legR:' + eq.legR);
-      scaffoldingSlots.push('Leg R');
-    }
-    if (eq.wings && eq.wings !== 'wing_none') {
-      var idxW = ctx.getAvatarMeshes().length;
-      buildScaffoldingWings(eq.wings);
-      tagProceduralMeshes(idxW, 'wings:' + eq.wings);
-      scaffoldingSlots.push('Wings');
-    }
-    if (!useAuthoredTail && eq.tail && eq.tail !== 'tail_none') {
-      var idxTl = ctx.getAvatarMeshes().length;
-      buildScaffoldingTail(eq.tail);
-      tagProceduralMeshes(idxTl, 'tail:' + eq.tail);
-      scaffoldingSlots.push('Tail');
-    }
-    if (eq.pelvis && eq.pelvis !== 'pelvis_smooth') {
-      if (!isPartAdultOnly(eq.pelvis) || state.adultContentEnabled) {
-        var idxP = ctx.getAvatarMeshes().length;
-        buildScaffoldingPelvis(eq.pelvis);
-        tagProceduralMeshes(idxP, 'pelvis:' + eq.pelvis);
-        scaffoldingSlots.push('Pelvis Addon');
+
+    slots.tail = useAuthoredTail ? {
+      kind: 'authored',
+      specKey: 'tail:packs/parts/tail_canine_bushy.glb',
+      packs: [{ relPath: 'packs/parts/tail_canine_bushy.glb', category: 'tail', filterFn: null }]
+    } : { kind: 'authored', specKey: null, packs: [] };
+
+    // Procedural Preview Scaffolding slots
+    slots['scaff:head'] = !useAuthoredHead ? {
+      kind: 'scaffolding',
+      specKey: 'scaff:head:' + eq.head + ':muzzle=' + Number(morphs.muzzle || 1.0).toFixed(4),
+      tagLabel: 'head:' + eq.head,
+      hudLabel: 'Visor Head',
+      buildFn: buildScaffoldingProtogenHead
+    } : { kind: 'scaffolding', specKey: null };
+
+    slots['scaff:ears'] = (eq.ears === 'ears_protogen') ? {
+      kind: 'scaffolding',
+      specKey: 'scaff:ears:' + eq.ears,
+      tagLabel: 'ears:' + eq.ears,
+      hudLabel: 'Cyber Ears',
+      buildFn: buildScaffoldingProtogenEars
+    } : { kind: 'scaffolding', specKey: null };
+
+    slots['scaff:torso'] = (eq.torso === 'torso_protogen') ? {
+      kind: 'scaffolding',
+      specKey: 'scaff:torso:' + eq.torso,
+      tagLabel: 'torso:' + eq.torso,
+      hudLabel: 'Cyber Cuirass',
+      buildFn: buildScaffoldingProtogenTorso
+    } : { kind: 'scaffolding', specKey: null };
+
+    slots['scaff:armL'] = procArmL ? {
+      kind: 'scaffolding',
+      specKey: 'scaff:armL:' + eq.armL,
+      tagLabel: 'armL:' + eq.armL,
+      hudLabel: 'Arm L',
+      buildFn: function () { buildScaffoldingArm(eq.armL, 'L', 1); }
+    } : { kind: 'scaffolding', specKey: null };
+
+    slots['scaff:armR'] = procArmR ? {
+      kind: 'scaffolding',
+      specKey: 'scaff:armR:' + eq.armR,
+      tagLabel: 'armR:' + eq.armR,
+      hudLabel: 'Arm R',
+      buildFn: function () { buildScaffoldingArm(eq.armR, 'R', -1); }
+    } : { kind: 'scaffolding', specKey: null };
+
+    slots['scaff:legL'] = procLegL ? {
+      kind: 'scaffolding',
+      specKey: 'scaff:legL:' + eq.legL,
+      tagLabel: 'legL:' + eq.legL,
+      hudLabel: 'Leg L',
+      buildFn: function () { buildScaffoldingLeg(eq.legL, 'L', 1); }
+    } : { kind: 'scaffolding', specKey: null };
+
+    slots['scaff:legR'] = procLegR ? {
+      kind: 'scaffolding',
+      specKey: 'scaff:legR:' + eq.legR,
+      tagLabel: 'legR:' + eq.legR,
+      hudLabel: 'Leg R',
+      buildFn: function () { buildScaffoldingLeg(eq.legR, 'R', -1); }
+    } : { kind: 'scaffolding', specKey: null };
+
+    slots['scaff:wings'] = (eq.wings && eq.wings !== 'wing_none') ? {
+      kind: 'scaffolding',
+      specKey: 'scaff:wings:' + eq.wings,
+      tagLabel: 'wings:' + eq.wings,
+      hudLabel: 'Wings',
+      buildFn: function () { buildScaffoldingWings(eq.wings); }
+    } : { kind: 'scaffolding', specKey: null };
+
+    slots['scaff:tail'] = (!useAuthoredTail && eq.tail && eq.tail !== 'tail_none') ? {
+      kind: 'scaffolding',
+      specKey: 'scaff:tail:' + eq.tail,
+      tagLabel: 'tail:' + eq.tail,
+      hudLabel: 'Tail',
+      buildFn: function () { buildScaffoldingTail(eq.tail); }
+    } : { kind: 'scaffolding', specKey: null };
+
+    var pelvisActive = !!(eq.pelvis && eq.pelvis !== 'pelvis_smooth' && (!isPartAdultOnly(eq.pelvis) || state.adultContentEnabled));
+    slots['scaff:pelvis'] = pelvisActive ? {
+      kind: 'scaffolding',
+      specKey: 'scaff:pelvis:' + eq.pelvis +
+        ':adult=' + (state.adultContentEnabled ? '1' : '0') +
+        ':len=' + Number(sos.length || 1.0).toFixed(4) +
+        ':girth=' + Number(sos.girth || 1.0).toFixed(4) +
+        ':knot=' + Number(sos.knot || 0).toFixed(2) +
+        ':scrot=' + Number(sos.scrot || 1.0).toFixed(4),
+      tagLabel: 'pelvis:' + eq.pelvis,
+      hudLabel: 'Pelvis Addon',
+      buildFn: function () { buildScaffoldingPelvis(eq.pelvis); }
+    } : { kind: 'scaffolding', specKey: null };
+
+    var maskOpts = {
+      hideLegL: useDigiL || procLegL,
+      hideLegR: useDigiR || procLegR,
+      hideHandL: usePawHandL,
+      hideHandR: usePawHandR,
+      hideArmL: procArmL,
+      hideArmR: procArmR
+    };
+    var maskKey = (maskOpts.hideLegL ? '1' : '0') +
+                  (maskOpts.hideLegR ? '1' : '0') +
+                  (maskOpts.hideHandL ? '1' : '0') +
+                  (maskOpts.hideHandR ? '1' : '0') +
+                  (maskOpts.hideArmL ? '1' : '0') +
+                  (maskOpts.hideArmR ? '1' : '0');
+
+    return {
+      bodySpec: bodySpec,
+      slots: slots,
+      maskOpts: maskOpts,
+      maskKey: maskKey,
+      pelvisActive: pelvisActive
+    };
+  }
+
+  function assembleAvatarMeshes() {
+    var nextMeshes = [];
+    for (var i = 0; i < SLOT_ORDER.length; i++) {
+      var entry = mountedSlots.get(SLOT_ORDER[i]);
+      if (entry && Array.isArray(entry.meshes)) {
+        for (var j = 0; j < entry.meshes.length; j++) {
+          var m = entry.meshes[j];
+          if (m && !m.isDisposed()) {
+            nextMeshes.push(m);
+          }
+        }
       }
     }
+    ctx.setAvatarMeshes(nextMeshes);
+    return nextMeshes;
+  }
 
-    // Apply live coupled morphs, materials, heatmap & HUD counters
-    applyLiveSliders();
+  function buildScaffoldingSlotMeshes(slotName, spec) {
+    // Temporarily save & zero rig node rotations/scaling so attachPartMesh bakes bind-pose world matrices cleanly
+    var savedNodes = [];
+    if (ctx.BONE_HIERARCHY && ctx.rigNodes) {
+      ctx.BONE_HIERARCHY.forEach(function (def) {
+        var n = ctx.rigNodes[def.name];
+        if (!n) return;
+        savedNodes.push({
+          node: n,
+          rx: n.rotation.x, ry: n.rotation.y, rz: n.rotation.z,
+          sx: n.scaling.x, sy: n.scaling.y, sz: n.scaling.z
+        });
+        n.rotation.set(0, 0, 0);
+        n.rotationQuaternion = null;
+        n.scaling.set(1, 1, 1);
+      });
+    }
+    if (slotName === 'scaff:pelvis') {
+      syncGenitalRigNodes();
+    }
+
+    var beforeLen = ctx.getAvatarMeshes().length;
+    try {
+      spec.buildFn();
+      tagProceduralMeshes(beforeLen, spec.tagLabel);
+    } finally {
+      for (var i = 0; i < savedNodes.length; i++) {
+        var s = savedNodes[i];
+        s.node.rotation.set(s.rx, s.ry, s.rz);
+        s.node.scaling.set(s.sx, s.sy, s.sz);
+      }
+    }
+    return ctx.getAvatarMeshes().slice(beforeLen);
+  }
+
+  function invokeBeginHeadRebuild() {
+    ctx.state.sculptUndo = [];
+    if (typeof ctx.onBeginHeadRebuild === 'function') {
+      ctx.onBeginHeadRebuild();
+    } else if (ctx.sculptController && typeof ctx.sculptController.beginHeadRebuild === 'function') {
+      ctx.sculptController.beginHeadRebuild();
+    }
+  }
+
+  function invokeFinalizeHeadGeometry() {
     if (typeof ctx.onFinalizeHeadGeometry === 'function') {
       ctx.onFinalizeHeadGeometry();
     } else if (ctx.sculptController && typeof ctx.sculptController.finalizeHeadGeometry === 'function') {
       ctx.sculptController.finalizeHeadGeometry();
     }
-    if (typeof ctx.updateMaterialsFromState === 'function') ctx.updateMaterialsFromState();
-    if (typeof ctx.refreshSkinWeightHeatmapView === 'function') ctx.refreshSkinWeightHeatmapView();
-    if (typeof ctx.updateBoneOverlayVisibility === 'function') ctx.updateBoneOverlayVisibility();
-    if (typeof ctx.updatePolyCounter === 'function') ctx.updatePolyCounter();
+  }
+
+  function updateHudStatus(bodySpec) {
+    var scaffoldingSlots = [];
+    for (var i = 0; i < SCAFFOLDING_SLOT_ORDER.length; i++) {
+      var entry = mountedSlots.get(SCAFFOLDING_SLOT_ORDER[i]);
+      if (entry && entry.specKey && entry.scaffoldingLabel) {
+        scaffoldingSlots.push(entry.scaffoldingLabel);
+      }
+    }
 
     var meshModeEl = document.getElementById('lbl-mesh-mode');
     if (meshModeEl) {
@@ -1617,13 +1844,204 @@
     }
 
     var statusEl = document.getElementById('status-text');
-    if (statusEl) {
+    if (statusEl && bodySpec) {
       var authoredCount = ctx.getAvatarMeshes().filter(function (m) { return m.metadata && m.metadata.authoredPack; }).length;
       statusEl.textContent = '36-Bone Authored Rig Ready — ' + bodySpec.id + ' + neutral_base_head_v5 (' + authoredCount + ' pack prims' +
         (scaffoldingSlots.length ? ', ' + scaffoldingSlots.length + ' preview scaffolding' : '') + ')';
     }
+  }
 
+  async function syncAvatarSlots(slotNames, options) {
+    if (!ctx) return;
+    var opts = options || {};
+    var force = !!opts.force;
+    var state = ctx.state;
+
+    // Enforce adult content gate before diffing
+    if (!state.adultContentEnabled && isPartAdultOnly(state.equipped && state.equipped.pelvis)) {
+      state.equipped.pelvis = 'pelvis_smooth';
+      syncAdultGateUI();
+    }
+
+    var plan = computeDesiredSlotPlan();
+    if (!plan.bodySpec) return;
+
+    var targetSet = expandTargetSlots(slotNames);
+    var asyncTasks = [];
+    var syncChanged = false;
+    var headReplaced = false;
+    var bodyReloaded = false;
+
+    // 1. Process synchronous unmounts, procedural scaffolding updates, and launch async authored imports
+    for (var i = 0; i < SLOT_ORDER.length; i++) {
+      var slotName = SLOT_ORDER[i];
+      if (!targetSet.has(slotName)) continue;
+
+      var desired = plan.slots[slotName];
+      var mounted = mountedSlots.get(slotName);
+      var hasPending = pendingSpecs.has(slotName);
+      var pendingSpec = hasPending ? pendingSpecs.get(slotName) : undefined;
+      var alive = isMountedSlotAlive(mounted);
+
+      if (hasPending) {
+        if (!force && pendingSpec === desired.specKey) {
+          continue;
+        }
+        // In-flight import is for a different specKey; invalidate it below.
+      } else if (!force && mounted && alive && mounted.specKey === desired.specKey) {
+        continue;
+      }
+
+      // Unmount if desired specKey is null
+      if (!desired.specKey) {
+        nextSlotToken(slotName);
+        pendingSpecs.delete(slotName);
+        if (mounted && mounted.meshes && mounted.meshes.length > 0) {
+          if (slotName === 'head' || slotName === 'scaff:head') {
+            if (!headReplaced) {
+              invokeBeginHeadRebuild();
+              headReplaced = true;
+            }
+          }
+          disposeMeshes(mounted.meshes);
+          syncChanged = true;
+        }
+        mountedSlots.set(slotName, { specKey: null, meshes: [], scaffoldingLabel: null });
+        continue;
+      }
+
+      // Procedural scaffolding slot (synchronous)
+      if (desired.kind === 'scaffolding') {
+        nextSlotToken(slotName);
+        pendingSpecs.delete(slotName);
+        if (slotName === 'scaff:head' && !headReplaced) {
+          invokeBeginHeadRebuild();
+          headReplaced = true;
+        }
+        if (mounted && mounted.meshes && mounted.meshes.length > 0) {
+          disposeMeshes(mounted.meshes);
+        }
+        var scaffMeshes = buildScaffoldingSlotMeshes(slotName, desired);
+        mountedSlots.set(slotName, {
+          specKey: desired.specKey,
+          meshes: scaffMeshes,
+          scaffoldingLabel: desired.hudLabel || null
+        });
+        syncChanged = true;
+        continue;
+      }
+
+      // Authored GLB slot (asynchronous, guarded by per-slot generation token)
+      (function (sName, sDesired) {
+        var mySlotToken = nextSlotToken(sName);
+        pendingSpecs.set(sName, sDesired.specKey);
+        var isStale = function () { return slotTokens.get(sName) !== mySlotToken; };
+        var packPromises = sDesired.packs.map(function (p) {
+          return importPackMeshes(p.relPath, p.category, p.filterFn, isStale);
+        });
+        asyncTasks.push(Promise.all(packPromises).then(function (groups) {
+          var flat = [];
+          for (var g = 0; g < groups.length; g++) {
+            for (var k = 0; k < groups[g].length; k++) {
+              flat.push(groups[g][k]);
+            }
+          }
+          if (isStale()) {
+            disposeMeshes(flat);
+            return { slotName: sName, committed: false };
+          }
+          pendingSpecs.delete(sName);
+          if (sName === 'head' && !headReplaced) {
+            invokeBeginHeadRebuild();
+            headReplaced = true;
+          }
+          var prev = mountedSlots.get(sName);
+          if (prev && prev.meshes && prev.meshes.length > 0) {
+            disposeMeshes(prev.meshes);
+          }
+          mountedSlots.set(sName, {
+            specKey: sDesired.specKey,
+            meshes: flat,
+            scaffoldingLabel: null
+          });
+          if (sName === 'body') bodyReloaded = true;
+          return { slotName: sName, committed: true };
+        }, function (err) {
+          if (!isStale()) {
+            pendingSpecs.delete(sName);
+          }
+          throw err;
+        }));
+      })(slotName, desired);
+    }
+
+    // If synchronous unmounts or scaffolding changes occurred and we also have async tasks,
+    // reflect synchronous disposals immediately so avatarMeshGroup never holds disposed meshes.
+    if (syncChanged && asyncTasks.length > 0) {
+      assembleAvatarMeshes();
+    }
+
+    var asyncCommitted = false;
+    if (asyncTasks.length > 0) {
+      var results = await Promise.all(asyncTasks);
+      for (var r = 0; r < results.length; r++) {
+        if (results[r] && results[r].committed) {
+          asyncCommitted = true;
+        }
+      }
+    }
+
+    // Sync Gen* rig nodes if requested with an active pelvic addon (even if specKey didn't trigger mesh changes)
+    var pelvisRigUpdated = false;
+    if (opts.updateRigPose && plan.pelvisActive && targetSet.has('scaff:pelvis')) {
+      syncGenitalRigNodes();
+      pelvisRigUpdated = true;
+    }
+
+    // Check whether body triangle mask needs recomputing on the live body mesh
+    var bodyEntry = mountedSlots.get('body');
+    var bodyMesh = (bodyEntry && bodyEntry.meshes && bodyEntry.meshes.length > 0) ? bodyEntry.meshes[0] : null;
+    var maskChanged = !!(bodyMesh && !bodyMesh.isDisposed() && (bodyReloaded || plan.maskKey !== lastBodyMaskKey));
+    if (maskChanged) {
+      applyBodySlotTriangleMask(bodyMesh, plan.maskOpts);
+      lastBodyMaskKey = plan.maskKey;
+    }
+
+    var coatSig = computeCoatColorSignature();
+    var coatChanged = (lastCoatColorSig !== null && coatSig !== lastCoatColorSig);
+    var anyGeometryChanged = syncChanged || asyncCommitted || maskChanged;
+
+    if (!anyGeometryChanged && !coatChanged && !pelvisRigUpdated) {
+      return;
+    }
+
+    if (syncChanged || asyncCommitted) {
+      assembleAvatarMeshes();
+    }
+
+    // Apply live coupled morphs, head sculpt finalization (only if head changed), materials, heatmap & HUD counters
+    applyLiveSliders();
+    if (headReplaced) {
+      invokeFinalizeHeadGeometry();
+    }
+    if (coatChanged) {
+      applyLiveColors();
+    } else if (typeof ctx.updateMaterialsFromState === 'function') {
+      ctx.updateMaterialsFromState();
+    }
+    lastCoatColorSig = coatSig;
+
+    if (typeof ctx.refreshSkinWeightHeatmapView === 'function') ctx.refreshSkinWeightHeatmapView();
+    if (typeof ctx.updateBoneOverlayVisibility === 'function') ctx.updateBoneOverlayVisibility();
+    if (typeof ctx.updatePolyCounter === 'function') ctx.updatePolyCounter();
+
+    updateHudStatus(plan.bodySpec);
     decoratePartCardsDom();
+  }
+
+  async function buildAvatar(options) {
+    if (!ctx) return;
+    return syncAvatarSlots(null, options);
   }
 
   function handleEquipPart(partId, targetSlotKey, origEquipFn) {
@@ -1647,7 +2065,7 @@
     if (part.isToggleAccessory) {
       ctx.state.accessories = ctx.state.accessories || {};
       ctx.state.accessories[part.slot] = !ctx.state.accessories[part.slot];
-      buildAvatar();
+      syncAvatarSlots([part.slot]);
       decoratePartCardsDom();
       if (typeof ctx.showToast === 'function') {
         ctx.showToast((ctx.state.accessories[part.slot] ? '✨ Equipped ' : '➖ Removed ') + part.name);
@@ -1793,6 +2211,11 @@
 
   function init(hostContext) {
     ctx = hostContext;
+    mountedSlots.clear();
+    slotTokens.clear();
+    pendingSpecs.clear();
+    lastBodyMaskKey = null;
+    lastCoatColorSig = null;
     ctx.state.adultContentEnabled = !!ctx.state.adultContentEnabled;
     ctx.state.bellyContactVariant = !!ctx.state.bellyContactVariant;
     if (!ctx.state.accessories) {
@@ -1810,6 +2233,7 @@
   return {
     init: init,
     buildAvatar: buildAvatar,
+    syncAvatarSlots: syncAvatarSlots,
     applyLiveSliders: applyLiveSliders,
     applyLiveColors: applyLiveColors,
     handleEquipPart: handleEquipPart,
