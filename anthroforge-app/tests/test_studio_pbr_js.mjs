@@ -367,6 +367,79 @@ assert.equal(
   assert.equal(runtime.shaderPool.size, 0, 'shaderPool empty under showWeightHeatmap');
   assert.equal(activeBeforeRenderObservers(), obsBaseline, 'observer removed under showWeightHeatmap');
 }
+
+// 4. ShellFur shares source morphTargetManager on clones and safely detaches on dispose
+{
+  const morphMgr = new BABYLON.MorphTargetManager(scene);
+  const morphTgt = BABYLON.MorphTarget.FromMesh(shellTarget, 'testMorph', 0.5);
+  morphMgr.addTarget(morphTgt);
+  shellTarget.morphTargetManager = morphMgr;
+  const a10Morphed = ShellFur.attach(scene, shellTarget, { platform: 'desktop_glb', shells: 4 });
+  assert.equal(a10Morphed.meshes.length, 4);
+  for (const sm of a10Morphed.meshes) {
+    assert.equal(sm.morphTargetManager, morphMgr, 'ShellFur clone shares source morphTargetManager');
+    assert.equal(sm.metadata.isShellFurClone, true, 'ShellFur clone tagged with isShellFurClone');
+    assert.equal(sm.receiveShadows, false, 'ShellFur clone does not receive shadows');
+  }
+  a10Morphed.dispose();
+  assert.equal(shellTarget.morphTargetManager, morphMgr, 'Disposing ShellFur preserves source morphTargetManager');
+  assert.equal(morphMgr.numTargets, 1, 'Shared morphTargetManager targets remain intact after shell dispose');
+}
+
+// 5. AFPBRStudio.createShadowRig and explicit metadata.furEligible filtering
+{
+  const organicSkin = new BABYLON.PBRMaterial('shadowOrganicSkin', scene);
+  const eyeCornea = new BABYLON.PBRMaterial('matEyeCornea', scene);
+  eyeCornea.alpha = 0.2;
+  eyeCornea.transparencyMode = BABYLON.PBRMaterial.PBRMATERIAL_ALPHABLEND;
+  const mats = { organicSkin, eyeCornea };
+
+  const keyLight2 = new BABYLON.DirectionalLight('key2', new BABYLON.Vector3(-0.55, -0.75, -0.45), scene);
+  keyLight2.position = new BABYLON.Vector3(4, 6, 4);
+  const shadowRig = AFPBRStudio.createShadowRig(BABYLON, keyLight2, { isMobile: false });
+  assert.ok(shadowRig, 'createShadowRig returns rig handle');
+
+  const coatMesh = BABYLON.MeshBuilder.CreateBox('head_v5__TissueHead', {}, scene);
+  coatMesh.material = mats.organicSkin;
+  coatMesh.metadata = { packCategory: 'head', defaultMaterial: mats.organicSkin, furEligible: true };
+
+  const eyeMesh = BABYLON.MeshBuilder.CreateBox('head_v5__Eyeball_L', {}, scene);
+  eyeMesh.material = mats.organicSkin;
+  eyeMesh.metadata = { packCategory: 'head', defaultMaterial: mats.organicSkin, furEligible: false };
+
+  const skullMesh = BABYLON.MeshBuilder.CreateBox('head_v5__Skull', {}, scene);
+  skullMesh.material = mats.organicSkin;
+  skullMesh.metadata = { packCategory: 'head', defaultMaterial: mats.organicSkin, furEligible: false, underlayer: true };
+  skullMesh.isVisible = false;
+
+  const corneaMesh = BABYLON.MeshBuilder.CreateBox('eyeCornea_L', {}, scene);
+  corneaMesh.material = mats.eyeCornea;
+  corneaMesh.metadata = { defaultMaterial: mats.eyeCornea, furEligible: false };
+
+  const shellClone = BABYLON.MeshBuilder.CreateBox('coat_shell500', {}, scene);
+  shellClone.metadata = { isShellFurClone: true };
+
+  assert.equal(shadowRig.isEligibleCaster(coatMesh), true, 'opaque coat mesh is eligible shadow caster');
+  assert.equal(shadowRig.isEligibleCaster(skullMesh), false, 'underlayer mesh excluded from shadow casters');
+  assert.equal(shadowRig.isEligibleCaster(corneaMesh), false, 'transparent cornea excluded from shadow casters');
+  assert.equal(shadowRig.isEligibleCaster(shellClone), false, 'shell-fur clone excluded from shadow casters');
+
+  const casterCount = shadowRig.syncAvatarMeshes([coatMesh, eyeMesh, skullMesh, corneaMesh, shellClone]);
+  assert.equal(casterCount, 2, 'only opaque non-underlayer meshes registered as shadow casters');
+  assert.equal(coatMesh.receiveShadows, true, 'opaque avatar mesh receives shadows');
+  assert.equal(skullMesh.receiveShadows, false, 'underlayer mesh does not receive shadows');
+
+  const furMgr = AFPBRStudio.createShellFurManager({ isMobile: false });
+  assert.equal(furMgr.isFurredMesh(coatMesh, mats, { showAnatomyUnderlayers: false }), true, 'coat mesh with furEligible=true gets fur');
+  assert.equal(furMgr.isFurredMesh(eyeMesh, mats, { showAnatomyUnderlayers: false }), false, 'non-coat mesh with furEligible=false gets zero fur even with organicSkin');
+  assert.equal(furMgr.isFurredMesh(skullMesh, mats, { showAnatomyUnderlayers: true }), false, 'underlayer mesh never gets fur');
+  assert.equal(furMgr.isFurredMesh(coatMesh, mats, { showAnatomyUnderlayers: true }), false, 'head coat fur hidden during X-ray underlayer mode');
+
+  const legacySilhouetteMesh = BABYLON.MeshBuilder.CreateBox('tailSegLoft_legacy', {}, scene);
+  legacySilhouetteMesh.metadata = { defaultMaterial: mats.organicSkin };
+  assert.equal(furMgr.isFurredMesh(legacySilhouetteMesh, mats, {}), true, 'fallback to budgeted silhouette zone + organicSkin when furEligible is undefined');
+  shadowRig.dispose();
+}
 scene.dispose();
 engine.dispose();
 

@@ -325,7 +325,123 @@ def test_materials_json_scales_feathers_and_physical_invariants():
 
 
 # ---------------------------------------------------------------------------
-# _smoothstep float32 preservation & masked shingled-tile regression tests
+# Core markings.py + build.py integration (scales & feathers in GLB export)
+# ---------------------------------------------------------------------------
+
+
+def test_build_character_scales_and_feathers_invokes_surface_patterns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import io
+    from PIL import Image
+    from core import markings as markings_mod
+    from core.build import Library, build_character
+    from core.character import Character
+
+    calls: list[tuple[str, list[str]]] = []
+    orig_composite_stack = markings_mod.composite_stack
+
+    def spy_composite_stack(base_color, layers, **kwargs):
+        kinds = [
+            lyr.generator_kind if isinstance(lyr, SurfacePatternLayer) else lyr["generator"]["kind"]
+            for lyr in layers
+        ]
+        calls.append((str(base_color), kinds))
+        return orig_composite_stack(base_color, layers, **kwargs)
+
+    monkeypatch.setattr(markings_mod, "composite_stack", spy_composite_stack)
+    markings_mod._SURFACE_CACHE.clear()
+
+    lib = Library.load(REPO_ROOT / "anthroforge-app" / "library")
+    char = Character.from_dict(
+        {
+            "format": "anthroforge.character",
+            "version": 1,
+            "id": "test_scales_feathers_wiring",
+            "name": "Scaled & Feathered Test",
+            "base": {"body": "makehuman_hm08", "head": "af_head_neutral_v2"},
+            "sliders": {},
+            "materials": {
+                "skin": {"material": "skin_smooth", "base": "#4a6b52"},
+                "layers": [
+                    {
+                        "id": "dorsal_hex_scales",
+                        "stack": "markings",
+                        "kind": "generator",
+                        "generator": {
+                            "kind": "scales_hex",
+                            "seed": 17,
+                            "params": {"colour": "#2d4c39", "roughness": 0.32, "scale": 14},
+                        },
+                        "opacity": 0.9,
+                        "mirror": True,
+                    },
+                    {
+                        "id": "shoulder_feathers",
+                        "stack": "markings",
+                        "kind": "generator",
+                        "generator": {
+                            "kind": "feathers_layered",
+                            "seed": 23,
+                            "params": {"colour": "#c28b42", "roughness": 0.45, "rows": 12},
+                        },
+                        "regions": ["torso.back", "arms"],
+                        "opacity": 0.85,
+                        "mirror": True,
+                    },
+                ],
+            },
+        }
+    )
+
+    out_glb = tmp_path / "scaled_feathered.glb"
+    res = build_character(
+        char,
+        lib,
+        out_path=out_glb,
+        texture_size=128,
+        run_qa=False,
+    )
+    assert out_glb.exists() and out_glb.stat().st_size > 0
+    assert Path(res.glb_path) == out_glb
+
+    # Verify core/surface_patterns.py:composite_stack was invoked for both layers
+    invoked_kinds = [k for _, ks in calls for k in ks]
+    assert "scales_hex" in invoked_kinds
+    assert "feathers_layered" in invoked_kinds
+
+    # Verify baked surface maps carry non-flat normal and roughness channels
+    markings_mod._SURFACE_CACHE.clear()
+    baked = markings_mod.bake_character_surface_maps(
+        lib.bases.load("makehuman_hm08"),
+        char.materials,
+        char.fur,
+        lib.materials,
+        lib.fur,
+        size=128,
+    )
+    assert "dorsal_hex_scales" in baked.layer_ids
+    assert "shoulder_feathers" in baked.layer_ids
+
+    nrm_arr = np.asarray(Image.open(io.BytesIO(baked.normal_png)).convert("RGB"), dtype=np.float32)
+    mr_arr = np.asarray(Image.open(io.BytesIO(baked.metallic_roughness_png)).convert("RGB"), dtype=np.float32)
+    alb_arr = np.asarray(Image.open(io.BytesIO(baked.base_color_png)).convert("RGB"), dtype=np.float32)
+
+    # Non-flat OpenGL normal map with +Z hemisphere
+    assert float(nrm_arr[..., 0].std()) > 5.0, "normal X channel must show real scale/feather relief"
+    assert float(nrm_arr[..., 1].std()) > 5.0, "normal Y channel must show real scale/feather relief"
+    assert float(nrm_arr[..., 2].min()) >= 127.0, "normal Z channel must stay in +Z hemisphere"
+
+    # Non-flat roughness in G channel, dielectric metallic == 0 in B channel
+    assert float(mr_arr[..., 1].std()) > 2.0, "roughness channel must be non-flat"
+    assert float(mr_arr[..., 2].max()) == 0.0, "metallic channel must remain 0 for dielectric surfaces"
+
+    # Non-flat albedo
+    assert float(alb_arr.std()) > 2.0, "albedo map must reflect composited scale/feather colours"
+
+
+# ---------------------------------------------------------------------------
+# smoothstep float32 preservation & masked shingled-tile regression tests
 # ---------------------------------------------------------------------------
 
 
@@ -333,7 +449,7 @@ def test_smoothstep_preserves_float32_and_edge_cases():
     x = np.linspace(-0.2, 1.2, 64, dtype=np.float32)
 
     # Standard ascending scalar edges
-    y_asc = sp._smoothstep(0.2, 0.8, x)
+    y_asc = sp.smoothstep(0.2, 0.8, x, dtype=np.float32)
     assert y_asc.dtype == np.float32
     assert y_asc.shape == x.shape
     t_ref = np.clip((x.astype(np.float64) - 0.2) / 0.6, 0.0, 1.0)
@@ -341,7 +457,7 @@ def test_smoothstep_preserves_float32_and_edge_cases():
     assert np.allclose(y_asc, ref_asc, atol=1e-6)
 
     # Reversed scalar edges (edge0 > edge1)
-    y_rev = sp._smoothstep(1.0, 0.88, x)
+    y_rev = sp.smoothstep(1.0, 0.88, x, dtype=np.float32)
     assert y_rev.dtype == np.float32
     t_rev = np.clip((x.astype(np.float64) - 1.0) / (0.88 - 1.0), 0.0, 1.0)
     ref_rev = (t_rev * t_rev * (3.0 - 2.0 * t_rev)).astype(np.float32)
@@ -349,7 +465,7 @@ def test_smoothstep_preserves_float32_and_edge_cases():
 
     # Degenerate equal scalar edges (edge0 == edge1 -> denom = 1.0, no divide-by-zero)
     with np.errstate(all="raise"):
-        y_eq = sp._smoothstep(0.5, 0.5, x)
+        y_eq = sp.smoothstep(0.5, 0.5, x, dtype=np.float32)
     assert y_eq.dtype == np.float32
     assert np.all(np.isfinite(y_eq))
     t_eq = np.clip(x.astype(np.float64) - 0.5, 0.0, 1.0)
@@ -361,8 +477,8 @@ def test_smoothstep_preserves_float32_and_edge_cases():
     e1 = np.linspace(0.4, 0.9, 64, dtype=np.float32)
     e1[10] = e0[10]  # degenerate element
     with np.errstate(all="raise"):
-        y_arr = sp._smoothstep(e0, e1, x)
-        y_mix = sp._smoothstep(e0, 0.9, x)
+        y_arr = sp.smoothstep(e0, e1, x, dtype=np.float32)
+        y_mix = sp.smoothstep(e0, 0.9, x, dtype=np.float32)
     assert y_arr.dtype == np.float32
     assert y_mix.dtype == np.float32
     assert np.all(np.isfinite(y_arr))
@@ -377,15 +493,15 @@ def test_shingled_generators_avoid_full_image_smoothstep(kind: str, monkeypatch:
     size = 64
     full_pixels = size * size
     calls: list[tuple[tuple[int, ...], np.dtype]] = []
-    orig_smoothstep = sp._smoothstep
+    orig_smoothstep = sp.smoothstep
 
-    def spy_smoothstep(edge0, edge1, x):
+    def spy_smoothstep(edge0, edge1, x, *, dtype=None):
         calls.append((x.shape, x.dtype))
-        out = orig_smoothstep(edge0, edge1, x)
+        out = orig_smoothstep(edge0, edge1, x, dtype=dtype)
         assert out.dtype == np.float32
         return out
 
-    monkeypatch.setattr(sp, "_smoothstep", spy_smoothstep)
+    monkeypatch.setattr(sp, "smoothstep", spy_smoothstep)
     res = generate_pattern(kind, seed=42, size=size)
     assert res.height is not None
     assert res.height.dtype == np.float32

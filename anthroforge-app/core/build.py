@@ -58,6 +58,7 @@ from .geometry import (
     compute_vertex_normals,
     DEFAULT_FIELD_ORDER,
     DEFAULT_TISSUE_PROFILE,
+    RESIDUE_EPS_M,
     InstanceField,
     _cross3,
     _gather_csr,
@@ -66,16 +67,18 @@ from .geometry import (
     compose_body_fields,
     compose_head_fields,
     count_flips,
+    export_head_positions,
     export_positions,
     face_normals,
     face_normals_and_degeneracy,
     get_rest_mesh_metrics,
+    load_head_instance,
     load_instance,
     signed_volume,
     write_glb,
 )
 from .markings import bake_character_surface_maps, generate_eye_texture_png
-from .materials import MaterialRegistry, is_hex_color
+from .materials import MaterialRegistry, is_hex_color, srgb_hex_to_linear
 from .print_stl import build_print_stl, load_glb_meshes
 from .rig import (
     CONTRACT_BONES,
@@ -83,6 +86,7 @@ from .rig import (
     RigSpec,
     assemble_part_primitives,
     clean_nondegenerate_triangles,
+    compute_host_limb_trim_mask,
     compute_seam_unified_weights,
     frame1_delta_to_gltf_yup,
     frame1_to_gltf_yup,
@@ -114,6 +118,50 @@ DEFAULT_LIBRARY = APP_ROOT / "library"
 V2_PARTS_ROOT = WORKSPACE_ROOT / "anthroforge-v2"
 QA_GAUNTLET = WORKSPACE_ROOT / "anthroforge-v2" / "qa-gauntlet" / "validate_glb.py"
 _QA_VALIDATOR_LOCK = threading.Lock()
+_HEAD_UNIT_MORPH_LOCK = threading.Lock()
+_HEAD_UNIT_MORPH_CACHE: dict[tuple[str, str], dict[str, np.ndarray]] = {}
+_HEAD_MORPH_PRUNE_EPS = 1e-6
+
+
+def _cached_head_unit_morph_deltas(
+    head_base: BasePackage,
+    sid: str,
+    slider_registry: SliderRegistry,
+    workspace_root: Path,
+) -> dict[str, np.ndarray]:
+    """Return cached per-mesh glTF float32 deltas for one head slider at unit weight (+1.0)."""
+    ckey = (head_base.id, sid)
+    with _HEAD_UNIT_MORPH_LOCK:
+        cached = _HEAD_UNIT_MORPH_CACHE.get(ckey)
+    if cached is not None:
+        return cached
+
+    rec = slider_registry.find(sid)
+    inst = (rec.instances or {}).get(head_base.id) if rec else None
+    if inst is None:
+        return {}
+    hfld = load_head_instance(sid, inst, head_base, workspace_root)
+    unit_res = compose_head_fields(
+        head_base, {sid: hfld.unit_scale}, slider_registry, workspace_root
+    )
+    per_mesh: dict[str, np.ndarray] = {}
+    for mname, def_pos in unit_res.meshes.items():
+        d_zup = def_pos - head_base.meshes[mname].positions
+        if float(np.max(np.abs(d_zup))) <= _HEAD_MORPH_PRUNE_EPS:
+            continue
+        d_gltf = export_head_positions(d_zup)
+        d_clean = np.where(np.abs(d_gltf) <= RESIDUE_EPS_M, 0.0, d_gltf)
+        d_f32 = np.ascontiguousarray(d_clean, dtype=np.float32)
+        if float(np.max(np.abs(d_f32))) <= _HEAD_MORPH_PRUNE_EPS:
+            continue
+        d_f32.setflags(write=False)
+        per_mesh[mname] = d_f32
+
+    with _HEAD_UNIT_MORPH_LOCK:
+        if len(_HEAD_UNIT_MORPH_CACHE) >= 128:
+            _HEAD_UNIT_MORPH_CACHE.clear()
+        _HEAD_UNIT_MORPH_CACHE[ckey] = per_mesh
+    return per_mesh
 _QA_VALIDATOR_CACHE: dict[Path, ModuleType] = {}
 
 # Maps PascalCase species-head-spec.md names in character.species_preset["head_sliders"]
@@ -755,6 +803,7 @@ def _build_pbr_primitives_and_materials(
     joints_0: np.ndarray | None = None,
     weights_0: np.ndarray | None = None,
     morph_targets: list[dict[str, Any]] | None = None,
+    host_trim_mask: np.ndarray | None = None,
 ) -> tuple[list[dict], list[dict], list[str], list[str], int]:
     """Assemble UV-split primitives, calibrated PBR material specs, and embedded PNG maps."""
     assert library.materials is not None
@@ -811,6 +860,9 @@ def _build_pbr_primitives_and_materials(
         metallic_roughness_png=baked.metallic_roughness_png,
         normal_png=baked.normal_png,
     )
+    if is_hex_color(baked.base_color_srgb_hex):
+        r_lin, g_lin, b_lin = srgb_hex_to_linear(baked.base_color_srgb_hex)
+        skin_spec["_resolved_base_color_factor"] = [float(r_lin), float(g_lin), float(b_lin), 1.0]
 
     primitives: list[dict] = []
     materials_out: list[dict] = [skin_spec]
@@ -820,9 +872,13 @@ def _build_pbr_primitives_and_materials(
 
     if "body" in base.face_group_names:
         body_mask = base.face_group_mask("body")
+        body_cache_tag: str | None = "body"
+        if host_trim_mask is not None:
+            body_mask = body_mask & host_trim_mask
+            body_cache_tag = None
         b_pos, b_nrm, b_tris, b_uv_tris, b_used = _extract_group_submesh(
             prim_positions, canonical_normals, export_triangles, export_uv_triangles, body_mask,
-            cache_tag="body",
+            cache_tag=body_cache_tag,
         )
         primitives.append(
             {
@@ -973,17 +1029,35 @@ def _build_pbr_primitives_and_materials(
                     }
                 )
     else:
-        primitives.append(
-            {
-                "positions": prim_positions,
-                "normals": canonical_normals,
-                "triangles": export_triangles,
-                "uvs": base.uvs,
-                "uv_triangles": export_uv_triangles,
-                "material": 0,
-                **_slice_prim_extras(None),
-            }
-        )
+        if host_trim_mask is not None:
+            b_pos, b_nrm, b_tris, b_uv_tris, b_used = _extract_group_submesh(
+                prim_positions, canonical_normals, export_triangles, export_uv_triangles, host_trim_mask,
+                cache_tag=None,
+            )
+            primitives.append(
+                {
+                    "positions": b_pos,
+                    "normals": b_nrm,
+                    "triangles": b_tris,
+                    "uvs": base.uvs,
+                    "uv_triangles": b_uv_tris,
+                    "vertex_map": b_used,
+                    "material": 0,
+                    **_slice_prim_extras(b_used),
+                }
+            )
+        else:
+            primitives.append(
+                {
+                    "positions": prim_positions,
+                    "normals": canonical_normals,
+                    "triangles": export_triangles,
+                    "uvs": base.uvs,
+                    "uv_triangles": export_uv_triangles,
+                    "material": 0,
+                    **_slice_prim_extras(None),
+                }
+            )
 
     return primitives, materials_out, material_ids, baked.layer_ids, embedded_tex_count
 
@@ -1650,6 +1724,7 @@ def build_character(
         })
 
     head_glb_meshes: dict[str, tuple[np.ndarray, np.ndarray]] | None = None
+    head_glb_morph_targets: dict[str, list[dict[str, Any]]] | None = None
     head_mount = None
     if head_res is not None and head_base is not None:
         head_glb_meshes = {}
@@ -1659,6 +1734,36 @@ def build_character(
                 continue
             h_arr = mp.positions if head_is_neutral else head_res.meshes[mname]
             head_glb_meshes[mname] = (h_arr, mp.triangles)
+        if include_morphs is not False:
+            target_head_sids = sorted(head_res.applied)
+            if not target_head_sids:
+                for fallback_hsid in ("head.muzzle.length",):
+                    f_rec = library.sliders.find(fallback_hsid)
+                    if f_rec is not None and (f_rec.instances or {}).get(head_base.id) is not None:
+                        target_head_sids = [fallback_hsid]
+                        break
+                if not target_head_sids:
+                    for cand_sid in library.sliders.ids():
+                        if cand_sid.startswith("head."):
+                            c_rec = library.sliders.get(cand_sid)
+                            if (c_rec.instances or {}).get(head_base.id) is not None:
+                                target_head_sids = [cand_sid]
+                                break
+            per_mesh_targets: dict[str, list[dict[str, Any]]] = {}
+            for hsid in target_head_sids:
+                mesh_deltas = _cached_head_unit_morph_deltas(
+                    head_base, hsid, library.sliders, WORKSPACE_ROOT
+                )
+                for mname in head_glb_meshes:
+                    delta_f32 = mesh_deltas.get(mname)
+                    if delta_f32 is not None:
+                        per_mesh_targets.setdefault(mname, []).append({
+                            "name": hsid,
+                            "positions": delta_f32,
+                            "weight": 0.0,
+                        })
+            if per_mesh_targets:
+                head_glb_morph_targets = per_mesh_targets
         if head_base.neck_mount is not None:
             hm = dict(head_base.neck_mount)
             if "translation" in hm:
@@ -1699,6 +1804,10 @@ def build_character(
         glb_morph_targets = None
         glb_morph_weights = None
 
+    host_trim_mask = compute_host_limb_trim_mask(
+        base.triangles, joints_0, weights_0, assembled_parts
+    )
+
     export_report: dict | None = None
     fur_report: dict | None = None
     material_ids: list[str] = []
@@ -1726,6 +1835,7 @@ def build_character(
                         joints_0=joints_0,
                         weights_0=weights_0,
                         morph_targets=prim_morph_targets,
+                        host_trim_mask=host_trim_mask,
                     )
                 )
                 if library.fur is not None and (character.fur or {}).get("profile"):
@@ -1764,23 +1874,33 @@ def build_character(
                     morph_weights=glb_morph_weights,
                     extra_primitives=extra_primitives,
                     head_meshes=head_glb_meshes,
+                    head_morph_targets=head_glb_morph_targets,
                     head_mount=head_mount,
                     extras=asset_extras,
                     convert_frame1=False,
                 )
             else:
+                trimmed_tris = (
+                    base.triangles[host_trim_mask] if host_trim_mask is not None else base.triangles
+                )
+                trimmed_uv_tris = (
+                    base.uv_triangles[host_trim_mask]
+                    if host_trim_mask is not None
+                    else base.uv_triangles
+                )
                 glb = write_glb(
                     out_path,
                     export_pos_yup,
-                    base.triangles,
+                    trimmed_tris,
                     normals=canonical_normals,
                     uvs=base.uvs,
-                    uv_triangles=base.uv_triangles,
+                    uv_triangles=trimmed_uv_tris,
                     skin=skin_dict,
                     morph_targets=glb_morph_targets,
                     morph_weights=glb_morph_weights,
                     extra_primitives=extra_primitives,
                     head_meshes=head_glb_meshes,
+                    head_morph_targets=head_glb_morph_targets,
                     head_mount=head_mount,
                     extras=asset_extras,
                     convert_frame1=False,
@@ -1791,7 +1911,10 @@ def build_character(
                 base.triangles,
                 face_cross=body_def_cross_yup if export_pos_yup is pos_yup else None,
             )
-            export_tris = clean_nondegenerate_triangles(export_pos_yup, base.triangles)
+            tris_in = (
+                base.triangles[host_trim_mask] if host_trim_mask is not None else base.triangles
+            )
+            export_tris = clean_nondegenerate_triangles(export_pos_yup, tris_in)
             glb = write_glb(
                 out_path,
                 export_pos_yup,
@@ -1802,6 +1925,7 @@ def build_character(
                 morph_weights=glb_morph_weights,
                 extra_primitives=extra_primitives,
                 head_meshes=head_glb_meshes,
+                head_morph_targets=head_glb_morph_targets,
                 head_mount=head_mount,
                 extras=asset_extras,
                 convert_frame1=False,

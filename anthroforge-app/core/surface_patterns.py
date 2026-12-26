@@ -26,6 +26,7 @@ from typing import Any
 
 import numpy as np
 
+from .geometry import smoothstep
 from .materials import MARKING_REGIONS
 
 try:
@@ -307,20 +308,6 @@ def write_png(path: str | Path, array: np.ndarray) -> Path:
     return dest
 
 
-def _smoothstep(edge0: float | np.ndarray, edge1: float | np.ndarray, x: np.ndarray) -> np.ndarray:
-    x32 = np.asarray(x, dtype=np.float32)
-    e0 = np.asarray(edge0, dtype=np.float32) if isinstance(edge0, np.ndarray) else np.float32(edge0)
-    e1 = np.asarray(edge1, dtype=np.float32) if isinstance(edge1, np.ndarray) else np.float32(edge1)
-    if isinstance(e0, np.ndarray) or isinstance(e1, np.ndarray):
-        diff = e1 - e0
-        denom = np.where(diff != np.float32(0.0), diff, np.float32(1.0))
-    else:
-        diff = np.float32(e1 - e0)
-        denom = diff if diff != np.float32(0.0) else np.float32(1.0)
-    t = np.clip((x32 - e0) / denom, np.float32(0.0), np.float32(1.0))
-    return t * t * (np.float32(3.0) - np.float32(2.0) * t)
-
-
 def _gaussian_blur_2d(arr: np.ndarray, sigma: float, *, wrap: bool = False) -> np.ndarray:
     """Separable 2D Gaussian blur in pure NumPy."""
     if sigma <= 1e-4:
@@ -581,7 +568,7 @@ def _gen_scales_hex(
             d = hex_d[iy, ix]
             ly_a = ly[iy, ix]
 
-            edge_profile = _smoothstep(1.0, 1.0 - bevel, d)
+            edge_profile = smoothstep(1.0, 1.0 - bevel, d, dtype=np.float32)
             # Domed crown + subtle ramp toward posterior lip (ly > 0)
             radial_dome = np.sqrt(np.clip(np.float32(1.0) - d * d, np.float32(0.0), np.float32(1.0)))
             shingle_ramp = np.float32(0.55) + np.float32(0.45) * np.clip(
@@ -593,7 +580,7 @@ def _gen_scales_hex(
                 * h_var_tbl[rr_mod[iy, 0], cc_mod[iy, ix]]
             )
             # Painter's order: upper row cleanly overlaps lower row inside its rim
-            blend = _smoothstep(1.0, 0.88, d)
+            blend = smoothstep(1.0, 0.88, d, dtype=np.float32)
             height[iy, ix] = height[iy, ix] * (np.float32(1.0) - blend) + tile_h * blend
 
     # Subtle keratin micro-grain
@@ -661,7 +648,7 @@ def _gen_scales_diamond(
             lx_a = lx[iy, ix]
             ly_a = ly[iy, ix]
 
-            edge_profile = _smoothstep(1.0, 1.0 - bevel, d)
+            edge_profile = smoothstep(1.0, 1.0 - bevel, d, dtype=np.float32)
             dome_h = np.clip(np.float32(1.0) - d * d, np.float32(0.0), np.float32(1.0))
             keel_ridge = (
                 np.float32(keel)
@@ -677,7 +664,7 @@ def _gen_scales_diamond(
                 * (np.float32(0.24) + np.float32(0.36) * shingle_ramp + np.float32(0.25) * dome_h + keel_ridge)
                 * h_var_tbl[rr_mod[iy, 0], cc_mod[iy, ix]]
             )
-            blend = _smoothstep(1.0, 0.88, d)
+            blend = smoothstep(1.0, 0.88, d, dtype=np.float32)
             height[iy, ix] = height[iy, ix] * (np.float32(1.0) - blend) + tile_h * blend
 
     grain = _value_noise_2d(h, w, max(8, rows * 4), max(8, cols * 4), rng, wrap=True)
@@ -717,8 +704,8 @@ def _gen_ventral_scutes(
     local_y = (gy - np.floor(gy) + band_jitter[band_idx]) % 1.0
 
     # Broad flat plate ramping gently to a bevelled posterior lip, then crisp seam
-    anterior_tuck = _smoothstep(0.0, lip_bevel * 0.9, local_y)
-    posterior_lip = _smoothstep(1.0, 1.0 - lip_bevel, local_y)
+    anterior_tuck = smoothstep(0.0, lip_bevel * 0.9, local_y, dtype=np.float32)
+    posterior_lip = smoothstep(1.0, 1.0 - lip_bevel, local_y, dtype=np.float32)
     plate_profile = anterior_tuck * posterior_lip
     shingle_slope = 0.70 + 0.30 * local_y
 
@@ -818,7 +805,7 @@ def _gen_feathers_layered(
             # Subtle natural barb-split micro-notches near the vane rim
             barb_coord_c = np.abs(lx_c) * cos_t + (ly_c + np.float32(1.0)) * sin_t
             notch_c = np.float32(0.025) * np.sin(notch_freq * barb_coord_c + phase_c)
-            vane_d_c = fd_c + notch_c * _smoothstep(0.65, 1.0, fd_c)
+            vane_d_c = fd_c + notch_c * smoothstep(0.65, 1.0, fd_c, dtype=np.float32)
 
             in_c = vane_d_c < np.float32(1.0)
             if not np.any(in_c):
@@ -835,7 +822,7 @@ def _gen_feathers_layered(
             rr_a = rr_c[in_c]
             cc_a = cc_c[in_c]
 
-            edge_alpha = _smoothstep(1.0, 0.84, vd)
+            edge_alpha = smoothstep(1.0, 0.84, vd, dtype=np.float32)
             shingle_ramp = np.float32(0.45) + np.float32(0.55) * np.clip(
                 (ly_a + np.float32(0.95)) / np.float32(1.9), np.float32(0.0), np.float32(1.0)
             )
@@ -862,9 +849,9 @@ def _gen_feathers_layered(
             barb_wave = np.float32(0.5) + np.float32(0.5) * np.sin(
                 barb_freq_rad * barb_coord_a + phase_a
             )
-            barb_mask = _smoothstep(rw * np.float32(0.8), rw * np.float32(2.4), np.abs(lx_a)) * _smoothstep(
-                1.0, 0.78, fd
-            )
+            barb_mask = smoothstep(
+                rw * np.float32(0.8), rw * np.float32(2.4), np.abs(lx_a), dtype=np.float32
+            ) * smoothstep(1.0, 0.78, fd, dtype=np.float32)
             barbs = np.float32(barb_depth) * barb_wave * barb_mask
 
             tile_h = (
@@ -1147,7 +1134,7 @@ def _gen_piebald(
     # Pick threshold at the (1 - coverage) quantile so coverage is intuitive
     thresh = float(np.quantile(field, 1.0 - coverage))
     half_band = softness * 0.5
-    mask = _smoothstep(thresh - half_band, thresh + half_band, field)
+    mask = smoothstep(thresh - half_band, thresh + half_band, field, dtype=np.float32)
     return np.clip(mask, 0.0, 1.0).astype(np.float32)
 
 
@@ -1176,7 +1163,7 @@ def _gen_countershade(
         coord = coord + (noise - 0.5) * 2.0 * wobble
 
     half_span = softness * 0.5
-    mask = _smoothstep(midpoint - half_span, midpoint + half_span, coord)
+    mask = smoothstep(midpoint - half_span, midpoint + half_span, coord, dtype=np.float32)
     if invert:
         mask = 1.0 - mask
     return np.clip(mask, 0.0, 1.0).astype(np.float32)
@@ -1206,7 +1193,7 @@ def _gen_saddle(
         noise = _fbm_2d(h, w, base_freq=4.0, rng=rng, octaves=3, persistence=0.5, wrap=True)
         dist = dist + (noise - 0.5) * 2.0 * wobble
 
-    mask = 1.0 - _smoothstep(1.0 - softness, 1.0 + softness * 0.5, dist)
+    mask = 1.0 - smoothstep(1.0 - softness, 1.0 + softness * 0.5, dist, dtype=np.float32)
     return np.clip(mask, 0.0, 1.0).astype(np.float32)
 
 
