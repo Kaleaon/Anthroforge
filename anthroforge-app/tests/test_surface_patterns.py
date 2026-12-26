@@ -325,7 +325,7 @@ def test_materials_json_scales_feathers_and_physical_invariants():
 
 
 # ---------------------------------------------------------------------------
-# _smoothstep float32 preservation & masked shingled-tile regression tests
+# smoothstep float32 preservation & masked shingled-tile regression tests
 # ---------------------------------------------------------------------------
 
 
@@ -333,7 +333,7 @@ def test_smoothstep_preserves_float32_and_edge_cases():
     x = np.linspace(-0.2, 1.2, 64, dtype=np.float32)
 
     # Standard ascending scalar edges
-    y_asc = sp._smoothstep(0.2, 0.8, x)
+    y_asc = sp.smoothstep(0.2, 0.8, x, dtype=np.float32)
     assert y_asc.dtype == np.float32
     assert y_asc.shape == x.shape
     t_ref = np.clip((x.astype(np.float64) - 0.2) / 0.6, 0.0, 1.0)
@@ -341,7 +341,7 @@ def test_smoothstep_preserves_float32_and_edge_cases():
     assert np.allclose(y_asc, ref_asc, atol=1e-6)
 
     # Reversed scalar edges (edge0 > edge1)
-    y_rev = sp._smoothstep(1.0, 0.88, x)
+    y_rev = sp.smoothstep(1.0, 0.88, x, dtype=np.float32)
     assert y_rev.dtype == np.float32
     t_rev = np.clip((x.astype(np.float64) - 1.0) / (0.88 - 1.0), 0.0, 1.0)
     ref_rev = (t_rev * t_rev * (3.0 - 2.0 * t_rev)).astype(np.float32)
@@ -349,7 +349,7 @@ def test_smoothstep_preserves_float32_and_edge_cases():
 
     # Degenerate equal scalar edges (edge0 == edge1 -> denom = 1.0, no divide-by-zero)
     with np.errstate(all="raise"):
-        y_eq = sp._smoothstep(0.5, 0.5, x)
+        y_eq = sp.smoothstep(0.5, 0.5, x, dtype=np.float32)
     assert y_eq.dtype == np.float32
     assert np.all(np.isfinite(y_eq))
     t_eq = np.clip(x.astype(np.float64) - 0.5, 0.0, 1.0)
@@ -361,8 +361,8 @@ def test_smoothstep_preserves_float32_and_edge_cases():
     e1 = np.linspace(0.4, 0.9, 64, dtype=np.float32)
     e1[10] = e0[10]  # degenerate element
     with np.errstate(all="raise"):
-        y_arr = sp._smoothstep(e0, e1, x)
-        y_mix = sp._smoothstep(e0, 0.9, x)
+        y_arr = sp.smoothstep(e0, e1, x, dtype=np.float32)
+        y_mix = sp.smoothstep(e0, 0.9, x, dtype=np.float32)
     assert y_arr.dtype == np.float32
     assert y_mix.dtype == np.float32
     assert np.all(np.isfinite(y_arr))
@@ -377,15 +377,15 @@ def test_shingled_generators_avoid_full_image_smoothstep(kind: str, monkeypatch:
     size = 64
     full_pixels = size * size
     calls: list[tuple[tuple[int, ...], np.dtype]] = []
-    orig_smoothstep = sp._smoothstep
+    orig_smoothstep = sp.smoothstep
 
-    def spy_smoothstep(edge0, edge1, x):
+    def spy_smoothstep(edge0, edge1, x, *, dtype=None):
         calls.append((x.shape, x.dtype))
-        out = orig_smoothstep(edge0, edge1, x)
+        out = orig_smoothstep(edge0, edge1, x, dtype=dtype)
         assert out.dtype == np.float32
         return out
 
-    monkeypatch.setattr(sp, "_smoothstep", spy_smoothstep)
+    monkeypatch.setattr(sp, "smoothstep", spy_smoothstep)
     res = generate_pattern(kind, seed=42, size=size)
     assert res.height is not None
     assert res.height.dtype == np.float32
