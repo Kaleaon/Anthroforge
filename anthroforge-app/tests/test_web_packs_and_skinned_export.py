@@ -34,6 +34,7 @@ PACKS_DIR = APP_ROOT / "telegram-miniapp" / "packs"
 QA_GAUNTLET = V2_ROOT / "qa-gauntlet" / "validate_glb.py"
 BLENDER_FBX_SCRIPT = APP_ROOT / "tools" / "blender" / "export_unity_fbx.py"
 COUPLINGS_JS_TEST = APP_ROOT / "tests" / "test_couplings_js.mjs"
+STUDIO_LOADER_JS_TEST = APP_ROOT / "tests" / "test_studio_loader_js.mjs"
 
 
 def _parse_glb_json_and_bin(path: Path) -> tuple[dict, bytes]:
@@ -458,3 +459,16 @@ def test_js_coupling_evaluator_matches_python_couplings():
     )
     assert proc.returncode == 0, f"test_couplings_js.mjs failed:\n{proc.stdout}\n{proc.stderr}"
     assert "PASS test_couplings_js.mjs" in proc.stdout
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node.js CLI not installed in environment")
+def test_studio_loader_js_presets_badges_masks_and_export():
+    proc = subprocess.run(
+        ["node", str(STUDIO_LOADER_JS_TEST)],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"test_studio_loader_js.mjs failed:\n{proc.stdout}\n{proc.stderr}"
+    assert "PASS test_studio_loader_js.mjs" in proc.stdout

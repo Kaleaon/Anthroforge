@@ -87,6 +87,87 @@
     protogen: {}
   };
 
+  var HEAD_PART_TO_SPECIES = {
+    head_fennec: 'fennec',
+    head_wolf: 'wolf',
+    head_dragon: 'dragon',
+    head_gryphon: 'gryphon',
+    head_leopard: 'leopard',
+    head_protogen: 'protogen'
+  };
+
+  // Instanced body morph presets per organic torso card (makehuman_hm08 targets)
+  var TORSO_MORPH_PRESETS = {
+    torso_lithe: {
+      'body.definition.flat_abs': 0.15
+    },
+    torso_athletic: {
+      'body.build.muscle': 0.35,
+      'body.build.chest_width': 0.25,
+      'body.definition.flat_abs': 0.40,
+      'body.definition.pecs_crease': 0.35,
+      'body.definition.back': 0.30,
+      'body.definition.traps_valleys': 0.25
+    },
+    torso_dragon: {
+      'body.build.bara_strongman': 0.35,
+      'body.build.muscle': 0.55,
+      'body.build.chest_width': 0.50,
+      'body.neck.mass': 0.45,
+      'body.definition.pecs_crease': 0.45,
+      'body.definition.back': 0.45,
+      'body.belly.protrusion': 0.12
+    },
+    torso_gryphon: {
+      'body.build.chest_width': 0.60,
+      'body.build.muscle': 0.25,
+      'body.neck.mass': 0.30,
+      'body.definition.pecs_crease': 0.55,
+      'body.definition.traps_valleys': 0.40,
+      'body.definition.flat_abs': 0.25
+    }
+  };
+
+  // Species scale & pose multipliers for non-dragon ears on shared ear_canine_upright GLBs
+  var EAR_SPECIES_PRESETS = {
+    ears_fennec: {
+      scale: [1.35, 1.55, 1.25],
+      rotL: [0.06, 0.14, -0.22],
+      rotR: [0.06, -0.14, 0.22]
+    },
+    ears_wolf: {
+      scale: [1.0, 1.08, 1.0],
+      rotL: [0.0, 0.0, 0.0],
+      rotR: [0.0, 0.0, 0.0]
+    },
+    ears_gryphon: {
+      scale: [0.85, 1.28, 1.15],
+      rotL: [-0.28, -0.18, -0.26],
+      rotR: [-0.28, 0.18, 0.26]
+    },
+    ears_leopard: {
+      scale: [0.95, 0.72, 0.90],
+      rotL: [0.04, 0.10, -0.16],
+      rotR: [0.04, -0.10, 0.16]
+    }
+  };
+
+  // Species scale & pose multipliers for organic tails on shared tail_canine_bushy GLB
+  var TAIL_SPECIES_PRESETS = {
+    tail_fennec: {
+      scale: [1.32, 1.32, 1.18],
+      rot: [0.12, 0.0, 0.0]
+    },
+    tail_wolf: {
+      scale: [1.0, 1.0, 1.0],
+      rot: [0.0, 0.0, 0.0]
+    },
+    tail_leopard: {
+      scale: [0.76, 0.76, 1.48],
+      rot: [-0.14, 0.0, 0.0]
+    }
+  };
+
   var SPECIES_DEFAULT_TUFT_ACCESSORIES = {
     fennec: { cheekTufts: false, chestRuff: true, earTufts: true },
     wolf: { cheekTufts: true, chestRuff: true, earTufts: false },
@@ -96,17 +177,24 @@
     protogen: { cheekTufts: false, chestRuff: false, earTufts: false }
   };
 
+  // Dedicated authored GLB packs & base-body/empty defaults
   var AUTHORED_PART_IDS = new Set([
-    'head_fennec', 'head_wolf', 'head_dragon', 'head_gryphon', 'head_leopard',
-    'ears_fennec', 'ears_wolf', 'ears_dragon', 'ears_gryphon', 'ears_leopard',
-    'torso_lithe', 'torso_athletic', 'torso_dragon', 'torso_gryphon',
+    'ears_dragon',
     'arm_paw', 'arm_muscular',
-    'leg_digitigrade', 'leg_plantigrade',
+    'leg_digitigrade', 'leg_plantigrade', 'paw_foot_digi',
     'wing_none',
-    'tail_fennec', 'tail_wolf', 'tail_leopard', 'tail_none',
+    'tail_none',
     'pelvis_smooth',
     'fur_cheek_tufts', 'fur_chest_ruff', 'fur_ear_tufts',
     'ear_canine_upright', 'horns_curved_pair', 'tail_canine_bushy'
+  ]);
+
+  // Morph-driven or scale-driven species variants on shared base/canine GLBs
+  var MORPH_PRESET_PART_IDS = new Set([
+    'head_fennec', 'head_wolf', 'head_dragon', 'head_gryphon', 'head_leopard',
+    'torso_lithe', 'torso_athletic', 'torso_dragon', 'torso_gryphon',
+    'ears_fennec', 'ears_wolf', 'ears_gryphon', 'ears_leopard',
+    'tail_fennec', 'tail_wolf', 'tail_leopard'
   ]);
 
   var ADULT_ONLY_PART_IDS = new Set([
@@ -191,6 +279,18 @@
     return AUTHORED_PART_IDS.has(partId);
   }
 
+  function isPartMorphPreset(partId) {
+    return MORPH_PRESET_PART_IDS.has(partId);
+  }
+
+  function resolveHeadSpecies(state) {
+    var headId = state && state.equipped && state.equipped.head;
+    if (headId && HEAD_PART_TO_SPECIES[headId]) {
+      return HEAD_PART_TO_SPECIES[headId];
+    }
+    return (state && state.activeSpecies) || 'fennec';
+  }
+
   function resolveBodySpec(baseBodyKey) {
     var bundle = getBundle();
     if (!bundle || !bundle.bases || !bundle.bases.bodies) return null;
@@ -247,7 +347,7 @@
     if (!ctx || !Array.isArray(ctx.PART_CATALOG)) return;
 
     // Add Fur Tufts category tab if not already present
-    var catTabs = document.getElementById('category-tabs');
+    var catTabs = typeof document !== 'undefined' ? document.getElementById('category-tabs') : null;
     if (catTabs && !catTabs.querySelector('[data-cat="hair"]')) {
       var hairBtn = document.createElement('button');
       hairBtn.setAttribute('data-cat', 'hair');
@@ -303,11 +403,12 @@
       }
     });
 
-    // Annotate every catalog part with authored vs preview scaffolding + adult gating
+    // Annotate every catalog part with authored vs morph preset vs preview scaffolding + adult gating
     ctx.PART_CATALOG.forEach(function (part) {
       part.adultOnly = !!(part.adultOnly || isPartAdultOnly(part.id));
       part.authoredPack = isPartAuthored(part.id);
-      part.previewScaffolding = !part.authoredPack;
+      part.morphPreset = isPartMorphPreset(part.id);
+      part.previewScaffolding = !part.authoredPack && !part.morphPreset;
       if (!part._origBadge) part._origBadge = part.badge;
       if (!part._origDesc) part._origDesc = part.desc;
 
@@ -319,6 +420,8 @@
         } else {
           part.badge = 'Authored GLB Pack';
         }
+      } else if (part.morphPreset) {
+        part.badge = 'Morph Preset';
       } else {
         part.badge = 'Preview Scaffolding';
         if (part.desc.indexOf('Preview scaffolding') < 0) {
@@ -357,6 +460,10 @@
         } else if (part.authoredPack && part.id !== 'wing_none' && part.id !== 'tail_none') {
           badgeEl.textContent = part.id === 'pelvis_smooth' ? 'SFW Default' : 'Authored GLB Pack';
           badgeEl.className = 'text-[9px] font-mono-code px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30';
+          card.style.opacity = '1';
+        } else if (part.morphPreset) {
+          badgeEl.textContent = 'Morph Preset';
+          badgeEl.className = 'text-[9px] font-mono-code px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30';
           card.style.opacity = '1';
         } else if (part.previewScaffolding) {
           badgeEl.textContent = part.adultOnly ? '18+ Preview Blockout' : 'Preview Scaffolding';
@@ -400,7 +507,7 @@
   }
 
   function injectStudioEnhancementPanels() {
-    if (!ctx) return;
+    if (!ctx || typeof document === 'undefined') return;
     var morphTab = document.getElementById('rtab-content-morphs');
     if (!morphTab) return;
 
@@ -552,7 +659,7 @@
   }
 
   function syncCanonicalControlsFromState() {
-    if (!ctx) return;
+    if (!ctx || typeof document === 'undefined') return;
     var core = ctx.state.coreSliders || {};
     FEATURED_CANONICAL_SLIDERS.forEach(function (s) {
       var safeId = s.id.replace(/\./g, '-');
@@ -713,7 +820,7 @@
   }
 
   function applyBodySlotTriangleMask(bodyMesh, maskOpts) {
-    var BABYLON = window.BABYLON;
+    var posKind = (typeof window !== 'undefined' && window.BABYLON && window.BABYLON.VertexBuffer && window.BABYLON.VertexBuffer.PositionKind) || 'position';
     if (!bodyMesh.metadata) bodyMesh.metadata = {};
     if (!bodyMesh.metadata.originalIndices) {
       var orig = bodyMesh.getIndices();
@@ -721,10 +828,11 @@
       bodyMesh.metadata.originalIndices = Array.from(orig);
     }
     var srcIndices = bodyMesh.metadata.originalIndices;
-    var positions = bodyMesh.getVerticesData(BABYLON.VertexBuffer.PositionKind);
+    var positions = bodyMesh.getVerticesData(posKind);
     if (!positions) return;
 
     var needMask = maskOpts.hideLegL || maskOpts.hideLegR ||
+                   maskOpts.hideFootL || maskOpts.hideFootR ||
                    maskOpts.hideHandL || maskOpts.hideHandR ||
                    maskOpts.hideArmL || maskOpts.hideArmR;
     if (!needMask) {
@@ -739,8 +847,10 @@
       var cy = (positions[a * 3 + 1] + positions[b * 3 + 1] + positions[c * 3 + 1]) / 3;
 
       var drop = false;
-      if (maskOpts.hideLegL && cx > 0.035 && cy < 0.745) drop = true;
-      if (maskOpts.hideLegR && cx < -0.035 && cy < 0.745) drop = true;
+      if (maskOpts.hideLegL && cx > 0.035 && cy <= 0.898) drop = true;
+      if (maskOpts.hideLegR && cx < -0.035 && cy <= 0.898) drop = true;
+      if (maskOpts.hideFootL && cx > 0.035 && cy <= 0.266) drop = true;
+      if (maskOpts.hideFootR && cx < -0.035 && cy <= 0.266) drop = true;
       if (maskOpts.hideHandL && cx > 0.435 && cy > 0.85 && cy < 1.15) drop = true;
       if (maskOpts.hideHandR && cx < -0.435 && cy > 0.85 && cy < 1.15) drop = true;
       if (maskOpts.hideArmL && cx > 0.185 && cy > 0.92) drop = true;
@@ -918,8 +1028,18 @@
       if (forearmVal > 1e-4) raw['body.forearm.mass'] = forearmVal;
     }
 
-    // Species head baseline + headShape / muzzle sliders → canonical head.* sliders
-    var spHead = SPECIES_HEAD_MORPHS[state.activeSpecies] || {};
+    // Organic torso morph presets → additive instanced body slider offsets (clamped 0..1)
+    var eq = state.equipped || {};
+    var torsoPreset = TORSO_MORPH_PRESETS[eq.torso];
+    if (torsoPreset) {
+      Object.keys(torsoPreset).forEach(function (sid) {
+        var baseVal = typeof raw[sid] === 'number' ? raw[sid] : 0;
+        raw[sid] = clamp(baseVal + torsoPreset[sid], 0.0, 1.0);
+      });
+    }
+
+    // Species head baseline (derived from equipped head card) + headShape / muzzle sliders → canonical head.* sliders
+    var spHead = SPECIES_HEAD_MORPHS[resolveHeadSpecies(state)] || {};
     var hs = state.headShape || {};
     var muzzleLenDelta = ((morphs.muzzle ?? 1.0) - 1.0) / 0.55;
     var headMap = {
@@ -1003,15 +1123,48 @@
       }
     });
 
-    // 2. Non-destructive live bone scalers (Root stature, Ear span, Tail length, Wing span)
+    // 2. Non-destructive live bone scalers (Root stature, Ear species/span, Tail species/length, Wing span)
     var morphs = ctx.state.morphs || {};
-    var rn = ctx.rigNodes;
+    var eq = ctx.state.equipped || {};
+    var rn = ctx.rigNodes || {};
     if (rn.Root) rn.Root.scaling.setAll(morphs.height || 1.0);
+
     var earScale = morphs.ears || 1.0;
-    if (rn.Ear_L) rn.Ear_L.scaling.setAll(earScale);
-    if (rn.Ear_R) rn.Ear_R.scaling.setAll(earScale);
+    var earPreset = EAR_SPECIES_PRESETS[eq.ears] || { scale: [1, 1, 1], rotL: [0, 0, 0], rotR: [0, 0, 0] };
+    if (rn.Ear_L) {
+      rn.Ear_L.scaling.set(
+        earPreset.scale[0] * earScale,
+        earPreset.scale[1] * earScale,
+        earPreset.scale[2] * earScale
+      );
+      if (rn.Ear_L.rotation) {
+        rn.Ear_L.rotation.set(earPreset.rotL[0], earPreset.rotL[1], earPreset.rotL[2]);
+      }
+    }
+    if (rn.Ear_R) {
+      rn.Ear_R.scaling.set(
+        earPreset.scale[0] * earScale,
+        earPreset.scale[1] * earScale,
+        earPreset.scale[2] * earScale
+      );
+      if (rn.Ear_R.rotation) {
+        rn.Ear_R.rotation.set(earPreset.rotR[0], earPreset.rotR[1], earPreset.rotR[2]);
+      }
+    }
+
     var tailScale = morphs.tail || 1.0;
-    if (rn.Tail_1) rn.Tail_1.scaling.set(1, 1, tailScale);
+    var tailPreset = TAIL_SPECIES_PRESETS[eq.tail] || { scale: [1, 1, 1], rot: [0, 0, 0] };
+    if (rn.Tail_1) {
+      rn.Tail_1.scaling.set(
+        tailPreset.scale[0],
+        tailPreset.scale[1],
+        tailPreset.scale[2] * tailScale
+      );
+      if (rn.Tail_1.rotation) {
+        rn.Tail_1.rotation.set(tailPreset.rot[0], tailPreset.rot[1], tailPreset.rot[2]);
+      }
+    }
+
     var wingScale = morphs.wings || 1.0;
     if (rn.Wing_L1) rn.Wing_L1.scaling.setAll(wingScale);
     if (rn.Wing_R1) rn.Wing_R1.scaling.setAll(wingScale);
@@ -1022,6 +1175,7 @@
   }
 
   function updateCouplingInspectorDom(bodySpec, raw, evalRes) {
+    if (typeof document === 'undefined') return;
     var baseBadge = document.getElementById('lbl-active-pack-base');
     if (baseBadge && bodySpec) {
       baseBadge.textContent = bodySpec.id + ' (' + bodySpec.morph_target_count + ' morphs)';
@@ -1471,14 +1625,16 @@
     // 6. Authored Digitigrade Legs (legs_digitigrade already includes full hock, paw & pads)
     var useDigiL = (eq.legL === 'leg_digitigrade');
     var useDigiR = (eq.legR === 'leg_digitigrade');
+    var usePawFootL = (eq.legL === 'paw_foot_digi');
+    var usePawFootR = (eq.legR === 'paw_foot_digi');
     if (useDigiL) {
       tasks.push(importPackMeshes('packs/parts/legs_digitigrade_l.glb', 'leg', null, myToken));
-    } else if (eq.legL === 'paw_foot_digi') {
+    } else if (usePawFootL) {
       tasks.push(importPackMeshes('packs/parts/paw_foot_digi_L.glb', 'foot', null, myToken));
     }
     if (useDigiR) {
       tasks.push(importPackMeshes('packs/parts/legs_digitigrade_r.glb', 'leg', null, myToken));
-    } else if (eq.legR === 'paw_foot_digi') {
+    } else if (usePawFootR) {
       tasks.push(importPackMeshes('packs/parts/paw_foot_digi_R.glb', 'foot', null, myToken));
     }
 
@@ -1513,6 +1669,8 @@
       applyBodySlotTriangleMask(bodyMesh, {
         hideLegL: useDigiL || procLegL,
         hideLegR: useDigiR || procLegR,
+        hideFootL: usePawFootL,
+        hideFootR: usePawFootR,
         hideHandL: usePawHandL,
         hideHandR: usePawHandR,
         hideArmL: procArmL,
@@ -1680,13 +1838,15 @@
       out.push({ slot: 'torso', part: 'torso_protogen' });
     }
 
+    if (eq.armL === 'arm_paw') {
+      out.push({ slot: 'arm.L', part: 'paw_hand_l' });
+    } else if (eq.armL && eq.armL !== 'arm_muscular') {
+      out.push({ slot: 'armL', part: eq.armL });
+    }
     if (eq.armR === 'arm_paw') {
       out.push({ slot: 'arm.R', part: 'paw_hand_r' });
     } else if (eq.armR && eq.armR !== 'arm_muscular') {
       out.push({ slot: 'armR', part: eq.armR });
-    }
-    if (eq.armL && eq.armL !== 'arm_paw' && eq.armL !== 'arm_muscular') {
-      out.push({ slot: 'armL', part: eq.armL });
     }
 
     if (eq.legL === 'leg_digitigrade') {
@@ -1762,6 +1922,8 @@
         if (['tail_fennec', 'tail_wolf', 'tail_leopard'].indexOf(ctx.state.equipped.tail) < 0) {
           ctx.state.equipped.tail = 'tail_wolf';
         }
+      } else if (p === 'paw_hand_l') {
+        ctx.state.equipped.armL = 'arm_paw';
       } else if (p === 'paw_hand_r') {
         ctx.state.equipped.armR = 'arm_paw';
       } else if (p === 'legs_digitigrade_l') {
@@ -1821,6 +1983,10 @@
     restoreEquippedParts: restoreEquippedParts,
     isPartAdultOnly: isPartAdultOnly,
     isPartAuthored: isPartAuthored,
+    isPartMorphPreset: isPartMorphPreset,
+    applyBodySlotTriangleMask: applyBodySlotTriangleMask,
+    buildRawCanonicalSliderVector: buildRawCanonicalSliderVector,
+    enrichCatalogAndTabs: enrichCatalogAndTabs,
     getLastCouplingEvaluation: function () { return lastCouplingEval; },
     getStats: function () {
       var meshes = ctx ? ctx.getAvatarMeshes() : [];
