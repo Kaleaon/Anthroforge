@@ -28,11 +28,12 @@ from dataclasses import dataclass, field
 from typing import Any, TypeVar
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image, ImageFilter
 
 from .bases import BasePackage
 from .fur import FurLibrary
 from .materials import MaterialRecord, MaterialRegistry, is_hex_color, srgb_hex_to_rgb01
+from .surface_patterns import generate_pattern
 
 DEFAULT_TEXTURE_SIZE = 512
 
@@ -488,199 +489,25 @@ def get_uv_atlas(base: BasePackage, size: int = DEFAULT_TEXTURE_SIZE) -> UVAtlas
 
 
 # ---------------------------------------------------------------------------
-# Ported procedural generators (markings-lab/generate_markings.py + MARKINGS.md)
+# Procedural generators (2D UV delegated to core.surface_patterns; 3D UVAtlas local)
 # ---------------------------------------------------------------------------
-
-
-_UNIT_CIRCLE_14_ANGLES = np.linspace(0.0, 2.0 * math.pi, 14, endpoint=False)
-_UNIT_CIRCLE_14_COS = np.cos(_UNIT_CIRCLE_14_ANGLES)
-_UNIT_CIRCLE_14_SIN = np.sin(_UNIT_CIRCLE_14_ANGLES)
-
-
-def _ellipse_poly(
-    cx: float, cy: float, rx: float, ry: float, rot_deg: float = 0.0, n: int = 14
-) -> list[tuple[float, float]]:
-    if n == 14:
-        ca_u, sa_u = _UNIT_CIRCLE_14_COS, _UNIT_CIRCLE_14_SIN
-    else:
-        a = np.linspace(0.0, 2.0 * math.pi, n, endpoint=False)
-        ca_u, sa_u = np.cos(a), np.sin(a)
-    x = rx * ca_u
-    y = ry * sa_u
-    if rot_deg:
-        r = math.radians(rot_deg)
-        cr, sr = math.cos(r), math.sin(r)
-        xr = x * cr - y * sr + cx
-        yr = x * sr + y * cr + cy
-    else:
-        xr = x + cx
-        yr = y + cy
-    return list(zip(xr.tolist(), yr.tolist()))
 
 
 def gen_stripes(params: dict[str, Any], size: int = DEFAULT_TEXTURE_SIZE) -> np.ndarray:
     """Procedural tiger-style branching stripes or horizontal barring in ``[0, 1]``."""
-    seed = int(params.get("seed", 1))
-    rng = np.random.default_rng(seed)
-    orientation = str(params.get("orientation", "dorsal"))
-    scale = size / 1024.0
-
-    if orientation == "horizontal":
-        # Barred plumage / limb barring (e.g. Thatch ventral barring)
-        freq = float(params.get("freq", params.get("count", 18.0)))
-        duty = float(params.get("duty", 0.4))
-        warp_amp = float(params.get("warp_amp", 0.12))
-        u = np.linspace(0.0, 1.0, size, dtype=np.float32)[None, :]
-        v = np.linspace(0.0, 1.0, size, dtype=np.float32)[:, None]
-        phase1 = float(rng.uniform(0.0, 2.0 * math.pi))
-        phase2 = float(rng.uniform(0.0, 2.0 * math.pi))
-        warp = warp_amp * (
-            0.65 * np.sin(2.0 * math.pi * 3.0 * u + phase1)
-            + 0.35 * np.sin(2.0 * math.pi * 7.0 * u + phase2)
-        )
-        wave = 0.5 + 0.5 * np.cos(2.0 * math.pi * freq * (v + warp / max(freq, 1.0)))
-        thresh = 1.0 - np.clip(duty, 0.05, 0.95)
-        mask = np.clip((wave - thresh) / max(1.0 - thresh, 1e-4), 0.0, 1.0)
-        soft = float(params.get("softness", 0.25))
-        if soft > 0:
-            img = Image.fromarray((mask * 255.0).astype(np.uint8), "L")
-            img = img.filter(ImageFilter.GaussianBlur(max(0.5, soft * 3.0 * scale)))
-            mask = np.asarray(img, dtype=np.float32) / 255.0
-        return mask.astype(np.float32)
-
-    count = int(params.get("count", params.get("freq", 46)))
-    width = float(params.get("width_px", 15.0)) * scale
-    branch_prob = float(params.get("branch_prob", 0.4))
-    img = Image.new("L", (size, size), 0)
-    dr = ImageDraw.Draw(img)
-
-    def spine_x(y: float) -> float:
-        return size * 0.5 + size * 0.012 * math.sin(y / size * math.pi)
-
-    def draw_band(
-        x0: float, y0: float, side: int, length: float, w0: float, droop: float
-    ) -> list[tuple[float, float]]:
-        steps = 16
-        pts: list[tuple[float, float]] = []
-        widths: list[float] = []
-        phase = float(rng.uniform(0.0, 2.0 * math.pi))
-        for i in range(steps + 1):
-            t = i / steps
-            x = x0 + side * length * (t ** 0.92)
-            y = (
-                y0
-                + droop * size * 0.10 * (t ** 1.6)
-                + math.sin(t * 3.1 + phase) * size * 0.006
-            )
-            pts.append((x, y))
-            widths.append(max(1.0, w0 * ((1.0 - t) ** 0.72)))
-        left: list[tuple[float, float]] = []
-        right: list[tuple[float, float]] = []
-        for i, (x, y) in enumerate(pts):
-            if i < len(pts) - 1:
-                dx, dy = pts[i + 1][0] - x, pts[i + 1][1] - y
-            else:
-                dx, dy = x - pts[i - 1][0], y - pts[i - 1][1]
-            n = math.hypot(dx, dy) or 1.0
-            nx, ny = -dy / n, dx / n
-            left.append((x + nx * widths[i] * 0.5, y + ny * widths[i] * 0.5))
-            right.append((x - nx * widths[i] * 0.5, y - ny * widths[i] * 0.5))
-        dr.polygon(left + right[::-1], fill=255)
-        return pts
-
-    ys = np.linspace(size * 0.04, size * 0.96, max(count, 2))
-    for y0_raw in ys:
-        y0 = float(y0_raw + rng.normal(0.0, size * 0.008))
-        for side in (-1, 1):
-            if rng.random() < 0.08:
-                continue
-            length = size * float(rng.uniform(0.28, 0.44))
-            w0 = width * float(rng.uniform(0.75, 1.30))
-            pts = draw_band(spine_x(y0), y0, side, length, w0, droop=float(rng.uniform(0.5, 1.0)))
-            if rng.random() < branch_prob:
-                bx, by = pts[len(pts) // 2]
-                draw_band(
-                    bx,
-                    by,
-                    side,
-                    length * float(rng.uniform(0.35, 0.55)),
-                    w0 * 0.55,
-                    droop=float(rng.uniform(1.4, 2.1)),
-                )
-
-    soft = float(params.get("softness", 0.35))
-    if soft > 0:
-        img = img.filter(ImageFilter.GaussianBlur(max(0.5, soft * 4.0 * scale)))
-    return (np.asarray(img, dtype=np.float32) / 255.0).astype(np.float32)
+    cfg = params or {}
+    seed = int(cfg.get("seed", 1))
+    return generate_pattern("stripes", cfg, seed=seed, size=size).mask
 
 
 def gen_spots(
     params: dict[str, Any], size: int = DEFAULT_TEXTURE_SIZE, *, rosettes: bool = False
 ) -> np.ndarray:
     """Jittered-grid seamless spots or broken-ring rosettes in ``[0, 1]``."""
-    rng = np.random.default_rng(int(params.get("seed", 1)))
-    cols = int(params.get("cols", params.get("cells", 8)))
-    cols = max(cols, 2)
-    cell = size / float(cols)
-    if "radius_px" in params:
-        radius = float(params["radius_px"]) * (size / 1024.0)
-    elif "radius" in params:
-        radius = cell * float(params["radius"])
-    else:
-        radius = cell * 0.30
-    density = float(params.get("density", 0.92))
-    jitter = float(params.get("jitter", 0.5)) * 0.32
-
-    img = Image.new("L", (size, size), 0)
-    dr = ImageDraw.Draw(img)
-
-    for gy in range(cols):
-        for gx in range(cols):
-            if rng.random() > density:
-                continue
-            cx = (gx + 0.5) * cell + float(rng.normal(0.0, cell * jitter))
-            cy = (gy + 0.5) * cell + float(rng.normal(0.0, cell * jitter))
-            r_spot = max(1.5, radius * float(rng.uniform(0.8, 1.25)))
-
-            # Sample cell geometry once before evaluating periodic wraps
-            local_polys: list[tuple[list[tuple[float, float]], int]] = []
-            if not rosettes:
-                ry = r_spot * float(rng.uniform(0.82, 1.0))
-                local_polys.append((_ellipse_poly(0.0, 0.0, r_spot, ry), 255))
-                bound_r = r_spot
-            else:
-                local_polys.append((_ellipse_poly(0.0, 0.0, r_spot * 0.46, r_spot * 0.46), 89))
-                n = int(rng.integers(5, 8))
-                a0 = float(rng.uniform(0.0, 2.0 * math.pi))
-                for j in range(n):
-                    if rng.random() < 0.15:
-                        continue
-                    a = a0 + 2.0 * math.pi * j / n + float(rng.normal(0.0, 0.12))
-                    bx = 0.74 * r_spot * math.cos(a)
-                    by = 0.74 * r_spot * math.sin(a)
-                    local_polys.append(
-                        (
-                            _ellipse_poly(
-                                bx, by, r_spot * 0.36, r_spot * 0.22, rot_deg=math.degrees(a) + 90.0
-                            ),
-                            255,
-                        )
-                    )
-                bound_r = r_spot * 1.15
-
-            valid_dx = [dx for dx in (-size, 0, size) if cx + dx + bound_r >= 0.0 and cx + dx - bound_r <= size]
-            valid_dy = [dy for dy in (-size, 0, size) if cy + dy + bound_r >= 0.0 and cy + dy - bound_r <= size]
-            for dx in valid_dx:
-                ox = cx + dx
-                for dy in valid_dy:
-                    oy = cy + dy
-                    for pts, fill_val in local_polys:
-                        dr.polygon([(px + ox, py + oy) for px, py in pts], fill=fill_val)
-
-    soft = float(params.get("softness", 0.3))
-    if soft > 0:
-        img = img.filter(ImageFilter.GaussianBlur(max(0.5, soft * 3.0 * (size / 1024.0))))
-    return (np.asarray(img, dtype=np.float32) / 255.0).astype(np.float32)
+    cfg = params or {}
+    seed = int(cfg.get("seed", 1))
+    kind = "rosettes" if rosettes else "spots"
+    return generate_pattern(kind, cfg, seed=seed, size=size).mask
 
 
 def _smoothstep(edge0: float | np.ndarray, edge1: float | np.ndarray, x: np.ndarray) -> np.ndarray:
