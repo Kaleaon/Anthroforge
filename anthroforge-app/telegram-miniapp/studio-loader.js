@@ -621,6 +621,38 @@
       }
     }
 
+    // 2b. Inject Anatomy Underlayers (X-Ray) Toggle Panel
+    if (!document.getElementById('af-underlayers-panel')) {
+      var ulPanel = document.createElement('div');
+      ulPanel.id = 'af-underlayers-panel';
+      ulPanel.className = 'bg-slate-900/90 border border-cyan-500/40 rounded-lg p-2.5 space-y-1.5';
+      ulPanel.innerHTML =
+        '<div class="flex items-center justify-between gap-2">' +
+          '<h3 class="text-xs font-bold uppercase tracking-wider text-cyan-300">Anatomy Underlayers</h3>' +
+          '<span class="text-[9px] font-mono-code px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">Skull • Jaw • Muscles</span>' +
+        '</div>' +
+        '<label class="flex items-center justify-between gap-2 text-xs text-slate-200 cursor-pointer bg-slate-950/90 px-2 py-1.5 rounded border border-slate-800">' +
+          '<span>🦴 Anatomy Underlayers (X-Ray)</span>' +
+          '<input type="checkbox" id="chk-anatomy-underlayers" class="rounded text-cyan-400 focus:ring-0" />' +
+        '</label>' +
+        '<p class="text-[10px] text-slate-400">Makes <span class="font-mono-code text-cyan-300">TissueHead</span> translucent, hides head fur shells, and reveals <span class="font-mono-code text-amber-300">Skull</span>, <span class="font-mono-code text-amber-300">SkullMandible</span> &amp; <span class="font-mono-code text-rose-300">Muscles</span>.</p>';
+
+      var couplingsPanel = document.getElementById('af-canonical-couplings-panel');
+      if (couplingsPanel && couplingsPanel.nextSibling) {
+        morphTab.insertBefore(ulPanel, couplingsPanel.nextSibling);
+      } else {
+        morphTab.insertBefore(ulPanel, morphTab.firstChild);
+      }
+
+      var chkUl = document.getElementById('chk-anatomy-underlayers');
+      if (chkUl) {
+        chkUl.checked = !!ctx.state.showAnatomyUnderlayers;
+        chkUl.addEventListener('change', function (e) {
+          setAnatomyUnderlayersVisible(!!e.target.checked);
+        });
+      }
+    }
+
     // 3. Inject Explicit 18+ Adult Content Gate in the Pelvic / SoS card (only if studio HTML does not already provide #chk-adult-content)
     var selPelvis = document.getElementById('sel-pelvis-addon');
     if (selPelvis && !document.getElementById('af-adult-gate-banner') && !document.getElementById('chk-adult-content')) {
@@ -675,6 +707,8 @@
     });
     var contactChk = document.getElementById('chk-belly-contact');
     if (contactChk) contactChk.checked = !!ctx.state.bellyContactVariant;
+    var ulChk = document.getElementById('chk-anatomy-underlayers');
+    if (ulChk) ulChk.checked = !!ctx.state.showAnatomyUnderlayers;
     syncAdultGateUI();
   }
 
@@ -692,8 +726,25 @@
     var count = positions.length / 3;
     var cols = new Float32Array(count * 4);
 
-    if (colorRole === 'sclera' || colorRole === 'teeth') {
-      var ivory = colorRole === 'teeth' ? new BABYLON.Color3(0.96, 0.94, 0.88) : new BABYLON.Color3(0.95, 0.96, 0.98);
+    if (colorRole === 'underlayer') {
+      var isMuscle = String(mesh.name || '').toLowerCase().indexOf('muscle') >= 0;
+      var ulR = isMuscle ? 0.76 : 0.91;
+      var ulG = isMuscle ? 0.24 : 0.87;
+      var ulB = isMuscle ? 0.26 : 0.78;
+      for (var u = 0; u < count; u++) {
+        cols[u * 4] = ulR; cols[u * 4 + 1] = ulG; cols[u * 4 + 2] = ulB; cols[u * 4 + 3] = 1;
+      }
+      return cols;
+    }
+    if (colorRole === 'teeth' || colorRole === 'nose' || colorRole === 'pads' || colorRole === 'eyelid') {
+      // Dedicated AFPBRStudio PBR materials (teeth, noseLeather, eyelid) supply calibrated albedo
+      for (var d = 0; d < count; d++) {
+        cols[d * 4] = 1; cols[d * 4 + 1] = 1; cols[d * 4 + 2] = 1; cols[d * 4 + 3] = 1;
+      }
+      return cols;
+    }
+    if (colorRole === 'sclera') {
+      var ivory = new BABYLON.Color3(0.95, 0.96, 0.98);
       for (var i = 0; i < count; i++) {
         cols[i * 4] = ivory.r; cols[i * 4 + 1] = ivory.g; cols[i * 4 + 2] = ivory.b; cols[i * 4 + 3] = 1;
       }
@@ -785,42 +836,112 @@
     var lower = String(meshName || '').toLowerCase();
     var mats = ctx.materials;
     if (packCategory === 'body') {
-      return { role: 'body', mat: mats.organicSkin };
+      return { role: 'body', mat: mats.organicSkin, furEligible: true };
     }
     if (packCategory === 'head') {
-      if (lower.indexOf('eyeball') >= 0) return { role: 'sclera', mat: mats.organicSkin };
-      if (lower.indexOf('teeth') >= 0) return { role: 'teeth', mat: mats.organicSkin };
-      if (lower.indexOf('iris') >= 0) return { role: 'iris', mat: mats.glow };
-      if (lower.indexOf('pupil') >= 0 || lower.indexOf('throat') >= 0) return { role: 'pupil', mat: mats.organicSkin };
-      if (lower.indexOf('noseleather') >= 0 || lower.indexOf('lidmargin') >= 0) return { role: 'nose', mat: mats.organicSkin };
-      if (lower.indexOf('tongue') >= 0) return { role: 'tongue', mat: mats.organicSkin };
-      return { role: 'head', mat: mats.organicSkin };
+      if (lower.indexOf('skull') >= 0 || lower.indexOf('muscle') >= 0) {
+        return { role: 'underlayer', mat: mats.organicSkin, furEligible: false, underlayer: true };
+      }
+      if (lower.indexOf('eyeball') >= 0) return { role: 'sclera', mat: mats.organicSkin, furEligible: false };
+      if (lower.indexOf('teeth') >= 0) return { role: 'teeth', mat: mats.teeth || mats.organicSkin, furEligible: false };
+      if (lower.indexOf('iris') >= 0) return { role: 'iris', mat: mats.glow, furEligible: false };
+      if (lower.indexOf('pupil') >= 0 || lower.indexOf('throat') >= 0) return { role: 'pupil', mat: mats.organicSkin, furEligible: false };
+      if (lower.indexOf('noseleather') >= 0) return { role: 'nose', mat: mats.noseLeather || mats.organicSkin, furEligible: false };
+      if (lower.indexOf('eyelid') >= 0 || lower.indexOf('lidmargin') >= 0) {
+        return { role: 'eyelid', mat: mats.eyelid || mats.organicSkin, furEligible: false };
+      }
+      if (lower.indexOf('tongue') >= 0) return { role: 'tongue', mat: mats.organicSkin, furEligible: false };
+      if (lower.indexOf('ear_l') >= 0 || lower.indexOf('ear_r') >= 0) {
+        return { role: 'ear_outer', mat: mats.organicSkin, furEligible: true };
+      }
+      return { role: 'head', mat: mats.organicSkin, furEligible: true };
     }
     if (packCategory === 'horns') {
-      return { role: 'claws', mat: mats.claws };
+      return { role: 'claws', mat: mats.claws, furEligible: false };
     }
     if (packCategory === 'ears') {
       if (lower.indexOf('primitive1') >= 0 || lower.indexOf('inner') >= 0) {
-        return { role: 'ear_inner', mat: mats.organicSkin };
+        return { role: 'ear_inner', mat: mats.organicSkin, furEligible: false };
       }
-      return { role: 'ear_outer', mat: mats.organicSkin };
+      return { role: 'ear_outer', mat: mats.organicSkin, furEligible: true };
     }
     if (packCategory === 'tufts') {
-      return { role: 'tuft_secondary', mat: mats.organicSkin };
+      return { role: 'tuft_secondary', mat: mats.organicSkin, furEligible: true };
     }
     if (packCategory === 'tail') {
       if (lower.indexOf('tip') >= 0 || lower.indexOf('primitive1') >= 0) {
-        return { role: 'tuft_secondary', mat: mats.organicSkin };
+        return { role: 'tuft_secondary', mat: mats.organicSkin, furEligible: true };
       }
-      return { role: 'tail', mat: mats.organicSkin };
+      return { role: 'tail', mat: mats.organicSkin, furEligible: true };
     }
     if (lower.indexOf('claws') >= 0) {
-      return { role: 'claws', mat: mats.claws };
+      return { role: 'claws', mat: mats.claws, furEligible: false };
     }
     if (lower.indexOf('pads') >= 0) {
-      return { role: 'pads', mat: mats.organicSkin };
+      return { role: 'pads', mat: mats.noseLeather || mats.organicSkin, furEligible: false };
     }
-    return { role: 'limb_lower', mat: mats.organicSkin };
+    return { role: 'limb_lower', mat: mats.organicSkin, furEligible: true };
+  }
+
+  function getTissueHeadXrayMaterial() {
+    if (!ctx || !ctx.scene || typeof window === 'undefined' || !window.BABYLON) return null;
+    var BABYLON = window.BABYLON;
+    if (ctx.scene.__afTissueXrayMat && !ctx.scene.__afTissueXrayMat.isDisposed) {
+      var existing = ctx.scene.__afTissueXrayMat;
+      existing.wireframe = !!(ctx.state && ctx.state.wireframe);
+      return existing;
+    }
+    var mat = new BABYLON.PBRMaterial('matTissueHeadXray', ctx.scene);
+    mat.albedoColor = new BABYLON.Color3(1, 1, 1);
+    mat.metallic = 0.0;
+    mat.roughness = 0.55;
+    mat.alpha = 0.30;
+    mat.transparencyMode = BABYLON.PBRMaterial.PBRMATERIAL_ALPHABLEND;
+    mat.needDepthPrePass = true;
+    mat.backFaceCulling = false;
+    mat.twoSidedLighting = true;
+    mat.wireframe = !!(ctx.state && ctx.state.wireframe);
+    ctx.scene.__afTissueXrayMat = mat;
+    return mat;
+  }
+
+  function applyUnderlayerVisibility() {
+    if (!ctx) return;
+    var show = !!(ctx.state && ctx.state.showAnatomyUnderlayers);
+    var hasExternalHidden = !!(ctx.state && Array.isArray(ctx.state.importedGlbMeshes) &&
+      ctx.state.importedGlbMeshes.length > 0 && !ctx.state.externalOverlayMode);
+    var meshes = ctx.getAvatarMeshes();
+    meshes.forEach(function (m) {
+      if (!m || (typeof m.isDisposed === 'function' && m.isDisposed())) return;
+      var meta = m.metadata || {};
+      if (meta.underlayer) {
+        m.isVisible = show && !hasExternalHidden;
+        m.isPickable = false;
+      } else if (meta.packCategory === 'head' && String(m.name || '').indexOf('TissueHead') >= 0) {
+        if (!ctx.state.showWeightHeatmap) {
+          if (show) {
+            var xrayMat = getTissueHeadXrayMaterial();
+            if (xrayMat) m.material = xrayMat;
+          } else if (meta.defaultMaterial) {
+            m.material = meta.defaultMaterial;
+          }
+        }
+      }
+    });
+    var chkUl = document.getElementById('chk-anatomy-underlayers');
+    if (chkUl) chkUl.checked = show;
+  }
+
+  function setAnatomyUnderlayersVisible(visible) {
+    if (!ctx) return;
+    ctx.state.showAnatomyUnderlayers = !!visible;
+    applyUnderlayerVisibility();
+    if (ctx.shadowRig && typeof ctx.shadowRig.syncAvatarMeshes === 'function') {
+      ctx.shadowRig.syncAvatarMeshes(ctx.getAvatarMeshes());
+    }
+    if (typeof ctx.rebuildShellFur === 'function') {
+      ctx.rebuildShellFur();
+    }
   }
 
   function applyBodySlotTriangleMask(bodyMesh, maskOpts) {
@@ -952,11 +1073,17 @@
         boneName: headBoneName,
         colorRole: appearance.role,
         defaultMaterial: appearance.mat,
+        furEligible: !!appearance.furEligible,
+        underlayer: !!appearance.underlayer,
         matricesIndices: mIndices ? new Float32Array(mIndices) : null,
         matricesWeights: mWeights ? new Float32Array(mWeights) : null,
         sculptable: isSculptableHeadMesh,
         weldedPrimitive: weldedTissueHead
       };
+      if (appearance.underlayer) {
+        m.isVisible = !!(ctx.state && ctx.state.showAnatomyUnderlayers);
+        m.isPickable = false;
+      }
 
       var coatColors = computeMeshCoatColors(m, appearance.role);
       if (coatColors) {
@@ -1782,7 +1909,7 @@
       }
     }
 
-    // Apply live coupled morphs, materials, heatmap & HUD counters
+    // Apply live coupled morphs, materials, underlayer visibility, shadows, shell fur & HUD counters
     applyLiveSliders();
     if (typeof ctx.onFinalizeHeadGeometry === 'function') {
       ctx.onFinalizeHeadGeometry();
@@ -1791,6 +1918,13 @@
     }
     if (typeof ctx.updateMaterialsFromState === 'function') ctx.updateMaterialsFromState();
     if (typeof ctx.refreshSkinWeightHeatmapView === 'function') ctx.refreshSkinWeightHeatmapView();
+    applyUnderlayerVisibility();
+    if (ctx.shadowRig && typeof ctx.shadowRig.syncAvatarMeshes === 'function') {
+      ctx.shadowRig.syncAvatarMeshes(ctx.getAvatarMeshes());
+    }
+    if (typeof ctx.rebuildShellFur === 'function') {
+      ctx.rebuildShellFur();
+    }
     if (typeof ctx.updateBoneOverlayVisibility === 'function') ctx.updateBoneOverlayVisibility();
     if (typeof ctx.updatePolyCounter === 'function') ctx.updatePolyCounter();
 
@@ -1996,6 +2130,7 @@
     lastBuiltHeadSlot = null;
     ctx.state.adultContentEnabled = !!ctx.state.adultContentEnabled;
     ctx.state.bellyContactVariant = !!ctx.state.bellyContactVariant;
+    ctx.state.showAnatomyUnderlayers = !!ctx.state.showAnatomyUnderlayers;
     if (!ctx.state.accessories) {
       applySpeciesAccessories(ctx.state.activeSpecies || 'fennec');
     }
@@ -2013,6 +2148,8 @@
     buildAvatar: buildAvatar,
     applyLiveSliders: applyLiveSliders,
     applyLiveColors: applyLiveColors,
+    applyUnderlayerVisibility: applyUnderlayerVisibility,
+    setAnatomyUnderlayersVisible: setAnatomyUnderlayersVisible,
     handleEquipPart: handleEquipPart,
     applySpeciesAccessories: applySpeciesAccessories,
     decoratePartCardsDom: decoratePartCardsDom,
