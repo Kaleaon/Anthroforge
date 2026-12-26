@@ -2827,6 +2827,7 @@
           "tissue"
         ],
         "field_order": [
+          "bone_cage",
           "base",
           "muscle_field",
           "tissue_field",
@@ -2837,7 +2838,7 @@
         "licence": "build (ours)",
         "method": "authored coupling record (MUSCLE_TISSUE_MODEL.md)"
       },
-      "semantics": "Fields compose in a fixed order: base -> muscle field -> tissue field -> gravity/drape acting on the tissue over the MUSCLED shape. Fat drapes over whatever is under it; a power belly hangs from a built core. The vector-layer evaluation mirrors this: authoring (dial fills) -> distribution factors -> muscle (passes through untouched) -> tissue (regional tissue, attenuation, show-through, power-belly terms). Gravity itself is geometry-stage; its parameters (mobility, core share, tilt) are derived at the tissue stage.",
+      "semantics": "Fields compose in a fixed order: bone_cage (Stage 0 parametric skeletal clearance proxy) -> base -> muscle field -> tissue field -> gravity/drape acting on the tissue over the MUSCLED shape, enforcing a hard minimum-tissue clearance floor above the skeletal proxy before fold repair. Fat drapes over whatever is under it; a power belly hangs from a built core. The vector-layer evaluation mirrors this: authoring (dial fills) -> distribution factors -> muscle (passes through untouched) -> tissue (regional tissue, attenuation, show-through, power-belly terms). Gravity itself is geometry-stage; its parameters (mobility, core share, tilt) are derived at the tissue stage.",
       "stage": "meta",
       "version": 1
     },
@@ -4993,6 +4994,140 @@
       }
     },
     {
+      "id": "intake.base.dragon_model_base_zairiza",
+      "label": "Dragon Model Base (Zairiza) (intake proxy)",
+      "kind": "anatomy",
+      "sockets": [
+        "body.reference_base"
+      ],
+      "tier": "build",
+      "ship_status": "shippable",
+      "adult_only": false,
+      "cost": {},
+      "conflicts": [],
+      "plan_fit": {
+        "plans": [
+          "plan.biped"
+        ],
+        "socket_by_plan": {
+          "plan.biped": "body.reference_base"
+        }
+      },
+      "skin": {
+        "mode": "rigid",
+        "bones": [
+          "Root",
+          "Pelvis",
+          "Spine1",
+          "Chest",
+          "Neck",
+          "Head"
+        ]
+      },
+      "web_packs": {
+        "body.reference_base": "packs/parts/intake.base.dragon_model_base_zairiza.glb",
+        "default": "packs/parts/intake.base.dragon_model_base_zairiza.glb"
+      }
+    },
+    {
+      "id": "intake.parts.kfm_g_a001_tiger_head",
+      "label": "KFM-G-A001_Tiger_Parts (intake proxy)",
+      "kind": "anatomy",
+      "sockets": [
+        "head.species_reference",
+        "pelvis.tail"
+      ],
+      "tier": "build",
+      "ship_status": "shippable",
+      "adult_only": false,
+      "cost": {},
+      "conflicts": [],
+      "plan_fit": {
+        "plans": [
+          "plan.biped"
+        ],
+        "socket_by_plan": {
+          "plan.biped": "head.species_reference"
+        }
+      },
+      "skin": {
+        "mode": "rigid",
+        "bones": [
+          "Head",
+          "Tail_1",
+          "Tail_2",
+          "Tail_3"
+        ]
+      },
+      "web_packs": {
+        "head.species_reference": "packs/parts/intake.parts.kfm_g_a001_tiger_head.glb",
+        "pelvis.tail": "packs/parts/intake.parts.kfm_g_a001_tiger_head.glb",
+        "default": "packs/parts/intake.parts.kfm_g_a001_tiger_head.glb"
+      }
+    },
+    {
+      "id": "intake.skull.orc_skull",
+      "label": "orc_skull (intake proxy)",
+      "kind": "anatomy",
+      "sockets": [
+        "head.skull_reference"
+      ],
+      "tier": "build",
+      "ship_status": "shippable",
+      "adult_only": false,
+      "cost": {},
+      "conflicts": [],
+      "plan_fit": {
+        "plans": [
+          "plan.biped"
+        ],
+        "socket_by_plan": {
+          "plan.biped": "head.skull_reference"
+        }
+      },
+      "skin": {
+        "mode": "rigid",
+        "bones": [
+          "Head"
+        ]
+      },
+      "web_packs": {
+        "head.skull_reference": "packs/parts/intake.skull.orc_skull.glb",
+        "default": "packs/parts/intake.skull.orc_skull.glb"
+      }
+    },
+    {
+      "id": "intake.skull.puma_concolor_msbmamm214485",
+      "label": "puma_concolor_msbmamm214485 (intake proxy)",
+      "kind": "anatomy",
+      "sockets": [
+        "head.skull_reference"
+      ],
+      "tier": "build",
+      "ship_status": "shippable",
+      "adult_only": false,
+      "cost": {},
+      "conflicts": [],
+      "plan_fit": {
+        "plans": [
+          "plan.biped"
+        ],
+        "socket_by_plan": {
+          "plan.biped": "head.skull_reference"
+        }
+      },
+      "skin": {
+        "mode": "rigid",
+        "bones": [
+          "Head"
+        ]
+      },
+      "web_packs": {
+        "head.skull_reference": "packs/parts/intake.skull.puma_concolor_msbmamm214485.glb",
+        "default": "packs/parts/intake.skull.puma_concolor_msbmamm214485.glb"
+      }
+    },
+    {
       "id": "legs_digitigrade_l",
       "label": "Digitigrade leg (left)",
       "kind": "anatomy",
@@ -5302,7 +5437,7 @@
   ],
   "qa": {
     "ran": true,
-    "files_checked": 17,
+    "files_checked": 21,
     "all_parse_ok": true,
     "all_skin_ok": true,
     "all_contract_36_ok": true,
