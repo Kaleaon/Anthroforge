@@ -14,9 +14,12 @@ from core.build import BuildReport, Library, build_character, run_qa_gauntlet
 from core.character import Character
 from core.geometry import write_glb
 from core.rig import (
+    BONE_INDEX,
     CONTRACT_BONES,
     RIG_PARENTS,
     compute_bind_pose_deviation,
+    evaluate_posed_lbs,
+    posed_part_separation,
     reseat_joints,
 )
 from mcp import server
@@ -130,6 +133,68 @@ def test_all_15_presets_pass_strict_character_qa_and_bind_pose_deviation(tmp_pat
         dev = compute_bind_pose_deviation(pos, j0, w0, jw, RIG_PARENTS)
         assert dev <= 1e-4, f"{pf.name}: bind-pose deviation {dev:.6e} m > 1e-4 m"
         assert float(pos[:, 1].min()) == pytest.approx(0.0, abs=1e-4)
+
+
+def test_sen_muscle_bear_with_paw_hand_r_posed_wrist_flexion_separation(tmp_path, library):
+    base_data = Character.load(LIB / "presets" / "sen_muscle_bear.afchar.json").to_dict()
+    base_data["parts"] = []
+    ref_out = tmp_path / "sen_muscle_bear_ref.glb"
+    ref_rep = build_character(
+        Character.from_dict(base_data), library, out_path=ref_out, run_qa=False, allow_study_tier=True
+    )
+    assert ref_rep.ok is True
+    ref_gltf, ref_bin = v1.parse_glb(str(ref_out))
+    ref_prim = ref_gltf["meshes"][0]["primitives"][0]
+    ref_attrs = ref_prim["attributes"]
+    b_pos = v1.read_accessor(ref_gltf, ref_bin, ref_attrs["POSITION"]).astype(np.float64)
+    b_j = v1.read_accessor(ref_gltf, ref_bin, ref_attrs["JOINTS_0"]).astype(np.int64)
+    b_w = v1.read_accessor(ref_gltf, ref_bin, ref_attrs["WEIGHTS_0"]).astype(np.float64)
+
+    char_data = dict(base_data)
+    char_data["parts"] = [{"slot": "arm.R", "part": "paw_hand_r"}]
+    char = Character.from_dict(char_data)
+    out = tmp_path / "sen_muscle_bear_paw.glb"
+    rep = build_character(char, library, out_path=out, run_qa=True, allow_study_tier=True)
+    assert rep.ok is True
+    assert rep.qa is not None and rep.qa["blocked"] is False
+
+    gltf, binbuf = v1.parse_glb(str(out))
+    world = v1.world_matrices(gltf)
+    joint_nodes = gltf["skins"][0]["joints"]
+    assert len(joint_nodes) == 36
+    jw = np.array([world[ni][:3, 3] for ni in joint_nodes], dtype=np.float64)
+
+    meshes: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+    for mesh in gltf["meshes"]:
+        prim = mesh["primitives"][0]
+        attrs = prim["attributes"]
+        meshes[mesh["name"]] = (
+            v1.read_accessor(gltf, binbuf, attrs["POSITION"]).astype(np.float64),
+            v1.read_accessor(gltf, binbuf, attrs["JOINTS_0"]).astype(np.int64),
+            v1.read_accessor(gltf, binbuf, attrs["WEIGHTS_0"]).astype(np.float64),
+        )
+
+    # Host Wrist_R hand triangles are trimmed when paw_hand_r is equipped; compare posed
+    # paw_hand_r flexion against the untrimmed host hand reference from the same rig.
+    rot_wr = {"Wrist_R": ([0.0, 0.0, 1.0], 30.0)}
+    b_flex = evaluate_posed_lbs(b_pos, b_j, b_w, jw, rot_wr, RIG_PARENTS)
+    el_r = jw[BONE_INDEX["Elbow_R"]]
+    wr_r = jw[BONE_INDEX["Wrist_R"]]
+    u_r = (wr_r - el_r) / np.linalg.norm(wr_r - el_r)
+    b_distal = (((b_pos - wr_r) @ u_r) >= 0.0) & (b_pos[:, 0] < -0.30) & (b_pos[:, 1] > 1.0)
+    assert b_distal.sum() > 100
+
+    paw_keys = [k for k in meshes if "paw_hand" in k]
+    assert len(paw_keys) >= 1
+    for k in paw_keys:
+        p_pos, p_j, p_w = meshes[k]
+        p_flex = evaluate_posed_lbs(p_pos, p_j, p_w, jw, rot_wr, RIG_PARENTS)
+        p_distal = ((p_pos - wr_r) @ u_r) >= 0.0
+        assert p_distal.any()
+        sep = posed_part_separation(
+            p_pos[p_distal], p_flex[p_distal], b_pos[b_distal], b_flex[b_distal]
+        )
+        assert sep < 1e-3, f"{k}: Wrist_R flexion separation {sep*1000:.3f} mm >= 1.0 mm"
 
 
 def test_optional_unbaked_morph_targets_core_and_mcp(tmp_path, library):

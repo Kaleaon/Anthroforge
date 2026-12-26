@@ -34,7 +34,7 @@ WORKSPACE_ROOT = APP_ROOT.parent
 sys.path.insert(0, str(APP_ROOT))
 
 from core.build import Library  # noqa: E402
-from core.geometry import load_instance, write_glb  # noqa: E402
+from core.geometry import load_instance, smoothstep, write_glb  # noqa: E402
 from core.rig import (  # noqa: E402
     BODY_SOMATIC_BONES,
     RigSpec,
@@ -136,11 +136,16 @@ def _build_neck_collar_primitive(
 
     tris = clean_nondegenerate_triangles(collar_pos, np.array(tris_list, dtype=np.uint32))
     j0, w0 = compute_seam_unified_weights(collar_pos, rig, allowed_bones=BODY_SOMATIC_BONES)
+    u_ring = 0.02 + 0.96 * (np.arange(n, dtype=np.float64) / max(n - 1, 1))
+    lower_uv = np.stack([u_ring, np.full(n, 0.02, dtype=np.float64)], axis=1)
+    upper_uv = np.stack([u_ring, np.full(n, 0.98, dtype=np.float64)], axis=1)
+    collar_uvs = np.ascontiguousarray(np.vstack([lower_uv, upper_uv]), dtype=np.float32)
     return {
         "name": "head_v5__NeckCollarSeam",
         "node_name": "NeckCollarSeam",
         "positions": collar_pos.astype(np.float32),
         "triangles": tris,
+        "uvs": collar_uvs,
         "colors": None,
         "joints_0": j0,
         "weights_0": w0,
@@ -157,9 +162,15 @@ def _build_body_web_pack(
     base = lib.bases.load(base_id)
     z_floor = float(base.positions[: base.body_end, 2].min())
     base_yup, _ = frame1_to_gltf_yup(base.positions, z_floor=z_floor)
-    used_verts, sub_pos, sub_tris = trim_body_for_anthro_head(
-        base_yup, base.triangles, base.body_end, neck_cut_y=1.435
-    )
+    sub_uv_tris: np.ndarray | None = None
+    if base.uvs is not None and base.uv_triangles is not None:
+        used_verts, sub_pos, sub_tris, sub_uv_tris = trim_body_for_anthro_head(
+            base_yup, base.triangles, base.body_end, neck_cut_y=1.435, uv_triangles=base.uv_triangles
+        )
+    else:
+        used_verts, sub_pos, sub_tris = trim_body_for_anthro_head(
+            base_yup, base.triangles, base.body_end, neck_cut_y=1.435
+        )
     j0, w0 = compute_seam_unified_weights(sub_pos, rig, allowed_bones=BODY_SOMATIC_BONES)
     skin_dict = rig.to_skin_dict(j0, w0)
 
@@ -220,6 +231,8 @@ def _build_body_web_pack(
         out_dir / fname,
         sub_pos.astype(np.float32),
         sub_tris,
+        uvs=base.uvs if sub_uv_tris is not None else None,
+        uv_triangles=sub_uv_tris,
         skin=skin_dict,
         morph_targets=morph_targets,
         morph_weights=[0.0] * len(morph_targets),
@@ -252,11 +265,6 @@ HEAD_V5_MORPH_SLIDERS = (
 )
 
 
-def _sstep(x: np.ndarray, e0: float, e1: float) -> np.ndarray:
-    t = np.clip((x - e0) / (e1 - e0), 0.0, 1.0)
-    return t * t * (3.0 - 2.0 * t)
-
-
 def _attach_head_v5_morph_targets(prims: list[dict[str, Any]]) -> list[str]:
     """Attach smooth, seam-preserving regional float32 morph targets to head_v5 submeshes."""
     deformable = {"TissueHead", "Jaw", "NoseLeather", "TeethUpper", "TeethLower", "Tongue"}
@@ -271,30 +279,30 @@ def _attach_head_v5_morph_targets(prims: list[dict[str, Any]]) -> list[str]:
         x, y, z = pos[:, 0], pos[:, 1], pos[:, 2]
 
         # Seam & orbit protection masks: 0.0 at neck seam (y <= 1.445) and around eye sockets
-        neck_safe = _sstep(y, 1.445, 1.468)
+        neck_safe = smoothstep(1.445, 1.468, y)
         d_el = np.linalg.norm(pos - eye_l, axis=1)
         d_er = np.linalg.norm(pos - eye_r, axis=1)
-        orbit_safe = _sstep(np.minimum(d_el, d_er), 0.024, 0.042)
+        orbit_safe = smoothstep(0.024, 0.042, np.minimum(d_el, d_er))
 
-        muzzle_mask = _sstep(z, 0.118, 0.155) * (1.0 if nname != "TissueHead" else neck_safe)
-        skull_mask = (1.0 - _sstep(z, 0.085, 0.120)) * neck_safe * orbit_safe
-        vault_mask = _sstep(y, 1.505, 1.545) * skull_mask
-        jaw_mask = (1.0 - _sstep(y, 1.455, 1.485)) * _sstep(z, 0.015, 0.065) * neck_safe
+        muzzle_mask = smoothstep(0.118, 0.155, z) * (1.0 if nname != "TissueHead" else neck_safe)
+        skull_mask = (1.0 - smoothstep(0.085, 0.120, z)) * neck_safe * orbit_safe
+        vault_mask = smoothstep(1.505, 1.545, y) * skull_mask
+        jaw_mask = (1.0 - smoothstep(1.455, 1.485, y)) * smoothstep(0.015, 0.065, z) * neck_safe
         cheek_mask = (
-            _sstep(np.abs(x), 0.025, 0.052)
-            * _sstep(y, 1.448, 1.470)
-            * (1.0 - _sstep(y, 1.492, 1.515))
-            * _sstep(z, 0.015, 0.055)
-            * (1.0 - _sstep(z, 0.095, 0.125))
+            smoothstep(0.025, 0.052, np.abs(x))
+            * smoothstep(1.448, 1.470, y)
+            * (1.0 - smoothstep(1.492, 1.515, y))
+            * smoothstep(0.015, 0.055, z)
+            * (1.0 - smoothstep(0.095, 0.125, z))
             * orbit_safe
         )
         brow_mask = (
-            _sstep(y, 1.508, 1.522)
-            * (1.0 - _sstep(y, 1.545, 1.565))
-            * _sstep(z, 0.085, 0.108)
-            * _sstep(np.abs(x), 0.008, 0.022)
-            * (1.0 - _sstep(np.abs(x), 0.052, 0.066))
-            * _sstep(np.minimum(d_el, d_er), 0.021, 0.032)
+            smoothstep(1.508, 1.522, y)
+            * (1.0 - smoothstep(1.545, 1.565, y))
+            * smoothstep(0.085, 0.108, z)
+            * smoothstep(0.008, 0.022, np.abs(x))
+            * (1.0 - smoothstep(0.052, 0.066, np.abs(x)))
+            * smoothstep(0.021, 0.032, np.minimum(d_el, d_er))
         )
 
         targets: list[dict[str, Any]] = []
@@ -311,7 +319,7 @@ def _attach_head_v5_morph_targets(prims: list[dict[str, Any]]) -> list[str]:
             elif sid == "head.muzzle.depth" and nname in ("TissueHead", "Jaw", "NoseLeather"):
                 d[:, 1] = (y - 1.452) * 0.42 * muzzle_mask
             elif sid == "head.jaw.width" and nname in ("Jaw", "TissueHead"):
-                w_jaw = jaw_mask if nname == "TissueHead" else (_sstep(z, 0.01, 0.05) * _sstep(y, 1.395, 1.415))
+                w_jaw = jaw_mask if nname == "TissueHead" else (smoothstep(0.01, 0.05, z) * smoothstep(1.395, 1.415, y))
                 d[:, 0] = x * 0.38 * w_jaw
             elif sid == "head.cheek.width" and nname in ("TissueHead", "Jaw"):
                 d[:, 0] = np.sign(x) * 0.020 * cheek_mask
@@ -347,6 +355,8 @@ def _write_single_or_multi_prim_glb(
         out_path,
         first["positions"],
         first["triangles"],
+        uvs=first.get("uvs"),
+        tangents=first.get("tangents"),
         skin=skin_dict,
         morph_targets=first_targets,
         morph_weights=[0.0] * len(first_targets) if first_targets else None,
@@ -389,7 +399,7 @@ def _validate_all_glbs(out_dir: Path, expected_count: int) -> dict[str, Any]:
 
     for rep in reports:
         st = rep.get("status", {})
-        for gate in ("parse", "skin", "contract", "geometry", "scale"):
+        for gate in ("parse", "skin", "contract", "geometry", "scale", "uvs", "tangents"):
             if st.get(gate) != "ok":
                 raise RuntimeError(
                     f"Web pack QA gate {gate!r} failed for {rep.get('file')}: {st} "
@@ -403,6 +413,8 @@ def _validate_all_glbs(out_dir: Path, expected_count: int) -> dict[str, Any]:
         "all_contract_36_ok": True,
         "all_geometry_ok": True,
         "all_scale_ok": True,
+        "all_uvs_ok": True,
+        "all_tangents_ok": True,
     }
 
 

@@ -858,7 +858,12 @@ def test_write_glb_extra_primitives_tangent_gating(tmp_path, monkeypatch):
         body_pos,
         body_tri,
         materials=body_mats,
-        extra_primitives=[{"name": "part_untex", "positions": part_pos, "triangles": part_tri}],
+        extra_primitives=[{
+            "name": "part_untex",
+            "positions": part_pos,
+            "triangles": part_tri,
+            "colors": np.ones((3, 4), dtype=np.float32),
+        }],
         convert_frame1=False,
     )
     assert tan_calls == 0
@@ -880,7 +885,7 @@ def test_write_glb_extra_primitives_tangent_gating(tmp_path, monkeypatch):
         body_pos,
         body_tri,
         material=normal_mat,
-        extra_primitives=[{"name": "part_nrm", "positions": part_pos, "triangles": part_tri}],
+        extra_primitives=[{"name": "part_nrm", "positions": part_pos, "triangles": part_tri, "material": 0}],
         convert_frame1=False,
     )
     assert tan_calls == 1
@@ -899,7 +904,7 @@ def test_write_glb_extra_primitives_tangent_gating(tmp_path, monkeypatch):
         body_pos,
         body_tri,
         material=aniso_mat,
-        extra_primitives=[{"name": "part_aniso", "positions": part_pos, "triangles": part_tri}],
+        extra_primitives=[{"name": "part_aniso", "positions": part_pos, "triangles": part_tri, "material": 0}],
         convert_frame1=False,
     )
     assert tan_calls == 1
@@ -950,6 +955,93 @@ def test_write_glb_extra_primitives_tangent_gating(tmp_path, monkeypatch):
     assert tan_calls == 1
     gltf_opt, _ = v1.parse_glb(str(out_opt_in))
     assert "TANGENT" in gltf_opt["meshes"][1]["primitives"][0]["attributes"]
+
+
+def test_compute_vertex_normals_parameter_modes():
+    from core.geometry import compute_vertex_normals
+
+    # 4 vertices: vertices 0,1,2 form a triangle in XY plane (+Z normal), vertex 3 is isolated.
+    pos = np.array([
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [5.0, 5.0, 5.0],
+    ], dtype=np.float64)
+    tris = np.array([[0, 1, 2]], dtype=np.int64)
+
+    # Default mode: float32, [0, 1, 0] fallback for isolated vertex.
+    n_def = compute_vertex_normals(pos, tris)
+    assert n_def.dtype == np.float32
+    assert np.allclose(n_def[:3], [[0.0, 0.0, 1.0]] * 3)
+    assert np.allclose(n_def[3], [0.0, 1.0, 0.0])
+
+    # Custom zero_fallback and float64 dtype.
+    n_f64 = compute_vertex_normals(pos, tris, zero_fallback=(0.0, 0.0, 0.0), dtype=np.float64)
+    assert n_f64.dtype == np.float64
+    assert np.allclose(n_f64[:3], [[0.0, 0.0, 1.0]] * 3)
+    assert np.allclose(n_f64[3], [0.0, 0.0, 0.0])
+
+    # unit_face_normals=True vs area-weighted (False) on two unequal-area faces sharing a vertex.
+    pos2 = np.array([
+        [0.0, 0.0, 0.0],
+        [10.0, 0.0, 0.0],
+        [0.0, 10.0, 0.0],  # large face with +Z normal (area 50)
+        [0.0, 0.0, 1.0],   # small face in XZ plane with -Y normal (area 0.5)
+        [1.0, 0.0, 0.0],
+    ], dtype=np.float64)
+    tris2 = np.array([[0, 1, 2], [0, 4, 3]], dtype=np.int64)
+    n_area = compute_vertex_normals(pos2, tris2, dtype=np.float64)
+    n_unit = compute_vertex_normals(pos2, tris2, dtype=np.float64, unit_face_normals=True)
+    # Vertex 0: area-weighted strongly favors +Z, whereas unit_face_normals equally blends +Z and -Y.
+    assert n_area[0, 2] > 0.99
+    assert n_unit[0, 2] == pytest.approx(1.0 / np.sqrt(2.0), abs=1e-6)
+    assert n_unit[0, 1] == pytest.approx(-1.0 / np.sqrt(2.0), abs=1e-6)
+
+    # ensure_outward=True flips normals on an inverted closed tetrahedron.
+    tet_pos = np.array([
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, 1.0],
+    ], dtype=np.float64)
+    tet_out = np.array([[0, 2, 1], [0, 1, 3], [1, 2, 3], [2, 0, 3]], dtype=np.int64)
+    tet_inv = tet_out[:, [0, 2, 1]]
+    n_out = compute_vertex_normals(tet_pos, tet_out, zero_fallback=(0.0, 0.0, 0.0), ensure_outward=True)
+    n_inv_fixed = compute_vertex_normals(tet_pos, tet_inv, zero_fallback=(0.0, 0.0, 0.0), ensure_outward=True)
+    n_inv_raw = compute_vertex_normals(tet_pos, tet_inv, zero_fallback=(0.0, 0.0, 0.0), ensure_outward=False)
+    assert np.allclose(n_inv_fixed, n_out, atol=1e-6)
+    assert np.allclose(n_inv_raw, -n_out, atol=1e-6)
+
+
+def test_smoothstep_ascending_descending_zero_width_and_dtypes():
+    from core.geometry import smoothstep
+
+    x = np.array([0.0, 0.25, 0.5, 0.75, 1.0], dtype=np.float64)
+    asc = smoothstep(0.0, 1.0, x)
+    assert np.allclose(asc, [0.0, 0.15625, 0.5, 0.84375, 1.0])
+
+    # Descending edges (edge0 > edge1): used by surface_patterns.py bevel/edge masks.
+    desc = smoothstep(1.0, 0.0, x)
+    assert np.allclose(desc, [1.0, 0.84375, 0.5, 0.15625, 0.0])
+
+    # Zero-width edges (scalar and array) must not produce NaN or raise.
+    z_scalar = smoothstep(0.5, 0.5, x)
+    assert np.isfinite(z_scalar).all()
+    e0 = np.array([0.0, 0.5, 1.0])
+    e1 = np.array([1.0, 0.5, 0.0])
+    z_arr = smoothstep(e0, e1, np.array([0.5, 0.5, 0.5]))
+    assert np.isfinite(z_arr).all()
+    assert z_arr[0] == pytest.approx(0.5)
+    assert z_arr[2] == pytest.approx(0.5)
+
+    # Explicit output dtypes.
+    f32 = smoothstep(1.0, 0.84, np.array([0.84, 0.92, 1.0], dtype=np.float64), dtype=np.float32)
+    assert f32.dtype == np.float32
+    assert np.allclose(f32, [1.0, 0.5, 0.0], atol=1e-6)
+
+    f64 = smoothstep(0.0, 1.0, np.array([0.0, 0.5, 1.0], dtype=np.float32), dtype=np.float64)
+    assert f64.dtype == np.float64
+    assert np.allclose(f64, [0.0, 0.5, 1.0])
 
 
 

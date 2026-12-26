@@ -30,7 +30,9 @@ from PIL import Image, ImageDraw, ImageFilter
 
 from .bases import BasePackage
 from .fur import FurLibrary
+from .geometry import compute_vertex_normals, smoothstep
 from .materials import MaterialRecord, MaterialRegistry, is_hex_color, srgb_hex_to_rgb01
+from .surface_patterns import generate_pattern
 
 DEFAULT_TEXTURE_SIZE = 512
 
@@ -98,20 +100,6 @@ class UVAtlas:
 _ATLAS_CACHE: dict[tuple[str, int], UVAtlas] = {}
 
 
-def _compute_vertex_normals(positions: np.ndarray, triangles: np.ndarray) -> np.ndarray:
-    tris = positions[triangles]
-    fn = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
-    vn = np.zeros_like(positions, dtype=np.float64)
-    np.add.at(vn, triangles.ravel(), np.repeat(fn, 3, axis=0))
-    ln = np.linalg.norm(vn, axis=1, keepdims=True)
-    unit = np.divide(vn, ln, out=np.zeros_like(vn), where=ln > 1e-12)
-    tri_centers = tris.mean(axis=1)
-    mesh_center = tri_centers.mean(axis=0)
-    if float(np.einsum("ij,ij->i", tri_centers - mesh_center, fn).sum()) < 0.0:
-        unit = -unit
-    return unit.astype(np.float32)
-
-
 def get_uv_atlas(base: BasePackage, size: int = DEFAULT_TEXTURE_SIZE) -> UVAtlas:
     """Build (or retrieve cached) UV-space canonical field atlas for ``base``."""
     key = (base.id, int(size))
@@ -128,7 +116,7 @@ def get_uv_atlas(base: BasePackage, size: int = DEFAULT_TEXTURE_SIZE) -> UVAtlas
 
     tris = base.triangles[fmask]
     uv_tris = base.uv_triangles[fmask]
-    v_normals = _compute_vertex_normals(base.positions, tris)
+    v_normals = compute_vertex_normals(base.positions, tris, zero_fallback=(0.0, 0.0, 0.0), ensure_outward=True)
 
     # Rasterize 24-bit triangle index image in exact glTF TEXCOORD_0 pixel coords:
     # (0, 0) = upper-left pixel (x=0, y=0), (1, 1) = lower-right pixel (x=S-1, y=S-1).
@@ -246,179 +234,25 @@ def get_uv_atlas(base: BasePackage, size: int = DEFAULT_TEXTURE_SIZE) -> UVAtlas
 
 
 # ---------------------------------------------------------------------------
-# Ported procedural generators (markings-lab/generate_markings.py + MARKINGS.md)
+# Procedural generators (2D UV delegated to core.surface_patterns; 3D UVAtlas local)
 # ---------------------------------------------------------------------------
-
-
-def _ellipse_poly(
-    cx: float, cy: float, rx: float, ry: float, rot_deg: float = 0.0, n: int = 14
-) -> list[tuple[float, float]]:
-    a = np.linspace(0.0, 2.0 * math.pi, n, endpoint=False)
-    x = rx * np.cos(a)
-    y = ry * np.sin(a)
-    r = math.radians(rot_deg)
-    xr = x * math.cos(r) - y * math.sin(r) + cx
-    yr = x * math.sin(r) + y * math.cos(r) + cy
-    return list(zip(xr.tolist(), yr.tolist()))
 
 
 def gen_stripes(params: dict[str, Any], size: int = DEFAULT_TEXTURE_SIZE) -> np.ndarray:
     """Procedural tiger-style branching stripes or horizontal barring in ``[0, 1]``."""
-    seed = int(params.get("seed", 1))
-    rng = np.random.default_rng(seed)
-    orientation = str(params.get("orientation", "dorsal"))
-    scale = size / 1024.0
-
-    if orientation == "horizontal":
-        # Barred plumage / limb barring (e.g. Thatch ventral barring)
-        freq = float(params.get("freq", params.get("count", 18.0)))
-        duty = float(params.get("duty", 0.4))
-        warp_amp = float(params.get("warp_amp", 0.12))
-        u = np.linspace(0.0, 1.0, size, dtype=np.float32)[None, :]
-        v = np.linspace(0.0, 1.0, size, dtype=np.float32)[:, None]
-        phase1 = float(rng.uniform(0.0, 2.0 * math.pi))
-        phase2 = float(rng.uniform(0.0, 2.0 * math.pi))
-        warp = warp_amp * (
-            0.65 * np.sin(2.0 * math.pi * 3.0 * u + phase1)
-            + 0.35 * np.sin(2.0 * math.pi * 7.0 * u + phase2)
-        )
-        wave = 0.5 + 0.5 * np.cos(2.0 * math.pi * freq * (v + warp / max(freq, 1.0)))
-        thresh = 1.0 - np.clip(duty, 0.05, 0.95)
-        mask = np.clip((wave - thresh) / max(1.0 - thresh, 1e-4), 0.0, 1.0)
-        soft = float(params.get("softness", 0.25))
-        if soft > 0:
-            img = Image.fromarray((mask * 255.0).astype(np.uint8), "L")
-            img = img.filter(ImageFilter.GaussianBlur(max(0.5, soft * 3.0 * scale)))
-            mask = np.asarray(img, dtype=np.float32) / 255.0
-        return mask.astype(np.float32)
-
-    count = int(params.get("count", params.get("freq", 46)))
-    width = float(params.get("width_px", 15.0)) * scale
-    branch_prob = float(params.get("branch_prob", 0.4))
-    img = Image.new("L", (size, size), 0)
-    dr = ImageDraw.Draw(img)
-
-    def spine_x(y: float) -> float:
-        return size * 0.5 + size * 0.012 * math.sin(y / size * math.pi)
-
-    def draw_band(
-        x0: float, y0: float, side: int, length: float, w0: float, droop: float
-    ) -> list[tuple[float, float]]:
-        steps = 16
-        pts: list[tuple[float, float]] = []
-        widths: list[float] = []
-        phase = float(rng.uniform(0.0, 2.0 * math.pi))
-        for i in range(steps + 1):
-            t = i / steps
-            x = x0 + side * length * (t ** 0.92)
-            y = (
-                y0
-                + droop * size * 0.10 * (t ** 1.6)
-                + math.sin(t * 3.1 + phase) * size * 0.006
-            )
-            pts.append((x, y))
-            widths.append(max(1.0, w0 * ((1.0 - t) ** 0.72)))
-        left: list[tuple[float, float]] = []
-        right: list[tuple[float, float]] = []
-        for i, (x, y) in enumerate(pts):
-            if i < len(pts) - 1:
-                dx, dy = pts[i + 1][0] - x, pts[i + 1][1] - y
-            else:
-                dx, dy = x - pts[i - 1][0], y - pts[i - 1][1]
-            n = math.hypot(dx, dy) or 1.0
-            nx, ny = -dy / n, dx / n
-            left.append((x + nx * widths[i] * 0.5, y + ny * widths[i] * 0.5))
-            right.append((x - nx * widths[i] * 0.5, y - ny * widths[i] * 0.5))
-        dr.polygon(left + right[::-1], fill=255)
-        return pts
-
-    ys = np.linspace(size * 0.04, size * 0.96, max(count, 2))
-    for y0_raw in ys:
-        y0 = float(y0_raw + rng.normal(0.0, size * 0.008))
-        for side in (-1, 1):
-            if rng.random() < 0.08:
-                continue
-            length = size * float(rng.uniform(0.28, 0.44))
-            w0 = width * float(rng.uniform(0.75, 1.30))
-            pts = draw_band(spine_x(y0), y0, side, length, w0, droop=float(rng.uniform(0.5, 1.0)))
-            if rng.random() < branch_prob:
-                bx, by = pts[len(pts) // 2]
-                draw_band(
-                    bx,
-                    by,
-                    side,
-                    length * float(rng.uniform(0.35, 0.55)),
-                    w0 * 0.55,
-                    droop=float(rng.uniform(1.4, 2.1)),
-                )
-
-    soft = float(params.get("softness", 0.35))
-    if soft > 0:
-        img = img.filter(ImageFilter.GaussianBlur(max(0.5, soft * 4.0 * scale)))
-    return (np.asarray(img, dtype=np.float32) / 255.0).astype(np.float32)
+    cfg = params or {}
+    seed = int(cfg.get("seed", 1))
+    return generate_pattern("stripes", cfg, seed=seed, size=size).mask
 
 
 def gen_spots(
     params: dict[str, Any], size: int = DEFAULT_TEXTURE_SIZE, *, rosettes: bool = False
 ) -> np.ndarray:
     """Jittered-grid seamless spots or broken-ring rosettes in ``[0, 1]``."""
-    rng = np.random.default_rng(int(params.get("seed", 1)))
-    cols = int(params.get("cols", params.get("cells", 8)))
-    cols = max(cols, 2)
-    cell = size / float(cols)
-    if "radius_px" in params:
-        radius = float(params["radius_px"]) * (size / 1024.0)
-    elif "radius" in params:
-        radius = cell * float(params["radius"])
-    else:
-        radius = cell * 0.30
-    density = float(params.get("density", 0.92))
-    jitter = float(params.get("jitter", 0.5)) * 0.32
-
-    img = Image.new("L", (size, size), 0)
-    dr = ImageDraw.Draw(img)
-
-    def draw_one(cx: float, cy: float) -> None:
-        r_spot = max(1.5, radius * float(rng.uniform(0.8, 1.25)))
-        if not rosettes:
-            dr.polygon(
-                _ellipse_poly(cx, cy, r_spot, r_spot * float(rng.uniform(0.82, 1.0))),
-                fill=255,
-            )
-            return
-        dr.polygon(_ellipse_poly(cx, cy, r_spot * 0.46, r_spot * 0.46), fill=89)
-        n = int(rng.integers(5, 8))
-        a0 = float(rng.uniform(0.0, 2.0 * math.pi))
-        for j in range(n):
-            if rng.random() < 0.15:
-                continue
-            a = a0 + 2.0 * math.pi * j / n + float(rng.normal(0.0, 0.12))
-            bx = cx + 0.74 * r_spot * math.cos(a)
-            by = cy + 0.74 * r_spot * math.sin(a)
-            dr.polygon(
-                _ellipse_poly(bx, by, r_spot * 0.36, r_spot * 0.22, rot_deg=math.degrees(a) + 90.0),
-                fill=255,
-            )
-
-    for gy in range(cols):
-        for gx in range(cols):
-            if rng.random() > density:
-                continue
-            cx = (gx + 0.5) * cell + float(rng.normal(0.0, cell * jitter))
-            cy = (gy + 0.5) * cell + float(rng.normal(0.0, cell * jitter))
-            for dx in (-size, 0, size):
-                for dy in (-size, 0, size):
-                    draw_one(cx + dx, cy + dy)
-
-    soft = float(params.get("softness", 0.3))
-    if soft > 0:
-        img = img.filter(ImageFilter.GaussianBlur(max(0.5, soft * 3.0 * (size / 1024.0))))
-    return (np.asarray(img, dtype=np.float32) / 255.0).astype(np.float32)
-
-
-def _smoothstep(edge0: float | np.ndarray, edge1: float | np.ndarray, x: np.ndarray) -> np.ndarray:
-    t = np.clip((x - edge0) / np.maximum(edge1 - edge0, 1e-6), 0.0, 1.0)
-    return t * t * (3.0 - 2.0 * t)
+    cfg = params or {}
+    seed = int(cfg.get("seed", 1))
+    kind = "rosettes" if rosettes else "spots"
+    return generate_pattern(kind, cfg, seed=seed, size=size).mask
 
 
 def gen_countershade(params: dict[str, Any], atlas: UVAtlas) -> np.ndarray:
@@ -426,7 +260,7 @@ def gen_countershade(params: dict[str, Any], atlas: UVAtlas) -> np.ndarray:
     softness = float(params.get("softness", 0.35))
     ny = atlas.nrm3d[:, 1]
     # Positive ny = anterior/ventral on biped canonical frame; negative ny = dorsal
-    w = _smoothstep(-0.15 - softness * 0.3, 0.55 + softness * 0.3, ny)
+    w = smoothstep(-0.15 - softness * 0.3, 0.55 + softness * 0.3, ny)
     out = np.zeros((atlas.size, atlas.size), dtype=np.float32)
     out[atlas.valid_ys, atlas.valid_xs] = w
     if softness > 0:
@@ -441,8 +275,8 @@ def gen_saddle(params: dict[str, Any], atlas: UVAtlas) -> np.ndarray:
     softness = float(params.get("softness", 0.35))
     ny = atlas.nrm3d[:, 1]
     z = atlas.pos3d[:, 2]
-    dorsal = _smoothstep(-0.05, 0.55 + softness * 0.25, -ny)
-    height = _smoothstep(-0.12, 0.12, z)
+    dorsal = smoothstep(-0.05, 0.55 + softness * 0.25, -ny)
+    height = smoothstep(-0.12, 0.12, z)
     w = dorsal * height
     out = np.zeros((atlas.size, atlas.size), dtype=np.float32)
     out[atlas.valid_ys, atlas.valid_xs] = w
@@ -468,57 +302,57 @@ def eval_preset_marking(preset_id: str, atlas: UVAtlas, region_mask: np.ndarray)
 
     if preset_id == "marking.badger.eye_stripe":
         # Two symmetrical black bands passing from upper snout over eyes to ears
-        band = 1.0 - _smoothstep(0.014, 0.032, np.abs(x - 0.034))
-        z_gate = _smoothstep(0.64, 0.67, z) * (1.0 - _smoothstep(0.79, 0.83, z))
-        y_gate = _smoothstep(-0.06, 0.02, y)
+        band = 1.0 - smoothstep(0.014, 0.032, np.abs(x - 0.034))
+        z_gate = smoothstep(0.64, 0.67, z) * (1.0 - smoothstep(0.79, 0.83, z))
+        y_gate = smoothstep(-0.06, 0.02, y)
         w = band * z_gate * y_gate
     elif preset_id == "marking.badger.head_ground":
-        w = _smoothstep(0.60, 0.64, z)
+        w = smoothstep(0.60, 0.64, z)
     elif preset_id == "marking.badger.ventral_dark":
-        ventral_or_limb = np.maximum(_smoothstep(-0.05, 0.25, ny), _smoothstep(0.11, 0.16, x))
-        limb_low = np.maximum(ventral_or_limb, 1.0 - _smoothstep(-0.05, 0.12, z))
+        ventral_or_limb = np.maximum(smoothstep(-0.05, 0.25, ny), smoothstep(0.11, 0.16, x))
+        limb_low = np.maximum(ventral_or_limb, 1.0 - smoothstep(-0.05, 0.12, z))
         w = limb_low
     elif preset_id == "marking.bear.chest_crescent":
         # Classic moon-bear V-chevron crescent across upper pectoral chest
         v_target = 0.38 + 0.55 * x
-        chevron = 1.0 - _smoothstep(0.022, 0.052, np.abs(z - v_target))
-        width_gate = 1.0 - _smoothstep(0.095, 0.135, x)
-        front_gate = _smoothstep(0.02, 0.08, y) * _smoothstep(0.10, 0.35, ny)
+        chevron = 1.0 - smoothstep(0.022, 0.052, np.abs(z - v_target))
+        width_gate = 1.0 - smoothstep(0.095, 0.135, x)
+        front_gate = smoothstep(0.02, 0.08, y) * smoothstep(0.10, 0.35, ny)
         w = chevron * width_gate * front_gate
     elif preset_id == "marking.bear.muzzle_tan":
-        w = (1.0 - _smoothstep(0.025, 0.055, x)) * _smoothstep(0.04, 0.09, y) * (
-            1.0 - _smoothstep(0.70, 0.73, z)
+        w = (1.0 - smoothstep(0.025, 0.055, x)) * smoothstep(0.04, 0.09, y) * (
+            1.0 - smoothstep(0.70, 0.73, z)
         )
     elif preset_id == "marking.fennec.tear_stripe":
-        line = 1.0 - _smoothstep(0.005, 0.013, np.abs(x - 0.020))
-        z_gate = _smoothstep(0.65, 0.67, z) * (1.0 - _smoothstep(0.71, 0.725, z))
-        w = line * z_gate * _smoothstep(0.04, 0.08, y)
+        line = 1.0 - smoothstep(0.005, 0.013, np.abs(x - 0.020))
+        z_gate = smoothstep(0.65, 0.67, z) * (1.0 - smoothstep(0.71, 0.725, z))
+        w = line * z_gate * smoothstep(0.04, 0.08, y)
     elif preset_id == "marking.saint_bernard.face_mask":
         # Dark orbital mask sparing central white nasal blaze
-        orbital = _smoothstep(0.016, 0.028, x) * _smoothstep(0.66, 0.69, z)
-        ear_back = _smoothstep(0.05, 0.08, x) * _smoothstep(0.68, 0.72, z)
+        orbital = smoothstep(0.016, 0.028, x) * smoothstep(0.66, 0.69, z)
+        ear_back = smoothstep(0.05, 0.08, x) * smoothstep(0.68, 0.72, z)
         w = np.maximum(orbital, ear_back)
     elif preset_id == "marking.saint_bernard.mantle_white":
         # White ruff collar, chest, belly, hands/feet/forelimbs
-        chest = _smoothstep(0.05, 0.30, ny)
-        collar = _smoothstep(0.50, 0.55, z) * (1.0 - _smoothstep(0.62, 0.66, z))
-        distal = np.maximum(_smoothstep(0.22, 0.32, x), 1.0 - _smoothstep(-0.35, -0.20, z))
+        chest = smoothstep(0.05, 0.30, ny)
+        collar = smoothstep(0.50, 0.55, z) * (1.0 - smoothstep(0.62, 0.66, z))
+        distal = np.maximum(smoothstep(0.22, 0.32, x), 1.0 - smoothstep(-0.35, -0.20, z))
         w = np.maximum(np.maximum(chest, collar), distal)
     elif preset_id == "marking.equine.blaze":
-        blaze = 1.0 - _smoothstep(0.012, 0.024, x)
-        z_gate = _smoothstep(0.63, 0.65, z) * (1.0 - _smoothstep(0.76, 0.79, z))
-        w = blaze * z_gate * _smoothstep(0.03, 0.07, y)
+        blaze = 1.0 - smoothstep(0.012, 0.024, x)
+        z_gate = smoothstep(0.63, 0.65, z) * (1.0 - smoothstep(0.76, 0.79, z))
+        w = blaze * z_gate * smoothstep(0.03, 0.07, y)
     elif preset_id == "marking.equine.socks":
-        low_legs = 1.0 - _smoothstep(-0.42, -0.34, z)
-        fore_wrists = _smoothstep(0.28, 0.35, x) * (1.0 - _smoothstep(0.22, 0.28, z))
+        low_legs = 1.0 - smoothstep(-0.42, -0.34, z)
+        fore_wrists = smoothstep(0.28, 0.35, x) * (1.0 - smoothstep(0.22, 0.28, z))
         w = np.maximum(low_legs, fore_wrists)
     elif preset_id == "marking.avian.throat_patch":
-        gorget = (1.0 - _smoothstep(0.025, 0.050, np.abs(z - 0.50))) * (
-            1.0 - _smoothstep(0.065, 0.095, x)
+        gorget = (1.0 - smoothstep(0.025, 0.050, np.abs(z - 0.50))) * (
+            1.0 - smoothstep(0.065, 0.095, x)
         )
-        w = gorget * _smoothstep(0.01, 0.06, y)
+        w = gorget * smoothstep(0.01, 0.06, y)
     elif preset_id == "marking.serval.ear_back_bar":
-        w = _smoothstep(0.715, 0.722, z) * (1.0 - _smoothstep(0.734, 0.740, z))
+        w = smoothstep(0.715, 0.722, z) * (1.0 - smoothstep(0.734, 0.740, z))
 
     out = np.zeros((atlas.size, atlas.size), dtype=np.float32)
     out[atlas.valid_ys, atlas.valid_xs] = np.clip(w, 0.0, 1.0)
@@ -566,24 +400,24 @@ def eval_decal_stamp(
             # Tapered claw/blade slash along local U axis with subtle jaggedness
             along = np.clip(1.0 - np.abs(lu), 0.0, 1.0)
             wiggle = 0.12 * np.sin(lu * 9.0)
-            across = 1.0 - _smoothstep(0.18 * along, 0.48 * along + 0.05, np.abs(lv - wiggle))
-            slash1 = across * _smoothstep(0.0, 0.18, along)
+            across = 1.0 - smoothstep(0.18 * along, 0.48 * along + 0.05, np.abs(lv - wiggle))
+            slash1 = across * smoothstep(0.0, 0.18, along)
             if "claw" in tex_id:
                 slash2 = (
-                    1.0 - _smoothstep(0.15 * along, 0.42 * along + 0.04, np.abs(lv - 0.55 - wiggle))
-                ) * _smoothstep(0.05, 0.22, along)
+                    1.0 - smoothstep(0.15 * along, 0.42 * along + 0.04, np.abs(lv - 0.55 - wiggle))
+                ) * smoothstep(0.05, 0.22, along)
                 slash3 = (
-                    1.0 - _smoothstep(0.15 * along, 0.42 * along + 0.04, np.abs(lv + 0.55 - wiggle))
-                ) * _smoothstep(0.05, 0.22, along)
+                    1.0 - smoothstep(0.15 * along, 0.42 * along + 0.04, np.abs(lv + 0.55 - wiggle))
+                ) * smoothstep(0.05, 0.22, along)
                 stamp = np.maximum(slash1, np.maximum(slash2, slash3))
             else:
                 stamp = slash1
         else:
             # Clan/tattoo emblem: bold ring + inner chevron
             r = np.sqrt(lu * lu + lv * lv)
-            ring = (1.0 - _smoothstep(0.72, 0.95, r)) * _smoothstep(0.45, 0.62, r)
-            chev = (1.0 - _smoothstep(0.12, 0.25, np.abs(lv - 0.45 * np.abs(lu)))) * (
-                1.0 - _smoothstep(0.55, 0.72, r)
+            ring = (1.0 - smoothstep(0.72, 0.95, r)) * smoothstep(0.45, 0.62, r)
+            chev = (1.0 - smoothstep(0.12, 0.25, np.abs(lv - 0.45 * np.abs(lu)))) * (
+                1.0 - smoothstep(0.55, 0.72, r)
             )
             stamp = np.maximum(ring, chev)
         out = np.maximum(out, stamp)
@@ -719,7 +553,7 @@ def generate_eye_texture_png(
 
     canvas = np.broadcast_to(sclera, (size, size, 3)).copy()
     iris_r = 0.52
-    iris_mask = 1.0 - _smoothstep(iris_r - 0.05, iris_r + 0.03, r)
+    iris_mask = 1.0 - smoothstep(iris_r - 0.05, iris_r + 0.03, r)
     fibres = 0.5 + 0.5 * np.sin(theta * 32.0 + 2.5 * np.sin(r * 12.0))
     radial_t = np.clip(r / iris_r, 0.0, 1.0)
     iris_col = (
@@ -727,7 +561,7 @@ def generate_eye_texture_png(
         + iris_rgb[None, None, :] * radial_t[..., None]
     )
     iris_col = iris_col * (0.85 + 0.25 * fibres[..., None])
-    limbal = _smoothstep(iris_r - 0.14, iris_r - 0.02, r) * iris_mask
+    limbal = smoothstep(iris_r - 0.14, iris_r - 0.02, r) * iris_mask
     iris_col = iris_col * (1.0 - 0.75 * limbal[..., None]) + limbal_rgb[None, None, :] * (
         0.75 * limbal[..., None]
     )
@@ -739,7 +573,7 @@ def generate_eye_texture_png(
         pr = np.sqrt((du / 0.34) ** 2 + (dv / 0.11) ** 2)
     else:
         pr = r / 0.21
-    pupil_mask = (1.0 - _smoothstep(0.85, 1.08, pr)) * iris_mask
+    pupil_mask = (1.0 - smoothstep(0.85, 1.08, pr)) * iris_mask
     pupil_rgb = np.array([0.02, 0.02, 0.025], dtype=np.float32)
     canvas = canvas * (1.0 - pupil_mask[..., None]) + pupil_rgb[None, None, :] * pupil_mask[..., None]
 
