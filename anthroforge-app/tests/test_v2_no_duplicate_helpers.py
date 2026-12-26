@@ -177,6 +177,12 @@ FOUR_STMT_ALLOWLIST: frozenset[frozenset[tuple[str, str]]] = frozenset(
         ),
         frozenset(
             {
+                ("anthroforge-v2/fur-craft/a4-clumps/work/build_clumps.py", "export_stl"),
+                ("anthroforge-v2/model-craft/b11-handsfeet/work/build_hands_feet.py", "export_stl"),
+            }
+        ),
+        frozenset(
+            {
                 ("anthroforge-v2/model-craft/b15-clothing/scripts/measure_hyper2.py", "vert_normals"),
                 ("anthroforge-v2/model-craft/b15-clothing/scripts/measure_pokethrough.py", "vert_normals"),
                 ("anthroforge-v2/model-craft/b15-clothing/scripts/method_c.py", "vert_normals"),
