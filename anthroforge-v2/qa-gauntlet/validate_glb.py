@@ -411,7 +411,9 @@ def _get_hm08_trimmed_reference(base_id):
     return _HM08_TRIMMED_REF_CACHE[base_id]
 
 
-def _audit_welded_mesh(pos, tris_idx, label=None, tol=1e-5, is_combined_avatar=False):
+def _audit_welded_mesh(
+    pos, tris_idx, label=None, tol=1e-5, is_combined_avatar=False, asset_base_id=None
+):
     """Weld coincident finite positions and audit bloat, manifoldness, and
     exterior dihedral folds (dot < 0.01)."""
     n_raw = len(pos)
@@ -473,8 +475,15 @@ def _audit_welded_mesh(pos, tris_idx, label=None, tol=1e-5, is_combined_avatar=F
                     "exterior_folds_below_0.01": int((f_dots < 0.0).sum()),
                 }
         n_f0 = len(f0_id)
-        if (
+        is_hm08_trimmed_label = (
             str(label) in ("makehuman_hm08__body", "makehuman_hm08_masculine__body")
+            or (
+                str(label) == "body"
+                and str(asset_base_id or "") in ("makehuman_hm08", "makehuman_hm08_masculine")
+            )
+        )
+        if (
+            is_hm08_trimmed_label
             and 0 < n_weld < body_end
             and len(tris_idx) < n_f0
         ):
@@ -1213,8 +1222,13 @@ def validate(path, role="avatar", reference=None, strict_character=False):
             m_pos = np.concatenate(mesh_pos_parts, axis=0)
             m_tris = (np.concatenate(mesh_tri_parts, axis=0)
                       if mesh_tri_parts else np.empty((0, 3), dtype=np.int64))
+            asset_base_id = (gltf.get("asset", {}).get("extras") or {}).get("base_id")
             w_rep = _audit_welded_mesh(
-                m_pos, m_tris, label=label, is_combined_avatar=is_combined_avatar
+                m_pos,
+                m_tris,
+                label=label,
+                is_combined_avatar=is_combined_avatar,
+                asset_base_id=asset_base_id,
             )
             total_welded_verts += w_rep["welded_vertices"]
             is_attached_modular_part = (
@@ -1229,9 +1243,16 @@ def validate(path, role="avatar", reference=None, strict_character=False):
                 or (is_combined_avatar and "__" in str(label))
                 or ("__" in str(label) and not str(label).endswith("__body"))
             )
-            is_trimmed_hm08_body = str(label) in (
-                "makehuman_hm08__body",
-                "makehuman_hm08_masculine__body",
+            is_trimmed_hm08_body = (
+                str(label) in (
+                    "makehuman_hm08__body",
+                    "makehuman_hm08_masculine__body",
+                )
+                or (
+                    str(label) == "body"
+                    and str(asset_base_id or "") in ("makehuman_hm08", "makehuman_hm08_masculine")
+                    and len(m_tris) < 26756
+                )
             )
             if not is_sharp_subpart:
                 if not is_trimmed_hm08_body:

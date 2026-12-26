@@ -3629,6 +3629,7 @@ def write_glb(
         return tex_idx
 
     gltf_materials: list[dict[str, Any]] = []
+    resolved_body_base_color: list[float] | None = None
     if materials:
         for m_i, m_in in enumerate(materials):
             m_copy = copy.deepcopy(m_in)
@@ -3641,6 +3642,13 @@ def write_glb(
             mr_png = m_copy.pop("_metallic_roughness_png", None)
             nrm_png = m_copy.pop("_normal_png", None)
             nrm_scale = m_copy.pop("_normal_scale", 1.0)
+            resolved_bcf = m_copy.pop("_resolved_base_color_factor", None)
+            if m_i == 0 and resolved_bcf is not None:
+                bcf_vals = [float(x) for x in resolved_bcf]
+                if len(bcf_vals) == 3:
+                    bcf_vals.append(1.0)
+                if len(bcf_vals) >= 4:
+                    resolved_body_base_color = bcf_vals[:4]
 
             if base_png is not None:
                 t_idx = _embed_png_texture(base_png, f"{m_name}_baseColor")
@@ -3730,22 +3738,81 @@ def write_glb(
 
     meshes: list[dict[str, Any]] = [body_mesh_entry]
 
-    # Attached modular part meshes (each part primitive becomes a named skinned mesh object)
-    # Give extra_primitives a dedicated untextured vertex-color PBR material when custom
-    # body materials are present so parts never inherit the body's skin texture or sheen
-    # (which also avoids Blender 4.0.2's KHR_materials_sheen mutation bug on COLOR_0 meshes).
-    extra_mat_idx = 0
-    if extra_primitives and materials:
-        extra_mat_idx = len(gltf_materials)
+    # Attached modular part meshes (each part primitive becomes a named skinned mesh object).
+    # Resolve deduplicated per-material glTF entries so authored part PBR (baseColorFactor,
+    # metallicFactor, roughnessFactor, doubleSided) is preserved, primitives without COLOR_0
+    # or authored baseColorFactor fall back to the resolved body base color, and COLOR_0
+    # primitives never receive KHR_materials_sheen (Blender 4.0.2 safety guardrail).
+    if resolved_body_base_color is None:
+        body_pbr = (gltf_materials[0].get("pbrMetallicRoughness") or {}) if gltf_materials else {}
+        body_bcf = body_pbr.get("baseColorFactor")
+        if (
+            isinstance(body_bcf, (list, tuple))
+            and len(body_bcf) >= 3
+            and not (
+                "baseColorTexture" in body_pbr
+                and all(abs(float(c) - 1.0) < 1e-6 for c in body_bcf[:3])
+            )
+        ):
+            resolved_body_base_color = [
+                float(body_bcf[0]),
+                float(body_bcf[1]),
+                float(body_bcf[2]),
+                float(body_bcf[3]) if len(body_bcf) >= 4 else 1.0,
+            ]
+        else:
+            resolved_body_base_color = [0.62, 0.58, 0.55, 1.0]
+
+    extra_mat_cache: dict[tuple[Any, ...], int] = {}
+
+    def _resolve_extra_prim_material(ep: dict[str, Any]) -> int:
+        ep_mat = ep.get("material")
+        if isinstance(ep_mat, int) and 0 <= ep_mat < len(gltf_materials):
+            return ep_mat
+        has_colors = ep.get("colors") is not None
+        mat_dict = ep_mat if isinstance(ep_mat, dict) else {}
+        pbr_in = mat_dict.get("pbrMetallicRoughness") or {}
+        raw_bcf = pbr_in.get("baseColorFactor")
+        if raw_bcf is not None and len(raw_bcf) >= 3:
+            bcf = [
+                float(raw_bcf[0]),
+                float(raw_bcf[1]),
+                float(raw_bcf[2]),
+                float(raw_bcf[3]) if len(raw_bcf) >= 4 else 1.0,
+            ]
+        elif has_colors:
+            bcf = [1.0, 1.0, 1.0, 1.0]
+        else:
+            bcf = list(resolved_body_base_color)
+        metallic = float(pbr_in.get("metallicFactor", 0.0))
+        roughness = float(pbr_in.get("roughnessFactor", 0.82))
+        double_sided = bool(mat_dict.get("doubleSided", False))
+        mat_name = str(
+            mat_dict.get("name")
+            or ("parts_vertex_color" if has_colors else "parts_body_fallback")
+        )
+        key = (
+            mat_name,
+            tuple(round(c, 6) for c in bcf),
+            round(metallic, 6),
+            round(roughness, 6),
+            double_sided,
+        )
+        cached_idx = extra_mat_cache.get(key)
+        if cached_idx is not None:
+            return cached_idx
+        new_idx = len(gltf_materials)
         gltf_materials.append({
-            "name": "parts_vertex_color",
+            "name": mat_name,
             "pbrMetallicRoughness": {
-                "baseColorFactor": [1.0, 1.0, 1.0, 1.0],
-                "metallicFactor": 0.0,
-                "roughnessFactor": 0.82,
+                "baseColorFactor": bcf,
+                "metallicFactor": metallic,
+                "roughnessFactor": roughness,
             },
-            "doubleSided": False,
+            "doubleSided": double_sided,
         })
+        extra_mat_cache[key] = new_idx
+        return new_idx
 
     extra_mesh_indices: list[tuple[str, int, bool]] = []
     for ep in extra_primitives or []:
@@ -3768,6 +3835,7 @@ def write_glb(
                 0.0,
                 1.0,
             ).astype(np.float32)
+        ep_mat_idx = _resolve_extra_prim_material(ep)
         ep_prep = _validate_and_prepare_prim(
             {
                 "positions": ep["positions"],
@@ -3777,7 +3845,7 @@ def write_glb(
                 "joints_0": ep.get("joints_0") if ep_skinned else None,
                 "weights_0": ep.get("weights_0") if ep_skinned else None,
                 "morph_targets": ep.get("morph_targets"),
-                "material": extra_mat_idx,
+                "material": ep_mat_idx,
                 "convert_frame1": False,
             }
         )

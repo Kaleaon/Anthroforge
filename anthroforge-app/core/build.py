@@ -74,7 +74,7 @@ from .geometry import (
     write_glb,
 )
 from .markings import bake_character_surface_maps, generate_eye_texture_png
-from .materials import MaterialRegistry, is_hex_color
+from .materials import MaterialRegistry, is_hex_color, srgb_hex_to_linear
 from .print_stl import build_print_stl, load_glb_meshes
 from .rig import (
     CONTRACT_BONES,
@@ -82,6 +82,7 @@ from .rig import (
     RigSpec,
     assemble_part_primitives,
     clean_nondegenerate_triangles,
+    compute_host_limb_trim_mask,
     compute_seam_unified_weights,
     frame1_delta_to_gltf_yup,
     frame1_to_gltf_yup,
@@ -751,6 +752,7 @@ def _build_pbr_primitives_and_materials(
     joints_0: np.ndarray | None = None,
     weights_0: np.ndarray | None = None,
     morph_targets: list[dict[str, Any]] | None = None,
+    host_trim_mask: np.ndarray | None = None,
 ) -> tuple[list[dict], list[dict], list[str], list[str], int]:
     """Assemble UV-split primitives, calibrated PBR material specs, and embedded PNG maps."""
     assert library.materials is not None
@@ -807,6 +809,9 @@ def _build_pbr_primitives_and_materials(
         metallic_roughness_png=baked.metallic_roughness_png,
         normal_png=baked.normal_png,
     )
+    if is_hex_color(baked.base_color_srgb_hex):
+        r_lin, g_lin, b_lin = srgb_hex_to_linear(baked.base_color_srgb_hex)
+        skin_spec["_resolved_base_color_factor"] = [float(r_lin), float(g_lin), float(b_lin), 1.0]
 
     primitives: list[dict] = []
     materials_out: list[dict] = [skin_spec]
@@ -816,9 +821,13 @@ def _build_pbr_primitives_and_materials(
 
     if "body" in base.face_group_names:
         body_mask = base.face_group_mask("body")
+        body_cache_tag: str | None = "body"
+        if host_trim_mask is not None:
+            body_mask = body_mask & host_trim_mask
+            body_cache_tag = None
         b_pos, b_nrm, b_tris, b_uv_tris, b_used = _extract_group_submesh(
             prim_positions, canonical_normals, export_triangles, export_uv_triangles, body_mask,
-            cache_tag="body",
+            cache_tag=body_cache_tag,
         )
         primitives.append(
             {
@@ -969,17 +978,35 @@ def _build_pbr_primitives_and_materials(
                     }
                 )
     else:
-        primitives.append(
-            {
-                "positions": prim_positions,
-                "normals": canonical_normals,
-                "triangles": export_triangles,
-                "uvs": base.uvs,
-                "uv_triangles": export_uv_triangles,
-                "material": 0,
-                **_slice_prim_extras(None),
-            }
-        )
+        if host_trim_mask is not None:
+            b_pos, b_nrm, b_tris, b_uv_tris, b_used = _extract_group_submesh(
+                prim_positions, canonical_normals, export_triangles, export_uv_triangles, host_trim_mask,
+                cache_tag=None,
+            )
+            primitives.append(
+                {
+                    "positions": b_pos,
+                    "normals": b_nrm,
+                    "triangles": b_tris,
+                    "uvs": base.uvs,
+                    "uv_triangles": b_uv_tris,
+                    "vertex_map": b_used,
+                    "material": 0,
+                    **_slice_prim_extras(b_used),
+                }
+            )
+        else:
+            primitives.append(
+                {
+                    "positions": prim_positions,
+                    "normals": canonical_normals,
+                    "triangles": export_triangles,
+                    "uvs": base.uvs,
+                    "uv_triangles": export_uv_triangles,
+                    "material": 0,
+                    **_slice_prim_extras(None),
+                }
+            )
 
     return primitives, materials_out, material_ids, baked.layer_ids, embedded_tex_count
 
@@ -1693,6 +1720,10 @@ def build_character(
         glb_morph_targets = None
         glb_morph_weights = None
 
+    host_trim_mask = compute_host_limb_trim_mask(
+        base.triangles, joints_0, weights_0, assembled_parts
+    )
+
     export_report: dict | None = None
     material_ids: list[str] = []
     marking_layers: list[str] = []
@@ -1719,6 +1750,7 @@ def build_character(
                         joints_0=joints_0,
                         weights_0=weights_0,
                         morph_targets=prim_morph_targets,
+                        host_trim_mask=host_trim_mask,
                     )
                 )
                 glb = write_glb(
@@ -1737,13 +1769,21 @@ def build_character(
                     convert_frame1=False,
                 )
             else:
+                trimmed_tris = (
+                    base.triangles[host_trim_mask] if host_trim_mask is not None else base.triangles
+                )
+                trimmed_uv_tris = (
+                    base.uv_triangles[host_trim_mask]
+                    if host_trim_mask is not None
+                    else base.uv_triangles
+                )
                 glb = write_glb(
                     out_path,
                     export_pos_yup,
-                    base.triangles,
+                    trimmed_tris,
                     normals=canonical_normals,
                     uvs=base.uvs,
-                    uv_triangles=base.uv_triangles,
+                    uv_triangles=trimmed_uv_tris,
                     skin=skin_dict,
                     morph_targets=glb_morph_targets,
                     morph_weights=glb_morph_weights,
@@ -1759,7 +1799,10 @@ def build_character(
                 base.triangles,
                 face_cross=body_def_cross_yup if export_pos_yup is pos_yup else None,
             )
-            export_tris = clean_nondegenerate_triangles(export_pos_yup, base.triangles)
+            tris_in = (
+                base.triangles[host_trim_mask] if host_trim_mask is not None else base.triangles
+            )
+            export_tris = clean_nondegenerate_triangles(export_pos_yup, tris_in)
             glb = write_glb(
                 out_path,
                 export_pos_yup,

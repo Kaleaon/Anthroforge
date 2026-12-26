@@ -658,6 +658,7 @@ def load_glb_primitives(path: str | Path) -> list[dict[str, Any]]:
             walk(ni, np.eye(4, dtype=np.float64))
 
     skins = gltf.get("skins", [])
+    gltf_materials = gltf.get("materials", [])
     out: list[dict[str, Any]] = []
     for ni, node in enumerate(nodes):
         if "mesh" not in node:
@@ -693,6 +694,31 @@ def load_glb_primitives(path: str | Path) -> list[dict[str, Any]]:
                     c_raw = np.hstack([c_raw, np.ones((len(c_raw), 1), dtype=np.float32)])
                 colors = c_raw
 
+            uvs = None
+            if "TEXCOORD_0" in attrs:
+                uvs = _read_glb_accessor(gltf, blob, attrs["TEXCOORD_0"]).astype(np.float32)
+
+            material: Optional[dict[str, Any]] = None
+            mat_idx = prim.get("material")
+            if isinstance(mat_idx, int) and 0 <= mat_idx < len(gltf_materials):
+                raw_mat = gltf_materials[mat_idx]
+                pbr_raw = raw_mat.get("pbrMetallicRoughness") or {}
+                pbr_out: dict[str, Any] = {}
+                if pbr_raw.get("baseColorFactor") is not None:
+                    bcf = [float(x) for x in pbr_raw["baseColorFactor"]]
+                    if len(bcf) == 3:
+                        bcf.append(1.0)
+                    pbr_out["baseColorFactor"] = bcf[:4]
+                if pbr_raw.get("metallicFactor") is not None:
+                    pbr_out["metallicFactor"] = float(pbr_raw["metallicFactor"])
+                if pbr_raw.get("roughnessFactor") is not None:
+                    pbr_out["roughnessFactor"] = float(pbr_raw["roughnessFactor"])
+                material = {
+                    "name": str(raw_mat.get("name") or f"part_mat_{mat_idx}"),
+                    "pbrMetallicRoughness": pbr_out,
+                    "doubleSided": bool(raw_mat.get("doubleSided", False)),
+                }
+
             joints_raw = None
             weights_raw = None
             if "JOINTS_0" in attrs and "WEIGHTS_0" in attrs and skin_joint_names:
@@ -706,7 +732,9 @@ def load_glb_primitives(path: str | Path) -> list[dict[str, Any]]:
                 "mesh_name": mesh.get("name") or node.get("name") or f"mesh_{ni}",
                 "positions": wpos,
                 "triangles": tris,
+                "uvs": uvs,
                 "colors": colors,
+                "material": material,
                 "joints_raw": joints_raw,
                 "weights_raw": weights_raw,
                 "skin_joint_names": skin_joint_names,
@@ -873,17 +901,83 @@ def assemble_part_primitives(
                     pos, rig, allowed_bones=skin_bones or BODY_SOMATIC_BONES
                 )
 
+            p_mat = p.get("material")
+            mat_copy: Optional[dict[str, Any]] = None
+            if isinstance(p_mat, dict):
+                mat_copy = {
+                    "name": p_mat.get("name"),
+                    "pbrMetallicRoughness": dict(p_mat.get("pbrMetallicRoughness") or {}),
+                    "doubleSided": bool(p_mat.get("doubleSided", False)),
+                }
+
             assembled.append({
                 "name": f"{part_id}__{p['node_name']}",
                 "part_id": part_id,
                 "slot": slot,
                 "positions": pos.astype(np.float32),
                 "triangles": tris,
+                "uvs": p.get("uvs"),
                 "colors": p["colors"],
+                "material": mat_copy,
                 "joints_0": j0,
                 "weights_0": w0,
             })
     return assembled
+
+
+def trimmed_bones_for_parts(
+    assembled_parts: Sequence[dict[str, Any]],
+) -> set[str]:
+    """Return the set of canonical 36-bone names whose host body triangles should be trimmed."""
+    trim_bones: set[str] = set()
+    for entry in assembled_parts or ():
+        pid = str(entry.get("part") or entry.get("part_id") or "")
+        slot = str(entry.get("slot") or "")
+        if pid in ("legs_digitigrade_l", "legs_digitigrade_r"):
+            is_left = slot.endswith(".L") or (not slot.endswith(".R") and pid == "legs_digitigrade_l")
+            if is_left:
+                trim_bones.update(("Hip_L", "Knee_L", "Ankle_L", "Foot_L"))
+            else:
+                trim_bones.update(("Hip_R", "Knee_R", "Ankle_R", "Foot_R"))
+        elif pid in ("paw_foot_digi_r", "paw_foot_digi_l"):
+            is_left = slot.endswith(".L") or (not slot.endswith(".R") and pid == "paw_foot_digi_l")
+            if is_left:
+                trim_bones.update(("Ankle_L", "Foot_L"))
+            else:
+                trim_bones.update(("Ankle_R", "Foot_R"))
+        elif pid in ("paw_hand_r", "paw_hand_l"):
+            is_left = slot.endswith(".L") or (not slot.endswith(".R") and pid == "paw_hand_l")
+            trim_bones.add("Wrist_L" if is_left else "Wrist_R")
+    return trim_bones
+
+
+def compute_host_limb_trim_mask(
+    triangles: np.ndarray,
+    joints_0: np.ndarray,
+    weights_0: np.ndarray,
+    assembled_parts: Sequence[dict[str, Any]],
+    *,
+    weight_threshold: float = 0.5,
+) -> Optional[np.ndarray]:
+    """Compute a boolean keep mask over host triangles by skin-weight ownership of replaced limb bones.
+
+    Returns ``None`` when no limb-replacing parts are equipped or no triangles are trimmed.
+    """
+    trim_bones = trimmed_bones_for_parts(assembled_parts)
+    if not trim_bones or len(triangles) == 0:
+        return None
+    bidx = np.array([BONE_INDEX[b] for b in trim_bones if b in BONE_INDEX], dtype=np.int64)
+    if len(bidx) == 0:
+        return None
+    j_arr = np.asarray(joints_0, dtype=np.int64)
+    w_arr = np.asarray(weights_0, dtype=np.float64)
+    trim_weight = np.where(np.isin(j_arr, bidx), w_arr, 0.0).sum(axis=1)
+    keep_vert = trim_weight < float(weight_threshold)
+    tris = np.asarray(triangles, dtype=np.int64)
+    face_keep = keep_vert[tris[:, 0]] & keep_vert[tris[:, 1]] & keep_vert[tris[:, 2]]
+    if bool(face_keep.all()):
+        return None
+    return face_keep
 
 
 def trim_body_for_anthro_head(
