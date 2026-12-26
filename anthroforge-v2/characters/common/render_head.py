@@ -23,7 +23,7 @@ import numpy as np
 _V2 = str(Path(__file__).resolve().parents[2])
 if _V2 not in sys.path:
     sys.path.insert(0, _V2)
-from v2_common.blender_scene import clay  # noqa: E402
+from v2_common.blender_scene import clay, point_camera  # noqa: E402
 
 
 def render_head(glb, outdir):
@@ -129,13 +129,6 @@ def render_head(glb, outdir):
                           cz + np.abs(cy) / math.tan(fov_v / 2))
         return float(need.max()) * 1.05
 
-    def point_cam(loc, target):
-        cam.location = loc
-        d = np.array(target, float) - np.array(loc, float)
-        cam.rotation_euler = (
-            math.atan2(d[2], math.hypot(d[0], d[1])) + math.pi / 2,
-            0, math.atan2(d[1], d[0]) - math.pi / 2)
-
     views = {
         "front": np.array([0.0, 1.0, 0.10]),
         "threequarter": np.array([0.55, 0.80, 0.24]),
@@ -144,7 +137,7 @@ def render_head(glb, outdir):
     outputs = {}
     for tag, dirv in views.items():
         dirv = dirv / np.linalg.norm(dirv)
-        point_cam(tuple(centre + dirv * fit_dist(dirv)), tuple(centre))
+        point_camera(cam, tuple(centre + dirv * fit_dist(dirv)), tuple(centre))
         out_path = OUT / f"head_{tag}.png"
         sc.render.filepath = str(out_path)
         bpy.ops.render.render(write_still=True)

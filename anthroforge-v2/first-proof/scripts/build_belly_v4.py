@@ -73,6 +73,7 @@ from body_machinery import (  # noqa: E402
     girth_ellipse,
     load_mpfb_base_obj,
     neck_base,
+    repair_attenuated,
     slope_limit_iter,
     torso_cylindrical as torso_params,
     tri_closest,
@@ -393,29 +394,6 @@ torso_edges = np.array([e for e in edges_all
                         if (W[e[0]] > 0.003 or B[e[0]] > 0.003)
                         and (W[e[1]] > 0.003 or B[e[1]] > 0.003)])
 KAPPA = 0.55
-def repair(A_raw, max_rounds=60):
-    att = np.ones(len(A_raw))
-    Av = A_raw.copy()
-    for rnd in range(max_rounds):
-        D = D1 + Av
-        if flips_t(D, "raw")[0] == 0 and flips_t(D, "macro")[0] == 0:
-            return Av, att, True, rnd
-        bad = np.zeros(len(Ft), bool)
-        for k in BASES:
-            nn = face_normals(BASES[k] + D, Ft)
-            dots = np.einsum("ij,ij->i", n0_all[k], nn)
-            bad |= dots < 0.01
-        bad_verts = np.unique(Ft[bad])
-        ring = np.unique(np.concatenate([nbrs[v] for v in bad_verts]))
-        att[bad_verts] *= 0.82
-        att[ring] *= 0.94
-        att = np.where((W > 0.003) | (B > 0.003),
-                       0.65 * att + 0.35 * (Lop @ att), att)
-        att = np.clip(att, 0.10, 1.0)
-        Av = att[:, None] * A_raw
-    D = D1 + Av
-    ok = flips_t(D, "raw")[0] == 0 and flips_t(D, "macro")[0] == 0
-    return Av, att, ok, max_rounds
 
 shipped_scale = None
 for s_try in (1.0, 0.85, 0.7, 0.55):
@@ -427,7 +405,18 @@ for s_try in (1.0, 0.85, 0.7, 0.55):
         A_raw = A_raw + 0.35 * gate[:, None] * (sm - A_raw)
     A_raw, lim_it = slope_limit_iter(A_raw, torso_edges, mh_pos, kappa=KAPPA, max_iters=80)
     pre = (flips_t(D1 + A_raw, "raw")[0], flips_t(D1 + A_raw, "macro")[0])
-    A_fin, att, converged, rounds = repair(A_raw)
+    A_fin, att, converged, rounds = repair_attenuated(
+        D1,
+        A_raw,
+        list(BASES.values()),
+        Ft,
+        nbrs,
+        Lop,
+        (W > 0.003) | (B > 0.003),
+        max_rounds=60,
+        smooth_passes=1,
+        smooth_blend=0.35,
+    )
     print(f"dist scale {s_try}: limiter {lim_it} it, pre-repair flips "
           f"raw/macro {pre}, repair converged {converged} in {rounds} "
           f"rounds, att min {att.min():.2f}")
