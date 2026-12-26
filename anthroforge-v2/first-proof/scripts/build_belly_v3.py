@@ -68,6 +68,7 @@ from body_machinery import (  # noqa: E402
     axis_at,
     compute_axis,
     load_mpfb_base_obj,
+    repair_attenuated,
     slope_limit_iter,
     torso_cylindrical as torso_params,
     tri_closest,
@@ -234,32 +235,6 @@ def volume_solve(Ds, lo_b, hi_b):
     Ds2[:, :2] += (comp * comp_w)[:, None] * er
     return Ds2, comp, True
 
-def repair(Ds_raw, max_rounds=60):
-    """Attenuation fold repair (v2's method): turn the sag DOWN locally
-    where faces flip; direction preserved. Gentler att diffusion than
-    v2 (1 pass, 0.35 blend) so a long repair stays local."""
-    att = np.ones(len(Ds_raw))
-    Ds = Ds_raw.copy()
-    for rnd in range(max_rounds):
-        D = D1 + Ds
-        if flips(D, "raw")[0] == 0 and flips(D, "macro")[0] == 0:
-            return Ds, att, True, rnd
-        bad = np.zeros(len(Fb), bool)
-        for k, p in BASES.items():
-            nn = face_normals(p + D, Fb)
-            dots = np.einsum("ij,ij->i", n0_all[k], nn)
-            bad |= dots < 0.01
-        bad_verts = np.unique(Fb[bad])
-        ring = np.unique(np.concatenate([nbrs[v] for v in bad_verts]))
-        att[bad_verts] *= 0.82
-        att[ring] *= 0.94
-        att = np.where(mask > 0.003, 0.65 * att + 0.35 * (Lop @ att), att)
-        att = np.clip(att, 0.10, 1.0)
-        Ds = att[:, None] * Ds_raw
-    D = D1 + Ds
-    ok = flips(D, "raw")[0] == 0 and flips(D, "macro")[0] == 0
-    return Ds, att, ok, max_rounds
-
 # ------------------------------------------------- build -> repair, drape bisect
 drape_factor = None
 for s_try in (1.0, 0.8, 0.65, 0.5):
@@ -271,7 +246,18 @@ for s_try in (1.0, 0.8, 0.65, 0.5):
     Dsag, lim_it = slope_limit_iter(Dsag, be, mh_pos, kappa=KAPPA, max_iters=80)
     Dsag, comp, solved = volume_solve(Dsag, -0.02, 0.05)
     pre = (flips(D1 + Dsag, "raw")[0], flips(D1 + Dsag, "macro")[0])
-    Dsag, att, converged, rounds = repair(Dsag)
+    Dsag, att, converged, rounds = repair_attenuated(
+        D1,
+        Dsag,
+        list(BASES.values()),
+        Fb,
+        nbrs,
+        Lop,
+        mask > 0.003,
+        max_rounds=60,
+        smooth_passes=1,
+        smooth_blend=0.35,
+    )
     print(f"drape {s_try}: limiter {lim_it} it, vol solved {solved} "
           f"(comp {comp*100:+.2f} cm), pre-repair flips raw/macro {pre}, "
           f"repair converged {converged} in {rounds} rounds, "

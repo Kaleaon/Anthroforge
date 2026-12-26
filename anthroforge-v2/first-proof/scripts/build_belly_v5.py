@@ -99,10 +99,12 @@ from body_machinery import (  # noqa: E402
     extract_base_positions,
     extract_limbs,
     girth_ellipse,
+    graph_smooth,
     limb_field_sphi,
     limb_params,
     load_mpfb_base_obj,
     neck_base,
+    repair_attenuated,
     slope_limit_iter,
     smooth_polyline,
     smoothstep,
@@ -336,14 +338,6 @@ supp = np.linalg.norm(INC0, axis=1) > 0.0002
 print(f"limb increment: support {supp.sum()} verts, max |INC| "
       f"{np.linalg.norm(INC0, axis=1).max()*100:.2f} cm")
 
-# graph smoothing of the increment (v4 W-smoothing analogue)
-def graph_smooth(V, supp_mask, passes=3, keep=0.35):
-    V = V.copy()
-    for _ in range(passes):
-        sm = Lop @ V
-        V = np.where(supp_mask[:, None], (1 - keep) * V + keep * sm, V)
-    return V
-
 # ------------------------------------------- fold machinery (all body faces)
 Fb = mh_tris[np.array([np.all(f < BODY_END) for f in mh_tris])]
 print(f"body faces for fold gate: {len(Fb)}")
@@ -358,39 +352,27 @@ aff_edges = np.array([e for e in edges_all
                       if supp[e[0]] or supp[e[1]]])
 KAPPA = 0.55
 
-def repair_inc(INC_raw, supp_mask, max_rounds=60):
-    att = np.ones(len(INC_raw))
-    Av = INC_raw.copy()
-    for rnd in range(max_rounds):
-        D = D4 + Av
-        if flips_on(D, "raw")[0] == 0 and flips_on(D, "macro")[0] == 0:
-            return Av, att, True, rnd
-        bad = np.zeros(len(Fb), bool)
-        for k in BASES:
-            nn = face_normals(BASES[k] + D, Fb)
-            dots = np.einsum("ij,ij->i", n0_all[k], nn)
-            bad |= dots < 0.01
-        bad_verts = np.unique(Fb[bad])
-        ring = np.unique(np.concatenate([nbrs[v] for v in bad_verts]))
-        att[bad_verts] *= 0.82
-        att[ring] *= 0.94
-        att = np.where(supp_mask, 0.65 * att + 0.35 * (Lop @ att), att)
-        att = np.clip(att, 0.10, 1.0)
-        Av = att[:, None] * INC_raw
-    D = D4 + Av
-    ok = flips_on(D, "raw")[0] == 0 and flips_on(D, "macro")[0] == 0
-    return Av, att, ok, max_rounds
-
 shipped_inc_scale = None
 for s_try in (1.0, 0.85, 0.7, 0.55):
     INCc, _, _ = compose(s_try)
     supp_c = np.linalg.norm(INCc, axis=1) > 0.0002
-    INCc = graph_smooth(INCc, supp_c)
+    INCc = graph_smooth(INCc, Lop, supp_c, passes=3, blend=0.35)
     INCc, lim_it = slope_limit_iter(
         INCc, aff_edges, mh_pos, kappa=KAPPA, max_iters=80, supp_mask=supp_c
     )
     pre = (flips_on(D4 + INCc, "raw")[0], flips_on(D4 + INCc, "macro")[0])
-    INC_fin, att, converged, rounds = repair_inc(INCc, supp_c)
+    INC_fin, att, converged, rounds = repair_attenuated(
+        D4,
+        INCc,
+        list(BASES.values()),
+        Fb,
+        nbrs,
+        Lop,
+        supp_c,
+        max_rounds=60,
+        smooth_passes=1,
+        smooth_blend=0.35,
+    )
     print(f"inc scale {s_try}: limiter {lim_it} it, pre-repair flips "
           f"raw/macro {pre}, repair converged {converged} in {rounds} "
           f"rounds, att min {att.min():.2f}")
