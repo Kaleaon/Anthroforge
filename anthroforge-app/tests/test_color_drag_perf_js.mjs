@@ -22,7 +22,7 @@ function clamp(v, lo, hi) {
 }
 
 // Reference implementation matching the pre-optimization Color3.Lerp algorithm
-function referenceComputeMeshCoatColors(positions, colorRole, colors, activeSpecies) {
+function referenceComputeMeshCoatColors(positions, colorRole, colors, activeSpecies, meshName = '') {
   const cPrimary = BABYLON.Color3.FromHexString(colors.primary || '#e09f5a');
   const cSecondary = BABYLON.Color3.FromHexString(colors.secondary || '#fff3e0');
   const cAccent = BABYLON.Color3.FromHexString(colors.accent || '#3b2314');
@@ -32,8 +32,24 @@ function referenceComputeMeshCoatColors(positions, colorRole, colors, activeSpec
   const count = positions.length / 3;
   const cols = new Float32Array(count * 4);
 
-  if (colorRole === 'sclera' || colorRole === 'teeth') {
-    const ivory = colorRole === 'teeth' ? new BABYLON.Color3(0.96, 0.94, 0.88) : new BABYLON.Color3(0.95, 0.96, 0.98);
+  if (colorRole === 'underlayer') {
+    const isMuscle = String(meshName || '').toLowerCase().indexOf('muscle') >= 0;
+    const ulR = isMuscle ? 0.76 : 0.91;
+    const ulG = isMuscle ? 0.24 : 0.87;
+    const ulB = isMuscle ? 0.26 : 0.78;
+    for (let u = 0; u < count; u++) {
+      cols[u * 4] = ulR; cols[u * 4 + 1] = ulG; cols[u * 4 + 2] = ulB; cols[u * 4 + 3] = 1;
+    }
+    return cols;
+  }
+  if (colorRole === 'teeth' || colorRole === 'nose' || colorRole === 'pads' || colorRole === 'eyelid') {
+    for (let d = 0; d < count; d++) {
+      cols[d * 4] = 1; cols[d * 4 + 1] = 1; cols[d * 4 + 2] = 1; cols[d * 4 + 3] = 1;
+    }
+    return cols;
+  }
+  if (colorRole === 'sclera') {
+    const ivory = new BABYLON.Color3(0.95, 0.96, 0.98);
     for (let i = 0; i < count; i++) {
       cols[i * 4] = ivory.r; cols[i * 4 + 1] = ivory.g; cols[i * 4 + 2] = ivory.b; cols[i * 4 + 3] = 1;
     }
@@ -60,12 +76,6 @@ function referenceComputeMeshCoatColors(positions, colorRole, colors, activeSpec
   if (colorRole === 'claws') {
     for (let cl = 0; cl < count; cl++) {
       cols[cl * 4] = cClaws.r; cols[cl * 4 + 1] = cClaws.g; cols[cl * 4 + 2] = cClaws.b; cols[cl * 4 + 3] = 1;
-    }
-    return cols;
-  }
-  if (colorRole === 'pads' || colorRole === 'nose') {
-    for (let np = 0; np < count; np++) {
-      cols[np * 4] = cAccent.r; cols[np * 4 + 1] = cAccent.g; cols[np * 4 + 2] = cAccent.b; cols[np * 4 + 3] = 1;
     }
     return cols;
   }
@@ -185,10 +195,12 @@ function createAuthoredMesh(scene, name, colorRole, vertexCount) {
 
   const roles = [
     'body', 'head', 'ear_inner', 'ear_outer', 'tail', 'limb_lower',
-    'tuft_secondary', 'pads', 'nose', 'iris', 'claws',
+    'tuft_secondary', 'pads', 'nose', 'eyelid', 'iris', 'claws',
     'sclera', 'teeth', 'tongue', 'pupil',
   ];
   const meshes = roles.map((r) => createAuthoredMesh(scene, `mesh_${r}`, r, 240));
+  meshes.push(createAuthoredMesh(scene, 'head_v5__Skull', 'underlayer', 240));
+  meshes.push(createAuthoredMesh(scene, 'head_v5__Muscles', 'underlayer', 240));
 
   // Initialize loader ctx without triggering GLB fetches by stubbing buildAvatar path
   // Call init with minimal hostContext where getAvatarMeshes returns our meshes.
@@ -226,7 +238,7 @@ function createAuthoredMesh(scene, name, colorRole, vertexCount) {
       const role = m.metadata.colorRole;
       const actual = loader.computeMeshCoatColors(m, role);
       const pos = m.getVerticesData(BABYLON.VertexBuffer.PositionKind);
-      const expected = referenceComputeMeshCoatColors(pos, role, state.colors, species);
+      const expected = referenceComputeMeshCoatColors(pos, role, state.colors, species, m.name);
       assert.equal(actual.length, expected.length, `length mismatch for ${role}/${species}`);
       for (let i = 0; i < expected.length; i++) {
         assert.ok(
@@ -414,7 +426,6 @@ for (const relPath of [
   const AFRecord = require(path.join(APP_ROOT, 'telegram-miniapp', 'record.js'));
   const AFPBRStudio = require(path.join(APP_ROOT, 'telegram-miniapp', 'pbr_studio.js'));
   const AFAvatarPipeline = require(path.join(APP_ROOT, 'telegram-miniapp', 'avatar_pipeline.js'));
-  const AFStudioPBR = require(path.join(APP_ROOT, 'library', 'materials', 'studio_pbr.js'));
 
   const trackedPBRStudio = Object.assign({}, AFPBRStudio, {
     updatePBRMaterialsFromState(...args) {
@@ -435,7 +446,7 @@ for (const relPath of [
     }),
     AFShareCode, AFVocabulary, AFPresets, AFRecord, AFSculpt,
     AFPBRStudio: trackedPBRStudio,
-    AFStudioPBR, AFAvatarPipeline,
+    AFAvatarPipeline,
     AFStudioLoader: mockStudioLoader,
     console, Math, Date, Number, String, Boolean, Object, Array, Set, Map,
     Float32Array, Uint8Array, Uint16Array, Uint32Array, Int8Array, Int32Array, DataView, ArrayBuffer,

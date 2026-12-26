@@ -30,6 +30,7 @@ from PIL import Image, ImageDraw, ImageFilter
 
 from .bases import BasePackage
 from .fur import FurLibrary
+from .geometry import compute_vertex_normals, smoothstep
 from .materials import MaterialRecord, MaterialRegistry, is_hex_color, srgb_hex_to_rgb01
 from .surface_patterns import generate_pattern
 
@@ -99,20 +100,6 @@ class UVAtlas:
 _ATLAS_CACHE: dict[tuple[str, int], UVAtlas] = {}
 
 
-def _compute_vertex_normals(positions: np.ndarray, triangles: np.ndarray) -> np.ndarray:
-    tris = positions[triangles]
-    fn = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
-    vn = np.zeros_like(positions, dtype=np.float64)
-    np.add.at(vn, triangles.ravel(), np.repeat(fn, 3, axis=0))
-    ln = np.linalg.norm(vn, axis=1, keepdims=True)
-    unit = np.divide(vn, ln, out=np.zeros_like(vn), where=ln > 1e-12)
-    tri_centers = tris.mean(axis=1)
-    mesh_center = tri_centers.mean(axis=0)
-    if float(np.einsum("ij,ij->i", tri_centers - mesh_center, fn).sum()) < 0.0:
-        unit = -unit
-    return unit.astype(np.float32)
-
-
 def get_uv_atlas(base: BasePackage, size: int = DEFAULT_TEXTURE_SIZE) -> UVAtlas:
     """Build (or retrieve cached) UV-space canonical field atlas for ``base``."""
     key = (base.id, int(size))
@@ -129,7 +116,7 @@ def get_uv_atlas(base: BasePackage, size: int = DEFAULT_TEXTURE_SIZE) -> UVAtlas
 
     tris = base.triangles[fmask]
     uv_tris = base.uv_triangles[fmask]
-    v_normals = _compute_vertex_normals(base.positions, tris)
+    v_normals = compute_vertex_normals(base.positions, tris, zero_fallback=(0.0, 0.0, 0.0), ensure_outward=True)
 
     # Rasterize 24-bit triangle index image in exact glTF TEXCOORD_0 pixel coords:
     # (0, 0) = upper-left pixel (x=0, y=0), (1, 1) = lower-right pixel (x=S-1, y=S-1).
@@ -268,17 +255,12 @@ def gen_spots(
     return generate_pattern(kind, cfg, seed=seed, size=size).mask
 
 
-def _smoothstep(edge0: float | np.ndarray, edge1: float | np.ndarray, x: np.ndarray) -> np.ndarray:
-    t = np.clip((x - edge0) / np.maximum(edge1 - edge0, 1e-6), 0.0, 1.0)
-    return t * t * (3.0 - 2.0 * t)
-
-
 def gen_countershade(params: dict[str, Any], atlas: UVAtlas) -> np.ndarray:
     """Smooth ventral/dorsal countershading field in UV space."""
     softness = float(params.get("softness", 0.35))
     ny = atlas.nrm3d[:, 1]
     # Positive ny = anterior/ventral on biped canonical frame; negative ny = dorsal
-    w = _smoothstep(-0.15 - softness * 0.3, 0.55 + softness * 0.3, ny)
+    w = smoothstep(-0.15 - softness * 0.3, 0.55 + softness * 0.3, ny)
     out = np.zeros((atlas.size, atlas.size), dtype=np.float32)
     out[atlas.valid_ys, atlas.valid_xs] = w
     if softness > 0:
@@ -293,8 +275,8 @@ def gen_saddle(params: dict[str, Any], atlas: UVAtlas) -> np.ndarray:
     softness = float(params.get("softness", 0.35))
     ny = atlas.nrm3d[:, 1]
     z = atlas.pos3d[:, 2]
-    dorsal = _smoothstep(-0.05, 0.55 + softness * 0.25, -ny)
-    height = _smoothstep(-0.12, 0.12, z)
+    dorsal = smoothstep(-0.05, 0.55 + softness * 0.25, -ny)
+    height = smoothstep(-0.12, 0.12, z)
     w = dorsal * height
     out = np.zeros((atlas.size, atlas.size), dtype=np.float32)
     out[atlas.valid_ys, atlas.valid_xs] = w
@@ -320,57 +302,57 @@ def eval_preset_marking(preset_id: str, atlas: UVAtlas, region_mask: np.ndarray)
 
     if preset_id == "marking.badger.eye_stripe":
         # Two symmetrical black bands passing from upper snout over eyes to ears
-        band = 1.0 - _smoothstep(0.014, 0.032, np.abs(x - 0.034))
-        z_gate = _smoothstep(0.64, 0.67, z) * (1.0 - _smoothstep(0.79, 0.83, z))
-        y_gate = _smoothstep(-0.06, 0.02, y)
+        band = 1.0 - smoothstep(0.014, 0.032, np.abs(x - 0.034))
+        z_gate = smoothstep(0.64, 0.67, z) * (1.0 - smoothstep(0.79, 0.83, z))
+        y_gate = smoothstep(-0.06, 0.02, y)
         w = band * z_gate * y_gate
     elif preset_id == "marking.badger.head_ground":
-        w = _smoothstep(0.60, 0.64, z)
+        w = smoothstep(0.60, 0.64, z)
     elif preset_id == "marking.badger.ventral_dark":
-        ventral_or_limb = np.maximum(_smoothstep(-0.05, 0.25, ny), _smoothstep(0.11, 0.16, x))
-        limb_low = np.maximum(ventral_or_limb, 1.0 - _smoothstep(-0.05, 0.12, z))
+        ventral_or_limb = np.maximum(smoothstep(-0.05, 0.25, ny), smoothstep(0.11, 0.16, x))
+        limb_low = np.maximum(ventral_or_limb, 1.0 - smoothstep(-0.05, 0.12, z))
         w = limb_low
     elif preset_id == "marking.bear.chest_crescent":
         # Classic moon-bear V-chevron crescent across upper pectoral chest
         v_target = 0.38 + 0.55 * x
-        chevron = 1.0 - _smoothstep(0.022, 0.052, np.abs(z - v_target))
-        width_gate = 1.0 - _smoothstep(0.095, 0.135, x)
-        front_gate = _smoothstep(0.02, 0.08, y) * _smoothstep(0.10, 0.35, ny)
+        chevron = 1.0 - smoothstep(0.022, 0.052, np.abs(z - v_target))
+        width_gate = 1.0 - smoothstep(0.095, 0.135, x)
+        front_gate = smoothstep(0.02, 0.08, y) * smoothstep(0.10, 0.35, ny)
         w = chevron * width_gate * front_gate
     elif preset_id == "marking.bear.muzzle_tan":
-        w = (1.0 - _smoothstep(0.025, 0.055, x)) * _smoothstep(0.04, 0.09, y) * (
-            1.0 - _smoothstep(0.70, 0.73, z)
+        w = (1.0 - smoothstep(0.025, 0.055, x)) * smoothstep(0.04, 0.09, y) * (
+            1.0 - smoothstep(0.70, 0.73, z)
         )
     elif preset_id == "marking.fennec.tear_stripe":
-        line = 1.0 - _smoothstep(0.005, 0.013, np.abs(x - 0.020))
-        z_gate = _smoothstep(0.65, 0.67, z) * (1.0 - _smoothstep(0.71, 0.725, z))
-        w = line * z_gate * _smoothstep(0.04, 0.08, y)
+        line = 1.0 - smoothstep(0.005, 0.013, np.abs(x - 0.020))
+        z_gate = smoothstep(0.65, 0.67, z) * (1.0 - smoothstep(0.71, 0.725, z))
+        w = line * z_gate * smoothstep(0.04, 0.08, y)
     elif preset_id == "marking.saint_bernard.face_mask":
         # Dark orbital mask sparing central white nasal blaze
-        orbital = _smoothstep(0.016, 0.028, x) * _smoothstep(0.66, 0.69, z)
-        ear_back = _smoothstep(0.05, 0.08, x) * _smoothstep(0.68, 0.72, z)
+        orbital = smoothstep(0.016, 0.028, x) * smoothstep(0.66, 0.69, z)
+        ear_back = smoothstep(0.05, 0.08, x) * smoothstep(0.68, 0.72, z)
         w = np.maximum(orbital, ear_back)
     elif preset_id == "marking.saint_bernard.mantle_white":
         # White ruff collar, chest, belly, hands/feet/forelimbs
-        chest = _smoothstep(0.05, 0.30, ny)
-        collar = _smoothstep(0.50, 0.55, z) * (1.0 - _smoothstep(0.62, 0.66, z))
-        distal = np.maximum(_smoothstep(0.22, 0.32, x), 1.0 - _smoothstep(-0.35, -0.20, z))
+        chest = smoothstep(0.05, 0.30, ny)
+        collar = smoothstep(0.50, 0.55, z) * (1.0 - smoothstep(0.62, 0.66, z))
+        distal = np.maximum(smoothstep(0.22, 0.32, x), 1.0 - smoothstep(-0.35, -0.20, z))
         w = np.maximum(np.maximum(chest, collar), distal)
     elif preset_id == "marking.equine.blaze":
-        blaze = 1.0 - _smoothstep(0.012, 0.024, x)
-        z_gate = _smoothstep(0.63, 0.65, z) * (1.0 - _smoothstep(0.76, 0.79, z))
-        w = blaze * z_gate * _smoothstep(0.03, 0.07, y)
+        blaze = 1.0 - smoothstep(0.012, 0.024, x)
+        z_gate = smoothstep(0.63, 0.65, z) * (1.0 - smoothstep(0.76, 0.79, z))
+        w = blaze * z_gate * smoothstep(0.03, 0.07, y)
     elif preset_id == "marking.equine.socks":
-        low_legs = 1.0 - _smoothstep(-0.42, -0.34, z)
-        fore_wrists = _smoothstep(0.28, 0.35, x) * (1.0 - _smoothstep(0.22, 0.28, z))
+        low_legs = 1.0 - smoothstep(-0.42, -0.34, z)
+        fore_wrists = smoothstep(0.28, 0.35, x) * (1.0 - smoothstep(0.22, 0.28, z))
         w = np.maximum(low_legs, fore_wrists)
     elif preset_id == "marking.avian.throat_patch":
-        gorget = (1.0 - _smoothstep(0.025, 0.050, np.abs(z - 0.50))) * (
-            1.0 - _smoothstep(0.065, 0.095, x)
+        gorget = (1.0 - smoothstep(0.025, 0.050, np.abs(z - 0.50))) * (
+            1.0 - smoothstep(0.065, 0.095, x)
         )
-        w = gorget * _smoothstep(0.01, 0.06, y)
+        w = gorget * smoothstep(0.01, 0.06, y)
     elif preset_id == "marking.serval.ear_back_bar":
-        w = _smoothstep(0.715, 0.722, z) * (1.0 - _smoothstep(0.734, 0.740, z))
+        w = smoothstep(0.715, 0.722, z) * (1.0 - smoothstep(0.734, 0.740, z))
 
     out = np.zeros((atlas.size, atlas.size), dtype=np.float32)
     out[atlas.valid_ys, atlas.valid_xs] = np.clip(w, 0.0, 1.0)
@@ -418,24 +400,24 @@ def eval_decal_stamp(
             # Tapered claw/blade slash along local U axis with subtle jaggedness
             along = np.clip(1.0 - np.abs(lu), 0.0, 1.0)
             wiggle = 0.12 * np.sin(lu * 9.0)
-            across = 1.0 - _smoothstep(0.18 * along, 0.48 * along + 0.05, np.abs(lv - wiggle))
-            slash1 = across * _smoothstep(0.0, 0.18, along)
+            across = 1.0 - smoothstep(0.18 * along, 0.48 * along + 0.05, np.abs(lv - wiggle))
+            slash1 = across * smoothstep(0.0, 0.18, along)
             if "claw" in tex_id:
                 slash2 = (
-                    1.0 - _smoothstep(0.15 * along, 0.42 * along + 0.04, np.abs(lv - 0.55 - wiggle))
-                ) * _smoothstep(0.05, 0.22, along)
+                    1.0 - smoothstep(0.15 * along, 0.42 * along + 0.04, np.abs(lv - 0.55 - wiggle))
+                ) * smoothstep(0.05, 0.22, along)
                 slash3 = (
-                    1.0 - _smoothstep(0.15 * along, 0.42 * along + 0.04, np.abs(lv + 0.55 - wiggle))
-                ) * _smoothstep(0.05, 0.22, along)
+                    1.0 - smoothstep(0.15 * along, 0.42 * along + 0.04, np.abs(lv + 0.55 - wiggle))
+                ) * smoothstep(0.05, 0.22, along)
                 stamp = np.maximum(slash1, np.maximum(slash2, slash3))
             else:
                 stamp = slash1
         else:
             # Clan/tattoo emblem: bold ring + inner chevron
             r = np.sqrt(lu * lu + lv * lv)
-            ring = (1.0 - _smoothstep(0.72, 0.95, r)) * _smoothstep(0.45, 0.62, r)
-            chev = (1.0 - _smoothstep(0.12, 0.25, np.abs(lv - 0.45 * np.abs(lu)))) * (
-                1.0 - _smoothstep(0.55, 0.72, r)
+            ring = (1.0 - smoothstep(0.72, 0.95, r)) * smoothstep(0.45, 0.62, r)
+            chev = (1.0 - smoothstep(0.12, 0.25, np.abs(lv - 0.45 * np.abs(lu)))) * (
+                1.0 - smoothstep(0.55, 0.72, r)
             )
             stamp = np.maximum(ring, chev)
         out = np.maximum(out, stamp)
@@ -571,7 +553,7 @@ def generate_eye_texture_png(
 
     canvas = np.broadcast_to(sclera, (size, size, 3)).copy()
     iris_r = 0.52
-    iris_mask = 1.0 - _smoothstep(iris_r - 0.05, iris_r + 0.03, r)
+    iris_mask = 1.0 - smoothstep(iris_r - 0.05, iris_r + 0.03, r)
     fibres = 0.5 + 0.5 * np.sin(theta * 32.0 + 2.5 * np.sin(r * 12.0))
     radial_t = np.clip(r / iris_r, 0.0, 1.0)
     iris_col = (
@@ -579,7 +561,7 @@ def generate_eye_texture_png(
         + iris_rgb[None, None, :] * radial_t[..., None]
     )
     iris_col = iris_col * (0.85 + 0.25 * fibres[..., None])
-    limbal = _smoothstep(iris_r - 0.14, iris_r - 0.02, r) * iris_mask
+    limbal = smoothstep(iris_r - 0.14, iris_r - 0.02, r) * iris_mask
     iris_col = iris_col * (1.0 - 0.75 * limbal[..., None]) + limbal_rgb[None, None, :] * (
         0.75 * limbal[..., None]
     )
@@ -591,7 +573,7 @@ def generate_eye_texture_png(
         pr = np.sqrt((du / 0.34) ** 2 + (dv / 0.11) ** 2)
     else:
         pr = r / 0.21
-    pupil_mask = (1.0 - _smoothstep(0.85, 1.08, pr)) * iris_mask
+    pupil_mask = (1.0 - smoothstep(0.85, 1.08, pr)) * iris_mask
     pupil_rgb = np.array([0.02, 0.02, 0.025], dtype=np.float32)
     canvas = canvas * (1.0 - pupil_mask[..., None]) + pupil_rgb[None, None, :] * pupil_mask[..., None]
 
