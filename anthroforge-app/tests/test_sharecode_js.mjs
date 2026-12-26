@@ -21,7 +21,6 @@ const AFRecord = require(path.join(ROOT, 'telegram-miniapp', 'record.js'));
 const AFSculpt = require(path.join(ROOT, 'telegram-miniapp', 'sculpt.js'));
 const AFPBRStudio = require(path.join(ROOT, 'telegram-miniapp', 'pbr_studio.js'));
 const AFAvatarPipeline = require(path.join(ROOT, 'telegram-miniapp', 'avatar_pipeline.js'));
-const AFStudioPBR = require(path.join(ROOT, 'telegram-miniapp', 'pbr-studio.js'));
 
 const record = {
   format: 'anthroforge.character',
@@ -39,7 +38,7 @@ const record = {
 
 // 1. JS encode -> JS decode is lossless.
 const comp = zlib.deflateSync(AFShareCode.canonicalBytes(record), { level: 9 });
-const code = AFShareCode.encodeShareCodeWith(record, comp);
+const code = AFShareCode.frameFromCompressed(comp);
 assert.ok(code.startsWith('AF1-'));
 const back = await AFShareCode.decodeShareCode(code);
 assert.deepEqual(back, record);
@@ -454,8 +453,82 @@ function createMiniAppHarness() {
   };
   getEl('af-char-name').value = 'Harness Fox';
 
+  const createMockStudioLoader = () => {
+    let hostCtx = null;
+
+    const buildAvatar = () => {
+      if (!hostCtx) return;
+      hostCtx.getAvatarMeshes().forEach((m) => m.dispose());
+      hostCtx.setAvatarMeshes([]);
+      if (typeof hostCtx.onBeginHeadRebuild === 'function') {
+        hostCtx.onBeginHeadRebuild();
+      }
+      hostCtx.BONE_HIERARCHY.forEach((def) => {
+        const n = hostCtx.rigNodes[def.name];
+        if (!n) return;
+        n.rotation.set(0, 0, 0);
+        n.rotationQuaternion = null;
+        n.scaling.set(1, 1, 1);
+      });
+      hostCtx.rigNodes['Root'].scaling.setAll(hostCtx.state.morphs.height);
+
+      const steps = hostCtx.state.highSubD ? 36 : 24;
+      const rings = [];
+      for (let r = 0; r < 10; r++) {
+        const t = r / 9;
+        const rx = 0.088 - t * 0.042;
+        const ry = 0.082 - t * 0.038;
+        const cz = -0.02 + t * 0.24 * (hostCtx.state.morphs.muzzle || 1.0);
+        const cy = 0.04 - t * 0.015;
+        const ring = [];
+        for (let s = 0; s < steps; s++) {
+          const theta = (s / steps) * Math.PI * 2;
+          ring.push(new Vector3(Math.cos(theta) * rx, cy + Math.sin(theta) * ry, cz));
+        }
+        rings.push(ring);
+      }
+      const headMesh = AFSculpt.createWeldedLoftMesh(
+        BABYLON,
+        hostCtx.scene,
+        'headSnoutLoft',
+        rings,
+        hostCtx.state.colors,
+        { smoothPasses: hostCtx.state.highSubD ? 2 : 0 },
+      );
+      hostCtx.attachPartMesh(headMesh, 'Head', hostCtx.materials.organicSkin, 'head');
+
+      const pelvisMesh = makeDummyPrim('pelvisLoft', 16);
+      hostCtx.attachPartMesh(pelvisMesh, 'Pelvis', hostCtx.materials.organicSkin, 'torso');
+
+      hostCtx.refreshSkeletonBindPose();
+      if (typeof hostCtx.onFinalizeHeadGeometry === 'function') {
+        hostCtx.onFinalizeHeadGeometry();
+      }
+      hostCtx.updateMaterialsFromState();
+      hostCtx.updatePolyCounter();
+    };
+
+    return {
+      init(ctx) {
+        hostCtx = ctx;
+        buildAvatar();
+      },
+      buildAvatar,
+      applyLiveColors() {},
+      applyLiveSliders() {},
+      handleEquipPart(partId, targetSlotKey, origEquipFn) {
+        if (typeof origEquipFn === 'function') origEquipFn(partId, targetSlotKey);
+      },
+      decoratePartCardsDom() {},
+      applySpeciesAccessories() {},
+      syncCanonicalControlsFromState() {},
+      syncAdultGateUI() {},
+    };
+  };
+
   const context = {
-    BABYLON, AFShareCode, AFVocabulary, AFPresets, AFRecord, AFSculpt, AFPBRStudio, AFAvatarPipeline, AFStudioPBR,
+    BABYLON, AFShareCode, AFVocabulary, AFPresets, AFRecord, AFSculpt, AFPBRStudio, AFAvatarPipeline,
+    AFStudioLoader: createMockStudioLoader(),
     console, Math, Date, Number, String, Boolean, Object, Array, Set, Map,
     Float32Array, Uint8Array, Uint16Array, Uint32Array, Int8Array, Int32Array, DataView, ArrayBuffer,
     TextEncoder, TextDecoder, Blob, Response, CompressionStream, DecompressionStream,
@@ -949,6 +1022,7 @@ mockImportedMesh.getBoundingInfo = () => ({
   },
 });
 app.BABYLON.SceneLoader = {
+  IsPluginForExtensionAvailable: (ext) => ext === '.glb',
   ImportMeshAsync: async () => ({ meshes: [mockImportedMesh] }),
 };
 __AF.importExternalGlbFile({ name: 'study_preview.glb' });

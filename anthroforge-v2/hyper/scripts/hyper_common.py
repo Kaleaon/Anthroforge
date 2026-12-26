@@ -34,6 +34,7 @@ from body_machinery.repair import (  # noqa: E402
     fold_stats,
     neighbours_of,
     quantise,
+    repair_quantised,
 )
 from core.geometry import fmt, parse_target, write_target  # noqa: E402
 

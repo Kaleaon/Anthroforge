@@ -11,7 +11,6 @@ import AFPresets from '../telegram-miniapp/presets.js';
 import AFRecord from '../telegram-miniapp/record.js';
 import AFPBRStudio from '../telegram-miniapp/pbr_studio.js';
 import AFAvatarPipeline from '../telegram-miniapp/avatar_pipeline.js';
-import AFStudioPBR from '../library/materials/studio_pbr.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '../..');
@@ -231,8 +230,132 @@ function createHarness(htmlRelPath) {
     for (const [, fn] of entries) fn(16);
   };
 
+  const createMockStudioLoader = () => {
+    let hostCtx = null;
+    let lastCoatColors = null;
+    let coatColorsQueued = false;
+
+    const SLOT_MESH_SPECS = [
+      { slot: 'head', bone: 'Head', count: 6, names: ['headSnoutLoft'] },
+      { slot: 'torso', bone: 'Chest', count: 10, names: ['chestLoft', 'pelvisLoft', 'abdomenLoft'] },
+      { slot: 'ears', bone: 'Ear_L', count: 4 },
+      { slot: 'armL', bone: 'Shoulder_L', count: 8 },
+      { slot: 'armR', bone: 'Shoulder_R', count: 8 },
+      { slot: 'legL', bone: 'Hip_L', count: 10 },
+      { slot: 'legR', bone: 'Hip_R', count: 10 },
+      { slot: 'tail', bone: 'Tail_1', count: 8 },
+    ];
+
+    const computeCoatColors = (vertCount, colors) => {
+      const p = Color3.FromHexString(colors.primary);
+      const s = Color3.FromHexString(colors.secondary);
+      const a = Color3.FromHexString(colors.accent);
+      const out = new Float32Array(vertCount * 4);
+      for (let i = 0; i < vertCount; i++) {
+        const t = vertCount > 1 ? i / (vertCount - 1) : 0;
+        const c = i % 3 === 0 ? p : (i % 3 === 1 ? Color3.Lerp(p, s, t) : Color3.Lerp(p, a, t));
+        out[i * 4] = c.r;
+        out[i * 4 + 1] = c.g;
+        out[i * 4 + 2] = c.b;
+        out[i * 4 + 3] = 1.0;
+      }
+      return out;
+    };
+
+    const buildSlotMeshes = (spec) => {
+      const built = [];
+      for (let i = 0; i < spec.count; i++) {
+        const name = (spec.names && spec.names[i]) || `${spec.slot}_part_${i}`;
+        const mesh = makeDummyPrim(name, 16);
+        const coatCols = computeCoatColors(mesh.getTotalVertices(), hostCtx.state.colors);
+        mesh.setVerticesData('color', coatCols);
+        mesh.metadata = { slot: spec.slot, coatColors: Float32Array.from(coatCols) };
+        hostCtx.attachPartMesh(mesh, spec.bone, hostCtx.materials.organicSkin, spec.slot);
+        built.push(mesh);
+      }
+      return built;
+    };
+
+    const snapshotCoatColors = () => ({
+      primary: hostCtx.state.colors.primary,
+      secondary: hostCtx.state.colors.secondary,
+      accent: hostCtx.state.colors.accent,
+    });
+
+    const buildAvatar = (slotNames) => {
+      if (!hostCtx) return;
+      const slotsToBuild = Array.isArray(slotNames) && slotNames.length > 0 ? new Set(slotNames) : null;
+      const existing = hostCtx.getAvatarMeshes();
+      if (slotsToBuild) {
+        const kept = [];
+        for (const m of existing) {
+          if (slotsToBuild.has(m.metadata?.slot)) m.dispose();
+          else kept.push(m);
+        }
+        hostCtx.setAvatarMeshes(kept);
+        for (const spec of SLOT_MESH_SPECS) {
+          if (slotsToBuild.has(spec.slot)) buildSlotMeshes(spec);
+        }
+      } else {
+        existing.forEach((m) => m.dispose());
+        hostCtx.setAvatarMeshes([]);
+        for (const spec of SLOT_MESH_SPECS) buildSlotMeshes(spec);
+      }
+      lastCoatColors = snapshotCoatColors();
+      hostCtx.updateMaterialsFromState();
+      hostCtx.refreshSkinWeightHeatmapView();
+      hostCtx.updatePolyCounter();
+    };
+
+    return {
+      init(ctx) {
+        hostCtx = ctx;
+        buildAvatar();
+      },
+      buildAvatar,
+      applyLiveColors() {
+        if (!hostCtx) return;
+        const curr = snapshotCoatColors();
+        const coatChanged = !lastCoatColors ||
+          curr.primary !== lastCoatColors.primary ||
+          curr.secondary !== lastCoatColors.secondary ||
+          curr.accent !== lastCoatColors.accent;
+        if (coatColorsQueued) {
+          coatColorsQueued = false;
+          for (const m of hostCtx.getAvatarMeshes()) {
+            const cols = computeCoatColors(m.getTotalVertices(), hostCtx.state.colors);
+            m.metadata.coatColors = Float32Array.from(cols);
+            if (!m.metadata.heatmapActive) {
+              m.updateVerticesData('color', cols);
+            }
+          }
+          lastCoatColors = curr;
+          return;
+        }
+        if (coatChanged) {
+          coatColorsQueued = true;
+          context.__TEST_AF.scheduleAvatarUpdate({ materials: true, coatColors: true });
+        } else {
+          context.__TEST_AF.scheduleAvatarUpdate({ materials: true });
+        }
+      },
+      applyLiveSliders() {
+        if (!hostCtx) return;
+        context.__TEST_AF.scheduleAvatarUpdate({ slots: ['head'] });
+      },
+      handleEquipPart(partId, targetSlotKey, origEquipFn) {
+        if (typeof origEquipFn === 'function') origEquipFn(partId, targetSlotKey);
+      },
+      decoratePartCardsDom() {},
+      applySpeciesAccessories() {},
+      syncCanonicalControlsFromState() {},
+      syncAdultGateUI() {},
+    };
+  };
+
   const context = {
-    BABYLON, AFShareCode, AFVocabulary, AFPresets, AFRecord, AFSculpt, AFPBRStudio, AFStudioPBR,
+    BABYLON, AFShareCode, AFVocabulary, AFPresets, AFRecord, AFSculpt, AFPBRStudio,
+    AFStudioLoader: createMockStudioLoader(),
     console, Math, Date, Number, String, Boolean, Object, Array, Set, Map,
     Float32Array, Uint8Array, Uint16Array, Uint32Array, Int8Array, Int32Array, DataView, ArrayBuffer,
     TextEncoder, TextDecoder, Blob, Response, CompressionStream, DecompressionStream,

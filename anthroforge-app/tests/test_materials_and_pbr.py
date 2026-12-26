@@ -838,7 +838,9 @@ def test_baked_surface_maps_pixel_equivalence_brand_and_sen(library: Library):
     assert np.array_equal(new_atlas.gutter_src_xs, src_x[ref_g_ys, ref_g_xs])
 
     # Build reference UVAtlas from ref_valid and compare baked PNGs for brand & sen
-    v_normals = markings._compute_vertex_normals(base.positions, tris)
+    v_normals = markings.compute_vertex_normals(
+        base.positions, tris, zero_fallback=(0.0, 0.0, 0.0), ensure_outward=True
+    )
     ref_ys, ref_xs = np.nonzero(ref_valid)
     f_hit = ref_fidx[ref_ys, ref_xs]
     p0, p1, p2 = tri_uv[f_hit, 0], tri_uv[f_hit, 1], tri_uv[f_hit, 2]

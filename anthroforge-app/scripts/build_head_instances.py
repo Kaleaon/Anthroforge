@@ -30,16 +30,11 @@ WS = APP.parent
 sys.path.insert(0, str(APP))
 
 from core.bases import BasePackage, BaseRegistry  # noqa: E402
-from core.geometry import count_flips  # noqa: E402
+from core.geometry import compute_vertex_normals, count_flips, smoothstep  # noqa: E402
 
 SLIDERS_DIR = APP / "library" / "sliders"
 INSTANCES_DIR = APP / "library" / "instances"
 BASES_DIR = APP / "library" / "bases"
-
-
-def sstep(x: np.ndarray | float, a: float, b: float) -> np.ndarray:
-    t = np.clip((np.asarray(x, dtype=np.float64) - a) / (b - a), 0.0, 1.0)
-    return t * t * (3.0 - 2.0 * t)
 
 
 def lap_smooth_field(arr: np.ndarray, edges: np.ndarray, iters: int = 4) -> np.ndarray:
@@ -84,17 +79,6 @@ def spatial_smooth_field(pos: np.ndarray, field: np.ndarray, sigma: float = 0.03
     d2 = np.sum((pos[:, None, :] - pos[None, :, :]) ** 2, axis=2)
     K = np.exp(-0.5 * d2 / (sigma * sigma))
     return (K @ field) / np.maximum(K.sum(axis=1, keepdims=True), 1e-12)
-
-
-def vertex_normals(pos: np.ndarray, tris: np.ndarray) -> np.ndarray:
-    v0, v1, v2 = pos[tris[:, 0]], pos[tris[:, 1]], pos[tris[:, 2]]
-    fn = np.cross(v1 - v0, v2 - v0)
-    fl = np.linalg.norm(fn, axis=1, keepdims=True)
-    fn = np.divide(fn, fl, out=np.zeros_like(fn), where=fl > 1e-15)
-    vn = np.zeros_like(pos)
-    np.add.at(vn, tris.ravel(), np.repeat(fn, 3, axis=0))
-    vl = np.linalg.norm(vn, axis=1, keepdims=True)
-    return np.divide(vn, vl, out=np.zeros_like(vn), where=vl > 1e-15)
 
 
 def symmetrize_x(pos: np.ndarray, delta: np.ndarray) -> np.ndarray:
@@ -158,8 +142,12 @@ def build_all_37_fields(head: BasePackage) -> dict[str, tuple[str, float, dict[s
     el_pos, el_edges = ear_l.positions, ear_l.edges
     er_pos = ear_r.positions
 
-    tnor = vertex_normals(tpos, ttris)
-    jnor = vertex_normals(jpos, jtris)
+    tnor = compute_vertex_normals(
+        tpos, ttris, zero_fallback=(0.0, 0.0, 0.0), dtype=np.float64, unit_face_normals=True
+    )
+    jnor = compute_vertex_normals(
+        jpos, jtris, zero_fallback=(0.0, 0.0, 0.0), dtype=np.float64, unit_face_normals=True
+    )
 
     sk_vid = head.layer_maps["skull_to_tissue_vid"]
     mu_vid = head.layer_maps["muscles_to_tissue_vid"]
@@ -197,8 +185,8 @@ def build_all_37_fields(head: BasePackage) -> dict[str, tuple[str, float, dict[s
     w_jaw_lip = group_weight(jpos, gj["LipCage"], jedges, 0.035, 3)
 
     # Neck collar protection mask so neck socket rim never tears
-    neck_keep_t = sstep(tpos[:, 1], -0.44, -0.26)
-    neck_keep_j = sstep(jpos[:, 1], -0.35, -0.18)
+    neck_keep_t = smoothstep(-0.44, -0.26, tpos[:, 1], dtype=np.float64)
+    neck_keep_j = smoothstep(-0.35, -0.18, jpos[:, 1], dtype=np.float64)
 
     def bone_from_surface(
         dt: np.ndarray | None = None,
@@ -232,8 +220,8 @@ def build_all_37_fields(head: BasePackage) -> dict[str, tuple[str, float, dict[s
     # and exact rigid translation over anterior muzzle tip & NoseLeather (y >= 0.30).
     dt = np.zeros_like(tpos)
     dj = np.zeros_like(jpos)
-    dt[:, 1] = 0.088 * sstep(tpos[:, 1], 0.14, 0.30)
-    dj[:, 1] = 0.088 * sstep(jpos[:, 1], 0.14, 0.30)
+    dt[:, 1] = 0.088 * smoothstep(0.14, 0.30, tpos[:, 1], dtype=np.float64)
+    dj[:, 1] = 0.088 * smoothstep(0.14, 0.30, jpos[:, 1], dtype=np.float64)
     out["head.muzzle.length"] = (
         "bone",
         100.0,
@@ -247,8 +235,8 @@ def build_all_37_fields(head: BasePackage) -> dict[str, tuple[str, float, dict[s
     # 2. head.muzzle.width: rostrum lateral X expansion
     dt = np.zeros_like(tpos)
     dj = np.zeros_like(jpos)
-    mw_t = sstep(tpos[:, 1], 0.08, 0.36) * w_muzzle
-    mw_j = sstep(jpos[:, 1], 0.08, 0.36)
+    mw_t = smoothstep(0.08, 0.36, tpos[:, 1], dtype=np.float64) * w_muzzle
+    mw_j = smoothstep(0.08, 0.36, jpos[:, 1], dtype=np.float64)
     dt[:, 0] = 0.24 * tpos[:, 0] * mw_t
     dj[:, 0] = 0.24 * jpos[:, 0] * mw_j
     out["head.muzzle.width"] = ("bone", 100.0, bone_from_surface(dt, dj))
@@ -256,20 +244,20 @@ def build_all_37_fields(head: BasePackage) -> dict[str, tuple[str, float, dict[s
     # 3. head.muzzle.taper: +100 = narrower pointed tip, -100 = broader blocky tip
     dt = np.zeros_like(tpos)
     dj = np.zeros_like(jpos)
-    tip_grad_t = sstep(tpos[:, 1], 0.16, 0.48) * np.maximum(w_mtip, 0.7 * w_muzzle)
-    tip_grad_j = sstep(jpos[:, 1], 0.16, 0.48)
+    tip_grad_t = smoothstep(0.16, 0.48, tpos[:, 1], dtype=np.float64) * np.maximum(w_mtip, 0.7 * w_muzzle)
+    tip_grad_j = smoothstep(0.16, 0.48, jpos[:, 1], dtype=np.float64)
     dt[:, 0] = -0.28 * tpos[:, 0] * tip_grad_t
-    dt[:, 2] = -0.012 * tip_grad_t * sstep(tpos[:, 2], -0.18, -0.02)
+    dt[:, 2] = -0.012 * tip_grad_t * smoothstep(-0.18, -0.02, tpos[:, 2], dtype=np.float64)
     dj[:, 0] = -0.28 * jpos[:, 0] * tip_grad_j
     out["head.muzzle.taper"] = ("bone", 100.0, bone_from_surface(dt, dj))
 
     # 4. head.muzzle.depth: vertical rostrum height (bridge up + oral rim/chin deeper)
     dt = np.zeros_like(tpos)
     dj = np.zeros_like(jpos)
-    md_t = sstep(tpos[:, 1], 0.08, 0.38) * w_muzzle
+    md_t = smoothstep(0.08, 0.38, tpos[:, 1], dtype=np.float64) * w_muzzle
     oral_z = -0.165
     dt[:, 2] = 0.20 * (tpos[:, 2] - oral_z) * md_t + 0.018 * w_bridge
-    dj[:, 2] = 0.20 * (jpos[:, 2] - oral_z) * sstep(jpos[:, 1], 0.08, 0.38)
+    dj[:, 2] = 0.20 * (jpos[:, 2] - oral_z) * smoothstep(0.08, 0.38, jpos[:, 1], dtype=np.float64)
     out["head.muzzle.depth"] = ("bone", 100.0, bone_from_surface(dt, dj))
 
     # 5. head.nose.size: rhinarium / nose tip radial expansion (bone layer per record)
@@ -282,19 +270,23 @@ def build_all_37_fields(head: BasePackage) -> dict[str, tuple[str, float, dict[s
     # ------------------------------------------------------------------
     # 6. head.cranium.width
     dt = np.zeros_like(tpos)
-    cw_mask = w_cran * neck_keep_t * (1.0 - 0.6 * sstep(tpos[:, 1], 0.05, 0.20))
+    cw_mask = w_cran * neck_keep_t * (1.0 - 0.6 * smoothstep(0.05, 0.20, tpos[:, 1], dtype=np.float64))
     dt[:, 0] = 0.22 * tpos[:, 0] * cw_mask
     out["head.cranium.width"] = ("bone", 100.0, bone_from_surface(dt, None))
 
     # 7. head.cranium.height
     dt = np.zeros_like(tpos)
-    ch_mask = w_cran * sstep(tpos[:, 2], -0.06, 0.14) * neck_keep_t
+    ch_mask = w_cran * smoothstep(-0.06, 0.14, tpos[:, 2], dtype=np.float64) * neck_keep_t
     dt[:, 2] = 0.055 * ch_mask
     out["head.cranium.height"] = ("bone", 100.0, bone_from_surface(dt, None))
 
     # 8. head.cranium.length: posterior cranial vault extension (-Y at occiput)
     dt = np.zeros_like(tpos)
-    occ_mask = w_cran * (1.0 - sstep(tpos[:, 1], -0.30, 0.02)) * sstep(tpos[:, 2], -0.08, 0.12)
+    occ_mask = (
+        w_cran
+        * (1.0 - smoothstep(-0.30, 0.02, tpos[:, 1], dtype=np.float64))
+        * smoothstep(-0.08, 0.12, tpos[:, 2], dtype=np.float64)
+    )
     dt[:, 1] = -0.065 * occ_mask
     out["head.cranium.length"] = ("bone", 100.0, bone_from_surface(dt, None))
 
@@ -305,22 +297,38 @@ def build_all_37_fields(head: BasePackage) -> dict[str, tuple[str, float, dict[s
 
     # 10. head.stop.angle: steeper step at nasofrontal junction (+Z forehead / -Z nasal root)
     dt = np.zeros_like(tpos)
-    stop_band = np.exp(-((tpos[:, 1] - 0.14) / 0.085) ** 2) * sstep(tpos[:, 2], -0.02, 0.09) * (1.0 - sstep(np.abs(tpos[:, 0]), 0.08, 0.17))
-    fore_band = np.exp(-((tpos[:, 1] - 0.03) / 0.09) ** 2) * sstep(tpos[:, 2], 0.03, 0.15) * (1.0 - sstep(np.abs(tpos[:, 0]), 0.09, 0.18))
+    stop_band = (
+        np.exp(-((tpos[:, 1] - 0.14) / 0.085) ** 2)
+        * smoothstep(-0.02, 0.09, tpos[:, 2], dtype=np.float64)
+        * (1.0 - smoothstep(0.08, 0.17, np.abs(tpos[:, 0]), dtype=np.float64))
+    )
+    fore_band = (
+        np.exp(-((tpos[:, 1] - 0.03) / 0.09) ** 2)
+        * smoothstep(0.03, 0.15, tpos[:, 2], dtype=np.float64)
+        * (1.0 - smoothstep(0.09, 0.18, np.abs(tpos[:, 0]), dtype=np.float64))
+    )
     dt[:, 2] = -0.026 * stop_band + 0.022 * fore_band
     dt[:, 1] = -0.016 * stop_band + 0.010 * fore_band
     out["head.stop.angle"] = ("bone", 100.0, bone_from_surface(dt, None))
 
     # 11. head.stop.depth: vertical depth pocket at stop
     dt = np.zeros_like(tpos)
-    sdep = np.exp(-((tpos[:, 1] - 0.15) / 0.075) ** 2) * sstep(tpos[:, 2], -0.01, 0.08) * (1.0 - sstep(np.abs(tpos[:, 0]), 0.075, 0.15))
+    sdep = (
+        np.exp(-((tpos[:, 1] - 0.15) / 0.075) ** 2)
+        * smoothstep(-0.01, 0.08, tpos[:, 2], dtype=np.float64)
+        * (1.0 - smoothstep(0.075, 0.15, np.abs(tpos[:, 0]), dtype=np.float64))
+    )
     dt[:, 2] = -0.032 * sdep
     dt[:, 1] = -0.014 * sdep
     out["head.stop.depth"] = ("bone", 100.0, bone_from_surface(dt, None))
 
     # 12. head.forehead.width: frontal bone lateral flare
     dt = np.zeros_like(tpos)
-    fw_mask = np.maximum(w_brow, w_cran) * np.exp(-((tpos[:, 1] - 0.04) / 0.14) ** 2) * sstep(tpos[:, 2], 0.01, 0.12)
+    fw_mask = (
+        np.maximum(w_brow, w_cran)
+        * np.exp(-((tpos[:, 1] - 0.04) / 0.14) ** 2)
+        * smoothstep(0.01, 0.12, tpos[:, 2], dtype=np.float64)
+    )
     dt[:, 0] = 0.24 * tpos[:, 0] * fw_mask
     out["head.forehead.width"] = ("bone", 100.0, bone_from_surface(dt, None))
 
@@ -331,7 +339,7 @@ def build_all_37_fields(head: BasePackage) -> dict[str, tuple[str, float, dict[s
 
     # 13. head.jaw.depth: lower mandibular border downward (-Z), oral seal preserved
     dj = np.zeros_like(jpos)
-    jd_mask = (1.0 - sstep(jpos[:, 2], -0.26, -0.16)) * neck_keep_j * lip_keep_j
+    jd_mask = (1.0 - smoothstep(-0.26, -0.16, jpos[:, 2], dtype=np.float64)) * neck_keep_j * lip_keep_j
     dj[:, 2] = -0.048 * jd_mask
     out["head.jaw.depth"] = ("bone", 100.0, bone_from_surface(None, dj))
 
@@ -344,22 +352,30 @@ def build_all_37_fields(head: BasePackage) -> dict[str, tuple[str, float, dict[s
     # 15. head.jaw.width: bigonial / posterior mandible lateral X width + masseter base
     dt = np.zeros_like(tpos)
     dj = np.zeros_like(jpos)
-    jw_j = (1.0 - 0.65 * sstep(jpos[:, 1], 0.08, 0.35)) * neck_keep_j * lip_keep_j
-    jw_t = w_cheek * (1.0 - sstep(tpos[:, 2], -0.08, 0.02)) * (1.0 - sstep(tpos[:, 1], 0.04, 0.18))
+    jw_j = (1.0 - 0.65 * smoothstep(0.08, 0.35, jpos[:, 1], dtype=np.float64)) * neck_keep_j * lip_keep_j
+    jw_t = (
+        w_cheek
+        * (1.0 - smoothstep(-0.08, 0.02, tpos[:, 2], dtype=np.float64))
+        * (1.0 - smoothstep(0.04, 0.18, tpos[:, 1], dtype=np.float64))
+    )
     dj[:, 0] = 0.22 * jpos[:, 0] * jw_j
     dt[:, 0] = 0.16 * tpos[:, 0] * jw_t
     out["head.jaw.width"] = ("bone", 100.0, bone_from_surface(dt, dj))
 
     # 16. head.jaw.depth_profile: symphysis vs gonial depth balance
     dj = np.zeros_like(jpos)
-    lower_only = (1.0 - sstep(jpos[:, 2], -0.25, -0.16)) * neck_keep_j * lip_keep_j
-    ant_vs_post = 2.0 * sstep(jpos[:, 1], -0.12, 0.28) - 1.0
+    lower_only = (1.0 - smoothstep(-0.25, -0.16, jpos[:, 2], dtype=np.float64)) * neck_keep_j * lip_keep_j
+    ant_vs_post = 2.0 * smoothstep(-0.12, 0.28, jpos[:, 1], dtype=np.float64) - 1.0
     dj[:, 2] = -0.034 * lower_only * ant_vs_post
     out["head.jaw.depth_profile"] = ("bone", 100.0, bone_from_surface(None, dj))
 
     # 17. head.cheek.width: zygomatic arch lateral flare
     dt = np.zeros_like(tpos)
-    zygo = w_cheek * np.exp(-((tpos[:, 1] - (-0.01)) / 0.16) ** 2) * sstep(tpos[:, 2], -0.16, -0.03)
+    zygo = (
+        w_cheek
+        * np.exp(-((tpos[:, 1] - (-0.01)) / 0.16) ** 2)
+        * smoothstep(-0.16, -0.03, tpos[:, 2], dtype=np.float64)
+    )
     dt[:, 0] = 0.26 * tpos[:, 0] * zygo
     dt[:, 1] = 0.010 * zygo
     out["head.cheek.width"] = ("bone", 100.0, bone_from_surface(dt, None))
@@ -372,14 +388,14 @@ def build_all_37_fields(head: BasePackage) -> dict[str, tuple[str, float, dict[s
     for ec, ws in ((eye_l_c, w_sock_l), (eye_r_c, w_sock_r)):
         rel = tpos - ec
         dist = np.linalg.norm(rel, axis=1, keepdims=True)
-        ring = ws[:, None] * (1.0 - sstep(dist, 0.06, 0.155))
+        ring = ws[:, None] * (1.0 - smoothstep(0.06, 0.155, dist, dtype=np.float64))
         dt += 0.26 * rel * ring
     out["head.eye.size"] = ("bone", 100.0, bone_from_surface(dt, None))
 
     # 19. head.eye.spacing: interorbital lateral +/-X translation of sockets & brows
     dt = np.zeros_like(tpos)
-    sp_mask = np.maximum(w_sock, 0.65 * w_brow) * (1.0 - sstep(np.abs(tpos[:, 0]), 0.18, 0.25))
-    dt[:, 0] = 0.024 * np.sign(tpos[:, 0]) * sstep(np.abs(tpos[:, 0]), 0.01, 0.06) * sp_mask
+    sp_mask = np.maximum(w_sock, 0.65 * w_brow) * (1.0 - smoothstep(0.18, 0.25, np.abs(tpos[:, 0]), dtype=np.float64))
+    dt[:, 0] = 0.024 * np.sign(tpos[:, 0]) * smoothstep(0.01, 0.06, np.abs(tpos[:, 0]), dtype=np.float64) * sp_mask
     out["head.eye.spacing"] = ("bone", 100.0, bone_from_surface(dt, None))
 
     # 20. head.eye.forwardness: orbital plane convergence (+100 = frontal predator yaw)
@@ -390,7 +406,7 @@ def build_all_37_fields(head: BasePackage) -> dict[str, tuple[str, float, dict[s
         rel = tpos - ec
         rot_delta = (rel @ R_yaw.T) - rel
         dist = np.linalg.norm(rel, axis=1, keepdims=True)
-        ring = ws[:, None] * (1.0 - sstep(dist, 0.08, 0.16))
+        ring = ws[:, None] * (1.0 - smoothstep(0.08, 0.16, dist, dtype=np.float64))
         dt += rot_delta * ring
     out["head.eye.forwardness"] = ("bone", 100.0, bone_from_surface(dt, None))
 
@@ -402,14 +418,18 @@ def build_all_37_fields(head: BasePackage) -> dict[str, tuple[str, float, dict[s
 
     # 22. head.orbit.rise: superior orbital rim arch opening upward (+Z)
     dt = np.zeros_like(tpos)
-    sup_rim = w_sock * sstep(tpos[:, 2], eye_l_c[2] - 0.005, eye_l_c[2] + 0.055)
+    sup_rim = w_sock * smoothstep(eye_l_c[2] - 0.005, eye_l_c[2] + 0.055, tpos[:, 2], dtype=np.float64)
     dt[:, 2] = 0.030 * sup_rim
     out["head.orbit.rise"] = ("bone", 100.0, bone_from_surface(dt, None))
 
     # ------------------------------------------------------------------
     # 23-28. Brow Vector (bone, muscle, & tissue layers; brow-study.md)
     # ------------------------------------------------------------------
-    brow_band = w_brow * np.exp(-((tpos[:, 2] - (eye_l_c[2] + 0.065)) / 0.055) ** 2) * sstep(tpos[:, 1], 0.01, 0.11)
+    brow_band = (
+        w_brow
+        * np.exp(-((tpos[:, 2] - (eye_l_c[2] + 0.065)) / 0.055) ** 2)
+        * smoothstep(0.01, 0.11, tpos[:, 1], dtype=np.float64)
+    )
 
     # 23. head.brow.projection (range [-50, +150], unit_scale 150.0, bone layer)
     dt = np.zeros_like(tpos)
@@ -429,7 +449,7 @@ def build_all_37_fields(head: BasePackage) -> dict[str, tuple[str, float, dict[s
     glabella = (
         np.exp(-(tpos[:, 0] / 0.085) ** 2)
         * np.exp(-((tpos[:, 2] - (eye_l_c[2] + 0.060)) / 0.065) ** 2)
-        * sstep(tpos[:, 1], 0.00, 0.14)
+        * smoothstep(0.00, 0.14, tpos[:, 1], dtype=np.float64)
     )
     dt[:, 1] = 0.014 * glabella
     dt[:, 2] = 0.004 * glabella
@@ -437,8 +457,12 @@ def build_all_37_fields(head: BasePackage) -> dict[str, tuple[str, float, dict[s
 
     # 26. head.brow.shelf (bone-led layer: lateral supraorbital ledge + supratoral sulcus)
     dt = np.zeros_like(tpos)
-    lat_wing = brow_band * sstep(np.abs(tpos[:, 0]), 0.06, 0.14)
-    sulcus = w_brow * sstep(tpos[:, 2], eye_l_c[2] + 0.085, eye_l_c[2] + 0.135) * (1.0 - sstep(tpos[:, 2], eye_l_c[2] + 0.15, eye_l_c[2] + 0.20))
+    lat_wing = brow_band * smoothstep(0.06, 0.14, np.abs(tpos[:, 0]), dtype=np.float64)
+    sulcus = (
+        w_brow
+        * smoothstep(eye_l_c[2] + 0.085, eye_l_c[2] + 0.135, tpos[:, 2], dtype=np.float64)
+        * (1.0 - smoothstep(eye_l_c[2] + 0.15, eye_l_c[2] + 0.20, tpos[:, 2], dtype=np.float64))
+    )
     dt[:, 0] = 0.014 * np.sign(tpos[:, 0]) * lat_wing
     dt[:, 1] = 0.018 * lat_wing - 0.007 * sulcus
     dt[:, 2] = -0.005 * sulcus
@@ -460,9 +484,14 @@ def build_all_37_fields(head: BasePackage) -> dict[str, tuple[str, float, dict[s
 
     # 28. head.brow.scowl (muscle layer: corrugator medial-downward brow knit + temporalis tension)
     dt_scowl = np.zeros_like(tpos)
-    med_brow = w_brow * (1.0 - sstep(np.abs(tpos[:, 0]), 0.05, 0.15)) * np.exp(-((tpos[:, 2] - (eye_l_c[2] + 0.055)) / 0.05) ** 2) * sstep(tpos[:, 1], 0.02, 0.12)
+    med_brow = (
+        w_brow
+        * (1.0 - smoothstep(0.05, 0.15, np.abs(tpos[:, 0]), dtype=np.float64))
+        * np.exp(-((tpos[:, 2] - (eye_l_c[2] + 0.055)) / 0.05) ** 2)
+        * smoothstep(0.02, 0.12, tpos[:, 1], dtype=np.float64)
+    )
     dt_scowl[:, 2] = -0.016 * med_brow
-    dt_scowl[:, 0] = -0.010 * np.sign(tpos[:, 0]) * sstep(np.abs(tpos[:, 0]), 0.015, 0.05) * med_brow
+    dt_scowl[:, 0] = -0.010 * np.sign(tpos[:, 0]) * smoothstep(0.015, 0.05, np.abs(tpos[:, 0]), dtype=np.float64) * med_brow
     dt_scowl[:, 1] = 0.007 * med_brow
     dt_scowl = spatial_smooth_field(tpos, symmetrize_x(tpos, dt_scowl), sigma=0.034)
     dt_scowl = lap_smooth_field(dt_scowl, tedges, 3)
@@ -490,9 +519,9 @@ def build_all_37_fields(head: BasePackage) -> dict[str, tuple[str, float, dict[s
     # ------------------------------------------------------------------
     ruff_t = (
         np.maximum(w_cheek, 0.6 * w_cran)
-        * (1.0 - sstep(tpos[:, 1], -0.02, 0.14))
-        * (1.0 - sstep(tpos[:, 2], 0.00, 0.14))
-        * sstep(np.abs(tpos[:, 0]), 0.08, 0.18)
+        * (1.0 - smoothstep(-0.02, 0.14, tpos[:, 1], dtype=np.float64))
+        * (1.0 - smoothstep(0.00, 0.14, tpos[:, 2], dtype=np.float64))
+        * smoothstep(0.08, 0.18, np.abs(tpos[:, 0]), dtype=np.float64)
         * neck_keep_t
     )
     dt_ruff = spatial_smooth_field(tpos, tnor * (0.032 * ruff_t[:, None]), sigma=0.038)
@@ -500,8 +529,8 @@ def build_all_37_fields(head: BasePackage) -> dict[str, tuple[str, float, dict[s
     dt_ruff = lap_smooth_field(symmetrize_x(tpos, dt_ruff), tedges, 4)
 
     ruff_j = (
-        (1.0 - sstep(jpos[:, 1], -0.02, 0.14))
-        * sstep(np.abs(jpos[:, 0]), 0.08, 0.18)
+        (1.0 - smoothstep(-0.02, 0.14, jpos[:, 1], dtype=np.float64))
+        * smoothstep(0.08, 0.18, np.abs(jpos[:, 0]), dtype=np.float64)
         * neck_keep_j
         * lip_keep_j
     )
@@ -534,7 +563,7 @@ def build_all_37_fields(head: BasePackage) -> dict[str, tuple[str, float, dict[s
     _, _, vt_ear = np.linalg.svd(perp_el, full_matrices=False)
     chord_u = vt_ear[0]
     w_tip_l = group_weight(el_pos, tip_idx_l, el_edges, 0.045, 3)
-    pin_base = sstep(s_clamp, 0.06, 0.34)
+    pin_base = smoothstep(0.06, 0.34, s_clamp, dtype=np.float64)
 
     def ear_pack(dl_raw: np.ndarray) -> tuple[str, float, dict[str, np.ndarray]]:
         dl_sm = spatial_smooth_field(el_pos, dl_raw, sigma=0.028)
@@ -568,7 +597,7 @@ def build_all_37_fields(head: BasePackage) -> dict[str, tuple[str, float, dict[s
     out["head.ear.tilt"] = ear_pack(dl)
 
     # 36. head.ear.tip_point: +100 = pointed lynx/fox tip, -100 = rounded bear/lion tip
-    tip_taper = sstep(s_clamp, 0.50, 0.96) * np.maximum(w_tip_l, 0.5 * pin_base)
+    tip_taper = smoothstep(0.50, 0.96, s_clamp, dtype=np.float64) * np.maximum(w_tip_l, 0.5 * pin_base)
     dl = -0.45 * perp_el * tip_taper[:, None] + np.outer(0.025 * tip_taper, ear_u)
     out["head.ear.tip_point"] = ear_pack(dl)
 
