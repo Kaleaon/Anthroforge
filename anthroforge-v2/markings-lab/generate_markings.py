@@ -24,7 +24,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image, ImageDraw
 
 _APP_ROOT = Path(__file__).resolve().parents[2] / "anthroforge-app"
 if str(_APP_ROOT) not in sys.path:
@@ -40,139 +40,21 @@ MARK_DARK = (36, 20, 7)         # near-black brown marking colour
 PAPER = (24, 24, 28)            # preview sheet background
 
 
-# ---------------------------------------------------------------- helpers
-
-def ellipse_poly(cx, cy, rx, ry, rot_deg=0.0, n=14):
-    """Polygon points approximating a rotated ellipse."""
-    a = np.linspace(0, 2 * math.pi, n, endpoint=False)
-    x = rx * np.cos(a)
-    y = ry * np.sin(a)
-    r = math.radians(rot_deg)
-    xr = x * math.cos(r) - y * math.sin(r) + cx
-    yr = x * math.sin(r) + y * math.cos(r) + cy
-    return list(zip(xr.tolist(), yr.tolist()))
-
-
-def composite(mask_img, base=BASE_COAT, mark=MARK_DARK):
-    """Blend base coat -> marking colour by mask strength."""
-    m = np.asarray(mask_img).astype(np.float32) / 255.0
-    out = np.zeros((*m.shape, 3), dtype=np.float32)
-    for c in range(3):
-        out[..., c] = base[c] * (1 - m) + mark[c] * m
-    return Image.fromarray(out.astype(np.uint8), "RGB")
-
-
-# ---------------------------------------------------------------- stripes
+# ---------------------------------------------------------------- generators
 
 def gen_stripes(params, size=SIZE):
-    """Tiger-style branching stripes from a dorsal spine (vertical centre).
+    """Tiger-style branching stripes from a dorsal spine (vertical centre)."""
+    cfg = params or {}
+    seed = int(cfg.get("seed", 1))
+    return generate_pattern("stripes", cfg, seed=seed, size=size).to_pil_mask()
 
-    The canvas stands in for a torso-back UV region: spine down the middle,
-    stripes emanate sideways and droop toward the belly edge, tapering
-    root->tip, ~branch_prob of them fork mid-length.
-    """
-    rng = np.random.default_rng(params.get("seed", 1))
-    count = params.get("count", 46)
-    width = params.get("width_px", 15)
-    branch_prob = params.get("branch_prob", 0.4)
-    img = Image.new("L", (size, size), 0)
-    dr = ImageDraw.Draw(img)
-
-    def spine_x(y):
-        return size * 0.5 + size * 0.012 * math.sin(y / size * math.pi)
-
-    def draw_band(x0, y0, side, length, w0, droop):
-        """One tapered, wavy band as a filled polygon."""
-        steps = 16
-        pts, widths = [], []
-        phase = rng.uniform(0, 2 * math.pi)
-        for i in range(steps + 1):
-            t = i / steps
-            x = x0 + side * length * (t ** 0.92)
-            y = y0 + droop * size * 0.10 * (t ** 1.6) \
-                + math.sin(t * 3.1 + phase) * size * 0.006
-            pts.append((x, y))
-            widths.append(max(1.2, w0 * (1 - t) ** 0.72))
-        left, right = [], []
-        for i, (x, y) in enumerate(pts):
-            if i < len(pts) - 1:
-                dx, dy = pts[i + 1][0] - x, pts[i + 1][1] - y
-            else:
-                dx, dy = x - pts[i - 1][0], y - pts[i - 1][1]
-            n = math.hypot(dx, dy) or 1.0
-            nx, ny = -dy / n, dx / n
-            left.append((x + nx * widths[i] / 2, y + ny * widths[i] / 2))
-            right.append((x - nx * widths[i] / 2, y - ny * widths[i] / 2))
-        dr.polygon(left + right[::-1], fill=255)
-        return pts, widths
-
-    ys = np.linspace(size * 0.04, size * 0.96, count)
-    for y0 in ys:
-        y0 = float(y0 + rng.normal(0, size * 0.008))
-        for side in (-1, 1):
-            if rng.random() < 0.08:            # occasional missing stripe
-                continue
-            length = size * rng.uniform(0.26, 0.40)
-            w0 = width * rng.uniform(0.75, 1.3)
-            pts, _ = draw_band(spine_x(y0), y0, side, length, w0,
-                               droop=rng.uniform(0.5, 1.0))
-            if rng.random() < branch_prob:     # fork
-                bx, by = pts[len(pts) // 2]
-                draw_band(bx, by, side, length * rng.uniform(0.35, 0.55),
-                          w0 * 0.55, droop=rng.uniform(1.4, 2.1))
-    soft = params.get("softness", 0.35)
-    if soft > 0:
-        img = img.filter(ImageFilter.GaussianBlur(soft * 4))
-    return img
-
-
-# ---------------------------------------------------------------- spots / rosettes
 
 def gen_spots(params, size=SIZE, rosettes=False):
-    """Jittered-grid spots or rosettes. Wrap-around drawing => seamless tile.
-
-    Rosette: broken ring of 5-7 blobs around a weaker centre (~0.35 mask),
-    the leopard/lion-cub pattern. Spot: solid disc at full strength.
-    """
-    rng = np.random.default_rng(params.get("seed", 1))
-    cols = params.get("cols", 8)
-    radius = params.get("radius_px", size / cols * 0.30)
-    density = params.get("density", 0.92)
-    img = Image.new("L", (size, size), 0)
-    dr = ImageDraw.Draw(img)
-    cell = size / cols
-
-    def draw_one(cx, cy):
-        R = radius * rng.uniform(0.8, 1.25)
-        if not rosettes:
-            dr.polygon(ellipse_poly(cx, cy, R, R * rng.uniform(0.85, 1.0)),
-                       fill=255)
-            return
-        # weaker centre (ground-colour heart of the rosette)
-        dr.polygon(ellipse_poly(cx, cy, R * 0.46, R * 0.46), fill=89)
-        n = int(rng.integers(5, 8))
-        a0 = rng.uniform(0, 2 * math.pi)
-        for j in range(n):
-            if rng.random() < 0.15:            # the ring is broken
-                continue
-            a = a0 + 2 * math.pi * j / n + rng.normal(0, 0.12)
-            bx, by = cx + 0.74 * R * math.cos(a), cy + 0.74 * R * math.sin(a)
-            dr.polygon(ellipse_poly(bx, by, R * 0.36, R * 0.22,
-                                    rot_deg=math.degrees(a) + 90), fill=255)
-
-    for gy in range(cols):
-        for gx in range(cols):
-            if rng.random() > density:
-                continue
-            cx = (gx + 0.5) * cell + rng.normal(0, cell * 0.16)
-            cy = (gy + 0.5) * cell + rng.normal(0, cell * 0.16)
-            for dx in (-size, 0, size):        # wrap => seamless tiling
-                for dy in (-size, 0, size):
-                    draw_one(cx + dx, cy + dy)
-    soft = params.get("softness", 0.3)
-    if soft > 0:
-        img = img.filter(ImageFilter.GaussianBlur(soft * 3))
-    return img
+    """Jittered-grid spots or rosettes. Wrap-around drawing => seamless tile."""
+    cfg = params or {}
+    seed = int(cfg.get("seed", 1))
+    kind = "rosettes" if rosettes else "spots"
+    return generate_pattern(kind, cfg, seed=seed, size=size).to_pil_mask()
 
 
 # ---------------------------------------------------------------- previews
@@ -214,8 +96,15 @@ def preview_sheet(stripes_mask, rosettes_mask, spots_mask):
 
     sz = stripes_mask.size[0]
     sil = silhouette(size=sz)
-    on_animal = Image.composite(composite(stripes_mask),
-                                Image.new("RGB", (sz, sz), PAPER), sil)
+    stripes_rgb = Image.fromarray(
+        composite_color(BASE_COAT, np.asarray(stripes_mask, dtype=np.float32) / 255.0, MARK_DARK),
+        "RGB",
+    )
+    rosettes_rgb = Image.fromarray(
+        composite_color(BASE_COAT, np.asarray(rosettes_mask, dtype=np.float32) / 255.0, MARK_DARK),
+        "RGB",
+    )
+    on_animal = Image.composite(stripes_rgb, Image.new("RGB", (sz, sz), PAPER), sil)
     tiled = Image.new("L", (sz, sz))
     small = spots_mask.resize((sz // 2, sz // 2))
     for dx in (0, sz // 2):
@@ -223,10 +112,10 @@ def preview_sheet(stripes_mask, rosettes_mask, spots_mask):
             tiled.paste(small, (dx, dy))
 
     panel(stripes_mask.convert("RGB"), 0, 0, "1 stripes mask (generator: stripes)")
-    panel(composite(stripes_mask), 1, 0, "2 stripes over tawny base coat")
+    panel(stripes_rgb, 1, 0, "2 stripes over tawny base coat")
     panel(on_animal, 2, 0, "3 stripes placed through silhouette")
     panel(rosettes_mask.convert("RGB"), 0, 1, "4 rosettes mask (generator: rosettes)")
-    panel(composite(rosettes_mask), 1, 1, "5 rosettes over tawny base coat")
+    panel(rosettes_rgb, 1, 1, "5 rosettes over tawny base coat")
     panel(tiled.convert("RGB"), 2, 1, "6 spots mask tiled 2x2 (seamless)")
     return sheet
 
