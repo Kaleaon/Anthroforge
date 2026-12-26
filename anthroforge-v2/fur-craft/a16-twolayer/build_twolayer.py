@@ -12,6 +12,12 @@
 import bpy
 import numpy as np
 import math, os, sys, time
+from pathlib import Path
+
+_V2 = str(Path(__file__).resolve().parents[2])
+if _V2 not in sys.path:
+    sys.path.insert(0, _V2)
+from v2_common.blender_scene import aim_camera  # noqa: E402
 
 rng = np.random.default_rng(1616)
 
@@ -232,9 +238,6 @@ cam = bpy.data.objects.new("Cam", cam_data)
 bpy.context.collection.objects.link(cam)
 sc.camera = cam
 from mathutils import Vector
-def aim(obj, target):
-    d = Vector(target) - obj.location
-    obj.rotation_euler = d.to_track_quat("-Z", "Y").to_euler()
 
 # ---------------------------------------------------------------- build fur
 t0 = time.time()
@@ -295,7 +298,7 @@ for label, objs in SETS.items():
             continue
         cam.location = pos
         cam_data.lens = lens
-        aim(cam, tgt)
+        aim_camera(cam, tgt)
         sc.render.filepath = os.path.join(RENDERS, f"{label}_{view}.png")
         t1 = time.time()
         bpy.ops.render.render(write_still=True)

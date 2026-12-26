@@ -619,24 +619,28 @@
   }
 
   /**
-   * ShellFur lifecycle manager respecting budgets.json (8 desktop, 4 mobile high, 0 mobile low)
-   * and deferred rebuilds during slider input drags.
+   * ShellFur lifecycle manager respecting budgets.json (desktop <= 8 layers on
+   * budgeted silhouette zones; mobile 0 shells unless __AF_SHELL_BUDGET overrides)
+   * with incremental per-mesh handle tracking and deferred syncs.
    */
   function createShellFurManager(options) {
     var isMobile = !!(options && options.isMobile);
+    var handleMap = new Map();
     var handles = [];
     var deferredTimer = null;
+    var BUDGETED_SILHOUETTE_ZONE_RE = /^(chestRuffLoft|tailSegLoft|pinnaLoft)/i;
+
+    function refreshHandleList() {
+      handles.length = 0;
+      handleMap.forEach(function (handle) { handles.push(handle); });
+    }
 
     function getShellBudget() {
       if (typeof global.__AF_SHELL_BUDGET === 'number') {
         return Math.max(0, Math.min(8, global.__AF_SHELL_BUDGET | 0));
       }
-      if (!isMobile) return 8;
-      if (global.__AF_MOBILE_TIER === 'low') return 0;
-      var cores = (typeof navigator !== 'undefined' && navigator.hardwareConcurrency) ? navigator.hardwareConcurrency : 4;
-      var mem = (typeof navigator !== 'undefined' && navigator.deviceMemory) ? navigator.deviceMemory : 4;
-      if (cores <= 2 || mem <= 2) return 0;
-      return 4;
+      if (isMobile) return 0;
+      return 8;
     }
 
     function disposeAll() {
@@ -644,14 +648,30 @@
         clearTimeout(deferredTimer);
         deferredTimer = null;
       }
-      for (var i = 0; i < handles.length; i++) {
-        try { handles[i].dispose(); } catch (e) {}
-      }
+      handleMap.forEach(function (handle) {
+        try { handle.dispose(); } catch (e) {}
+      });
+      handleMap.clear();
       handles.length = 0;
+    }
+
+    function disposeMeshes(meshes) {
+      if (!meshes) return;
+      var changed = false;
+      meshes.forEach(function (mesh) {
+        var handle = handleMap.get(mesh);
+        if (handle) {
+          try { handle.dispose(); } catch (e) {}
+          handleMap.delete(mesh);
+          changed = true;
+        }
+      });
+      if (changed) refreshHandleList();
     }
 
     function isFurredMesh(mesh, materials) {
       if (!mesh || mesh.isDisposed()) return false;
+      if (!BUDGETED_SILHOUETTE_ZONE_RE.test(mesh.name || '')) return false;
       var defMat = mesh.metadata && mesh.metadata.defaultMaterial;
       if (defMat === materials.organicSkin) return true;
       if (mesh.name === 'chestRuffLoft' && defMat === materials.secondary) return true;
@@ -665,13 +685,35 @@
     }
 
     function sync(BABYLON, scene, avatarMeshGroup, state, materials, keyLight) {
-      disposeAll();
-      if (!global.ShellFur) return;
-      if (!state || !state.colors || state.colors.finish !== 'fur') return;
-      if (state.showWeightHeatmap) return;
+      if (!global.ShellFur || !state || !state.colors || state.colors.finish !== 'fur' || state.showWeightHeatmap) {
+        disposeAll();
+        return;
+      }
 
+      var hasBudgetOverride = typeof global.__AF_SHELL_BUDGET === 'number';
       var shellCount = getShellBudget();
-      if (shellCount <= 0) return;
+      if (shellCount <= 0) {
+        disposeAll();
+        return;
+      }
+
+      var desired = new Set();
+      for (var i = 0; i < avatarMeshGroup.length; i++) {
+        var m = avatarMeshGroup[i];
+        if (isFurredMesh(m, materials)) desired.add(m);
+      }
+
+      handleMap.forEach(function (handle, mesh) {
+        if (!desired.has(mesh) || mesh.isDisposed()) {
+          try { handle.dispose(); } catch (e) {}
+          handleMap.delete(mesh);
+        }
+      });
+
+      if (desired.size === 0) {
+        refreshHandleList();
+        return;
+      }
 
       var cPrimary = BABYLON.Color3.FromHexString(state.colors.primary || '#e09f5a');
       var cSecondary = BABYLON.Color3.FromHexString(state.colors.secondary || '#fff3e0');
@@ -679,18 +721,29 @@
         ? keyLight.direction.scale(-1).normalize()
         : new BABYLON.Vector3(0.55, 0.75, 0.45).normalize();
 
-      for (var i = 0; i < avatarMeshGroup.length; i++) {
-        var mesh = avatarMeshGroup[i];
-        if (!isFurredMesh(mesh, materials)) continue;
+      desired.forEach(function (mesh) {
         var isRuff = mesh.name === 'chestRuffLoft';
         var baseCol = isRuff ? cSecondary : cPrimary;
         var rootColor = baseCol.scale(0.58);
         var tipColor = isRuff ? cSecondary : BABYLON.Color3.Lerp(cPrimary, cSecondary, 0.22);
+        var furLength = getFurLengthForMesh(mesh.name);
+
+        var existing = handleMap.get(mesh);
+        if (existing) {
+          if (existing.params && existing.params.shells !== shellCount) {
+            existing.setShellCount(shellCount);
+          }
+          existing.setParam('furLength', furLength);
+          existing.setParam('rootColor', rootColor);
+          existing.setParam('tipColor', tipColor);
+          existing.setParam('lightDir', lightDir);
+          return;
+        }
 
         var handle = global.ShellFur.attach(scene, mesh, {
-          mobile: false,
+          mobile: hasBudgetOverride ? false : isMobile,
           shells: shellCount,
-          furLength: getFurLengthForMesh(mesh.name),
+          furLength: furLength,
           density: 0.78,
           patternScale: 140,
           bend: 0.22,
@@ -699,8 +752,10 @@
           tipColor: tipColor,
           lightDir: lightDir
         });
-        handles.push(handle);
-      }
+        handleMap.set(mesh, handle);
+      });
+
+      refreshHandleList();
     }
 
     function scheduleSync(fn, delayMs) {
@@ -714,6 +769,7 @@
     return {
       getShellBudget: getShellBudget,
       disposeAll: disposeAll,
+      disposeMeshes: disposeMeshes,
       sync: sync,
       scheduleSync: scheduleSync,
       get handles() { return handles; },

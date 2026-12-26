@@ -30,7 +30,10 @@ for _p in (str(V2), str(APP)):
 from body_machinery.axes import axis_at_3d  # noqa: E402
 from body_machinery.osd import BODY_END  # noqa: E402
 from core.geometry import face_normals  # noqa: E402
-from v2_common.blender_scene import evaluated as _evaluated  # noqa: E402
+from v2_common.blender_scene import (  # noqa: E402
+    evaluated as _evaluated,
+    point_camera,
+)
 
 WORK = HERE / "work"
 RENDERS = HERE / "renders"
@@ -140,14 +143,6 @@ scene.collection.objects.link(cam)
 scene.camera = cam
 
 
-def point_cam(loc, target=(0, 0, 0.95)):
-    cam.location = loc
-    d = np.array(target) - np.array(loc)
-    cam.rotation_euler = (
-        math.atan2(d[2], math.hypot(d[0], d[1])) + math.pi / 2,
-        0, math.atan2(d[1], d[0]) - math.pi / 2)
-
-
 centre = axis_at_3d(zg, slices, 0.95)
 front_loc = centre + fdir * 2.35
 front_loc[2] = 1.02
@@ -157,7 +152,7 @@ target = tuple(centre)
 def render(tag, loc, view, tgt=(0, 0, 0.95)):
     set_state(tag)
     bpy.context.view_layer.update()
-    point_cam(loc, tgt)
+    point_camera(cam, loc, tgt)
     scene.render.filepath = str(RENDERS / f"coupling_{tag}_{view}.png")
     bpy.ops.render.render(write_still=True)
     print("rendered", tag, view)

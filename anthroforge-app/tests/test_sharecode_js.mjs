@@ -21,7 +21,6 @@ const AFRecord = require(path.join(ROOT, 'telegram-miniapp', 'record.js'));
 const AFSculpt = require(path.join(ROOT, 'telegram-miniapp', 'sculpt.js'));
 const AFPBRStudio = require(path.join(ROOT, 'telegram-miniapp', 'pbr_studio.js'));
 const AFAvatarPipeline = require(path.join(ROOT, 'telegram-miniapp', 'avatar_pipeline.js'));
-const AFStudioPBR = require(path.join(ROOT, 'telegram-miniapp', 'pbr-studio.js'));
 
 const record = {
   format: 'anthroforge.character',
@@ -39,7 +38,7 @@ const record = {
 
 // 1. JS encode -> JS decode is lossless.
 const comp = zlib.deflateSync(AFShareCode.canonicalBytes(record), { level: 9 });
-const code = AFShareCode.encodeShareCodeWith(record, comp);
+const code = AFShareCode.frameFromCompressed(comp);
 assert.ok(code.startsWith('AF1-'));
 const back = await AFShareCode.decodeShareCode(code);
 assert.deepEqual(back, record);
@@ -455,7 +454,7 @@ function createMiniAppHarness() {
   getEl('af-char-name').value = 'Harness Fox';
 
   const context = {
-    BABYLON, AFShareCode, AFVocabulary, AFPresets, AFRecord, AFSculpt, AFPBRStudio, AFAvatarPipeline, AFStudioPBR,
+    BABYLON, AFShareCode, AFVocabulary, AFPresets, AFRecord, AFSculpt, AFPBRStudio, AFAvatarPipeline,
     console, Math, Date, Number, String, Boolean, Object, Array, Set, Map,
     Float32Array, Uint8Array, Uint16Array, Uint32Array, Int8Array, Int32Array, DataView, ArrayBuffer,
     TextEncoder, TextDecoder, Blob, Response, CompressionStream, DecompressionStream,
@@ -949,6 +948,7 @@ mockImportedMesh.getBoundingInfo = () => ({
   },
 });
 app.BABYLON.SceneLoader = {
+  IsPluginForExtensionAvailable: (ext) => ext === '.glb',
   ImportMeshAsync: async () => ({ meshes: [mockImportedMesh] }),
 };
 __AF.importExternalGlbFile({ name: 'study_preview.glb' });
