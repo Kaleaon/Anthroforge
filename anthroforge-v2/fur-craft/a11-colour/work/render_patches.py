@@ -19,9 +19,16 @@ geometry).
 import math
 import os
 import random
+import sys
+from pathlib import Path
 
 import bpy
 from mathutils import Matrix, Vector
+
+_V2 = str(Path(__file__).resolve().parents[3])
+if _V2 not in sys.path:
+    sys.path.insert(0, _V2)
+from v2_common.blender_scene import aim_camera  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -230,17 +237,12 @@ def main():
     scene.world.node_tree.nodes["Background"].inputs[0].default_value = (0.03, 0.03, 0.035, 1)
     scene.world.node_tree.nodes["Background"].inputs[1].default_value = 0.6
 
-    def aim(cam_obj, loc, target):
-        cam_obj.location = loc
-        d = Vector(target) - Vector(loc)
-        cam_obj.rotation_euler = d.to_track_quat("-Z", "Y").to_euler()
-
-    aim(cam, (0, -1.72, 1.62), (0, 0, 0.02))
+    aim_camera(cam, (0, 0, 0.02), (0, -1.72, 1.62))
     scene.render.filepath = os.path.join(REN, "render_patch_near.png")
     bpy.ops.render.render(write_still=True)
     print("NEAR RENDER SAVED", flush=True)
     if os.environ.get("A11_FAR") == "1":
-        aim(cam, (0, -4.4, 3.6), (0, 0, 0.0))
+        aim_camera(cam, (0, 0, 0.0), (0, -4.4, 3.6))
         scene.render.filepath = os.path.join(REN, "render_patch_far.png")
         bpy.ops.render.render(write_still=True)
         print("FAR RENDER SAVED", flush=True)

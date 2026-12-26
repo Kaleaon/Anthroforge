@@ -15,12 +15,11 @@ import sys
 from pathlib import Path
 
 import bpy
-from mathutils import Vector
 
-
-def aim(obj, target):
-    d = Vector(target) - obj.location
-    obj.rotation_euler = d.to_track_quat("-Z", "Y").to_euler()
+_V2 = str(Path(__file__).resolve().parents[2])
+if _V2 not in sys.path:
+    sys.path.insert(0, _V2)
+from v2_common.blender_scene import aim_camera  # noqa: E402
 
 
 def build_studio(scene):
@@ -46,7 +45,7 @@ def build_studio(scene):
         o = bpy.data.objects.new(name, ld)
         scene.collection.objects.link(o)
         o.location = pos
-        aim(o, (0, 0, 1.0))
+        aim_camera(o, (0, 0, 1.0))
 
     area("KeyLight", (-2.3, -2.5, 3.1), 140, 2.2)
     area("FillLight", (2.5, -1.4, 1.5), 60, 2.6)
@@ -57,7 +56,7 @@ def build_studio(scene):
     scene.collection.objects.link(cam)
     cam.location = (1.9, -3.4, 1.6)
     cam.data.lens = 42
-    aim(cam, (0, 0, 1.0))
+    aim_camera(cam, (0, 0, 1.0))
     scene.camera = cam
 
 

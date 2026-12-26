@@ -17,7 +17,6 @@ Implements APP_BLUEPRINT §11.5, HEROFORGE Rule HF7, and STANDARDS §4 (Print):
 
 from __future__ import annotations
 
-import json as _json
 import math
 import struct
 from collections import defaultdict
@@ -30,6 +29,7 @@ import numpy as np
 
 from .bases import BasePackage
 from .errors import GeometryError
+from .glb_io import compute_world_matrices, parse_glb, read_glb_accessor
 from .geometry import (
     _cross3,
     _unit_rows,
@@ -363,123 +363,30 @@ def build_pedestal_manifold(
 # Lightweight GLB mesh loader for equipped socketed parts (stdlib + numpy)
 # ---------------------------------------------------------------------------
 
-_GLTF_COMPONENT_DTYPE = {
-    5120: np.int8,
-    5121: np.uint8,
-    5122: np.int16,
-    5123: np.uint16,
-    5125: np.uint32,
-    5126: np.float32,
-}
-_GLTF_TYPE_COUNTS = {
-    "SCALAR": 1,
-    "VEC2": 2,
-    "VEC3": 3,
-    "VEC4": 4,
-    "MAT4": 16,
-}
-
-
-def _quat_to_mat3(q: list[float]) -> np.ndarray:
-    x, y, z, w = (float(v) for v in q)
-    return np.array([
-        [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
-        [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
-        [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
-    ], dtype=np.float64)
-
-
-def _node_local_matrix(node: dict[str, Any]) -> np.ndarray:
-    if "matrix" in node:
-        return np.asarray(node["matrix"], dtype=np.float64).reshape((4, 4), order="F")
-    m = np.eye(4, dtype=np.float64)
-    if "scale" in node:
-        sx, sy, sz = (float(v) for v in node["scale"])
-        m[:3, :3] = np.diag([sx, sy, sz])
-    if "rotation" in node:
-        m[:3, :3] = _quat_to_mat3(node["rotation"]) @ m[:3, :3]
-    if "translation" in node:
-        m[:3, 3] = [float(v) for v in node["translation"]]
-    return m
-
-
 def load_glb_meshes(path: str | Path) -> list[tuple[str, np.ndarray, np.ndarray]]:
     """Load all triangle primitives from a binary ``.glb`` file in world space
     (glTF Y-up metres). Uses only stdlib + numpy."""
-    glb_path = Path(path)
-    raw = glb_path.read_bytes()
-    if len(raw) < 20 or raw[:4] != b"glTF":
-        raise GeometryError(f"{glb_path}: not a valid GLB file")
-    offset = 12
-    gltf_json = None
-    bin_chunk = b""
-    while offset + 8 <= len(raw):
-        clen, ctype = struct.unpack_from("<I4s", raw, offset)
-        offset += 8
-        payload = raw[offset:offset + clen]
-        offset += clen
-        if ctype == b"JSON":
-            gltf_json = _json.loads(payload.decode("utf-8"))
-        elif ctype == b"BIN\x00":
-            bin_chunk = payload
-    if not isinstance(gltf_json, dict):
-        raise GeometryError(f"{glb_path}: missing JSON chunk")
-
-    views = gltf_json.get("bufferViews", [])
-    accessors = gltf_json.get("accessors", [])
+    gltf_json, bin_chunk = parse_glb(path)
     meshes = gltf_json.get("meshes", [])
     nodes = gltf_json.get("nodes", [])
-
-    def read_accessor(acc_idx: int) -> np.ndarray:
-        acc = accessors[acc_idx]
-        bv = views[acc["bufferView"]]
-        dtype = _GLTF_COMPONENT_DTYPE[acc["componentType"]]
-        n_comp = _GLTF_TYPE_COUNTS[acc["type"]]
-        count = int(acc["count"])
-        byte_off = int(bv.get("byteOffset", 0)) + int(acc.get("byteOffset", 0))
-        stride = bv.get("byteStride")
-        elem_size = np.dtype(dtype).itemsize * n_comp
-        if stride is None or stride == elem_size:
-            arr = np.frombuffer(bin_chunk, dtype=dtype, count=count * n_comp, offset=byte_off)
-            return arr.reshape((count, n_comp)) if n_comp > 1 else arr.copy()
-        out = np.empty((count, n_comp), dtype=dtype)
-        for i in range(count):
-            out[i] = np.frombuffer(bin_chunk, dtype=dtype, count=n_comp, offset=byte_off + i * stride)
-        return out if n_comp > 1 else out.ravel()
-
-    # Compute world transforms for all nodes
-    parent_map: dict[int, int] = {}
-    for idx, node in enumerate(nodes):
-        for child in node.get("children", ()):
-            parent_map[child] = idx
-
-    world_mats: dict[int, np.ndarray] = {}
-
-    def get_world(idx: int) -> np.ndarray:
-        if idx not in world_mats:
-            local = _node_local_matrix(nodes[idx])
-            if idx in parent_map:
-                world_mats[idx] = get_world(parent_map[idx]) @ local
-            else:
-                world_mats[idx] = local
-        return world_mats[idx]
+    world_mats = compute_world_matrices(gltf_json)
 
     result: list[tuple[str, np.ndarray, np.ndarray]] = []
     for n_idx, node in enumerate(nodes):
         m_idx = node.get("mesh")
         if m_idx is None:
             continue
-        wmat = get_world(n_idx)
+        wmat = world_mats[n_idx]
         mesh_obj = meshes[m_idx]
         mname = node.get("name") or mesh_obj.get("name") or f"mesh_{m_idx}"
         for p_idx, prim in enumerate(mesh_obj.get("primitives", ())):
             attrs = prim.get("attributes", {})
             if "POSITION" not in attrs:
                 continue
-            pos = read_accessor(attrs["POSITION"]).astype(np.float64)
+            pos = read_glb_accessor(gltf_json, bin_chunk, attrs["POSITION"]).astype(np.float64)
             pos_w = (pos @ wmat[:3, :3].T) + wmat[:3, 3]
             if "indices" in prim:
-                idx_arr = read_accessor(prim["indices"]).astype(np.int64).ravel()
+                idx_arr = read_glb_accessor(gltf_json, bin_chunk, prim["indices"]).astype(np.int64).ravel()
             else:
                 idx_arr = np.arange(len(pos), dtype=np.int64)
             if len(idx_arr) < 3:

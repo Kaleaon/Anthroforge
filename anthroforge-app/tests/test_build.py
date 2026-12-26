@@ -303,7 +303,14 @@ def test_all_15_presets_export_upright_outward_with_pbr_material(tmp_path, libra
         # tilts upward while remaining strongly outward (+Z, never inverted -Z).
         assert float(nrm[navel_idx, 2]) > 0.70
         mats = gltf.get("materials", [])
-        assert len(mats) >= 5 and all(m.get("doubleSided") is False for m in mats)
+        if (char.fur or {}).get("profile"):
+            assert len(mats) >= 6
+            fur_mats = [m for m in mats if m.get("name") == "fur_card"]
+            non_fur_mats = [m for m in mats if m.get("name") != "fur_card"]
+            assert len(fur_mats) == 1 and fur_mats[0].get("doubleSided") is True
+            assert len(non_fur_mats) >= 5 and all(m.get("doubleSided") is False for m in non_fur_mats)
+        else:
+            assert len(mats) >= 5 and all(m.get("doubleSided") is False for m in mats)
 
 
 def test_run_qa_gauntlet_blocks_synthetic_inside_out_core_glb(tmp_path, library, monkeypatch):
