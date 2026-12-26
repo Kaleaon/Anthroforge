@@ -1226,18 +1226,6 @@ def face_normals(positions: np.ndarray, triangles: np.ndarray) -> np.ndarray:
     return normals
 
 
-def vertex_normals(positions: np.ndarray, triangles: np.ndarray) -> np.ndarray:
-    """Smooth per-vertex unit normals averaged over incident faces."""
-    fn = np.ascontiguousarray(face_normals(positions, triangles), dtype=np.float32)
-    if not np.isfinite(fn).all():
-        raise GeometryError("write_glb: computed normals contain non-finite values")
-    vn = np.zeros_like(positions, dtype=np.float32)
-    flat = triangles.ravel()
-    np.add.at(vn, flat, np.repeat(fn, 3, axis=0))
-    ln = np.linalg.norm(vn, axis=1, keepdims=True)
-    return np.divide(vn, ln, out=np.zeros_like(vn), where=ln > 0).astype(np.float32)
-
-
 def count_flips(
     base_positions: np.ndarray,
     positions: np.ndarray,
@@ -1670,9 +1658,25 @@ def classify_body_slider_stage(slider_id: str, group: str = "") -> str:
     return "muscle_field"
 
 
-def _sstep(x: np.ndarray, a: float, b: float) -> np.ndarray:
-    t = np.clip((x - a) / (b - a), 0.0, 1.0)
-    return t * t * (3.0 - 2.0 * t)
+def smoothstep(
+    edge0: float | np.ndarray,
+    edge1: float | np.ndarray,
+    x: float | np.ndarray,
+    *,
+    dtype: Any = None,
+) -> np.ndarray:
+    """Hermite smoothstep interpolation on ``[edge0, edge1]``.
+
+    Supports both ascending (``edge0 < edge1``) and descending
+    (``edge0 > edge1``) edge pairs, guarding zero-width edges safely.
+    """
+    x_arr = np.asarray(x, dtype=np.float64) if dtype == np.float64 else np.asarray(x)
+    denom = np.where(edge1 != edge0, edge1 - edge0, 1.0)
+    t = np.clip((x_arr - edge0) / denom, 0.0, 1.0)
+    res = t * t * (3.0 - 2.0 * t)
+    if dtype is not None:
+        return np.asarray(res, dtype=dtype)
+    return res
 
 
 def enforce_circumferential_wrap(
@@ -1731,9 +1735,9 @@ def enforce_circumferential_wrap(
         target_side = dr_front * req_ratio
         if dr_side < target_side:
             deficit = target_side - dr_side
-            h_bell = _sstep(h, h_lo - 0.08, h_lo + 0.05) * (1.0 - _sstep(h, h_hi - 0.05, h_hi + 0.08))
+            h_bell = smoothstep(h_lo - 0.08, h_lo + 0.05, h) * (1.0 - smoothstep(h_hi - 0.05, h_hi + 0.08, h))
             th_abs = np.abs(th)
-            th_bell = _sstep(th_abs, 0.65, 1.15) * (1.0 - _sstep(th_abs, 1.85, 2.35))
+            th_bell = smoothstep(0.65, 1.15, th_abs) * (1.0 - smoothstep(1.85, 2.35, th_abs))
             w_flank = np.where(torso, h_bell * th_bell, 0.0)
             boost_total[:, 0] += deficit * w_flank * er_x
             boost_total[:, 1] += deficit * w_flank * er_y
@@ -1928,9 +1932,9 @@ def compose_body_fields(
                         if base.torso_h is not None and base.torso_theta is not None and base.torso_mask is not None:
                             ab_dome = (
                                 np.where(base.torso_mask, 1.0, 0.0)
-                                * _sstep(base.torso_h, 0.34, 0.52)
-                                * (1.0 - _sstep(base.torso_h, 0.62, 0.78))
-                                * (1.0 - _sstep(np.abs(base.torso_theta), 0.55, 1.35))
+                                * smoothstep(0.34, 0.52, base.torso_h)
+                                * (1.0 - smoothstep(0.62, 0.78, base.torso_h))
+                                * (1.0 - smoothstep(0.55, 1.35, np.abs(base.torso_theta)))
                             )
                             d_core[:, 1] += 0.014 * val * ab_dome
                             d_core[:, 2] += 0.016 * abs(val) * ab_dome
@@ -2421,9 +2425,10 @@ def _vertex_normals_from_face_normals(
     coord_mode: str = "frame1",
     prefix: str = "write_glb: ",
     zero_fallback: np.ndarray | None = None,
+    dtype: Any = np.float32,
 ) -> np.ndarray:
     """Validate precomputed face normals, transform into glTF space, and
-    accumulate unit float32 per-vertex normals via ``np.bincount``."""
+    accumulate unit per-vertex normals via ``np.bincount``."""
     fn_src = np.asarray(face_normals_arr, dtype=np.float64)
     if fn_src.shape != (len(triangles), 3):
         raise GeometryError(
@@ -2452,8 +2457,8 @@ def _vertex_normals_from_face_normals(
     if zero_fallback is not None:
         ln = np.sqrt(np.einsum("ij,ij->i", vn, vn))[:, None]
         unit = np.where(ln > 1e-12, vn / np.maximum(ln, 1e-12), zero_fallback)
-        return np.ascontiguousarray(unit, dtype=np.float32)
-    return np.ascontiguousarray(_unit_rows(vn), dtype=np.float32)
+        return np.ascontiguousarray(unit, dtype=dtype)
+    return np.ascontiguousarray(_unit_rows(vn), dtype=dtype)
 
 
 def compute_vertex_normals(
@@ -2463,8 +2468,12 @@ def compute_vertex_normals(
     face_normals: np.ndarray | None = None,
     coord_mode: str = "gltf",
     face_cross: np.ndarray | None = None,
+    zero_fallback: tuple[float, float, float] | np.ndarray = (0.0, 1.0, 0.0),
+    dtype: Any = np.float32,
+    unit_face_normals: bool = False,
+    ensure_outward: bool = False,
 ) -> np.ndarray:
-    """Compute unit per-vertex normals (float32) on welded canonical topology."""
+    """Compute unit per-vertex normals on welded canonical topology."""
     pos = np.asarray(positions, dtype=np.float64)
     tris = np.asarray(triangles, dtype=np.int64)
     if pos.ndim != 2 or pos.shape[1:] != (3,) or not len(pos):
@@ -2476,6 +2485,8 @@ def compute_vertex_normals(
     if not np.isfinite(pos).all():
         raise GeometryError("compute_vertex_normals: positions contain non-finite values")
 
+    fallback = np.asarray(zero_fallback, dtype=np.float64)
+
     if face_normals is not None:
         return _vertex_normals_from_face_normals(
             len(pos),
@@ -2483,7 +2494,8 @@ def compute_vertex_normals(
             face_normals,
             coord_mode=coord_mode,
             prefix="compute_vertex_normals: ",
-            zero_fallback=np.array([0.0, 1.0, 0.0]),
+            zero_fallback=fallback,
+            dtype=dtype,
         )
 
     i0, i1, i2 = tris[:, 0], tris[:, 1], tris[:, 2]
@@ -2492,6 +2504,10 @@ def compute_vertex_normals(
     else:
         v0 = pos[i0]
         fn = _cross3(pos[i1] - v0, pos[i2] - v0)
+    fn_orient = fn
+    if unit_face_normals:
+        fl = np.sqrt(np.einsum("ij,ij->i", fn, fn))[:, None]
+        fn = np.divide(fn, fl, out=np.zeros_like(fn), where=fl > 1e-15)
     n_v = len(pos)
     vn = np.empty((n_v, 3), dtype=np.float64)
     for c in range(3):
@@ -2502,8 +2518,13 @@ def compute_vertex_normals(
             + np.bincount(i2, weights=nc, minlength=n_v)
         )
     ln = np.sqrt(np.einsum("ij,ij->i", vn, vn))[:, None]
-    unit = np.where(ln > 1e-12, vn / np.maximum(ln, 1e-12), np.array([0.0, 1.0, 0.0]))
-    return np.ascontiguousarray(unit, dtype=np.float32)
+    unit = np.where(ln > 1e-12, vn / np.maximum(ln, 1e-12), fallback)
+    if ensure_outward:
+        tri_centers = (pos[i0] + pos[i1] + pos[i2]) / 3.0
+        mesh_center = tri_centers.mean(axis=0)
+        if float(np.einsum("ij,ij->i", tri_centers - mesh_center, fn_orient).sum()) < 0.0:
+            unit = -unit
+    return np.ascontiguousarray(unit, dtype=dtype)
 
 def split_uv_seams(
     positions: np.ndarray,

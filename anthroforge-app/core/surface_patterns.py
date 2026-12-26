@@ -26,6 +26,9 @@ from typing import Any
 
 import numpy as np
 
+from .geometry import smoothstep
+from .materials import MARKING_REGIONS
+
 try:
     from PIL import Image as _PILImage
 except ImportError:  # pragma: no cover - tested via optional-PIL fallback
@@ -50,26 +53,6 @@ NORMAL_CAPABLE_KINDS: frozenset[str] = frozenset(SCALE_KINDS + FEATHER_KINDS)
 
 STACK_NAMES: tuple[str, ...] = ("markings", "decals", "wear")
 STACK_ORDER: dict[str, int] = {name: idx for idx, name in enumerate(STACK_NAMES)}
-
-# MARKINGS.md §3 canonical region vocabulary (fur regions + marking extensions).
-MARKING_REGIONS: frozenset[str] = frozenset({
-    "scalp",
-    "muzzle",
-    "cheeks",
-    "ruff",
-    "ears.inner",
-    "ears.back",
-    "head.top",
-    "head.face",
-    "torso.front",
-    "torso.back",
-    "arms",
-    "legs",
-    "pelvis",
-    "tail",
-    "hands",
-    "feet",
-})
 
 GENERATOR_VERSION = "1.0.0"
 
@@ -323,12 +306,6 @@ def write_png(path: str | Path, array: np.ndarray) -> Path:
     )
     dest.write_bytes(png_bytes)
     return dest
-
-
-def _smoothstep(edge0: float | np.ndarray, edge1: float | np.ndarray, x: np.ndarray) -> np.ndarray:
-    denom = np.where(edge1 != edge0, edge1 - edge0, 1.0)
-    t = np.clip((x - edge0) / denom, 0.0, 1.0)
-    return (t * t * (3.0 - 2.0 * t)).astype(np.float32)
 
 
 def _gaussian_blur_2d(arr: np.ndarray, sigma: float, *, wrap: bool = False) -> np.ndarray:
@@ -587,7 +564,7 @@ def _gen_scales_hex(
             if not np.any(inside):
                 continue
 
-            edge_profile = _smoothstep(1.0, 1.0 - bevel, hex_d)
+            edge_profile = smoothstep(1.0, 1.0 - bevel, hex_d, dtype=np.float32)
             # Domed crown + subtle ramp toward posterior lip (ly > 0)
             radial_dome = np.sqrt(np.clip(1.0 - hex_d * hex_d, 0.0, 1.0))
             shingle_ramp = 0.55 + 0.45 * np.clip((ly + 0.85) / 1.7, 0.0, 1.0)
@@ -597,7 +574,7 @@ def _gen_scales_hex(
                 * h_var_tbl[rr_mod, cc_mod]
             )
             # Painter's order: upper row cleanly overlaps lower row inside its rim
-            blend = _smoothstep(1.0, 0.88, hex_d)
+            blend = smoothstep(1.0, 0.88, hex_d, dtype=np.float32)
             height = np.where(inside, height * (1.0 - blend) + tile_h * blend, height)
 
     # Subtle keratin micro-grain
@@ -660,7 +637,7 @@ def _gen_scales_diamond(
             if not np.any(inside):
                 continue
 
-            edge_profile = _smoothstep(1.0, 1.0 - bevel, diamond_d)
+            edge_profile = smoothstep(1.0, 1.0 - bevel, diamond_d, dtype=np.float32)
             dome_h = np.clip(1.0 - diamond_d * diamond_d, 0.0, 1.0)
             keel_ridge = keel * np.exp(-((lx / 0.16) ** 2)) * np.clip(1.0 - np.abs(ly) * 0.9, 0.0, 1.0)
             shingle_ramp = 0.55 + 0.45 * np.clip((ly + 0.9) / 1.8, 0.0, 1.0)
@@ -670,7 +647,7 @@ def _gen_scales_diamond(
                 * (0.24 + 0.36 * shingle_ramp + 0.25 * dome_h + keel_ridge)
                 * h_var_tbl[rr_mod, cc_mod]
             )
-            blend = _smoothstep(1.0, 0.88, diamond_d)
+            blend = smoothstep(1.0, 0.88, diamond_d, dtype=np.float32)
             height = np.where(inside, height * (1.0 - blend) + tile_h * blend, height)
 
     grain = _value_noise_2d(h, w, max(8, rows * 4), max(8, cols * 4), rng, wrap=True)
@@ -710,8 +687,8 @@ def _gen_ventral_scutes(
     local_y = (gy - np.floor(gy) + band_jitter[band_idx]) % 1.0
 
     # Broad flat plate ramping gently to a bevelled posterior lip, then crisp seam
-    anterior_tuck = _smoothstep(0.0, lip_bevel * 0.9, local_y)
-    posterior_lip = _smoothstep(1.0, 1.0 - lip_bevel, local_y)
+    anterior_tuck = smoothstep(0.0, lip_bevel * 0.9, local_y, dtype=np.float32)
+    posterior_lip = smoothstep(1.0, 1.0 - lip_bevel, local_y, dtype=np.float32)
     plate_profile = anterior_tuck * posterior_lip
     shingle_slope = 0.70 + 0.30 * local_y
 
@@ -796,13 +773,13 @@ def _gen_feathers_layered(
             # Subtle natural barb-split micro-notches near the vane rim
             barb_coord = np.abs(lx) * cos_t + (ly + 1.0) * sin_t
             notch = 0.025 * np.sin(2.0 * math.pi * barb_freq * 0.35 * barb_coord + phase_tbl[rr_mod, cc_mod])
-            vane_d = feather_d + notch * _smoothstep(0.65, 1.0, feather_d)
+            vane_d = feather_d + notch * smoothstep(0.65, 1.0, feather_d, dtype=np.float32)
 
             inside = vane_d < 1.0
             if not np.any(inside):
                 continue
 
-            edge_alpha = _smoothstep(1.0, 0.84, vane_d)
+            edge_alpha = smoothstep(1.0, 0.84, vane_d, dtype=np.float32)
             shingle_ramp = 0.45 + 0.55 * np.clip((ly + 0.95) / 1.9, 0.0, 1.0)
             vane_dome = np.clip(1.0 - 0.55 * feather_d * feather_d, 0.0, 1.0)
 
@@ -815,7 +792,10 @@ def _gen_feathers_layered(
             barb_wave = 0.5 + 0.5 * np.sin(
                 2.0 * math.pi * barb_freq * barb_coord + phase_tbl[rr_mod, cc_mod]
             )
-            barb_mask = _smoothstep(rw * 0.8, rw * 2.4, np.abs(lx)) * _smoothstep(1.0, 0.78, feather_d)
+            barb_mask = (
+                smoothstep(rw * 0.8, rw * 2.4, np.abs(lx), dtype=np.float32)
+                * smoothstep(1.0, 0.78, feather_d, dtype=np.float32)
+            )
             barbs = barb_depth * barb_wave * barb_mask
 
             tile_h = (
@@ -1071,7 +1051,7 @@ def _gen_piebald(
     # Pick threshold at the (1 - coverage) quantile so coverage is intuitive
     thresh = float(np.quantile(field, 1.0 - coverage))
     half_band = softness * 0.5
-    mask = _smoothstep(thresh - half_band, thresh + half_band, field)
+    mask = smoothstep(thresh - half_band, thresh + half_band, field, dtype=np.float32)
     return np.clip(mask, 0.0, 1.0).astype(np.float32)
 
 
@@ -1100,7 +1080,7 @@ def _gen_countershade(
         coord = coord + (noise - 0.5) * 2.0 * wobble
 
     half_span = softness * 0.5
-    mask = _smoothstep(midpoint - half_span, midpoint + half_span, coord)
+    mask = smoothstep(midpoint - half_span, midpoint + half_span, coord, dtype=np.float32)
     if invert:
         mask = 1.0 - mask
     return np.clip(mask, 0.0, 1.0).astype(np.float32)
@@ -1130,7 +1110,7 @@ def _gen_saddle(
         noise = _fbm_2d(h, w, base_freq=4.0, rng=rng, octaves=3, persistence=0.5, wrap=True)
         dist = dist + (noise - 0.5) * 2.0 * wobble
 
-    mask = 1.0 - _smoothstep(1.0 - softness, 1.0 + softness * 0.5, dist)
+    mask = 1.0 - smoothstep(1.0 - softness, 1.0 + softness * 0.5, dist, dtype=np.float32)
     return np.clip(mask, 0.0, 1.0).astype(np.float32)
 
 

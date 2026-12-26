@@ -13,10 +13,12 @@ from pathlib import Path
 import pytest
 from core.errors import MaterialDataError
 from core.materials import (
+    MARKING_REGIONS,
     STARTER_AVATAR_SLOTS,
+    UV_REGION_NAMES,
     MaterialLibrary,
-    hex_to_linear_rgb,
-    srgb_channel_to_linear,
+    srgb_hex_to_linear,
+    srgb_to_linear_channel,
 )
 
 APP = Path(__file__).resolve().parent.parent
@@ -73,17 +75,28 @@ def test_biological_pbr_invariants(materials: MaterialLibrary) -> None:
 def test_srgb_to_linear_iec_61966_accuracy() -> None:
     mid = 128.0 / 255.0
     expected = ((mid + 0.055) / 1.055) ** 2.4
-    assert srgb_channel_to_linear(mid) == pytest.approx(expected, abs=1e-9)
-    assert srgb_channel_to_linear(0.0) == 0.0
-    assert srgb_channel_to_linear(1.0) == 1.0
+    assert srgb_to_linear_channel(mid) == pytest.approx(expected, abs=1e-9)
+    assert srgb_to_linear_channel(0.0) == 0.0
+    assert srgb_to_linear_channel(1.0) == 1.0
+    assert srgb_to_linear_channel(-0.25) == 0.0
+    assert srgb_to_linear_channel(1.5) == 1.0
+    assert srgb_to_linear_channel(0.04) == pytest.approx(0.04 / 12.92, abs=1e-12)
 
-    r, g, b = hex_to_linear_rgb("#808080")
+    r, g, b = srgb_hex_to_linear("#808080")
     assert r == pytest.approx(expected, abs=1e-9)
     assert g == pytest.approx(expected, abs=1e-9)
     assert b == pytest.approx(expected, abs=1e-9)
 
-    with pytest.raises(MaterialDataError, match="invalid sRGB hex"):
-        hex_to_linear_rgb("808080")
+    with pytest.raises(ValueError, match="invalid sRGB hex"):
+        srgb_hex_to_linear("808080")
+
+
+def test_canonical_region_vocabulary_parity() -> None:
+    from core.surface_patterns import MARKING_REGIONS as SP_MARKING_REGIONS
+
+    assert len(UV_REGION_NAMES) == 16
+    assert MARKING_REGIONS == frozenset(UV_REGION_NAMES)
+    assert SP_MARKING_REGIONS is MARKING_REGIONS
 
 
 def test_validator_rejects_nonzero_organic_metallic_and_bad_cornea_ior(tmp_path: Path) -> None:

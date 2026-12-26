@@ -16,6 +16,7 @@ from typing import Any, Optional, Sequence
 import numpy as np
 
 from .errors import GeometryError
+from .geometry import smoothstep
 
 # Canonical 36-bone contract (must match qa-gauntlet/validate_glb.py CONTRACT_BONES)
 CONTRACT_BONES: tuple[str, ...] = (
@@ -403,11 +404,6 @@ def _segment_distance(points: np.ndarray, a: np.ndarray, b: np.ndarray) -> np.nd
     return np.linalg.norm(points - proj, axis=1)
 
 
-def _smoothstep(x: np.ndarray, edge0: float, edge1: float) -> np.ndarray:
-    t = np.clip((x - edge0) / (edge1 - edge0), 0.0, 1.0)
-    return t * t * (3.0 - 2.0 * t)
-
-
 def compute_seam_unified_weights(
     positions_yup: np.ndarray,
     rig: Optional[RigSpec] = None,
@@ -456,19 +452,19 @@ def compute_seam_unified_weights(
 
         # Smooth anatomical side guards prevent left/right limb cross-bleed
         if bname.endswith("_L"):
-            w = w * _smoothstep(x, -0.025, 0.035)
+            w = w * smoothstep(-0.025, 0.035, x)
         elif bname.endswith("_R"):
-            w = w * _smoothstep(-x, -0.025, 0.035)
+            w = w * smoothstep(-0.025, 0.035, -x)
 
         # Jaw guard: restrict Jaw weight on somatic skin to chin/lower-muzzle band
         if bname == "Jaw" and "Head" in candidates:
-            hinge_fade = (1.0 - _smoothstep(y, jaw_y - 0.01, jaw_y + 0.045)) * _smoothstep(z, 0.06, 0.11)
+            hinge_fade = (1.0 - smoothstep(jaw_y - 0.01, jaw_y + 0.045, y)) * smoothstep(0.06, 0.11, z)
             w = w * hinge_fade
 
         # Ear guard on somatic body/head skin: prevent ears pulling cranium below ear base
         if bname in ("Ear_L", "Ear_R") and "Head" in candidates and len(candidates) > 4:
             ear_y = float(rig.world_pos[bname][1])
-            w = w * _smoothstep(y, ear_y - 0.03, ear_y + 0.01)
+            w = w * smoothstep(ear_y - 0.03, ear_y + 0.01, y)
 
         scores[:, ci] = w
 

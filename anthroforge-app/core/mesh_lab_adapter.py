@@ -39,6 +39,7 @@ from .anatomy import (
 )
 from .errors import AnthroForgeError
 from .fur import FurLibrary
+from .geometry import compute_vertex_normals
 
 MESH_LAB_AXES: dict[str, str] = {
     "x": "character right",
@@ -446,21 +447,6 @@ def _make_tapered_tube(
     return np.asarray(verts, dtype=np.float64), np.asarray(tris, dtype=np.uint32)
 
 
-def _compute_vertex_normals(pos: np.ndarray, tris: np.ndarray) -> np.ndarray:
-    v0 = pos[tris[:, 0]]
-    v1 = pos[tris[:, 1]]
-    v2 = pos[tris[:, 2]]
-    fn = np.cross(v1 - v0, v2 - v0)
-    vn = np.zeros_like(pos, dtype=np.float64)
-    for c in range(3):
-        np.add.at(vn[:, c], tris[:, 0], fn[:, c])
-        np.add.at(vn[:, c], tris[:, 1], fn[:, c])
-        np.add.at(vn[:, c], tris[:, 2], fn[:, c])
-    norms = np.linalg.norm(vn, axis=1, keepdims=True)
-    norms = np.where(norms > 1e-12, norms, 1.0)
-    return (vn / norms).astype(np.float32)
-
-
 def build_anatomy_part_glb(
     profile: dict[str, Any],
     out_path: str | Path,
@@ -532,7 +518,7 @@ def build_anatomy_part_glb(
 
     # 2. Single-boundary coordinate conversion -> canonical Y-up, Z-forward
     pos_canon = mesh_lab_to_canonical_xyz(v_zup).astype(np.float32)
-    nrm_canon = _compute_vertex_normals(pos_canon.astype(np.float64), tris)
+    nrm_canon = compute_vertex_normals(pos_canon.astype(np.float64), tris, zero_fallback=(0.0, 0.0, 0.0))
     joint_heads = mesh_lab_to_canonical_xyz(joint_heads_zup)
 
     # Inverse bind matrices (column-major 4x4 translation(-world_pos))
