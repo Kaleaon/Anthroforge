@@ -1,0 +1,59 @@
+{
+  "format": "anthroforge.part",
+  "version": 1,
+  "id": "intake.base.dragon_model_base_zairiza",
+  "kind": "anatomy",
+  "label": "Dragon Model Base (Zairiza) (intake proxy)",
+  "sockets": [
+    "body.reference_base"
+  ],
+  "meshes": {
+    "lod0": "lod0.glb"
+  },
+  "skin": {
+    "mode": "rigid",
+    "bones": [
+      "Root",
+      "Pelvis",
+      "Spine1",
+      "Chest",
+      "Neck",
+      "Head"
+    ]
+  },
+  "plan_fit": {
+    "plans": [
+      "plan.biped"
+    ],
+    "socket_by_plan": {
+      "plan.biped": "body.reference_base"
+    }
+  },
+  "provenance": {
+    "source_repo": "Kaleaon/anthroforge-models",
+    "source_pack": "Dragon Model Base (Zairiza)",
+    "source_mesh": "Dragon Model Base (Zairiza)/SFW Model/Fbx/DragonModel_SFW_Import.fbx",
+    "source_mesh_sha256": "1f223671b0282b548df41dff75de160662c04a0b07a28c7c5cce563a2bc06e72",
+    "lod0_sha256": "182ccdba51deac461e042a334b02b42fce948d416171df88b019bc1f328bd656",
+    "license": {
+      "tier": "study",
+      "license_type": "custom-creator-tos-image",
+      "redistribution_allowed": false,
+      "source_files": [
+        "Dragon Model Base (Zairiza)/Terms of Use.jpg"
+      ]
+    },
+    "unit_normalization": {
+      "detected_units": "millimetres",
+      "scale_applied": 0.031426,
+      "axis_convention": "glTF Y-up metres (+Y up, grounded y=0, centered XZ)",
+      "source_max_extent": 58.8689,
+      "normalized_bbox_m": [
+        1.6307,
+        1.5795,
+        1.85
+      ]
+    },
+    "role": "species_body_reference"
+  }
+}

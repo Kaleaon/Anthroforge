@@ -1,0 +1,58 @@
+{
+  "format": "anthroforge.part",
+  "version": 1,
+  "id": "intake.skull.puma_concolor_msbmamm214485",
+  "kind": "anatomy",
+  "label": "puma_concolor_msbmamm214485 (intake proxy)",
+  "sockets": [
+    "head.skull_reference"
+  ],
+  "meshes": {
+    "lod0": "lod0.glb"
+  },
+  "skin": {
+    "mode": "rigid",
+    "bones": [
+      "Head"
+    ]
+  },
+  "plan_fit": {
+    "plans": [
+      "plan.biped"
+    ],
+    "socket_by_plan": {
+      "plan.biped": "head.skull_reference"
+    }
+  },
+  "provenance": {
+    "source_repo": "Kaleaon/anthroforge-models",
+    "source_pack": "puma_concolor_msbmamm214485",
+    "source_mesh": "scene.gltf",
+    "source_mesh_sha256": "f40974319cca8defb69a5c4faf986065c2d8d4cbaeda36a47c298168192e225c",
+    "lod0_sha256": "d6f7dfeea260bcb05e5b6cde31167b1658db3f5e5e050cafdcc03e4cf0e93c98",
+    "license": {
+      "tier": "build",
+      "license_type": "CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)",
+      "redistribution_allowed": true,
+      "source_files": [
+        "license.txt"
+      ],
+      "title": "Puma concolor (MSB:Mamm:214485)",
+      "source_url": "https://sketchfab.com/3d-models/puma-concolor-msbmamm214485-276e92326314407d86d2526a8ce3f3a2",
+      "author": "Biodiversity (https://sketchfab.com/Biodiversity)",
+      "requirements": "Author must be credited. Commercial use is allowed."
+    },
+    "unit_normalization": {
+      "detected_units": "millimetres",
+      "scale_applied": 0.001,
+      "axis_convention": "glTF Y-up metres (+Y up, grounded y=0, centered XZ)",
+      "source_max_extent": 240.814,
+      "normalized_bbox_m": [
+        0.1307,
+        0.2408,
+        0.14
+      ]
+    },
+    "role": "cranial_reference"
+  }
+}

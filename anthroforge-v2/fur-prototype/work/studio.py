@@ -1,11 +1,13 @@
 """Shared studio setup for fur prototype renders."""
+import sys
+from pathlib import Path
+
 import bpy
-from mathutils import Vector
 
-
-def aim(obj, target):
-    d = Vector(target) - obj.location
-    obj.rotation_euler = d.to_track_quat('-Z', 'Y').to_euler()
+_V2 = str(Path(__file__).resolve().parents[2])
+if _V2 not in sys.path:
+    sys.path.insert(0, _V2)
+from v2_common.blender_scene import aim_camera  # noqa: E402
 
 
 def build_studio(scene):
@@ -36,7 +38,7 @@ def build_studio(scene):
         o = bpy.data.objects.new(name, ld)
         scene.collection.objects.link(o)
         o.location = pos
-        aim(o, target)
+        aim_camera(o, target)
         return o
 
     area("KeyLight", (-2.3, -2.5, 3.1), 520, 2.2)
@@ -55,7 +57,7 @@ def build_studio(scene):
 def set_camera(cam, pos, target, lens=50):
     cam.location = pos
     cam.data.lens = lens
-    aim(cam, target)
+    aim_camera(cam, target)
 
 
 def psys_modifiers(ob):

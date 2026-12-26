@@ -1132,7 +1132,6 @@
   <script src="../anthroforge-app/telegram-miniapp/record.js"></script>
   <script src="../anthroforge-app/telegram-miniapp/history.js"></script>
   <script src="../anthroforge-app/telegram-miniapp/avatar_pipeline.js"></script>
-  <script src="../anthroforge-app/library/materials/studio_pbr.js"></script>
   <script src="../anthroforge-app/telegram-miniapp/studio-engine.js"></script>
   <script>
     (function () {
@@ -1334,8 +1333,11 @@
       historyController = historyManager
         ? {
             record: (label) => {
-              if (gestureCommitTimer !== null) { clearTimeout(gestureCommitTimer); gestureCommitTimer = null; }
-              historyManager.commit('before_' + (label || 'edit'));
+              const hadPendingGesture = gestureCommitTimer !== null;
+              if (hadPendingGesture) { clearTimeout(gestureCommitTimer); gestureCommitTimer = null; }
+              if (hadPendingGesture || historyManager.getCounts().length === 0) {
+                historyManager.commit('before_' + (label || 'edit'));
+              }
               pendingHistoryLabel = label || 'edit';
               Promise.resolve().then(() => {
                 if (pendingHistoryLabel) {
@@ -1346,7 +1348,9 @@
               });
             },
             scheduleGesture: (label, delayMs) => {
-              if (gestureCommitTimer === null) historyManager.commit('before_' + (label || 'slider'));
+              if (gestureCommitTimer === null && historyManager.getCounts().length === 0) {
+                historyManager.commit('before_' + (label || 'slider'));
+              }
               if (gestureCommitTimer !== null) clearTimeout(gestureCommitTimer);
               gestureCommitTimer = setTimeout(() => {
                 gestureCommitTimer = null;

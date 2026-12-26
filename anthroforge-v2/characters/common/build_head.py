@@ -67,14 +67,8 @@ for _p in (_CHARS_DIR, _V2):
         sys.path.insert(0, _p)
 from common.spatial import SpatialIndex  # noqa: E402
 from common.unfold import unfold_exterior_object  # noqa: E402
+from v2_common.blender_scene import set_world  # noqa: E402
 from v2_common.geom import world_co  # noqa: E402
-
-
-def set_world(o, W, M):
-    Minv = np.linalg.inv(M)
-    local = W @ Minv[:3, :3].T + Minv[:3, 3]
-    o.data.vertices.foreach_set("co", local.ravel())
-    o.data.update()
 
 
 def group_indices(o, gname):
