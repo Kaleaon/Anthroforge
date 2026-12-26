@@ -34,7 +34,7 @@ WS = APP.parent
 sys.path.insert(0, str(APP))
 
 from core.bases import BaseRegistry  # noqa: E402
-from core.geometry import count_flips, export_positions, face_normals, load_instance, parse_target, signed_volume  # noqa: E402
+from core.geometry import count_flips, export_positions, load_instance, parse_target, repair_inc, signed_volume  # noqa: E402
 from core.sliders import SliderRegistry  # noqa: E402
 
 FPW = WS / "anthroforge-v2" / "first-proof" / "work"
@@ -68,43 +68,6 @@ def verify_existing_packs() -> dict[str, float]:
     return vols
 
 
-def _body_edges(body_tris: np.ndarray) -> np.ndarray:
-    u = np.minimum(body_tris[:, [0, 1, 2]], body_tris[:, [1, 2, 0]])
-    v = np.maximum(body_tris[:, [0, 1, 2]], body_tris[:, [1, 2, 0]])
-    return np.unique(np.stack([u.ravel(), v.ravel()], axis=1), axis=0)
-
-
-def _repair_increment(
-    base_positions: np.ndarray,
-    body_tris: np.ndarray,
-    edges: np.ndarray,
-    base_delta: np.ndarray,
-    inc_delta: np.ndarray,
-    *,
-    margin: float = 0.01,
-) -> np.ndarray:
-    """Attenuate ``inc_delta`` where any of the 26,756 body triangles
-    dips below ``margin`` in normalised face-normal dot product."""
-    nb = face_normals(base_positions, body_tris)
-    inc = inc_delta.astype(np.float64, copy=True)
-    n_verts = len(base_positions)
-    for _ in range(600):
-        nn = face_normals(base_positions + base_delta + inc, body_tris)
-        dots = np.einsum("ij,ij->i", nb, nn)
-        weak = np.where(dots < margin)[0]
-        if len(weak) == 0:
-            return inc
-        badv = np.unique(body_tris[weak].ravel())
-        if np.abs(inc[badv]).max() < 1e-12:
-            return inc
-        nbr = np.unique(edges[np.isin(edges[:, 0], badv) | np.isin(edges[:, 1], badv)].ravel())
-        att = np.ones(n_verts, dtype=np.float64)
-        att[badv] *= 0.90
-        att[np.setdiff1d(nbr, badv)] *= 0.97
-        inc = inc * att[:, None]
-    raise SystemExit("hyper fold repair did not converge on makehuman_hm08")
-
-
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--verify-existing", action="store_true",
@@ -126,8 +89,6 @@ def main() -> None:
         raise SystemExit(
             f"base {base.id!r} fails the winding gate (volume {base_vol:.6f} m^3)"
         )
-    body_tris = base.triangles[mask]
-    edges = _body_edges(body_tris)
 
     RESIDUE_EPS_M = 1e-7  # 0.1 um solver residue threshold
 
@@ -183,12 +144,24 @@ def main() -> None:
     ch15_raw = parse_target(HYPER / "body.belly.protrusion_contact_hyper15.target", base.n_verts, source_verts=base.source_n_verts)
     ch2_raw = parse_target(HYPER / "body.belly.protrusion_contact_hyper2.target", base.n_verts, source_verts=base.source_n_verts)
 
-    hyper2 = _repair_increment(base.positions, body_tris, edges, d1, hyper2_raw)
-    contact_hyper15 = _repair_increment(
-        base.positions, body_tris, edges, d1 + 0.5 * hyper2, ch15_raw
+    pack_repair_kw = dict(
+        face_mask=mask,
+        min_dot=0.01,
+        max_iters=600,
+        att_bad=0.90,
+        att_nbr=0.97,
+        apply_slope_limit=False,
+        check_margin_on_entry=True,
+        max_repair_fraction=1.0,
+        min_step_tol=1e-12,
+        raise_on_nonconvergence=True,
     )
-    contact_hyper2 = _repair_increment(
-        base.positions, body_tris, edges, d1 + hyper2, ch2_raw
+    hyper2 = repair_inc(base.positions, d1, hyper2_raw, base.triangles, **pack_repair_kw)
+    contact_hyper15 = repair_inc(
+        base.positions, d1 + 0.5 * hyper2, ch15_raw, base.triangles, **pack_repair_kw
+    )
+    contact_hyper2 = repair_inc(
+        base.positions, d1 + hyper2, ch2_raw, base.triangles, **pack_repair_kw
     )
 
     check("body.belly.protrusion (combined @ 1.0)", d1)
