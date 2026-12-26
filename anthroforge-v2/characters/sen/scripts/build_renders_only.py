@@ -34,9 +34,15 @@ note). Preamble divergences, all documented:
     recorded as a debit in SEN_BUILD.md.
 """
 import math
+import sys
 from pathlib import Path
 import numpy as np
 import bpy
+
+_V2 = str(Path(__file__).resolve().parents[3])
+if _V2 not in sys.path:
+    sys.path.insert(0, _V2)
+from v2_common.blender_scene import point_camera  # noqa: E402
 
 SEN = Path(__file__).resolve().parent.parent
 REND = SEN / "renders"
@@ -77,14 +83,6 @@ scene.camera = cam
 centre = np.array([neck_axis[0], neck_axis[1], 0.0])
 
 
-def point_cam(loc, target):
-    cam.location = loc
-    d = np.array(target) - np.array(loc)
-    cam.rotation_euler = (
-        math.atan2(d[2], math.hypot(d[0], d[1])) + math.pi / 2,
-        0, math.atan2(d[1], d[0]) - math.pi / 2)
-
-
 side = np.array([-fdir[1], fdir[0], 0.0])
 tgt = tuple(centre + np.array([0, 0, 0.92]))
 views = {
@@ -94,14 +92,14 @@ views = {
                           + np.array([0, 0, 1.06])),
 }
 for tag, loc in views.items():
-    point_cam(loc, tgt)
+    point_camera(cam, loc, tgt)
     scene.render.filepath = str(REND / f"sen_{tag}.png")
     bpy.ops.render.render(write_still=True)
     print("rendered", tag)
 # head close-up
 head_c = (np.array([neck_axis[0], neck_axis[1], cut_z]) +
           fdir * 0.10 + np.array([0, 0, 0.13]))
-point_cam(tuple(head_c + fdir * 0.62 + side * 0.18 +
+point_camera(cam, tuple(head_c + fdir * 0.62 + side * 0.18 +
                 np.array([0, 0, 0.10])), tuple(head_c))
 scene.render.filepath = str(REND / "sen_head_closeup.png")
 bpy.ops.render.render(write_still=True)

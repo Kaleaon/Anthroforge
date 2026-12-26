@@ -26,6 +26,8 @@ from typing import Any
 
 import numpy as np
 
+from .materials import MARKING_REGIONS
+
 try:
     from PIL import Image as _PILImage
 except ImportError:  # pragma: no cover - tested via optional-PIL fallback
@@ -50,26 +52,6 @@ NORMAL_CAPABLE_KINDS: frozenset[str] = frozenset(SCALE_KINDS + FEATHER_KINDS)
 
 STACK_NAMES: tuple[str, ...] = ("markings", "decals", "wear")
 STACK_ORDER: dict[str, int] = {name: idx for idx, name in enumerate(STACK_NAMES)}
-
-# MARKINGS.md §3 canonical region vocabulary (fur regions + marking extensions).
-MARKING_REGIONS: frozenset[str] = frozenset({
-    "scalp",
-    "muzzle",
-    "cheeks",
-    "ruff",
-    "ears.inner",
-    "ears.back",
-    "head.top",
-    "head.face",
-    "torso.front",
-    "torso.back",
-    "arms",
-    "legs",
-    "pelvis",
-    "tail",
-    "hands",
-    "feet",
-})
 
 GENERATOR_VERSION = "1.0.0"
 
@@ -326,9 +308,17 @@ def write_png(path: str | Path, array: np.ndarray) -> Path:
 
 
 def _smoothstep(edge0: float | np.ndarray, edge1: float | np.ndarray, x: np.ndarray) -> np.ndarray:
-    denom = np.where(edge1 != edge0, edge1 - edge0, 1.0)
-    t = np.clip((x - edge0) / denom, 0.0, 1.0)
-    return (t * t * (3.0 - 2.0 * t)).astype(np.float32)
+    x32 = np.asarray(x, dtype=np.float32)
+    e0 = np.asarray(edge0, dtype=np.float32) if isinstance(edge0, np.ndarray) else np.float32(edge0)
+    e1 = np.asarray(edge1, dtype=np.float32) if isinstance(edge1, np.ndarray) else np.float32(edge1)
+    if isinstance(e0, np.ndarray) or isinstance(e1, np.ndarray):
+        diff = e1 - e0
+        denom = np.where(diff != np.float32(0.0), diff, np.float32(1.0))
+    else:
+        diff = np.float32(e1 - e0)
+        denom = diff if diff != np.float32(0.0) else np.float32(1.0)
+    t = np.clip((x32 - e0) / denom, np.float32(0.0), np.float32(1.0))
+    return t * t * (np.float32(3.0) - np.float32(2.0) * t)
 
 
 def _gaussian_blur_2d(arr: np.ndarray, sigma: float, *, wrap: bool = False) -> np.ndarray:
@@ -587,18 +577,24 @@ def _gen_scales_hex(
             if not np.any(inside):
                 continue
 
-            edge_profile = _smoothstep(1.0, 1.0 - bevel, hex_d)
+            iy, ix = np.nonzero(inside)
+            d = hex_d[iy, ix]
+            ly_a = ly[iy, ix]
+
+            edge_profile = _smoothstep(1.0, 1.0 - bevel, d)
             # Domed crown + subtle ramp toward posterior lip (ly > 0)
-            radial_dome = np.sqrt(np.clip(1.0 - hex_d * hex_d, 0.0, 1.0))
-            shingle_ramp = 0.55 + 0.45 * np.clip((ly + 0.85) / 1.7, 0.0, 1.0)
+            radial_dome = np.sqrt(np.clip(np.float32(1.0) - d * d, np.float32(0.0), np.float32(1.0)))
+            shingle_ramp = np.float32(0.55) + np.float32(0.45) * np.clip(
+                (ly_a + np.float32(0.85)) / np.float32(1.7), np.float32(0.0), np.float32(1.0)
+            )
             tile_h = (
                 edge_profile
-                * (0.28 + 0.42 * shingle_ramp + 0.30 * dome * radial_dome)
-                * h_var_tbl[rr_mod, cc_mod]
+                * (np.float32(0.28) + np.float32(0.42) * shingle_ramp + np.float32(0.30 * dome) * radial_dome)
+                * h_var_tbl[rr_mod[iy, 0], cc_mod[iy, ix]]
             )
             # Painter's order: upper row cleanly overlaps lower row inside its rim
-            blend = _smoothstep(1.0, 0.88, hex_d)
-            height = np.where(inside, height * (1.0 - blend) + tile_h * blend, height)
+            blend = _smoothstep(1.0, 0.88, d)
+            height[iy, ix] = height[iy, ix] * (np.float32(1.0) - blend) + tile_h * blend
 
     # Subtle keratin micro-grain
     grain = _value_noise_2d(h, w, max(8, rows * 4), max(8, cols * 4), rng, wrap=True)
@@ -660,18 +656,29 @@ def _gen_scales_diamond(
             if not np.any(inside):
                 continue
 
-            edge_profile = _smoothstep(1.0, 1.0 - bevel, diamond_d)
-            dome_h = np.clip(1.0 - diamond_d * diamond_d, 0.0, 1.0)
-            keel_ridge = keel * np.exp(-((lx / 0.16) ** 2)) * np.clip(1.0 - np.abs(ly) * 0.9, 0.0, 1.0)
-            shingle_ramp = 0.55 + 0.45 * np.clip((ly + 0.9) / 1.8, 0.0, 1.0)
+            iy, ix = np.nonzero(inside)
+            d = diamond_d[iy, ix]
+            lx_a = lx[iy, ix]
+            ly_a = ly[iy, ix]
+
+            edge_profile = _smoothstep(1.0, 1.0 - bevel, d)
+            dome_h = np.clip(np.float32(1.0) - d * d, np.float32(0.0), np.float32(1.0))
+            keel_ridge = (
+                np.float32(keel)
+                * np.exp(-((lx_a / np.float32(0.16)) ** 2))
+                * np.clip(np.float32(1.0) - np.abs(ly_a) * np.float32(0.9), np.float32(0.0), np.float32(1.0))
+            )
+            shingle_ramp = np.float32(0.55) + np.float32(0.45) * np.clip(
+                (ly_a + np.float32(0.9)) / np.float32(1.8), np.float32(0.0), np.float32(1.0)
+            )
 
             tile_h = (
                 edge_profile
-                * (0.24 + 0.36 * shingle_ramp + 0.25 * dome_h + keel_ridge)
-                * h_var_tbl[rr_mod, cc_mod]
+                * (np.float32(0.24) + np.float32(0.36) * shingle_ramp + np.float32(0.25) * dome_h + keel_ridge)
+                * h_var_tbl[rr_mod[iy, 0], cc_mod[iy, ix]]
             )
-            blend = _smoothstep(1.0, 0.88, diamond_d)
-            height = np.where(inside, height * (1.0 - blend) + tile_h * blend, height)
+            blend = _smoothstep(1.0, 0.88, d)
+            height[iy, ix] = height[iy, ix] * (np.float32(1.0) - blend) + tile_h * blend
 
     grain = _value_noise_2d(h, w, max(8, rows * 4), max(8, cols * 4), rng, wrap=True)
     height = np.clip(height * (0.95 + 0.05 * grain), 0.0, 1.0).astype(np.float32)
@@ -769,8 +776,10 @@ def _gen_feathers_layered(
     height = np.zeros((h, w), dtype=np.float32)
 
     theta = math.radians(barb_angle_deg)
-    cos_t = math.cos(theta)
-    sin_t = math.sin(theta)
+    cos_t = np.float32(math.cos(theta))
+    sin_t = np.float32(math.sin(theta))
+    notch_freq = np.float32(2.0 * math.pi * barb_freq * 0.35)
+    barb_freq_rad = np.float32(2.0 * math.pi * barb_freq)
 
     # Shingle painter's order: upper feathers overlap lower feathers
     for dr in (1, 0, -1):
@@ -793,37 +802,77 @@ def _gen_feathers_layered(
             width_taper = np.clip(1.0 - 0.22 * np.maximum(-ly, 0.0) - 0.12 * np.maximum(ly, 0.0) ** 2, 0.55, 1.15)
             feather_d = np.sqrt((lx / width_taper) ** 2 + ly * ly)
 
-            # Subtle natural barb-split micro-notches near the vane rim
-            barb_coord = np.abs(lx) * cos_t + (ly + 1.0) * sin_t
-            notch = 0.025 * np.sin(2.0 * math.pi * barb_freq * 0.35 * barb_coord + phase_tbl[rr_mod, cc_mod])
-            vane_d = feather_d + notch * _smoothstep(0.65, 1.0, feather_d)
-
-            inside = vane_d < 1.0
-            if not np.any(inside):
+            # Since |notch| <= 0.025 and smoothstep <= 1.0, vane_d < 1.0 requires feather_d < 1.025
+            cand = feather_d < np.float32(1.026)
+            if not np.any(cand):
                 continue
 
-            edge_alpha = _smoothstep(1.0, 0.84, vane_d)
-            shingle_ramp = 0.45 + 0.55 * np.clip((ly + 0.95) / 1.9, 0.0, 1.0)
-            vane_dome = np.clip(1.0 - 0.55 * feather_d * feather_d, 0.0, 1.0)
+            cy_idx, cx_idx = np.nonzero(cand)
+            fd_c = feather_d[cy_idx, cx_idx]
+            lx_c = lx[cy_idx, cx_idx]
+            ly_c = ly[cy_idx, cx_idx]
+            rr_c = rr_mod[cy_idx, 0]
+            cc_c = cc_mod[cy_idx, cx_idx]
+            phase_c = phase_tbl[rr_c, cc_c]
+
+            # Subtle natural barb-split micro-notches near the vane rim
+            barb_coord_c = np.abs(lx_c) * cos_t + (ly_c + np.float32(1.0)) * sin_t
+            notch_c = np.float32(0.025) * np.sin(notch_freq * barb_coord_c + phase_c)
+            vane_d_c = fd_c + notch_c * _smoothstep(0.65, 1.0, fd_c)
+
+            in_c = vane_d_c < np.float32(1.0)
+            if not np.any(in_c):
+                continue
+
+            iy = cy_idx[in_c]
+            ix = cx_idx[in_c]
+            fd = fd_c[in_c]
+            vd = vane_d_c[in_c]
+            lx_a = lx_c[in_c]
+            ly_a = ly_c[in_c]
+            barb_coord_a = barb_coord_c[in_c]
+            phase_a = phase_c[in_c]
+            rr_a = rr_c[in_c]
+            cc_a = cc_c[in_c]
+
+            edge_alpha = _smoothstep(1.0, 0.84, vd)
+            shingle_ramp = np.float32(0.45) + np.float32(0.55) * np.clip(
+                (ly_a + np.float32(0.95)) / np.float32(1.9), np.float32(0.0), np.float32(1.0)
+            )
+            vane_dome = np.clip(np.float32(1.0) - np.float32(0.55) * fd * fd, np.float32(0.0), np.float32(1.0))
 
             # Central rachis shaft tapering from base (ly=-1) toward tip (ly=+1)
-            rachis_taper = np.clip(1.0 - 0.65 * (ly + 1.0) * 0.5, 0.25, 1.0)
-            rw = rachis_width * rachis_taper
-            rachis = rachis_height * np.exp(-((lx / rw) ** 2)) * np.clip(1.0 - np.maximum(ly - 0.55, 0.0) * 2.2, 0.0, 1.0)
+            rachis_taper = np.clip(
+                np.float32(1.0) - np.float32(0.65) * (ly_a + np.float32(1.0)) * np.float32(0.5),
+                np.float32(0.25),
+                np.float32(1.0),
+            )
+            rw = np.float32(rachis_width) * rachis_taper
+            rachis = (
+                np.float32(rachis_height)
+                * np.exp(-((lx_a / rw) ** 2))
+                * np.clip(
+                    np.float32(1.0) - np.maximum(ly_a - np.float32(0.55), np.float32(0.0)) * np.float32(2.2),
+                    np.float32(0.0),
+                    np.float32(1.0),
+                )
+            )
 
             # Angled V-chevron barb ridges fanning outward from rachis
-            barb_wave = 0.5 + 0.5 * np.sin(
-                2.0 * math.pi * barb_freq * barb_coord + phase_tbl[rr_mod, cc_mod]
+            barb_wave = np.float32(0.5) + np.float32(0.5) * np.sin(
+                barb_freq_rad * barb_coord_a + phase_a
             )
-            barb_mask = _smoothstep(rw * 0.8, rw * 2.4, np.abs(lx)) * _smoothstep(1.0, 0.78, feather_d)
-            barbs = barb_depth * barb_wave * barb_mask
+            barb_mask = _smoothstep(rw * np.float32(0.8), rw * np.float32(2.4), np.abs(lx_a)) * _smoothstep(
+                1.0, 0.78, fd
+            )
+            barbs = np.float32(barb_depth) * barb_wave * barb_mask
 
             tile_h = (
                 edge_alpha
-                * (0.22 + 0.36 * shingle_ramp + 0.22 * vane_dome + rachis + barbs)
-                * h_var_tbl[rr_mod, cc_mod]
+                * (np.float32(0.22) + np.float32(0.36) * shingle_ramp + np.float32(0.22) * vane_dome + rachis + barbs)
+                * h_var_tbl[rr_a, cc_a]
             )
-            height = np.where(inside, height * (1.0 - edge_alpha) + tile_h * edge_alpha, height)
+            height[iy, ix] = height[iy, ix] * (np.float32(1.0) - edge_alpha) + tile_h * edge_alpha
 
     height = np.clip(height, 0.0, 1.0).astype(np.float32)
     mask = height.copy()
@@ -881,11 +930,35 @@ def _gen_stripes(
     size: tuple[int, int],
     rng: np.random.Generator,
 ) -> np.ndarray:
-    """Tiger / tabby branching tapered stripes emanating from dorsal spine."""
+    """Tiger / tabby branching tapered stripes or horizontal barring."""
     w, h = size
-    count = max(2, int(params.get("count", 46)))
     # Support MARKINGS.md width_px (authored at 1024) scaled to target resolution
     scale_factor = min(w, h) / 1024.0
+    orientation = str(params.get("orientation", "dorsal"))
+
+    if orientation == "horizontal":
+        # Barred plumage / limb barring (e.g. Thatch ventral barring)
+        freq = float(params.get("freq", params.get("count", 18.0)))
+        duty = float(params.get("duty", 0.4))
+        warp_amp = float(params.get("warp_amp", 0.12))
+        u = np.linspace(0.0, 1.0, w, dtype=np.float32)[None, :]
+        v = np.linspace(0.0, 1.0, h, dtype=np.float32)[:, None]
+        phase1 = float(rng.uniform(0.0, 2.0 * math.pi))
+        phase2 = float(rng.uniform(0.0, 2.0 * math.pi))
+        warp = warp_amp * (
+            0.65 * np.sin(2.0 * math.pi * 3.0 * u + phase1)
+            + 0.35 * np.sin(2.0 * math.pi * 7.0 * u + phase2)
+        )
+        wave = 0.5 + 0.5 * np.cos(2.0 * math.pi * freq * (v + warp / max(freq, 1.0)))
+        thresh = 1.0 - float(np.clip(duty, 0.05, 0.95))
+        mask = np.clip((wave - thresh) / max(1.0 - thresh, 1e-4), 0.0, 1.0).astype(np.float32)
+        softness = float(np.clip(params.get("softness", 0.25), 0.0, 2.0))
+        if softness > 0.0:
+            sigma = softness * 3.0 * scale_factor
+            mask = _gaussian_blur_2d(mask, sigma, wrap=False)
+        return np.clip(mask, 0.0, 1.0).astype(np.float32)
+
+    count = max(2, int(params.get("count", params.get("freq", 46))))
     width_px = float(params.get("width_px", 15.0)) * scale_factor
     width_px = max(1.5, width_px)
     branch_prob = float(np.clip(params.get("branch_prob", 0.4), 0.0, 1.0))
@@ -994,7 +1067,7 @@ def _gen_spots_or_rosettes(
 ) -> np.ndarray:
     """Jittered-grid spots or leopard/jaguar broken-ring rosettes (seamless tile)."""
     w, h = size
-    cols = max(2, int(params.get("cols", 8 if rosettes else 9)))
+    cols = max(2, int(params.get("cols", params.get("cells", 8 if rosettes else 9))))
     rows = max(2, int(params.get("rows", max(2, round(cols * (h / w))))))
     cell_x = w / cols
     cell_y = h / rows
@@ -1002,11 +1075,14 @@ def _gen_spots_or_rosettes(
 
     if "radius_px" in params:
         radius = float(params["radius_px"]) * (min(w, h) / 1024.0)
+    elif "radius" in params:
+        radius = base_cell * float(params["radius"])
     else:
         radius = base_cell * (0.30 if rosettes else 0.24)
     radius = max(1.5, radius)
 
     density = float(np.clip(params.get("density", 0.92 if rosettes else 0.90), 0.05, 1.0))
+    jitter_sigma = float(np.clip(params.get("jitter", 0.5), 0.0, 2.0)) * 0.32
     center_strength = float(np.clip(params.get("center_strength", 0.35), 0.0, 1.0))
     softness = float(np.clip(params.get("softness", 0.30 if rosettes else 0.25), 0.0, 2.0))
 
@@ -1016,8 +1092,8 @@ def _gen_spots_or_rosettes(
         for gx in range(cols):
             if rng.random() > density:
                 continue
-            cx = (gx + 0.5) * cell_x + float(rng.normal(0.0, cell_x * 0.16))
-            cy = (gy + 0.5) * cell_y + float(rng.normal(0.0, cell_y * 0.16))
+            cx = (gx + 0.5) * cell_x + float(rng.normal(0.0, cell_x * jitter_sigma))
+            cy = (gy + 0.5) * cell_y + float(rng.normal(0.0, cell_y * jitter_sigma))
             r = radius * float(rng.uniform(0.80, 1.25))
             if not rosettes:
                 _draw_ellipse_wrapped(
