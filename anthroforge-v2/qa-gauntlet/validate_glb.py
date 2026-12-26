@@ -29,7 +29,6 @@ import json
 import os
 import struct
 import sys
-from collections import defaultdict
 
 import numpy as np
 
@@ -248,6 +247,7 @@ SHARP_ANATOMY_SUBPARTS = {
 }
 BLOAT_RATIO_LIMIT = 1.25
 EXTERIOR_FOLD_DOT_MIN = 0.01
+_MAX_EDGE_KEY_BITS = 63
 
 _HM08_REF_CACHE = None
 _HM08_TRIMMED_REF_CACHE = {}
@@ -411,6 +411,43 @@ def _get_hm08_trimmed_reference(base_id):
     return _HM08_TRIMMED_REF_CACHE[base_id]
 
 
+def _pack_undirected_edges(fw, n_weld):
+    """Extract all 3 undirected edges per triangle in ``fw`` as sortable keys.
+
+    Packs ``(lo, hi)`` into ``int64`` when ``2 * n_weld.bit_length() < _MAX_EDGE_KEY_BITS``
+    and falls back to a contiguous 2-column ``np.void`` view otherwise.
+    """
+    u = np.concatenate([fw[:, 0], fw[:, 1], fw[:, 2]]).astype(np.int64, copy=False)
+    v = np.concatenate([fw[:, 1], fw[:, 2], fw[:, 0]]).astype(np.int64, copy=False)
+    lo = np.minimum(u, v)
+    hi = np.maximum(u, v)
+    shift = int(n_weld).bit_length()
+    if 2 * shift < _MAX_EDGE_KEY_BITS:
+        return (lo << shift) | hi
+    pairs = np.ascontiguousarray(np.column_stack([lo, hi]))
+    return pairs.view(np.dtype((np.void, pairs.dtype.itemsize * 2))).ravel()
+
+
+def _count_non_manifold_edges(fw, n_weld):
+    """Count welded undirected edges incident to more than 2 non-degenerate triangles."""
+    if len(fw) == 0:
+        return 0
+    keep = (fw[:, 0] != fw[:, 1]) & (fw[:, 1] != fw[:, 2]) & (fw[:, 2] != fw[:, 0])
+    fw = fw[keep]
+    if len(fw) == 0:
+        return 0
+    skey = _pack_undirected_edges(fw, n_weld)
+    skey.sort()
+    change = np.flatnonzero(skey[1:] != skey[:-1]) + 1
+    starts = np.empty(len(change) + 1, dtype=np.int64)
+    starts[0] = 0
+    starts[1:] = change
+    ucounts = np.empty(len(starts), dtype=np.int64)
+    ucounts[:-1] = starts[1:] - starts[:-1]
+    ucounts[-1] = len(skey) - starts[-1]
+    return int(np.count_nonzero(ucounts > 2))
+
+
 def _audit_welded_mesh(pos, tris_idx, label=None, tol=1e-5, is_combined_avatar=False):
     """Weld coincident finite positions and audit bloat, manifoldness, and
     exterior dihedral folds (dot < 0.01)."""
@@ -456,13 +493,7 @@ def _audit_welded_mesh(pos, tris_idx, label=None, tol=1e-5, is_combined_avatar=F
                 nn_b = np.divide(nn_b, ln_b, out=np.zeros_like(nn_b), where=ln_b > 1e-12)
                 f_dots = np.einsum("ij,ij->i", nn0_trim_yup, nn_b)
                 fw_b = inv[f0_trim]
-                ef_b = defaultdict(int)
-                for u0, u1, u2 in fw_b:
-                    if u0 == u1 or u1 == u2 or u2 == u0:
-                        continue
-                    for u, v in ((u0, u1), (u1, u2), (u2, u0)):
-                        ef_b[(min(int(u), int(v)), max(int(u), int(v)))] += 1
-                nm_b = sum(1 for c_e in ef_b.values() if c_e > 2)
+                nm_b = _count_non_manifold_edges(fw_b, n_weld)
                 return {
                     "raw_vertices": int(n_raw),
                     "welded_vertices": int(n_weld),
@@ -479,13 +510,7 @@ def _audit_welded_mesh(pos, tris_idx, label=None, tol=1e-5, is_combined_avatar=F
             and len(tris_idx) < n_f0
         ):
             fw_t = inv[tris_idx]
-            ef_t = defaultdict(int)
-            for u0, u1, u2 in fw_t:
-                if u0 == u1 or u1 == u2 or u2 == u0:
-                    continue
-                for u, v in ((u0, u1), (u1, u2), (u2, u0)):
-                    ef_t[(min(int(u), int(v)), max(int(u), int(v)))] += 1
-            nm_t = sum(1 for c_e in ef_t.values() if c_e > 2)
+            nm_t = _count_non_manifold_edges(fw_t, n_weld)
             return {
                 "raw_vertices": int(n_raw),
                 "welded_vertices": int(n_weld),
@@ -526,13 +551,7 @@ def _audit_welded_mesh(pos, tris_idx, label=None, tol=1e-5, is_combined_avatar=F
                 nn_b = np.divide(nn_b, ln_b, out=np.zeros_like(nn_b), where=ln_b > 1e-12)
                 f_dots = np.einsum("ij,ij->i", ref_nn, nn_b)
                 fw_b = inv[head_tris]
-                ef_b = defaultdict(int)
-                for u0, u1, u2 in fw_b:
-                    if u0 == u1 or u1 == u2 or u2 == u0:
-                        continue
-                    for u, v in ((u0, u1), (u1, u2), (u2, u0)):
-                        ef_b[(min(int(u), int(v)), max(int(u), int(v)))] += 1
-                nm_b = sum(1 for c_e in ef_b.values() if c_e > 2)
+                nm_b = _count_non_manifold_edges(fw_b, n_weld)
                 return {
                     "raw_vertices": int(n_raw),
                     "welded_vertices": int(n_weld),
@@ -560,13 +579,7 @@ def _audit_welded_mesh(pos, tris_idx, label=None, tol=1e-5, is_combined_avatar=F
                 nn_b = np.divide(nn_b, ln_b, out=np.zeros_like(nn_b), where=ln_b > 1e-12)
                 f_dots = np.einsum("ij,ij->i", nn_ref, nn_b)
                 fw_b = inv[f_ref]
-                ef_b = defaultdict(int)
-                for u0, u1, u2 in fw_b:
-                    if u0 == u1 or u1 == u2 or u2 == u0:
-                        continue
-                    for u, v in ((u0, u1), (u1, u2), (u2, u0)):
-                        ef_b[(min(int(u), int(v)), max(int(u), int(v)))] += 1
-                nm_b = sum(1 for c_e in ef_b.values() if c_e > 2)
+                nm_b = _count_non_manifold_edges(fw_b, n_weld)
                 return {
                     "raw_vertices": int(n_raw),
                     "welded_vertices": int(n_weld),
@@ -592,13 +605,7 @@ def _audit_welded_mesh(pos, tris_idx, label=None, tol=1e-5, is_combined_avatar=F
                 d_yup = np.einsum("ij,ij->i", nn0_h_yup, nn_h)
                 f_dots = d_yup if float(d_yup.mean()) >= float(d_zup.mean()) else d_zup
                 fw_h = inv[f0_h]
-                ef_h = defaultdict(int)
-                for u0, u1, u2 in fw_h:
-                    if u0 == u1 or u1 == u2 or u2 == u0:
-                        continue
-                    for u, v in ((u0, u1), (u1, u2), (u2, u0)):
-                        ef_h[(min(int(u), int(v)), max(int(u), int(v)))] += 1
-                nm_h = sum(1 for c_e in ef_h.values() if c_e > 2)
+                nm_h = _count_non_manifold_edges(fw_h, n_weld)
                 return {
                     "raw_vertices": int(n_raw),
                     "welded_vertices": int(n_weld),
@@ -613,36 +620,67 @@ def _audit_welded_mesh(pos, tris_idx, label=None, tol=1e-5, is_combined_avatar=F
     keep = ((fw[:, 0] != fw[:, 1]) & (fw[:, 1] != fw[:, 2])
             & (fw[:, 2] != fw[:, 0]))
     fw = fw[keep]
+    if len(fw) == 0:
+        return {
+            "raw_vertices": int(n_raw),
+            "welded_vertices": int(n_weld),
+            "vertex_bloat_ratio": float(n_raw / max(n_weld, 1)),
+            "non_manifold_edges": 0,
+            "exterior_pairs": 0,
+            "min_exterior_dot": None,
+            "exterior_folds_below_0.01": 0,
+        }
     cset = (_detect_lipcage_verts(fw)
             if label in ("TissueHead", "Jaw") else set())
-    cface = ([all(int(v) in cset for v in t) for t in fw]
-             if cset else [False] * len(fw))
+    if cset:
+        in_cset = np.zeros(n_weld, dtype=np.bool_)
+        in_cset[np.fromiter(cset, dtype=np.int64, count=len(cset))] = True
+        cface = in_cset[fw[:, 0]] & in_cset[fw[:, 1]] & in_cset[fw[:, 2]]
+    else:
+        cface = np.zeros(len(fw), dtype=np.bool_)
     a, b, c = vw[fw[:, 0]], vw[fw[:, 1]], vw[fw[:, 2]]
     nn = np.cross(b - a, c - a)
     ln = np.linalg.norm(nn, axis=1)
     nn = nn / np.maximum(ln[:, None], 1e-12)
-    ef = defaultdict(list)
-    for fi, (u0, u1, u2) in enumerate(fw):
-        for u, v in ((u0, u1), (u1, u2), (u2, u0)):
-            ef[(min(int(u), int(v)), max(int(u), int(v)))].append(fi)
-    non_manifold = sum(1 for fs in ef.values() if len(fs) > 2)
-    ext_dots = [
-        float(nn[fs[0]] @ nn[fs[1]])
-        for fs in ef.values()
-        if len(fs) == 2 and ln[fs[0]] > 1e-10 and ln[fs[1]] > 1e-10
-        and not (cface[fs[0]] or cface[fs[1]])
-    ]
-    ext_arr = np.array(ext_dots) if ext_dots else np.array([])
+
+    keys = _pack_undirected_edges(fw, n_weld)
+    order = np.argsort(keys)
+    skey = keys[order]
+    face_idx = np.tile(np.arange(len(fw), dtype=np.int64), 3)[order]
+
+    change = np.flatnonzero(skey[1:] != skey[:-1]) + 1
+    starts = np.empty(len(change) + 1, dtype=np.int64)
+    starts[0] = 0
+    starts[1:] = change
+    ucounts = np.empty(len(starts), dtype=np.int64)
+    ucounts[:-1] = starts[1:] - starts[:-1]
+    ucounts[-1] = len(skey) - starts[-1]
+
+    non_manifold = int(np.count_nonzero(ucounts > 2))
+    pair_starts = starts[ucounts == 2]
+    if len(pair_starts):
+        f0 = face_idx[pair_starts]
+        f1 = face_idx[pair_starts + 1]
+        valid = (ln[f0] > 1e-10) & (ln[f1] > 1e-10) & ~(cface[f0] | cface[f1])
+        f0 = f0[valid]
+        f1 = f1[valid]
+        ext_arr = (
+            np.einsum("ij,ij->i", nn[f0], nn[f1])
+            if len(f0) else np.empty(0, dtype=np.float64)
+        )
+    else:
+        ext_arr = np.empty(0, dtype=np.float64)
+
     return {
         "raw_vertices": int(n_raw),
         "welded_vertices": int(n_weld),
         "vertex_bloat_ratio": float(n_raw / max(n_weld, 1)),
-        "non_manifold_edges": int(non_manifold),
-        "exterior_pairs": int(len(ext_dots)),
-        "min_exterior_dot": (float(ext_arr.min()) if len(ext_dots) else None),
+        "non_manifold_edges": non_manifold,
+        "exterior_pairs": int(len(ext_arr)),
+        "min_exterior_dot": (float(ext_arr.min()) if len(ext_arr) else None),
         "exterior_folds_below_0.01": (
             int((ext_arr < EXTERIOR_FOLD_DOT_MIN).sum())
-            if len(ext_dots) else 0
+            if len(ext_arr) else 0
         ),
     }
 
@@ -683,7 +721,6 @@ def scene_mesh_instances(gltf, world=None):
 
 
 _MAX_WELD_SPAN_PRODUCT = 1 << 62
-_MAX_EDGE_KEY_BITS = 63
 
 
 def analyze_primitive_components(wpos, tris, weld_tol=1e-6, vol_eps=1e-12):

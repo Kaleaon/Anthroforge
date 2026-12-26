@@ -28,7 +28,6 @@ import bpy
 import numpy as np
 from mathutils import Vector
 from mathutils.bvhtree import BVHTree
-from mathutils.kdtree import KDTree
 
 sys.path.insert(0, str(Path(__file__).parent))
 _CHARS = str(Path(__file__).resolve().parent.parent.parent)
@@ -39,7 +38,7 @@ for _p in (_CHARS, _V2):
 import kaleaon_fields as F
 from kaleaon_io import group_weights, world_co
 from common.spatial import SpatialIndex
-from v2_common.geom import dihedral_dots, vertex_dihedral_loss  # noqa: E402
+from common.unfold import unfold_exterior_mesh  # noqa: E402
 
 CHAR = Path(__file__).resolve().parent.parent
 bpy.ops.wm.open_mainfile(filepath=str(CHAR / "work" / "stage6.blend"))
@@ -410,122 +409,6 @@ D[list(seeds_cut)] = 0.0
 MP = TW + D
 
 
-def unfold_exterior_vec(W_in, F_in, pin_extra=None, target_dot=0.10, max_iters=80):
-    F_arr = np.asarray(F_in, dtype=np.int64)
-    ef = defaultdict(list)
-    for fi, (a, b, c) in enumerate(F_arr):
-        if a == b or b == c or c == a:
-            continue
-        for u, v in ((a, b), (b, c), (c, a)):
-            ef[(min(int(u), int(v)), max(int(u), int(v)))].append(fi)
-    bnd = {v for e, fs in ef.items() if len(fs) != 2 for v in e}
-    pins = bnd | (set(pin_extra) if pin_extra else set())
-    for ax in range(3):
-        pins.add(int(np.argmax(W_in[:, ax])))
-        pins.add(int(np.argmin(W_in[:, ax])))
-    e0_l, e1_l = [], []
-    v2e = defaultdict(list)
-    for fs in ef.values():
-        if len(fs) == 2:
-            ei = len(e0_l)
-            t0, t1 = F_arr[fs[0]], F_arr[fs[1]]
-            e0_l.append(t0)
-            e1_l.append(t1)
-            for v in (int(t0[0]), int(t0[1]), int(t0[2]),
-                      int(t1[0]), int(t1[1]), int(t1[2])):
-                if not v2e[v] or v2e[v][-1] != ei:
-                    v2e[v].append(ei)
-    if not e0_l:
-        return W_in.copy()
-    E0 = np.array(e0_l, dtype=np.int64)
-    E1 = np.array(e1_l, dtype=np.int64)
-    v2e_a = {v: np.array(es, dtype=np.int64) for v, es in v2e.items()}
-
-    W_o = W_in.copy()
-    if float(dihedral_dots(W_o, E0, E1).min()) >= target_dot:
-        return W_o
-    kd = KDTree(len(W_o))
-    for i, p in enumerate(W_o):
-        kd.insert(p, i)
-    kd.balance()
-    mirror = {}
-    for i, p in enumerate(W_o):
-        _, mv, dm = kd.find(Vector((-p[0], p[1], p[2])))
-        if dm < 5e-3:
-            mirror[i] = mv
-    margin_t = target_dot + 0.06
-    eps = 1e-5
-    adj_u = defaultdict(set)
-    for a, b, c in F_arr:
-        adj_u[int(a)].update((int(b), int(c)))
-        adj_u[int(b)].update((int(a), int(c)))
-        adj_u[int(c)].update((int(a), int(b)))
-    extra_pins = set(pin_extra) if pin_extra else set()
-    passes = [(pins, max_iters, False), (extra_pins, max(200, max_iters), True)]
-    for pass_pins, pass_iters, allow_lap in passes:
-        if float(dihedral_dots(W_o, E0, E1).min()) >= target_dot:
-            break
-        for it in range(pass_iters):
-            ds = dihedral_dots(W_o, E0, E1)
-            if float(ds.min()) >= target_dot:
-                break
-            bad_ei = np.where(ds < target_dot)[0]
-            bad = (set(int(x) for x in E0[bad_ei].ravel())
-                   | set(int(x) for x in E1[bad_ei].ravel()))
-            cand = bad - pass_pins
-            for v in list(cand):
-                if v in mirror and mirror[v] not in pass_pins:
-                    cand.add(mirror[v])
-            if not cand:
-                break
-
-            if allow_lap and it % 2 == 0:
-                lap_set = (cand | {nb for v in cand for nb in adj_u.get(v, ())}) - pass_pins
-                lap_upd = {}
-                for v in lap_set:
-                    nbs = adj_u.get(v)
-                    if nbs:
-                        avg = W_o[list(nbs)].mean(axis=0)
-                        lap_upd[v] = W_o[v] + 0.35 * (avg - W_o[v])
-                for v, np_v in lap_upd.items():
-                    W_o[v] = np_v
-
-            grad = {}
-            for v in cand:
-                if v not in v2e_a:
-                    continue
-                gv = np.zeros(3)
-                for ax in range(3):
-                    st = np.zeros(3)
-                    st[ax] = eps
-                    gv[ax] = (
-                        vertex_dihedral_loss(W_o, v, W_o[v] + st, E0, E1, v2e_a, margin_t)
-                        - vertex_dihedral_loss(W_o, v, W_o[v] - st, E0, E1, v2e_a, margin_t)
-                    ) / (2 * eps)
-                gn = float(np.linalg.norm(gv))
-                if gn > 1e-9:
-                    grad[v] = gv / gn * min(0.0012 if allow_lap else 0.0006, 0.0003 * gn)
-            for v, dv in grad.items():
-                W_o[v] -= dv
-            done = set()
-            for v in list(grad):
-                if v in done:
-                    continue
-                mv = mirror.get(v, v)
-                if mv == v:
-                    if abs(W_o[v][0]) < 1e-5:
-                        W_o[v][0] = 0.0
-                    done.add(v)
-                elif mv not in pass_pins:
-                    m = (0.5 * (W_o[v] + np.array([-W_o[mv][0], W_o[mv][1], W_o[mv][2]]))
-                         if mv in grad else W_o[v])
-                    W_o[v] = m
-                    W_o[mv] = np.array([-m[0], m[1], m[2]])
-                    done.add(v)
-                    done.add(mv)
-    return W_o
-
-
 def _subdiv_pair(V1, V2, F_in, rim_set):
     V1o, V2o = list(V1), list(V2)
     rim_o = set(rim_set)
@@ -560,8 +443,17 @@ for a, b, c in mane_faces_0:
     adj0_u[int(b)].update((int(a), int(c)))
     adj0_u[int(c)].update((int(a), int(b)))
 ring1_pin = {nb for u in cut_u_set for nb in adj0_u[u]} | cut_u_set
-MW_0 = unfold_exterior_vec(MW_0, mane_faces_0, pin_extra=cut_u_set,
-                           target_dot=0.10, max_iters=80)
+MW_0 = unfold_exterior_mesh(
+    MW_0,
+    mane_faces_0,
+    pin_idx=cut_u_set,
+    target_dot=0.10,
+    max_iters=80,
+    pass2_pin_idx=cut_u_set,
+    pass2_min_iters=200,
+    lap_every=2,
+    lap_weight=0.35,
+)
 
 # Coplanar 1->4 subdivision preserves exact dihedral angles, guarantees dense
 # (y,z)-bin silhouette coverage over all 285 ear vertices, and halves rim step
@@ -751,7 +643,16 @@ P_L[:, 1] = P_L[:, 1] - 0.012 * L * wf
 used_t = sorted(set(int(v) for f_ in tf_L for v in f_))
 rm_t = {v: i for i, v in enumerate(used_t)}
 tf_loc_L = [tuple(rm_t[int(v)] for v in f_) for f_ in tf_L]
-pv_L = unfold_exterior_vec(P_L[used_t], tf_loc_L, target_dot=0.10, max_iters=80)
+pv_L = unfold_exterior_mesh(
+    P_L[used_t],
+    tf_loc_L,
+    target_dot=0.10,
+    max_iters=80,
+    pass2_pin_idx=(),
+    pass2_min_iters=200,
+    lap_every=2,
+    lap_weight=0.35,
+)
 add_mesh("CheekTuft_L", pv_L, tf_loc_L)
 tuft_folds["CheekTuft_L"] = _edge_fold_stats(pv_L, tf_loc_L)
 report["cheek_tuft_L"] = {"verts": len(used_t), "faces": len(tf_loc_L)}
@@ -800,7 +701,16 @@ CP[:, 0] = CP[:, 0] * (1.0 - 0.06 * cw_f)
 used_c = sorted(set(int(v) for f_ in cf for v in f_))
 rm_c = {v: i for i, v in enumerate(used_c)}
 cf_loc = [tuple(rm_c[int(v)] for v in f_) for f_ in cf]
-pv_c = unfold_exterior_vec(CP[used_c], cf_loc, target_dot=0.10, max_iters=120)
+pv_c = unfold_exterior_mesh(
+    CP[used_c],
+    cf_loc,
+    target_dot=0.10,
+    max_iters=120,
+    pass2_pin_idx=(),
+    pass2_min_iters=200,
+    lap_every=2,
+    lap_weight=0.35,
+)
 add_mesh("ChinTuft", pv_c, cf_loc)
 tuft_folds["ChinTuft"] = _edge_fold_stats(pv_c, cf_loc)
 report["chin_tuft"] = {"verts": len(used_c), "faces": len(cf_loc)}
