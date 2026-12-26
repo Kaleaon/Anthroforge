@@ -130,15 +130,16 @@ def test_studio_pbr_bundle_sync_and_no_legacy_phong_or_cosine_fur() -> None:
     mini_js = (APP / "telegram-miniapp" / "pbr-studio.js").read_text(encoding="utf-8")
     assert lib_js == mini_js, "pbr-studio.js must stay synced with library/materials/studio_pbr.js"
 
-    for html_path in (
+    for src_path in (
         APP / "telegram-miniapp" / "index.html",
+        APP / "telegram-miniapp" / "studio-engine.js",
         REPO / "anthroforge-v2" / "anthroforge_3d_pro_v2.html",
     ):
-        html = html_path.read_text(encoding="utf-8")
-        assert "StandardMaterial" not in html, f"{html_path.name} still references StandardMaterial"
+        src = src_path.read_text(encoding="utf-8")
+        assert "StandardMaterial" not in src, f"{src_path.name} still references StandardMaterial"
         assert not re.search(
-            r"Math\.cos\(\s*theta\s*\*\s*[678]\b", html
-        ), f"{html_path.name} still contains cosine-wave fur silhouette hack"
+            r"Math\.cos\(\s*theta\s*\*\s*[678]\b", src
+        ), f"{src_path.name} still contains cosine-wave fur silhouette hack"
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node runtime not installed")

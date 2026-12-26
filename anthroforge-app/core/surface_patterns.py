@@ -861,11 +861,35 @@ def _gen_stripes(
     size: tuple[int, int],
     rng: np.random.Generator,
 ) -> np.ndarray:
-    """Tiger / tabby branching tapered stripes emanating from dorsal spine."""
+    """Tiger / tabby branching tapered stripes or horizontal barring."""
     w, h = size
-    count = max(2, int(params.get("count", 46)))
     # Support MARKINGS.md width_px (authored at 1024) scaled to target resolution
     scale_factor = min(w, h) / 1024.0
+    orientation = str(params.get("orientation", "dorsal"))
+
+    if orientation == "horizontal":
+        # Barred plumage / limb barring (e.g. Thatch ventral barring)
+        freq = float(params.get("freq", params.get("count", 18.0)))
+        duty = float(params.get("duty", 0.4))
+        warp_amp = float(params.get("warp_amp", 0.12))
+        u = np.linspace(0.0, 1.0, w, dtype=np.float32)[None, :]
+        v = np.linspace(0.0, 1.0, h, dtype=np.float32)[:, None]
+        phase1 = float(rng.uniform(0.0, 2.0 * math.pi))
+        phase2 = float(rng.uniform(0.0, 2.0 * math.pi))
+        warp = warp_amp * (
+            0.65 * np.sin(2.0 * math.pi * 3.0 * u + phase1)
+            + 0.35 * np.sin(2.0 * math.pi * 7.0 * u + phase2)
+        )
+        wave = 0.5 + 0.5 * np.cos(2.0 * math.pi * freq * (v + warp / max(freq, 1.0)))
+        thresh = 1.0 - float(np.clip(duty, 0.05, 0.95))
+        mask = np.clip((wave - thresh) / max(1.0 - thresh, 1e-4), 0.0, 1.0).astype(np.float32)
+        softness = float(np.clip(params.get("softness", 0.25), 0.0, 2.0))
+        if softness > 0.0:
+            sigma = softness * 3.0 * scale_factor
+            mask = _gaussian_blur_2d(mask, sigma, wrap=False)
+        return np.clip(mask, 0.0, 1.0).astype(np.float32)
+
+    count = max(2, int(params.get("count", params.get("freq", 46))))
     width_px = float(params.get("width_px", 15.0)) * scale_factor
     width_px = max(1.5, width_px)
     branch_prob = float(np.clip(params.get("branch_prob", 0.4), 0.0, 1.0))
@@ -974,7 +998,7 @@ def _gen_spots_or_rosettes(
 ) -> np.ndarray:
     """Jittered-grid spots or leopard/jaguar broken-ring rosettes (seamless tile)."""
     w, h = size
-    cols = max(2, int(params.get("cols", 8 if rosettes else 9)))
+    cols = max(2, int(params.get("cols", params.get("cells", 8 if rosettes else 9))))
     rows = max(2, int(params.get("rows", max(2, round(cols * (h / w))))))
     cell_x = w / cols
     cell_y = h / rows
@@ -982,11 +1006,14 @@ def _gen_spots_or_rosettes(
 
     if "radius_px" in params:
         radius = float(params["radius_px"]) * (min(w, h) / 1024.0)
+    elif "radius" in params:
+        radius = base_cell * float(params["radius"])
     else:
         radius = base_cell * (0.30 if rosettes else 0.24)
     radius = max(1.5, radius)
 
     density = float(np.clip(params.get("density", 0.92 if rosettes else 0.90), 0.05, 1.0))
+    jitter_sigma = float(np.clip(params.get("jitter", 0.5), 0.0, 2.0)) * 0.32
     center_strength = float(np.clip(params.get("center_strength", 0.35), 0.0, 1.0))
     softness = float(np.clip(params.get("softness", 0.30 if rosettes else 0.25), 0.0, 2.0))
 
@@ -996,8 +1023,8 @@ def _gen_spots_or_rosettes(
         for gx in range(cols):
             if rng.random() > density:
                 continue
-            cx = (gx + 0.5) * cell_x + float(rng.normal(0.0, cell_x * 0.16))
-            cy = (gy + 0.5) * cell_y + float(rng.normal(0.0, cell_y * 0.16))
+            cx = (gx + 0.5) * cell_x + float(rng.normal(0.0, cell_x * jitter_sigma))
+            cy = (gy + 0.5) * cell_y + float(rng.normal(0.0, cell_y * jitter_sigma))
             r = radius * float(rng.uniform(0.80, 1.25))
             if not rosettes:
                 _draw_ellipse_wrapped(
