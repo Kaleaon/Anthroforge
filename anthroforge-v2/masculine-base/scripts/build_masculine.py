@@ -59,6 +59,7 @@ from body_machinery import (  # noqa: E402
     field_eval as _bm_field_eval,
     load_mpfb_base_obj,
     neck_base,
+    relax_folds,
     shipped_residuals as _bm_shipped_residuals,
     torso_cylindrical as torso_params,
     tri_closest,
@@ -303,35 +304,23 @@ print(f"navel pin: total radial correction {pin_size*100:.2f} cm at the "
       f"landmark (sigma_u 0.035, sigma_v 0.045 in torso-param units)")
 Fb_all = mh_tris[belly_face]
 BASES = {"neutral_masc": mh_pos, "raw_baseobj": raw_pos}
-n0_all = {k: face_normals(p, Fb_all) for k, p in BASES.items()}
-def bad_faces(delta, thresh=0.03):
-    """Union of near-degenerate belly faces over BOTH bases."""
-    bad = np.zeros(len(Fb_all), bool)
-    mind = 1.0
-    for k, p in BASES.items():
-        nn_ = face_normals(p + delta, Fb_all)
-        dots = np.einsum("ij,ij->i", n0_all[k], nn_)
-        bad |= dots < thresh
-        mind = min(mind, float(dots.min()))
-    return bad, mind
 nbrs = [np.asarray(A[v].nonzero()[1]) for v in range(len(mh_pos))]
 gain = 1.0
-repair_rounds_used = None
-for rnd in range(300):
-    bad, mind = bad_faces(mh_delta)
-    if not bad.any():
-        repair_rounds_used = rnd
-        print(f"fold repair (dual-base): clean after {rnd} rounds "
-              f"(min_dot {mind:.3f})")
-        break
-    bad_verts = np.unique(Fb_all[bad])
-    grow = np.unique(np.concatenate([nbrs[v] for v in bad_verts]))
-    grow = grow[mh_w[grow] > 0.003]
-    sm = Lop @ mh_delta
-    mh_delta[grow] = mh_delta[grow] + 0.5 * mh_w[grow][:, None] * \
-        (sm[grow] - mh_delta[grow])
+mh_delta, repair_rounds_used, mind, converged = relax_folds(
+    mh_delta,
+    list(BASES.values()),
+    Fb_all,
+    nbrs,
+    Lop,
+    mh_w,
+    thresh=0.03,
+    weight_floor=0.003,
+    max_rounds=300,
+)
+if converged:
+    print(f"fold repair (dual-base): clean after {repair_rounds_used} rounds "
+          f"(min_dot {mind:.3f})")
 else:
-    repair_rounds_used = 300
     print("fold repair: rounds exhausted (300) -- residual bad faces remain "
           "on at least one base; see fold scan")
 deficit = anchor - float(mh_delta[navel_mh, 1])

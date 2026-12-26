@@ -201,11 +201,12 @@ report["nose"] = {"seat_delta": np.round(seat_delta, 4).tolist(),
                   "size_factor": float(f)}
 
 # Unfold any eye-socket exterior creases introduced by orbital re-seating
-sys.path.insert(0, str(CHAR.parent))
-from common.build_head import _unfold_exterior  # noqa: E402
+if str(CHAR.parent) not in sys.path:
+    sys.path.insert(0, str(CHAR.parent))
+from common.unfold import unfold_exterior_object  # noqa: E402
 _tis_s5 = objs["TissueHead"]
 _tW_s5, _tM_s5 = world_co(_tis_s5)
-_tW_s5 = _unfold_exterior(_tW_s5, _tis_s5, target_dot=0.06, max_iters=160)
+_tW_s5 = unfold_exterior_object(_tW_s5, _tis_s5, target_dot=0.06, max_iters=160)
 set_world(_tis_s5, _tW_s5, _tM_s5)
 
 bpy.ops.wm.save_as_mainfile(filepath=str(CHAR / "work" / "stage5.blend"))
