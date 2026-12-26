@@ -41,6 +41,7 @@ FP_WORK = WS / "anthroforge-v2" / "first-proof" / "work"
 BARA_WORK = WS / "anthroforge-v2" / "bara-proof" / "work"
 MASC = WS / "anthroforge-v2" / "masculine-base"
 HEAD_V5_DIR = WS / "anthroforge-v2" / "base-head-v5"
+HEAD_V6_DIR = WS / "anthroforge-v2" / "base-head-v6"
 
 BODY_END = 13380
 SOURCE_VERTS = 19158
@@ -655,10 +656,82 @@ def _cstr(buf: bytes, start: int, maxlen: int = 128) -> str:
     return buf[start:start + maxlen].split(b"\x00", 1)[0].decode("utf-8", errors="replace")
 
 
+def _extract_blend_v400_meshes(b: bytes) -> dict[str, tuple[np.ndarray, list[tuple[int, ...]], np.ndarray]]:
+    """Parse Blender 4.x (BLENDER-v400) uncompressed DNA datablocks."""
+    blocks = []
+    id_by_old: dict[int, int] = {}
+    off = 12
+    while off + 24 <= len(b):
+        code = b[off:off + 4]
+        size, old, sdna, count = struct.unpack_from("<iQii", b, off + 4)
+        doff = off + 24
+        if code == b"ENDB":
+            break
+        blocks.append((code, sdna, old, size, count, doff))
+        if code != b"DATA" and old:
+            id_by_old[old] = len(blocks) - 1
+        off = doff + size
+
+    meshes: dict[str, tuple[np.ndarray, list[tuple[int, ...]], np.ndarray]] = {}
+    for code, sdna, old, length, nr, doff in blocks:
+        if code != b"OB\x00\x00":
+            continue
+        ob_name = _cstr(b, doff + 40, 66)[2:]
+        dptr = struct.unpack_from("<Q", b, doff + 376)[0]
+        loc = np.array(struct.unpack_from("<3f", b, doff + 584), dtype=np.float64)
+        if dptr not in id_by_old:
+            continue
+        midx = id_by_old[dptr]
+        if blocks[midx][0] != b"ME\x00\x00":
+            continue
+        moff = blocks[midx][5]
+        local: dict[int, tuple[int, int, int, int]] = {}
+        j = midx + 1
+        while j < len(blocks) and blocks[j][0] == b"DATA":
+            _, d_sdna, d_old, d_len, d_nr, d_off = blocks[j]
+            local[d_old] = (d_sdna, d_len, d_nr, d_off)
+            j += 1
+        tv, te, tp, tl = struct.unpack_from("<4i", b, moff + 224)
+        poi_ptr = struct.unpack_from("<Q", b, moff + 240)[0]
+
+        v_lptr = struct.unpack_from("<Q", b, moff + 248)[0]
+        v_tot = struct.unpack_from("<i", b, moff + 248 + 220)[0]
+        pos_off = None
+        if v_lptr in local:
+            v_loff = local[v_lptr][3]
+            for i in range(v_tot):
+                lname = _cstr(b, v_loff + i * 128 + 32, 68)
+                ldptr = struct.unpack_from("<Q", b, v_loff + i * 128 + 104)[0]
+                if lname == "position" and ldptr in local:
+                    pos_off = local[ldptr][3]
+
+        l_lptr = struct.unpack_from("<Q", b, moff + 992)[0]
+        l_tot = struct.unpack_from("<i", b, moff + 992 + 220)[0]
+        cv_off = None
+        if l_lptr in local:
+            l_loff = local[l_lptr][3]
+            for i in range(l_tot):
+                lname = _cstr(b, l_loff + i * 128 + 32, 68)
+                ldptr = struct.unpack_from("<Q", b, l_loff + i * 128 + 104)[0]
+                if lname == ".corner_vert" and ldptr in local:
+                    cv_off = local[ldptr][3]
+
+        if pos_off is None or cv_off is None or poi_ptr not in local:
+            raise RuntimeError(f"Missing CustomData layer in {ob_name}")
+        pos = np.frombuffer(b, dtype="<f4", count=tv * 3, offset=pos_off).reshape(tv, 3).astype(np.float64)
+        poi = np.frombuffer(b, dtype="<i4", count=tp + 1, offset=local[poi_ptr][3])
+        cvert = np.frombuffer(b, dtype="<i4", count=tl, offset=cv_off)
+        faces = [tuple(int(v) for v in cvert[poi[fi]:poi[fi + 1]]) for fi in range(tp)]
+        meshes[ob_name] = (pos, faces, loc)
+    return meshes
+
+
 def extract_head_v5_blend(blend_path: Path) -> dict[str, tuple[np.ndarray, list[tuple[int, ...]], np.ndarray]]:
-    """Parse uncompressed Blender 5.0 DNA datablocks to recover exact unsplit
+    """Parse uncompressed Blender 4.x/5.x DNA datablocks to recover exact unsplit
     vertices, polygon loops, and object locations matching groups.json."""
     b = blend_path.read_bytes()
+    if b.startswith(b"BLENDER-v400"):
+        return _extract_blend_v400_meshes(b)
     if not b.startswith(b"BLENDER17-01"):
         raise RuntimeError(f"Unexpected .blend header in {blend_path}: {b[:16]!r}")
     blocks = []
@@ -828,11 +901,20 @@ def update_head_v5_glb_with_underlayers(
         fh.write(bin_blob)
 
 
-def build_head_v5_package() -> None:
-    raw_meshes = extract_head_v5_blend(HEAD_V5_DIR / "neutral_base_head_v5.blend")
-    groups = json.loads((HEAD_V5_DIR / "neutral_base_head_v5.groups.json").read_text(encoding="utf-8"))
+def _build_layered_head_package(
+    *,
+    base_id: str,
+    label: str,
+    head_dir: Path,
+    stem: str,
+    aliases: list[str],
+    alias_note: str,
+    source_note: str,
+    update_glb_underlayers: bool,
+) -> None:
+    raw_meshes = extract_head_v5_blend(head_dir / f"{stem}.blend")
+    groups = json.loads((head_dir / f"{stem}.groups.json").read_text(encoding="utf-8"))
 
-    # Align SkullMandible to Jaw's TMJ hinge origin (fixing build_v5.py's unaligned origin)
     jaw_hinge = raw_meshes["Jaw"][2].copy()
     tpos_local, tfaces, _ = raw_meshes["TissueHead"]
     jpos_local, jfaces, _ = raw_meshes["Jaw"]
@@ -876,7 +958,6 @@ def build_head_v5_package() -> None:
     mu_to_tissue_offset = (tpos_local[mu_to_tissue_vid] - mu_local).astype(np.float64)
     skm_to_jaw_offset = (jpos_local - skm_local).astype(np.float64)
 
-    # Save forward layer calibration JSON beside neutral_base_head_v5.groups.json
     layer_cal = {
         "format": "anthroforge.head_layers",
         "version": 1,
@@ -900,27 +981,33 @@ def build_head_v5_package() -> None:
             "forward_offset_m": np.round(skm_to_jaw_offset, 7).tolist(),
         },
     }
-    (HEAD_V5_DIR / "neutral_base_head_v5.layers.json").write_text(
+    (head_dir / f"{stem}.layers.json").write_text(
         json.dumps(layer_cal, indent=2) + "\n", encoding="utf-8"
     )
 
-    # Also ensure neutral_base_head_v5.glb includes Skull, Muscles, SkullMandible
-    update_head_v5_glb_with_underlayers(
-        HEAD_V5_DIR / "neutral_base_head_v5.glb",
-        {
-            "Skull": (sk_local, triangulate_faces(sk_faces), np.zeros(3)),
-            "Muscles": (mu_local, triangulate_faces(mu_faces), np.zeros(3)),
-            "SkullMandible": (skm_local, triangulate_faces(skm_faces), jaw_hinge),
-        },
-    )
+    if update_glb_underlayers:
+        update_head_v5_glb_with_underlayers(
+            head_dir / f"{stem}.glb",
+            {
+                "Skull": (sk_local, triangulate_faces(sk_faces), np.zeros(3)),
+                "Muscles": (mu_local, triangulate_faces(mu_faces), np.zeros(3)),
+                "SkullMandible": (skm_local, triangulate_faces(skm_faces), jaw_hinge),
+            },
+        )
 
-    # Map TissueHead & Jaw vertex groups onto Skull, Muscles, and SkullMandible
     inv_sk = {int(tvid): si for si, tvid in enumerate(sk_to_tissue_vid)}
     inv_mu = {int(tvid): mi for mi, tvid in enumerate(mu_to_tissue_vid)}
     full_groups: dict[str, dict[str, list[int]]] = {
         mname: {gname: [int(v) for v in idxs] for gname, idxs in gmap.items()}
         for mname, gmap in groups.items()
     }
+    # Ensure backward-compatible EarBase_L/R group keys when v6 EarBaseCrease_L/R are used
+    for side in ("L", "R"):
+        ear_key = f"Ear_{side}"
+        if ear_key in full_groups:
+            eg = full_groups[ear_key]
+            if f"EarBase_{side}" not in eg and f"EarBaseCrease_{side}" in eg:
+                eg[f"EarBase_{side}"] = list(eg[f"EarBaseCrease_{side}"])
     full_groups["Skull"] = {
         gname: [inv_sk[int(v)] for v in idxs if int(v) in inv_sk]
         for gname, idxs in groups["TissueHead"].items()
@@ -959,7 +1046,6 @@ def build_head_v5_package() -> None:
             "triangles": int(len(tris)),
         })
 
-    # Primary arrays on BasePackage = TissueHead
     th_pos = npz_arrays["mesh__TissueHead__positions"]
     th_tris = npz_arrays["mesh__TissueHead__triangles"]
     npz_arrays["positions"] = th_pos
@@ -967,7 +1053,6 @@ def build_head_v5_package() -> None:
     npz_arrays["navel"] = np.int64(-1)
     npz_arrays["body_end"] = np.int64(len(th_pos))
 
-    # Forward layer thickness arrays
     npz_arrays["layer__skull_to_tissue_vid"] = sk_to_tissue_vid
     npz_arrays["layer__skull_to_tissue_offset"] = sk_to_tissue_offset
     npz_arrays["layer__muscles_to_tissue_vid"] = mu_to_tissue_vid
@@ -976,19 +1061,17 @@ def build_head_v5_package() -> None:
     npz_arrays["layer__mandible_to_jaw_offset"] = skm_to_jaw_offset
     npz_arrays["layer__jaw_hinge"] = jaw_hinge.astype(np.float64)
 
-    # Uncompressed savez for sub-millisecond cold loading (< 1 ms)
-    np.savez(OUT / "base-head-v5.npz", **npz_arrays)
+    np.savez(OUT / f"{base_id}.npz", **npz_arrays)
 
     head_rec = {
         "format": "anthroforge.base",
         "version": 1,
-        "id": "base-head-v5",
+        "id": base_id,
         "kind": "head",
-        "label": "AnthroForge Neutral Mammalian Species Head v5",
-        "package": "base-head-v5.npz",
-        "aliases": ["af_head_neutral_v2"],
-        "alias_note": "af_head_neutral_v2 is the Character default head base id (core/character.py); "
-                      "it resolves to base-head-v5.",
+        "label": label,
+        "package": f"{base_id}.npz",
+        "aliases": aliases,
+        "alias_note": alias_note,
         "topology": {
             "verts": int(len(th_pos)),
             "body_verts": int(len(th_pos)),
@@ -996,7 +1079,7 @@ def build_head_v5_package() -> None:
             "total_meshes": len(mesh_records),
             "total_verts": int(sum(m["verts"] for m in mesh_records)),
             "total_triangles": int(sum(m["triangles"] for m in mesh_records)),
-            "frame": "canonical base-head-v5 Z-up metres (total skull length L = 1.000 m, "
+            "frame": f"canonical {base_id} Z-up metres (total skull length L = 1.000 m, "
                      "+X left, +Y forward, +Z up; Jaw/TeethLower/SkullMandible in unified head frame)",
         },
         "meshes": mesh_records,
@@ -1008,19 +1091,48 @@ def build_head_v5_package() -> None:
                     "buffers at canonical L = 1.0 m.",
         },
         "provenance": {
-            "source": "anthroforge-v2/base-head-v5/neutral_base_head_v5.blend + BUILD_V5.md",
+            "source": source_note,
             "licence": "build (own procedural derivation, CC0/authored)",
         },
         "vertex_groups": full_groups,
     }
-    (OUT / "base-head-v5.json").write_text(json.dumps(head_rec, indent=2) + "\n", encoding="utf-8")
-    print(f"base-head-v5 written: {len(mesh_records)} meshes, {head_rec['topology']['total_verts']} total verts")
+    (OUT / f"{base_id}.json").write_text(json.dumps(head_rec, indent=2) + "\n", encoding="utf-8")
+    print(f"{base_id} written: {len(mesh_records)} meshes, {head_rec['topology']['total_verts']} total verts")
+
+
+def build_head_v5_package() -> None:
+    _build_layered_head_package(
+        base_id="base-head-v5",
+        label="AnthroForge Neutral Mammalian Species Head v5",
+        head_dir=HEAD_V5_DIR,
+        stem="neutral_base_head_v5",
+        aliases=["af_head_neutral_v2"],
+        alias_note="af_head_neutral_v2 is the Character default head base id (core/character.py); "
+                   "it resolves to base-head-v5.",
+        source_note="anthroforge-v2/base-head-v5/neutral_base_head_v5.blend + BUILD_V5.md",
+        update_glb_underlayers=True,
+    )
+
+
+def build_head_v6_package() -> None:
+    _build_layered_head_package(
+        base_id="base-head-v6",
+        label="AnthroForge Neutral Mammalian Species Head v6 (Six-Canon Facial Topology & Occlusion)",
+        head_dir=HEAD_V6_DIR,
+        stem="neutral_base_head_v6",
+        aliases=["af_head_neutral_v3"],
+        alias_note="af_head_neutral_v3 resolves to base-head-v6 (six-canon orbital/nostril/lip/ear/TMJ topology).",
+        source_note="anthroforge-v2/base-head-v6/neutral_base_head_v6.blend + BUILD_V6.md",
+        update_glb_underlayers=False,
+    )
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--verify-existing", action="store_true",
                     help="verify shipped library/bases/*.npz packages without rewriting")
+    ap.add_argument("--head-v6-only", action="store_true",
+                    help="build only library/bases/base-head-v6.{npz,json} from neutral_base_head_v6.blend")
     ap.add_argument("--base-obj", type=Path, default=None,
                     help="Optional explicit path to MPFB2 base.obj")
     ap.add_argument("--save-uv-source", action="store_true",
@@ -1031,6 +1143,9 @@ def main() -> None:
         return
 
     OUT.mkdir(parents=True, exist_ok=True)
+    if args.head_v6_only:
+        build_head_v6_package()
+        return
     raw_pos, obj_data = load_base_obj(args.base_obj)
     if args.save_uv_source:
         np.savez_compressed(UV_SOURCE_NPZ, **obj_data)
@@ -1228,8 +1343,9 @@ def main() -> None:
     )
     (OUT / "makehuman_hm08_masculine.json").write_text(json.dumps(masc_rec, indent=2) + "\n", encoding="utf-8")
 
-    # Build multi-mesh base-head-v5 package
+    # Build multi-mesh base-head-v5 and base-head-v6 packages
     build_head_v5_package()
+    build_head_v6_package()
     print("All base packages and records written.")
 
 
