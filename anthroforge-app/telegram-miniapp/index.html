@@ -5566,8 +5566,11 @@
       var historyController = historyManager
         ? {
             record: function (label) {
-              if (gestureCommitTimer !== null) { clearTimeout(gestureCommitTimer); gestureCommitTimer = null; }
-              historyManager.commit('before_' + (label || 'edit'));
+              var hadPendingGesture = gestureCommitTimer !== null;
+              if (hadPendingGesture) { clearTimeout(gestureCommitTimer); gestureCommitTimer = null; }
+              if (hadPendingGesture || historyManager.getCounts().length === 0) {
+                historyManager.commit('before_' + (label || 'edit'));
+              }
               pendingHistoryLabel = label || 'edit';
               Promise.resolve().then(function () {
                 if (pendingHistoryLabel) {
@@ -5578,7 +5581,9 @@
               });
             },
             scheduleGesture: function (label, delayMs) {
-              if (gestureCommitTimer === null) historyManager.commit('before_' + (label || 'slider'));
+              if (gestureCommitTimer === null && historyManager.getCounts().length === 0) {
+                historyManager.commit('before_' + (label || 'slider'));
+              }
               if (gestureCommitTimer !== null) clearTimeout(gestureCommitTimer);
               gestureCommitTimer = setTimeout(function () {
                 gestureCommitTimer = null;
