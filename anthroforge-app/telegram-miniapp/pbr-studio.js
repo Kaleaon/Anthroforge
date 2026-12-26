@@ -2013,82 +2013,6 @@
   }
 
   // =========================================================================
-  // 7. Composite Eyes (iris_sclera_ball + 1.376 IOR cornea_shell)
-  // =========================================================================
-
-  function buildCompositeEyePair(BABYLON, scene, options) {
-    var opts = options || {};
-    var sides = [1, -1]; // +X = Left (L), -X = Right (R) in AnthroForge rig space
-    var eyeX = opts.eyeX || opts.eyeSpacing || 0.078;
-    var eyeY = opts.eyeY || 0.092;
-    var eyeZ = opts.eyeZ || 0.105;
-    var baseDiam = opts.eyeRadius ? opts.eyeRadius * 2.0 : (opts.eyeR ? opts.eyeR * 2.0 : null);
-    var diamX = opts.diameterX || baseDiam || 0.064;
-    var diamY = opts.diameterY || baseDiam || 0.068;
-    var diamZ = opts.diameterZ || baseDiam || 0.054;
-    var yaw = typeof opts.yaw === 'number' ? opts.yaw : 0.22;
-    var corneaScale = MATERIALS_MANIFEST.records.eye.layers.cornea_shell.radius_multiplier;
-    var fallbackGroup = opts.avatarMeshGroup || null;
-    var attachFn = opts.attachPartMesh || function (m, _bone, mat) {
-      m.material = mat;
-      if (fallbackGroup) fallbackGroup.push(m);
-      return m;
-    };
-    var materials = opts.materials;
-    var created = [];
-
-    for (var i = 0; i < sides.length; i++) {
-      var s = sides[i];
-      var sideTag = s > 0 ? 'L' : 'R';
-
-      // 1) Inner pigmented iris + sclera ball with anterior pole (+Y -> +Z) rotated first, then socket-fitted
-      var irisBall = BABYLON.MeshBuilder.CreateSphere('eyeIris_' + sideTag, {
-        diameter: 1.0,
-        segments: 20,
-        sideOrientation: BABYLON.Mesh.FRONTSIDE
-      }, scene);
-      irisBall.rotation.x = Math.PI * 0.5;
-      irisBall.bakeCurrentTransformIntoVertices();
-      irisBall.scaling.set(diamX, diamY, diamZ);
-      irisBall.rotation.y = s * yaw;
-      irisBall.position.set(s * eyeX, eyeY, eyeZ);
-      irisBall.bakeCurrentTransformIntoVertices();
-      ensureMeshTangents(BABYLON, irisBall);
-      irisBall.metadata = {
-        eyeRole: 'iris_sclera_ball',
-        allowCyberBloom: false,
-        eyeSpec: {
-          rx: diamX * 0.5,
-          ry: diamY * 0.5,
-          rz: diamZ * 0.5,
-          rotY: s * yaw,
-          localCenter: new BABYLON.Vector3(s * eyeX, eyeY, eyeZ)
-        }
-      };
-      attachFn(irisBall, 'Head', materials.eyeIris);
-
-      // 2) Outer 1.376 IOR refractive cornea shell (1.045x radius + slight anterior corneal dome bulge)
-      var corneaShell = BABYLON.MeshBuilder.CreateSphere('eyeCornea_' + sideTag, {
-        diameter: 1.0,
-        segments: 20,
-        sideOrientation: BABYLON.Mesh.FRONTSIDE
-      }, scene);
-      corneaShell.rotation.x = Math.PI * 0.5;
-      corneaShell.bakeCurrentTransformIntoVertices();
-      corneaShell.scaling.set(diamX * corneaScale, diamY * corneaScale, diamZ * corneaScale);
-      corneaShell.rotation.y = s * yaw;
-      corneaShell.position.set(s * eyeX, eyeY, eyeZ + diamZ * 0.012);
-      corneaShell.bakeCurrentTransformIntoVertices();
-      ensureMeshTangents(BABYLON, corneaShell);
-      corneaShell.metadata = { eyeRole: 'cornea_shell', ior: 1.376, allowCyberBloom: false };
-      attachFn(corneaShell, 'Head', materials.eyeCornea);
-
-      created.push(irisBall, corneaShell);
-    }
-    return created;
-  }
-
-  // =========================================================================
   // 8. Budgeted Skinned Fur (1 Draw Call Mobile / <= 3 Calls, <= 8 Layers Desktop)
   // =========================================================================
 
@@ -2341,124 +2265,6 @@
     return shellMesh;
   }
 
-  /**
-   * Consolidates ruff + tail fur surfaces into budgeted skinned PBR draw calls:
-   * - Mobile (webgl_mobile): 0 shell layers, 1 merged skinned fur coat mesh => 1 fur draw call!
-   * - Desktop (desktop_glb): 1 merged skinned fur coat mesh + up to 2 skinned ALPHATEST shell meshes
-   *   (ruffFurShells + tailFurShells, <= 8 layers each) => <= 3 fur draw calls!
-   * Never calls freezeWorldMatrix(); deforms live with all 36 joints.
-   */
-  function buildBudgetedFurSystem(BABYLON, scene, options) {
-    var opts = options || {};
-    var budget = detectFurPlatformTier(opts.budgetOptions);
-    var finish = (opts.finish || 'fur');
-    var ruffSources = (opts.ruffMeshes || []).filter(Boolean);
-    var tailSources = (opts.tailMeshes || []).filter(Boolean);
-    var allFurSources = ruffSources.concat(tailSources);
-    var skeleton = opts.skeleton;
-    var materials = opts.materials;
-    var avatarMeshGroup = opts.avatarMeshGroup || [];
-    var registerShadowCaster = opts.registerShadowCaster || function () {};
-
-    var createdMeshes = [];
-    var shellMeshes = [];
-    var furDrawCalls = 0;
-
-    if (!allFurSources.length) {
-      return {
-        budget: budget,
-        furDrawCalls: 0,
-        shellLayers: 0,
-        baseMesh: null,
-        shellMeshes: [],
-        allMeshes: []
-      };
-    }
-
-    // Merge fur-zone base lofts into a single 36-joint skinned coat mesh -> 1 base fur draw call on both Mobile & Desktop!
-    var baseMat = (finish === 'fur') ? materials.furCoat : materials.organicSkin;
-    var furCoatBase = mergeSkinnedMeshes(BABYLON, scene, 'avatarFurCoatBase', allFurSources, baseMat, skeleton);
-
-    // Remove temporary unmerged source lofts from avatarMeshGroup & dispose them cleanly
-    for (var i = 0; i < allFurSources.length; i++) {
-      var src = allFurSources[i];
-      var grpIdx = avatarMeshGroup.indexOf(src);
-      if (grpIdx !== -1) avatarMeshGroup.splice(grpIdx, 1);
-    }
-
-    if (furCoatBase) {
-      furCoatBase.metadata = {
-        slot: 'fur',
-        isFurCoatBase: true,
-        allowCyberBloom: false,
-        defaultMaterial: baseMat,
-        coatColors: furCoatBase.getVerticesData(BABYLON.VertexBuffer.ColorKind),
-        matricesIndices: furCoatBase.getVerticesData(BABYLON.VertexBuffer.MatricesIndicesKind),
-        matricesWeights: furCoatBase.getVerticesData(BABYLON.VertexBuffer.MatricesWeightsKind)
-      };
-      registerShadowCaster(furCoatBase, false);
-      avatarMeshGroup.push(furCoatBase);
-      createdMeshes.push(furCoatBase);
-      if (finish === 'fur') furDrawCalls += 1;
-    }
-
-    // Build skinned cutout PBRMaterial fur shells ONLY on desktop_glb when finish === 'fur' and heatmap is off
-    var activeShellLayers = 0;
-    if (finish === 'fur' && !opts.heatmapMode && budget.shellsEnabled && budget.shellLayers > 0) {
-      activeShellLayers = Math.min(budget.shellLayers, budget.shellLayersMax);
-      var ruffAmount = typeof opts.ruffAmount === 'number' ? opts.ruffAmount : 0.45;
-      var tailSize = typeof opts.tailSize === 'number' ? opts.tailSize : 1.0;
-
-      if (ruffSources.length > 0 && furDrawCalls < budget.maxFurDrawCalls) {
-        var ruffLen = 0.016 + ruffAmount * 0.024;
-        var ruffShell = buildExtrudedSkinnedShellMesh(
-          BABYLON, scene, 'ruffFurShells', ruffSources, activeShellLayers, ruffLen,
-          materials.furCard, skeleton, { tipHex: opts.tipHex, bend: 0.30 }
-        );
-        if (ruffShell) {
-          ruffShell.metadata = ruffShell.metadata || {};
-          ruffShell.metadata.slot = 'fur';
-          registerShadowCaster(ruffShell, false);
-          avatarMeshGroup.push(ruffShell);
-          createdMeshes.push(ruffShell);
-          shellMeshes.push(ruffShell);
-          furDrawCalls += 1;
-        }
-      }
-
-      if (tailSources.length > 0 && furDrawCalls < budget.maxFurDrawCalls) {
-        var tailLen = 0.018 + Math.min(1.4, tailSize) * 0.014;
-        var tailShell = buildExtrudedSkinnedShellMesh(
-          BABYLON, scene, 'tailFurShells', tailSources, activeShellLayers, tailLen,
-          materials.furCard, skeleton, { tipHex: opts.tipHex, bend: 0.24 }
-        );
-        if (tailShell) {
-          tailShell.metadata = tailShell.metadata || {};
-          tailShell.metadata.slot = 'fur';
-          registerShadowCaster(tailShell, false);
-          avatarMeshGroup.push(tailShell);
-          createdMeshes.push(tailShell);
-          shellMeshes.push(tailShell);
-          furDrawCalls += 1;
-        }
-      }
-    }
-
-    // Now safe to dispose temporary source meshes after extracting both base & shell vertex streams
-    for (var d = 0; d < allFurSources.length; d++) {
-      allFurSources[d].dispose(false, false);
-    }
-
-    return {
-      budget: budget,
-      furDrawCalls: furDrawCalls,
-      shellLayers: activeShellLayers,
-      baseMesh: furCoatBase,
-      shellMeshes: shellMeshes,
-      allMeshes: createdMeshes
-    };
-  }
-
   // =========================================================================
   // 9. Export Validation Helper for GLTF2Export.GLBAsync Binary Inspection
   // =========================================================================
@@ -2584,10 +2390,8 @@
     buildCalibratedLoftGeometry: buildCalibratedLoftGeometry,
     createStudioLoftMesh: createStudioLoftMesh,
     linearizeLoftVertexColors: linearizeLoftVertexColors,
-    buildCompositeEyePair: buildCompositeEyePair,
     mergeSkinnedMeshes: mergeSkinnedMeshes,
     buildExtrudedSkinnedShellMesh: buildExtrudedSkinnedShellMesh,
-    buildBudgetedFurSystem: buildBudgetedFurSystem,
     validateExportedGlbBuffer: validateExportedGlbBuffer
   };
 

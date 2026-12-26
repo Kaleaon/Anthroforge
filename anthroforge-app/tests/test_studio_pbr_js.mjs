@@ -215,26 +215,7 @@ for (let v = 0; v < pos.length / 3; v++) {
   }
 }
 
-// 5. Composite 2-mesh eye pair (eyeIris_L/R + 1.045x eyeCornea_L/R)
-const avatarGroup = [];
-const eyeMeshes = AFStudioPBR.buildCompositeEyePair(BABYLON, scene, {
-  headCenter: new BABYLON.Vector3(0, 1.62, 0.02),
-  eyeY: 1.64,
-  eyeZ: 0.11,
-  eyeSpacing: 0.052,
-  eyeRadius: 0.02,
-  materials: mats,
-  avatarMeshGroup: avatarGroup,
-});
-assert.equal(eyeMeshes.length, 4, 'composite eye pair creates 4 meshes (2 iris + 2 cornea)');
-const irisL = scene.getMeshByName('eyeIris_L');
-const corneaL = scene.getMeshByName('eyeCornea_L');
-assert.ok(irisL && corneaL, 'eyeIris_L and eyeCornea_L exist');
-const irisRadius = irisL.getBoundingInfo().boundingSphere.radius;
-const corneaRadius = corneaL.getBoundingInfo().boundingSphere.radius;
-approxEqual(corneaRadius / irisRadius, 1.045, 0.01, 'cornea shell radius ratio == 1.045x');
-
-// 6. Budgeted 36-joint skinned fur system (Desktop vs Mobile)
+// 5. Skinned loft helper for ShellFur verification
 const skeleton = new BABYLON.Skeleton('avatar36', 'avatar36', scene);
 for (let b = 0; b < 36; b++) {
   const parent = b === 0 ? null : skeleton.bones[Math.max(0, b - 1)];
@@ -276,55 +257,7 @@ function makeSkinnedZoneLoft(name, y0) {
   return m;
 }
 
-const dRuff = makeSkinnedZoneLoft('chestRuffSrc', 1.25);
-const dTail = makeSkinnedZoneLoft('tailSrc', 0.9);
-const dBody = makeSkinnedZoneLoft('bodySrc', 1.0);
-const desktopGroup = [dRuff, dTail, dBody];
-const desktopFur = AFStudioPBR.buildBudgetedFurSystem(BABYLON, scene, {
-  ruffMeshes: [dRuff],
-  tailMeshes: [dTail],
-  avatarMeshGroup: desktopGroup,
-  materials: mats,
-  skeleton,
-  finish: 'fur',
-  tipHex: '#f2dfc4',
-  ruffAmount: 0.55,
-  tailSize: 1.1,
-  budgetOptions: { platform: 'desktop_glb' },
-});
-
-assert.equal(desktopFur.budget.platform, 'desktop_glb');
-assert.ok(desktopFur.furDrawCalls <= 3, `desktop furDrawCalls (${desktopFur.furDrawCalls}) <= 3`);
-assert.equal(desktopFur.furDrawCalls, 3, 'base coat + ruff shells + tail shells == 3 fur draw calls');
-assert.ok(desktopFur.shellLayers > 0 && desktopFur.shellLayers <= 8, 'desktop shell layers in 1..8');
-assert.equal(desktopFur.baseMesh.isWorldMatrixFrozen, false, 'base coat world matrix never frozen');
-for (const sm of desktopFur.shellMeshes) {
-  assert.equal(sm.isWorldMatrixFrozen, false, `${sm.name} world matrix never frozen`);
-  assert.equal(sm.skeleton, skeleton, `${sm.name} bound to 36-joint skeleton`);
-  assert.ok(sm.isVerticesDataPresent(BABYLON.VertexBuffer.MatricesIndicesKind));
-  assert.ok(sm.isVerticesDataPresent(BABYLON.VertexBuffer.MatricesWeightsKind));
-}
-
-const mRuff = makeSkinnedZoneLoft('mChestRuffSrc', 1.25);
-const mTail = makeSkinnedZoneLoft('mTailSrc', 0.9);
-const mBody = makeSkinnedZoneLoft('mBodySrc', 1.0);
-const mobileGroup = [mRuff, mTail, mBody];
-const mobileFur = AFStudioPBR.buildBudgetedFurSystem(BABYLON, scene, {
-  ruffMeshes: [mRuff],
-  tailMeshes: [mTail],
-  avatarMeshGroup: mobileGroup,
-  materials: mats,
-  skeleton,
-  finish: 'fur',
-  tipHex: '#f2dfc4',
-  budgetOptions: { platform: 'webgl_mobile' },
-});
-assert.equal(mobileFur.budget.platform, 'webgl_mobile');
-assert.equal(mobileFur.shellLayers, 0, 'mobile disables shell layers');
-assert.equal(mobileFur.shellMeshes.length, 0, 'mobile emits 0 shell meshes');
-assert.equal(mobileFur.furDrawCalls, 1, 'mobile fur stays at 1 draw call');
-
-// 7. A10 ShellFur shader helper: 4-bone skinning, <= 8 desktop cap, 0 mobile shells, no freezeWorldMatrix
+// 6. A10 ShellFur shader helper: 4-bone skinning, <= 8 desktop cap, 0 mobile shells, no freezeWorldMatrix
 const shellTarget = makeSkinnedZoneLoft('a10SkinnedTarget', 1.1);
 const a10Desktop = ShellFur.attach(scene, shellTarget, { platform: 'desktop_glb', shells: 24 });
 assert.equal(a10Desktop.isSkinned, true);
