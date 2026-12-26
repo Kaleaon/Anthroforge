@@ -11,7 +11,6 @@ import AFPresets from '../telegram-miniapp/presets.js';
 import AFRecord from '../telegram-miniapp/record.js';
 import AFPBRStudio from '../telegram-miniapp/pbr_studio.js';
 import AFAvatarPipeline from '../telegram-miniapp/avatar_pipeline.js';
-import AFStudioPBR from '../library/materials/studio_pbr.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '../..');
@@ -232,7 +231,7 @@ function createHarness(htmlRelPath) {
   };
 
   const context = {
-    BABYLON, AFShareCode, AFVocabulary, AFPresets, AFRecord, AFSculpt, AFPBRStudio, AFStudioPBR,
+    BABYLON, AFShareCode, AFVocabulary, AFPresets, AFRecord, AFSculpt, AFPBRStudio,
     console, Math, Date, Number, String, Boolean, Object, Array, Set, Map,
     Float32Array, Uint8Array, Uint16Array, Uint32Array, Int8Array, Int32Array, DataView, ArrayBuffer,
     TextEncoder, TextDecoder, Blob, Response, CompressionStream, DecompressionStream,

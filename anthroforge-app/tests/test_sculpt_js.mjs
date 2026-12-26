@@ -28,6 +28,88 @@ const BONE_HIERARCHY = [
 ];
 const BONE_INDEX_MAP = Object.fromEntries(BONE_HIERARCHY.map((b, i) => [b.name, i]));
 
+function evaluateMeshMetrics(sculpt, mesh) {
+  if (!mesh || !mesh.metadata || !mesh.metadata.sculptCache) return null;
+  const cache = mesh.metadata.sculptCache;
+  const pos = mesh.getVerticesData(BABYLON.VertexBuffer.PositionKind);
+  const numVerts = cache.numVerts;
+  const eyeFloors = sculpt.getEyeFloors();
+
+  // 1. Bilateral X-symmetry max residual
+  let maxSymErr = 0;
+  let symSamples = 0;
+  for (let v = 0; v < numVerts; v++) {
+    if (cache.sideSign[v] === 0) {
+      const midErr = Math.abs(pos[v * 3]);
+      if (midErr > maxSymErr) maxSymErr = midErr;
+      symSamples++;
+      continue;
+    }
+    const m = cache.mirrorIndex[v];
+    if (m > v) {
+      const dx = pos[v * 3] + pos[m * 3];
+      const dy = pos[v * 3 + 1] - pos[m * 3 + 1];
+      const dz = pos[v * 3 + 2] - pos[m * 3 + 2];
+      const err = Math.sqrt(dx * dx + dy * dy + dz * dz);
+      if (err > maxSymErr) maxSymErr = err;
+      symSamples++;
+    }
+  }
+
+  // 2. Min eyeIris ellipsoid_ratio & skull floor violations
+  let minEyeRatio = Infinity;
+  let skullViolations = 0;
+  for (let iv = 0; iv < numVerts; iv++) {
+    const k = iv * 3;
+    const px = pos[k], py = pos[k + 1], pz = pos[k + 2];
+    for (let e = 0; e < eyeFloors.length; e++) {
+      const er = AFSculpt.computeEyeEllipsoidRatio(px, py, pz, eyeFloors[e]);
+      if (er < minEyeRatio) minEyeRatio = er;
+    }
+    const dispN = (px - cache.basePositions[k]) * cache.baseNormals[k] +
+      (py - cache.basePositions[k + 1]) * cache.baseNormals[k + 1] +
+      (pz - cache.basePositions[k + 2]) * cache.baseNormals[k + 2];
+    if (dispN < -cache.skullThickness[iv] - 1e-5) skullViolations++;
+  }
+
+  // 3. +X seam continuity (check interior boundary edges not on open caps)
+  const edgeUseCount = new Map();
+  const idx = cache.indices;
+  for (let q = 0; q < idx.length; q += 3) {
+    const tri = [idx[q], idx[q + 1], idx[q + 2]];
+    for (let te = 0; te < 3; te++) {
+      const a = tri[te], b = tri[(te + 1) % 3];
+      const lo = a < b ? a : b, hi = a < b ? b : a;
+      const key = lo + ':' + hi;
+      edgeUseCount.set(key, (edgeUseCount.get(key) || 0) + 1);
+    }
+  }
+  let interiorOpenEdges = 0;
+  if (mesh.metadata.weldedLoft) {
+    const rL = mesh.metadata.ringLen;
+    edgeUseCount.forEach((cnt, key) => {
+      if (cnt === 1) {
+        const parts = key.split(':');
+        const rA = Math.floor(parseInt(parts[0], 10) / rL);
+        const rB = Math.floor(parseInt(parts[1], 10) / rL);
+        if (rA !== rB) interiorOpenEdges++;
+      }
+    });
+  }
+
+  return {
+    mesh: mesh.name,
+    vertices: numVerts,
+    triangles: (idx.length / 3) | 0,
+    maxSymmetryErrorMm: maxSymErr * 1000,
+    symmetryPairsChecked: symSamples,
+    minEyeEllipsoidRatio: minEyeRatio === Infinity ? null : minEyeRatio,
+    skullFloorViolations: skullViolations,
+    longitudinalOpenSeamEdges: interiorOpenEdges,
+    plusXSeamGapMm: interiorOpenEdges === 0 ? 0.0 : null,
+  };
+}
+
 function createTestRigHarness(headId = 'head_wolf', customState = {}) {
   const engine = new BABYLON.NullEngine();
   const scene = new BABYLON.Scene(engine);
@@ -410,7 +492,7 @@ const summary = {};
     h.sculpt.applyBrushTick({ pickedMesh: head, pickedPoint: seamPt }, { space: 'bind' });
   }
 
-  const loftMetrics = h.sculpt.evaluateMeshMetrics(head);
+  const loftMetrics = evaluateMeshMetrics(h.sculpt, head);
   assert.equal(loftMetrics.longitudinalOpenSeamEdges, 0, '0 open longitudinal seam edges');
   assert.equal(loftMetrics.plusXSeamGapMm, 0.0, '0.0 mm +X seam separation');
   assert.ok(loftMetrics.maxSymmetryErrorMm < 0.005, `Symmetry residual ${loftMetrics.maxSymmetryErrorMm} mm >= 0.005 mm`);
@@ -588,7 +670,7 @@ const summary = {};
 
   const afterPos = head.getVerticesData(BABYLON.VertexBuffer.PositionKind);
   const afterMinEdge = minFootprintEdgeLength(afterPos, curPt, 0.12);
-  const grabMetrics = h.sculpt.evaluateMeshMetrics(head);
+  const grabMetrics = evaluateMeshMetrics(h.sculpt, head);
 
   assert.ok(grabMetrics.maxSymmetryErrorMm < 0.005, `10-tick grab symmetry error ${grabMetrics.maxSymmetryErrorMm} mm must be < 0.005 mm`);
   assert.ok(afterMinEdge / initialMinEdge > 0.70, `Grab must translate cleanly without radial pinch collapse (ratio=${afterMinEdge / initialMinEdge})`);
@@ -641,7 +723,7 @@ const summary = {};
     const eyes = h.sculpt.getEyeFloors();
     assert.equal(eyes.length, 2, `${headId} must register 2 orbital eye floor ellipsoids`);
 
-    const initMetrics = h.sculpt.evaluateMeshMetrics(primaryMesh);
+    const initMetrics = evaluateMeshMetrics(h.sculpt, primaryMesh);
     assert.ok(initMetrics.minEyeEllipsoidRatio >= 1.05, `${headId} initial eye ellipsoid_ratio (${initMetrics.minEyeEllipsoidRatio}) < 1.05`);
 
     // Target orbital rim directly over right eyeIris
@@ -655,7 +737,7 @@ const summary = {};
         { space: 'bind', tool: 'deflate', radius: 0.10, strength: 0.35 }
       );
     }
-    const afterDeflate = h.sculpt.evaluateMeshMetrics(primaryMesh);
+    const afterDeflate = evaluateMeshMetrics(h.sculpt, primaryMesh);
     assert.ok(afterDeflate.minEyeEllipsoidRatio >= 1.05, `${headId} 20-tick deflate breached eyeIris: ratio=${afterDeflate.minEyeEllipsoidRatio}`);
     assert.equal(afterDeflate.skullFloorViolations, 0, `${headId} 20-tick deflate breached skull floor`);
 
@@ -667,7 +749,7 @@ const summary = {};
         { space: 'bind', tool: 'scrape', radius: 0.10, strength: 0.35 }
       );
     }
-    const afterScrape = h.sculpt.evaluateMeshMetrics(primaryMesh);
+    const afterScrape = evaluateMeshMetrics(h.sculpt, primaryMesh);
     assert.ok(afterScrape.minEyeEllipsoidRatio >= 1.05, `${headId} 20-tick scrape breached eyeIris: ratio=${afterScrape.minEyeEllipsoidRatio}`);
     assert.equal(afterScrape.skullFloorViolations, 0, `${headId} 20-tick scrape breached skull floor`);
 
