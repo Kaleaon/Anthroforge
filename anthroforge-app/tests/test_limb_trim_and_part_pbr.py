@@ -176,9 +176,9 @@ def test_equipping_digi_legs_and_paw_hand_trims_host_limbs_and_passes_strict_qa(
     assert rep.qa is not None and rep.qa["blocked"] is False
 
     gltf, binbuf, body_mesh, pos, j0, w0, idx = _body_prim_stats(out)
-    # Body primitive has trimmed leg + right hand triangles (< 26,756 full body)
-    assert len(idx) < 20000
-    assert len(idx) > 15000
+    # Body primitive has both HM08 head (above neck cut) and leg + right hand triangles trimmed
+    # (~18,338 head-trimmed body minus ~9,285 leg/hand tris -> ~8,600-9,100 tris)
+    assert 7500 < len(idx) < 11000
 
     # No remaining body vertex has >= 0.5 combined weight on trimmed limb bones
     trimmed_bone_indices = np.array(
@@ -191,8 +191,8 @@ def test_equipping_digi_legs_and_paw_hand_trims_host_limbs_and_passes_strict_qa(
     rem_trim_w = np.where(np.isin(j0, trimmed_bone_indices), w0, 0.0).sum(axis=1)
     assert float(rem_trim_w.max()) < 0.5
 
-    # Torso, head, and left wrist vertices are still present
-    for keep_bone in ("Chest", "Head", "Wrist_L"):
+    # Torso, spine, and left wrist vertices are still present (head is on TissueHead)
+    for keep_bone in ("Chest", "Spine1", "Wrist_L"):
         bi = BONE_INDEX[keep_bone]
         keep_w = np.where(j0 == bi, w0, 0.0).sum(axis=1)
         assert int((keep_w >= 0.5).sum()) > 50, f"expected {keep_bone} vertices preserved"
@@ -221,8 +221,8 @@ def test_paw_foot_digi_r_trims_only_distal_ankle_and_foot_not_thigh(tmp_path, li
     assert rep.qa is not None and rep.qa["blocked"] is False
 
     _, _, _, _, j0, w0, idx = _body_prim_stats(out)
-    # Roughly ~2,070 triangles trimmed from right foot/ankle; rest of 26,756 body preserved
-    assert 23500 < len(idx) < 25500
+    # Roughly ~2,070 triangles trimmed from right foot/ankle on top of ~18,338 head-trimmed body
+    assert 15000 < len(idx) < 17500
 
     # Distal Ankle_R + Foot_R trimmed
     foot_r_idx = np.array([BONE_INDEX["Ankle_R"], BONE_INDEX["Foot_R"]], dtype=np.int64)

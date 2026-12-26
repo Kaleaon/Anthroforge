@@ -797,9 +797,20 @@ def verify_forward_flips(
 
 
 def main() -> None:
+    import argparse
+
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument(
+        "--base-id",
+        default="base-head-v5",
+        help="Head base package id to generate 37 head.* instance packs for (default: base-head-v5).",
+    )
+    args = ap.parse_args()
+    base_id: str = args.base_id
+
     INSTANCES_DIR.mkdir(parents=True, exist_ok=True)
     bases = BaseRegistry(BASES_DIR)
-    head = bases.load("base-head-v5")
+    head = bases.load(base_id)
 
     head_slider_files = sorted(SLIDERS_DIR.glob("head.*.json"))
     assert len(head_slider_files) == 37, f"expected 37 head.*.json files, got {len(head_slider_files)}"
@@ -824,13 +835,13 @@ def main() -> None:
         flips_25, disp_25 = verify_forward_flips(head, layer, unit_scale, mesh_deltas, 25.0)
         if flips_pos or flips_neg or flips_25:
             raise RuntimeError(
-                f"{sid}: fold gate failed on base-head-v5 "
+                f"{sid}: fold gate failed on {base_id} "
                 f"(flips@{rmax}={flips_pos}, flips@{rmin}={flips_neg}, flips@+25={flips_25})"
             )
         if disp_25 <= 1e-5:
             raise RuntimeError(f"{sid}: zero displacement at +25 ({disp_25})")
 
-        pack_name = f"{sid}__base-head-v5.npz"
+        pack_name = f"{sid}__{base_id}.npz"
         pack_path = INSTANCES_DIR / pack_name
         npz_payload: dict[str, np.ndarray] = {
             "unit_scale": np.float64(unit_scale),
@@ -845,7 +856,7 @@ def main() -> None:
         assert str(rec.get("provenance", {}).get("licence", "")).startswith("build"), (
             f"{sid}: unexpected provenance licence {rec.get('provenance')}"
         )
-        rec.setdefault("instances", {})["base-head-v5"] = {
+        rec.setdefault("instances", {})[base_id] = {
             "layer": layer,
             "unit_scale": unit_scale,
             "arrays": {
@@ -861,7 +872,7 @@ def main() -> None:
         }
         path.write_text(json.dumps(rec, indent=2) + "\n", encoding="utf-8")
 
-    print(f"Generated and verified {len(fields)} float64 head.* instance packs on base-head-v5 (0 flips).")
+    print(f"Generated and verified {len(fields)} float64 head.* instance packs on {base_id} (0 flips).")
 
 
 if __name__ == "__main__":
