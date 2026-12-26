@@ -34,9 +34,9 @@ def test_public_bot_copy_omits_explicit_anatomy_terms():
 
 
 def test_both_studios_gate_adult_controls_and_document_non_age_verification():
-    for rel_path in (
-        REPO_ROOT / "anthroforge-v2" / "anthroforge_3d_pro_v2.html",
-        APP_ROOT / "telegram-miniapp" / "index.html",
+    for rel_path, engine_src in (
+        (REPO_ROOT / "anthroforge-v2" / "anthroforge_3d_pro_v2.html", "../anthroforge-app/telegram-miniapp/studio-engine.js"),
+        (APP_ROOT / "telegram-miniapp" / "index.html", "studio-engine.js"),
     ):
         html = rel_path.read_text(encoding="utf-8")
         assert 'id="chk-adult-content"' in html, f"{rel_path.name} missing adult preference toggle"
@@ -45,8 +45,10 @@ def test_both_studios_gate_adult_controls_and_document_non_age_verification():
         assert 'id="cat-tab-pelvis" data-cat="pelvis" class="cat-tab hidden ' in html, (
             f"{rel_path.name} must hide Pelvic/SoS category tab by default"
         )
-        assert "GENITAL_BONE_NAMES" in html
-        assert "includeAdultRig" in html
+        assert f'<script src="{engine_src}"></script>' in html, f"{rel_path.name} must load shared studio-engine.js"
+    studio_engine_js = (APP_ROOT / "telegram-miniapp" / "studio-engine.js").read_text(encoding="utf-8")
+    assert "GENITAL_BONE_NAMES" in studio_engine_js
+    assert "includeAdultRig" in studio_engine_js
     pipeline_js = (APP_ROOT / "telegram-miniapp" / "avatar_pipeline.js").read_text(encoding="utf-8")
     assert "GENITAL_BONE_NAMES" in pipeline_js
     assert "SFW export contains genital bones" in pipeline_js

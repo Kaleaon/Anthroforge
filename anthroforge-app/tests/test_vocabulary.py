@@ -197,7 +197,14 @@ def test_js_canonical_sliders_match_library_registry():
     assert js["canonical_sliders"] == expected
 
 
-SHARED_SCRIPTS = ("sharecode.js", "vocabulary.js", "presets.js", "record.js")
+SHARED_SCRIPTS = (
+    "sharecode.js",
+    "vocabulary.js",
+    "presets.js",
+    "record.js",
+    "sculpt.js",
+    "studio-engine.js",
+)
 
 
 def test_both_web_apps_reference_shared_scripts_and_embed_no_duplicates():
@@ -228,13 +235,26 @@ def test_both_web_apps_reference_shared_scripts_and_embed_no_duplicates():
         "AF_PRESETS",
         "buildAfcharRecord",
         "applyAfcharRecord",
+        "BASE_BODY_PROFILES",
+        "function initBabylon(",
+        "function rebuildAvatarGeometry(",
+        "function createOrganicLoftMesh(",
     ):
         assert forbidden not in v2_html, (
             f"anthroforge_3d_pro_v2.html must not embed inline {forbidden}"
         )
 
-    assert "AF_VOCABULARY" not in miniapp_html
-    assert "function decodeShareCode" not in miniapp_html
+    for forbidden in (
+        "AF_VOCABULARY",
+        "function decodeShareCode",
+        "BASE_BODY_PROFILES",
+        "function initBabylon(",
+        "function rebuildAvatarGeometry(",
+        "function createOrganicLoftMesh(",
+    ):
+        assert forbidden not in miniapp_html, (
+            f"telegram-miniapp/index.html must not embed inline {forbidden}"
+        )
 
 
 def test_js_sharecode_and_record_suite():
