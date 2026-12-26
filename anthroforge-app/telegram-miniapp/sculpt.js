@@ -465,6 +465,13 @@
     return mesh;
   }
 
+  function invalidateAuthoredCoatWeights(mesh) {
+    if (mesh && mesh.metadata && mesh.metadata.authoredPack) {
+      mesh.metadata.coatBlendWeights = null;
+      mesh.metadata.coatBlendWeightsMeta = null;
+    }
+  }
+
   function writeMeshColors(BABYLON, mesh, colors) {
     var hasBuf = typeof mesh.isVerticesDataPresent === 'function'
       ? mesh.isVerticesDataPresent(BABYLON.VertexBuffer.ColorKind)
@@ -782,6 +789,7 @@
     }
     if (symAdjusted) {
       mesh.updateVerticesData(BABYLON.VertexBuffer.PositionKind, positions, true);
+      invalidateAuthoredCoatWeights(mesh);
     }
 
     var baseNormals = new Float32Array(numVerts * 3);
@@ -1647,6 +1655,7 @@
               tiers[tier][sculptKey] = new Float32Array(denseOffsets);
             }
             mesh.updateVerticesData(BABYLON.VertexBuffer.PositionKind, positions, true);
+            invalidateAuthoredCoatWeights(mesh);
             computeNormalsInto(positions, cache.indices, cache.workNormals);
             mesh.updateVerticesData(BABYLON.VertexBuffer.NormalKind, cache.workNormals, true);
           }
@@ -1811,6 +1820,7 @@
           }
           if (pos) {
             mesh.updateVerticesData(BABYLON.VertexBuffer.PositionKind, pos, true);
+            invalidateAuthoredCoatWeights(mesh);
             if (cache) {
               computeNormalsInto(pos, cache.indices, cache.workNormals);
               mesh.updateVerticesData(BABYLON.VertexBuffer.NormalKind, cache.workNormals, true);
@@ -1863,6 +1873,7 @@
         var resetPos = new Float32Array(cache.basePositions);
         cache.sculptMask.fill(0);
         mesh.updateVerticesData(BABYLON.VertexBuffer.PositionKind, resetPos, true);
+        invalidateAuthoredCoatWeights(mesh);
         computeNormalsInto(resetPos, cache.indices, cache.workNormals);
         mesh.updateVerticesData(BABYLON.VertexBuffer.NormalKind, cache.workNormals, true);
         refreshMeshMaskColors(mesh);
@@ -2247,6 +2258,7 @@
       tiersMap[activeTier][sculptKey] = new Float32Array(offsets);
 
       mesh.updateVerticesData(BABYLON.VertexBuffer.PositionKind, positions, true);
+      invalidateAuthoredCoatWeights(mesh);
       computeNormalsInto(positions, cache.indices, cache.workNormals);
       mesh.updateVerticesData(BABYLON.VertexBuffer.NormalKind, cache.workNormals, true);
       return true;
