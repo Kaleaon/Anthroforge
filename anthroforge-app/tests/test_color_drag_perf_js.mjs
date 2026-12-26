@@ -327,28 +327,31 @@ function createAuthoredMesh(scene, name, colorRole, vertexCount) {
 }
 
 // ============================================================================
-// 2. Both studio HTML files: coalescing + dirty colors + single material update
+// 2. Both studio HTML files + shared studio-engine.js: coalescing + dirty colors + single material update
 // ============================================================================
+const studioEngineSrc = fs.readFileSync(path.join(APP_ROOT, 'telegram-miniapp', 'studio-engine.js'), 'utf8');
+{
+  // Static guard: color input listener in studio-engine.js must NOT call applyLiveColors synchronously
+  const colorListenerMatch = studioEngineSrc.match(/\['primary',\s*'secondary',\s*'accent',\s*'glow',\s*'claws'\]\.forEach\(k => \{\s*document\.getElementById\('col-' \+ k\)\.addEventListener\('input',[\s\S]*?\}\);\s*\}\);/);
+  assert.ok(colorListenerMatch, 'studio-engine.js: missing color listener block');
+  assert.ok(
+    !colorListenerMatch[0].includes('applyLiveColors'),
+    'studio-engine.js: color input listener must not call applyLiveColors synchronously',
+  );
+  assert.ok(
+    colorListenerMatch[0].includes('scheduleAvatarUpdate'),
+    'studio-engine.js: color input listener must route through scheduleAvatarUpdate',
+  );
+}
+
 for (const relPath of [
   'anthroforge-app/telegram-miniapp/index.html',
   'anthroforge-v2/anthroforge_3d_pro_v2.html',
 ]) {
   const html = fs.readFileSync(path.join(REPO_ROOT, relPath), 'utf8');
+  assert.ok(html.includes('studio-engine.js'), `${relPath}: expected studio-engine.js script include`);
   const scriptMatches = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
-  const mainIdx = scriptMatches.findIndex((m) => m[1].includes('function rebuildAvatarGeometry'));
-  assert.ok(mainIdx >= 0, `expected main script in ${relPath}`);
-
-  // Static guard: color input listener must NOT call applyLiveColors synchronously
-  const colorListenerMatch = html.match(/\['primary',\s*'secondary',\s*'accent',\s*'glow',\s*'claws'\]\.forEach\(k => \{\s*document\.getElementById\('col-' \+ k\)\.addEventListener\('input',[\s\S]*?\}\);\s*\}\);/);
-  assert.ok(colorListenerMatch, `${relPath}: missing color listener block`);
-  assert.ok(
-    !colorListenerMatch[0].includes('applyLiveColors'),
-    `${relPath}: color input listener must not call applyLiveColors synchronously`,
-  );
-  assert.ok(
-    colorListenerMatch[0].includes('scheduleAvatarUpdate'),
-    `${relPath}: color input listener must route through scheduleAvatarUpdate`,
-  );
+  assert.ok(scriptMatches.length >= 1, `expected inline script in ${relPath}`);
 
   // Runtime check in VM with a mock AFStudioLoader installed
   const elements = new Map();
@@ -457,6 +460,7 @@ for (const relPath of [
   context.globalThis = context;
   vm.createContext(context);
   vm.runInContext(fs.readFileSync(path.join(APP_ROOT, 'telegram-miniapp', 'record.js'), 'utf8'), context);
+  vm.runInContext(studioEngineSrc, context);
 
   for (let i = 0; i < scriptMatches.length; i++) {
     vm.runInContext(scriptMatches[i][1], context);
