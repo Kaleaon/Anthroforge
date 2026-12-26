@@ -31,6 +31,7 @@ import numpy as np
 
 from .bases import BasePackage
 from .errors import GeometryError
+from .glb_io import _pack_glb_prefix, pack_glb
 
 DM_M = 0.1  # .target deltas are decimetres
 
@@ -3026,29 +3027,6 @@ def _validate_and_prepare_mesh(
         )
     vn = _unit_rows(vn).astype(np.float32)
     return pos, vn, idx
-
-
-def _pack_glb_prefix(gltf: dict[str, Any], bin_byte_length: int) -> bytes:
-    """Build the 4-byte-aligned GLB v2 header, JSON chunk, and BIN chunk header."""
-    raw_json = _json.dumps(gltf, separators=(",", ":")).encode("utf-8")
-    json_pad = b" " * (-len(raw_json) % 4)
-    json_len = len(raw_json) + len(json_pad)
-    total = 12 + 8 + json_len + 8 + bin_byte_length
-    return b"".join((
-        struct.pack("<4sII", b"glTF", 2, total),
-        struct.pack("<I4s", json_len, b"JSON"),
-        raw_json,
-        json_pad,
-        struct.pack("<I4s", bin_byte_length, b"BIN\x00"),
-    ))
-
-
-def pack_glb(gltf: dict[str, Any], bin_blob: bytes | bytearray | memoryview) -> bytes:
-    """Pack a glTF 2.0 JSON dict and BIN payload into 4-byte-aligned GLB bytes."""
-    bin_bytes = bytes(bin_blob)
-    bin_pad = b"\x00" * (-len(bin_bytes) % 4)
-    bin_len = len(bin_bytes) + len(bin_pad)
-    return b"".join((_pack_glb_prefix(gltf, bin_len), bin_bytes, bin_pad))
 
 
 def write_glb(

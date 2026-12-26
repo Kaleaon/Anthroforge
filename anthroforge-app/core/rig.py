@@ -6,9 +6,7 @@ matching the core test environment in .github/workflows/python-core-tests.yml.
 
 from __future__ import annotations
 
-import json
 import math
-import struct
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional, Sequence
@@ -16,6 +14,7 @@ from typing import Any, Optional, Sequence
 import numpy as np
 
 from .errors import GeometryError
+from .glb_io import compute_world_matrices, parse_glb, read_glb_accessor
 
 # Canonical 36-bone contract (must match qa-gauntlet/validate_glb.py CONTRACT_BONES)
 CONTRACT_BONES: tuple[str, ...] = (
@@ -582,80 +581,11 @@ def clean_nondegenerate_triangles(positions: np.ndarray, triangles: np.ndarray) 
     return np.ascontiguousarray(tris[keep], dtype=np.uint32)
 
 
-def _read_glb_accessor(gltf: dict, blob: bytes, acc_idx: int) -> np.ndarray:
-    acc = gltf["accessors"][acc_idx]
-    bv = gltf["bufferViews"][acc["bufferView"]]
-    comp_map = {
-        5120: ("<i1", 1),
-        5121: ("<u1", 1),
-        5122: ("<i2", 2),
-        5123: ("<u2", 2),
-        5125: ("<u4", 4),
-        5126: ("<f4", 4),
-    }
-    type_cnt = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT4": 16}
-    dtype_str, bpc = comp_map[acc["componentType"]]
-    ncomp = type_cnt[acc["type"]]
-    count = int(acc["count"])
-    elem_bytes = bpc * ncomp
-    stride = int(bv.get("byteStride") or elem_bytes)
-    offset = int(bv.get("byteOffset", 0)) + int(acc.get("byteOffset", 0))
-    if stride == elem_bytes:
-        arr = np.frombuffer(blob, dtype=dtype_str, count=count * ncomp, offset=offset)
-        return arr.reshape(count, ncomp).copy() if ncomp > 1 else arr.copy()
-    raw = np.frombuffer(blob, dtype=np.uint8, count=max(0, (count - 1) * stride + elem_bytes), offset=offset)
-    rows = np.lib.stride_tricks.as_strided(raw, shape=(count, elem_bytes), strides=(stride, 1)).copy()
-    arr = np.frombuffer(rows.tobytes(), dtype=dtype_str)
-    return arr.reshape(count, ncomp) if ncomp > 1 else arr
-
-
-def _quat_to_mat3(q: list[float] | tuple[float, float, float, float]) -> np.ndarray:
-    x, y, z, w = (float(q[0]), float(q[1]), float(q[2]), float(q[3]))
-    return np.array([
-        [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
-        [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
-        [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
-    ], dtype=np.float64)
-
-
-def _node_local_mat4(node: dict) -> np.ndarray:
-    if "matrix" in node:
-        return np.array(node["matrix"], dtype=np.float64).reshape(4, 4).T
-    m = np.eye(4, dtype=np.float64)
-    r = _quat_to_mat3(node.get("rotation", [0.0, 0.0, 0.0, 1.0]))
-    s = np.array(node.get("scale", [1.0, 1.0, 1.0]), dtype=np.float64)
-    m[:3, :3] = r * s[None, :]
-    m[:3, 3] = np.array(node.get("translation", [0.0, 0.0, 0.0]), dtype=np.float64)
-    return m
-
-
 def load_glb_primitives(path: str | Path) -> list[dict[str, Any]]:
     """Parse a GLB file and return mesh primitives with node world transforms and skin joint names."""
-    raw = Path(path).read_bytes()
-    if len(raw) < 20 or raw[:4] != b"glTF":
-        raise GeometryError(f"not a valid GLB file: {path}")
-    jlen, _ = struct.unpack_from("<II", raw, 12)
-    gltf = json.loads(raw[20:20 + jlen].decode("utf-8"))
-    bstart = 20 + jlen + 8
-    blob = raw[bstart:] if len(raw) >= bstart else b""
-
+    gltf, blob = parse_glb(path)
     nodes = gltf.get("nodes", [])
-    world: dict[int, np.ndarray] = {}
-
-    def walk(ni: int, parent_m: np.ndarray) -> None:
-        if ni in world:
-            return
-        m = parent_m @ _node_local_mat4(nodes[ni])
-        world[ni] = m
-        for c in nodes[ni].get("children", []):
-            walk(c, m)
-
-    for scene in gltf.get("scenes", []):
-        for root_ni in scene.get("nodes", []):
-            walk(root_ni, np.eye(4, dtype=np.float64))
-    for ni in range(len(nodes)):
-        if ni not in world:
-            walk(ni, np.eye(4, dtype=np.float64))
+    world = compute_world_matrices(gltf)
 
     skins = gltf.get("skins", [])
     out: list[dict[str, Any]] = []
@@ -673,11 +603,11 @@ def load_glb_primitives(path: str | Path) -> list[dict[str, Any]]:
             attrs = prim.get("attributes", {})
             if "POSITION" not in attrs:
                 continue
-            pos = _read_glb_accessor(gltf, blob, attrs["POSITION"]).astype(np.float64)
+            pos = read_glb_accessor(gltf, blob, attrs["POSITION"]).astype(np.float64)
             wpos = pos @ mat[:3, :3].T + mat[:3, 3]
             det = float(np.linalg.det(mat[:3, :3]))
             if "indices" in prim:
-                idx = _read_glb_accessor(gltf, blob, prim["indices"]).reshape(-1).astype(np.uint32)
+                idx = read_glb_accessor(gltf, blob, prim["indices"]).reshape(-1).astype(np.uint32)
             else:
                 idx = np.arange(len(wpos), dtype=np.uint32)
             tris = idx[: (len(idx) // 3) * 3].reshape(-1, 3)
@@ -686,7 +616,7 @@ def load_glb_primitives(path: str | Path) -> list[dict[str, Any]]:
 
             colors = None
             if "COLOR_0" in attrs:
-                c_raw = _read_glb_accessor(gltf, blob, attrs["COLOR_0"]).astype(np.float32)
+                c_raw = read_glb_accessor(gltf, blob, attrs["COLOR_0"]).astype(np.float32)
                 if c_raw.max() > 1.5:
                     c_raw = c_raw / 255.0
                 if c_raw.shape[1] == 3:
@@ -696,8 +626,8 @@ def load_glb_primitives(path: str | Path) -> list[dict[str, Any]]:
             joints_raw = None
             weights_raw = None
             if "JOINTS_0" in attrs and "WEIGHTS_0" in attrs and skin_joint_names:
-                joints_raw = _read_glb_accessor(gltf, blob, attrs["JOINTS_0"]).astype(np.int64)
-                weights_raw = _read_glb_accessor(gltf, blob, attrs["WEIGHTS_0"]).astype(np.float64)
+                joints_raw = read_glb_accessor(gltf, blob, attrs["JOINTS_0"]).astype(np.int64)
+                weights_raw = read_glb_accessor(gltf, blob, attrs["WEIGHTS_0"]).astype(np.float64)
                 if weights_raw.max() > 1.5:
                     weights_raw = weights_raw / float(weights_raw.max())
 
