@@ -24,7 +24,14 @@ from core.anatomy import (
 from core.build import Library, build_character
 from core.character import Character
 from core.errors import ValidationError
-from core.rig import CONTRACT_BONES, seam_l1_divergence
+from core.rig import (
+    BONE_INDEX,
+    CONTRACT_BONES,
+    RigSpec,
+    evaluate_posed_lbs,
+    posed_part_separation,
+    seam_l1_divergence,
+)
 from mcp import server
 
 APP_ROOT = Path(__file__).resolve().parents[1]
@@ -445,6 +452,73 @@ def test_static_web_packs_bundle_qa_gauntlet_and_seam_weights(tmp_path):
     matched_pairs, max_l1 = seam_l1_divergence(b_pos, b_j0, b_w0, h_pos, h_j0, h_w0)
     assert matched_pairs >= 40
     assert max_l1 <= 1e-6
+
+    # Verify posed LBS rigid-versus-skin separation stays < 1.0 mm on Studio head & body packs
+    rig = RigSpec.canonical()
+    jw = np.array([rig.world_pos[b] for b in CONTRACT_BONES], dtype=np.float64)
+
+    head_meshes: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+    for mesh in head_gltf["meshes"]:
+        prim = mesh["primitives"][0]
+        attrs = prim["attributes"]
+        head_meshes[mesh["name"]] = (
+            _read_glb_accessor(head_gltf, head_bin, attrs["POSITION"]).astype(np.float64),
+            _read_glb_accessor(head_gltf, head_bin, attrs["JOINTS_0"]).astype(np.int64),
+            _read_glb_accessor(head_gltf, head_bin, attrs["WEIGHTS_0"]).astype(np.float64),
+        )
+
+    th_pos, th_j, th_w = head_meshes["head_v5__TissueHead"]
+    nl_pos, nl_j, nl_w = head_meshes["head_v5__NoseLeather"]
+    eb_pos, eb_j, eb_w = head_meshes["head_v5__Eyeball_L"]
+    jaw_pos, jaw_j, jaw_w = head_meshes["head_v5__Jaw"]
+    tl_pos, tl_j, tl_w = head_meshes["head_v5__TeethLower"]
+
+    rot_head_yaw = {"Head": ([0.0, 1.0, 0.0], 30.0)}
+    th_yaw = evaluate_posed_lbs(th_pos, th_j, th_w, jw, rot_head_yaw)
+    nl_yaw = evaluate_posed_lbs(nl_pos, nl_j, nl_w, jw, rot_head_yaw)
+    eb_yaw = evaluate_posed_lbs(eb_pos, eb_j, eb_w, jw, rot_head_yaw)
+    assert posed_part_separation(nl_pos, nl_yaw, th_pos, th_yaw) < 1e-3
+    assert posed_part_separation(eb_pos, eb_yaw, th_pos, th_yaw) < 1e-3
+
+    rot_jaw_open = {"Jaw": ([1.0, 0.0, 0.0], 25.0)}
+    th_jaw = evaluate_posed_lbs(th_pos, th_j, th_w, jw, rot_jaw_open)
+    jaw_open = evaluate_posed_lbs(jaw_pos, jaw_j, jaw_w, jw, rot_jaw_open)
+    tl_open = evaluate_posed_lbs(tl_pos, tl_j, tl_w, jw, rot_jaw_open)
+    assert float(np.linalg.norm(th_jaw - th_pos, axis=1).max()) < 1e-3
+    assert posed_part_separation(tl_pos, tl_open, jaw_pos, jaw_open) < 1e-3
+
+    paw_gltf, paw_bin = _parse_glb_json_and_bin(PACKS_DIR / "parts" / "paw_hand_L.glb")
+    paw_pos = np.vstack([
+        _read_glb_accessor(paw_gltf, paw_bin, m["primitives"][0]["attributes"]["POSITION"]).astype(np.float64)
+        for m in paw_gltf["meshes"]
+    ])
+    paw_j0 = np.vstack([
+        _read_glb_accessor(paw_gltf, paw_bin, m["primitives"][0]["attributes"]["JOINTS_0"]).astype(np.int64)
+        for m in paw_gltf["meshes"]
+    ])
+    paw_w0 = np.vstack([
+        _read_glb_accessor(paw_gltf, paw_bin, m["primitives"][0]["attributes"]["WEIGHTS_0"]).astype(np.float64)
+        for m in paw_gltf["meshes"]
+    ])
+    rot_wrist_l = {"Wrist_L": ([0.0, 0.0, 1.0], 30.0)}
+    paw_flex = evaluate_posed_lbs(paw_pos, paw_j0, paw_w0, jw, rot_wrist_l)
+    el_l, wr_l = jw[BONE_INDEX["Elbow_L"]], jw[BONE_INDEX["Wrist_L"]]
+    u_l = (wr_l - el_l) / np.linalg.norm(wr_l - el_l)
+    paw_distal = ((paw_pos - wr_l) @ u_l) >= 0.0
+
+    for body_glb_name in ("makehuman_hm08_body.glb", "makehuman_hm08_masculine_body.glb"):
+        bg, bb = _parse_glb_json_and_bin(PACKS_DIR / body_glb_name)
+        bp = bg["meshes"][0]["primitives"][0]
+        pos_b = _read_glb_accessor(bg, bb, bp["attributes"]["POSITION"]).astype(np.float64)
+        j0_b = _read_glb_accessor(bg, bb, bp["attributes"]["JOINTS_0"]).astype(np.int64)
+        w0_b = _read_glb_accessor(bg, bb, bp["attributes"]["WEIGHTS_0"]).astype(np.float64)
+        b_flex = evaluate_posed_lbs(pos_b, j0_b, w0_b, jw, rot_wrist_l)
+        b_distal = (((pos_b - wr_l) @ u_l) >= 0.0) & (pos_b[:, 0] > 0.30)
+        assert b_distal.sum() > 100
+        sep_w = posed_part_separation(
+            paw_pos[paw_distal], paw_flex[paw_distal], pos_b[b_distal], b_flex[b_distal]
+        )
+        assert sep_w < 1e-3, f"{body_glb_name}: Wrist_L flexion separation {sep_w*1000:.3f} mm >= 1.0 mm"
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="Node.js CLI not installed in environment")
