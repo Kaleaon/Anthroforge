@@ -36,28 +36,6 @@ REQUIRED_MATERIAL_IDS = frozenset((*STARTER_AVATAR_SLOTS, "fur_card"))
 _HEX_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 
 
-def srgb_channel_to_linear(c: float) -> float:
-    """Convert an sRGB channel in [0, 1] to IEC 61966-2-1 linear light."""
-    c = max(0.0, min(1.0, float(c)))
-    if c <= 0.04045:
-        return c / 12.92
-    return ((c + 0.055) / 1.055) ** 2.4
-
-
-def hex_to_linear_rgb(hex_color: str) -> tuple[float, float, float]:
-    """Convert a 6-digit ``#rrggbb`` sRGB string to linear ``(r, g, b)``."""
-    if not isinstance(hex_color, str) or not _HEX_RE.match(hex_color):
-        raise MaterialDataError(f"invalid sRGB hex colour: {hex_color!r}")
-    r = int(hex_color[1:3], 16) / 255.0
-    g = int(hex_color[3:5], 16) / 255.0
-    b = int(hex_color[5:7], 16) / 255.0
-    return (
-        srgb_channel_to_linear(r),
-        srgb_channel_to_linear(g),
-        srgb_channel_to_linear(b),
-    )
-
-
 def _check_pbr_block(pbr: dict, label: str, source: str) -> None:
     def fail(msg: str) -> MaterialDataError:
         return MaterialDataError(f"{source}: material {label}: {msg}")
@@ -212,7 +190,7 @@ CATEGORIES = frozenset({
 })
 
 # Unified anatomical region vocabulary (APP_BLUEPRINT §9.5 + MARKINGS.md §3).
-MARKING_REGIONS = frozenset({
+UV_REGION_NAMES: tuple[str, ...] = (
     "scalp",
     "head.top",
     "head.face",
@@ -229,7 +207,8 @@ MARKING_REGIONS = frozenset({
     "pelvis",
     "hands",
     "feet",
-})
+)
+MARKING_REGIONS: frozenset[str] = frozenset(UV_REGION_NAMES)
 
 LAYER_STACKS = ("markings", "decals", "wear")
 LAYER_KINDS = frozenset({"preset", "generator", "decal", "painted"})
@@ -263,6 +242,8 @@ def srgb_hex_to_rgb01(hex_str: str) -> tuple[float, float, float]:
 
 
 def srgb_to_linear_channel(c: float) -> float:
+    """Convert an sRGB channel in [0, 1] to IEC 61966-2-1 linear light."""
+    c = max(0.0, min(1.0, float(c)))
     return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
 
 

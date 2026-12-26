@@ -21,15 +21,18 @@ from __future__ import annotations
 
 import colorsys
 import io
+import json
 import math
-from dataclasses import dataclass
-from typing import Any
+from collections import OrderedDict
+from dataclasses import dataclass, field
+from typing import Any, TypeVar
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image, ImageFilter
 
 from .bases import BasePackage
 from .fur import FurLibrary
+from .geometry import compute_vertex_normals, smoothstep
 from .materials import MaterialRecord, MaterialRegistry, is_hex_color, srgb_hex_to_rgb01
 from .surface_patterns import (
     FEATHER_KINDS,
@@ -42,6 +45,28 @@ from .surface_patterns import (
 )
 
 DEFAULT_TEXTURE_SIZE = 512
+
+_ATLAS_CACHE_MAX = 8
+_EYE_CACHE_MAX = 64
+_SURFACE_CACHE_MAX = 16
+_NORMAL_CACHE_MAX = 16
+
+_K = TypeVar("_K")
+_V = TypeVar("_V")
+
+
+def _lru_get(cache: OrderedDict[_K, _V], key: _K) -> _V | None:
+    val = cache.get(key)
+    if val is not None:
+        cache.move_to_end(key)
+    return val
+
+
+def _lru_set(cache: OrderedDict[_K, _V], key: _K, value: _V, maxsize: int) -> None:
+    cache[key] = value
+    cache.move_to_end(key)
+    while len(cache) > maxsize:
+        cache.popitem(last=False)
 
 
 # ---------------------------------------------------------------------------
@@ -66,16 +91,41 @@ class UVAtlas:
     gutter_xs: np.ndarray                  # (G,) intp border bleed target cols
     gutter_src_ys: np.ndarray              # (G,) intp nearest valid source rows
     gutter_src_xs: np.ndarray              # (G,) intp nearest valid source cols
+    _region_mask_cache: dict[str | tuple[int, ...], np.ndarray] = field(
+        default_factory=dict, repr=False, compare=False
+    )
+    _region_bbox_cache: dict[int, tuple[int, int, int, int] | None] = field(
+        default_factory=dict, repr=False, compare=False
+    )
+
+    def _mask_bbox(self, mask: np.ndarray) -> tuple[int, int, int, int] | None:
+        key = id(mask)
+        if key in self._region_bbox_cache:
+            return self._region_bbox_cache[key]
+        nz_y = np.flatnonzero(mask.any(axis=1))
+        if len(nz_y) == 0:
+            bbox = None
+        else:
+            nz_x = np.flatnonzero(mask.any(axis=0))
+            bbox = (int(nz_y[0]), int(nz_y[-1]) + 1, int(nz_x[0]), int(nz_x[-1]) + 1)
+        self._region_bbox_cache[key] = bbox
+        return bbox
 
     def region_mask_2d(self, regions: list[str] | None) -> np.ndarray:
-        """Return a smooth ``(S, S)`` float32 mask in ``[0, 1]`` for ``regions``."""
-        out = np.zeros((self.size, self.size), dtype=np.float32)
+        """Return a smooth, read-only ``(S, S)`` float32 mask in ``[0, 1]`` for ``regions``."""
         if not regions or "all" in regions:
+            cache_key: str | tuple[int, ...] = "all"
+            cached = self._region_mask_cache.get(cache_key)
+            if cached is not None:
+                return cached
+            out = np.zeros((self.size, self.size), dtype=np.float32)
             out[self.valid_ys, self.valid_xs] = 1.0
             if self.size >= 128:
                 img = Image.fromarray((out * 255.0).astype(np.uint8), "L")
                 img = img.filter(ImageFilter.GaussianBlur(max(1.0, self.size / 512.0)))
                 out = np.asarray(img, dtype=np.float32) / 255.0
+            out.setflags(write=False)
+            self._region_mask_cache[cache_key] = out
             return out
 
         cols: list[int] = []
@@ -85,17 +135,26 @@ class UVAtlas:
                 cols.extend(i for i, nm in enumerate(self.region_names) if nm.startswith(pfx))
             elif token in self.region_names:
                 cols.append(self.region_names.index(token))
-        if not cols:
+        norm_cols = tuple(sorted(set(cols)))
+        cached = self._region_mask_cache.get(norm_cols)
+        if cached is not None:
+            return cached
+
+        out = np.zeros((self.size, self.size), dtype=np.float32)
+        if not norm_cols:
+            out.setflags(write=False)
+            self._region_mask_cache[norm_cols] = out
             return out
 
-        weights = np.clip(self.region_weights[:, sorted(set(cols))].max(axis=1), 0.0, 1.0)
+        weights = np.clip(self.region_weights[:, list(norm_cols)].max(axis=1), 0.0, 1.0)
         out[self.valid_ys, self.valid_xs] = weights
         if self.size >= 128:
-            img = Image.fromarray((out * 255.0).astype(np.uint8), "L")
-            img = img.filter(ImageFilter.GaussianBlur(max(1.2, self.size / 384.0)))
-            blurred = np.asarray(img, dtype=np.float32) / 255.0
+            blurred = _gaussian_blur_mask(out, max(1.2, self.size / 384.0))
             out = np.where(self.valid_mask, np.maximum(out * 0.65, blurred), blurred * 0.5)
-        return np.clip(out, 0.0, 1.0)
+        out = np.clip(out, 0.0, 1.0)
+        out.setflags(write=False)
+        self._region_mask_cache[norm_cols] = out
+        return out
 
     def bleed_gutter(self, arr: np.ndarray) -> np.ndarray:
         """Copy nearest valid island texels into a 4-px UV seam gutter."""
@@ -104,27 +163,222 @@ class UVAtlas:
         return arr
 
 
-_ATLAS_CACHE: dict[tuple[str, int], UVAtlas] = {}
+_ATLAS_CACHE: OrderedDict[tuple[str, int], UVAtlas] = OrderedDict()
 
 
-def _compute_vertex_normals(positions: np.ndarray, triangles: np.ndarray) -> np.ndarray:
-    tris = positions[triangles]
-    fn = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
-    vn = np.zeros_like(positions, dtype=np.float64)
-    np.add.at(vn, triangles.ravel(), np.repeat(fn, 3, axis=0))
-    ln = np.linalg.norm(vn, axis=1, keepdims=True)
-    unit = np.divide(vn, ln, out=np.zeros_like(vn), where=ln > 1e-12)
-    tri_centers = tris.mean(axis=1)
-    mesh_center = tri_centers.mean(axis=0)
-    if float(np.einsum("ij,ij->i", tri_centers - mesh_center, fn).sum()) < 0.0:
-        unit = -unit
-    return unit.astype(np.float32)
+def _gaussian_blur_mask(arr: np.ndarray, radius: float) -> np.ndarray:
+    """Apply PIL GaussianBlur to a ``[0, 1]`` float32 mask, cropping to its non-zero bbox."""
+    h, w = arr.shape
+    nz_y = np.flatnonzero(arr.any(axis=1))
+    if len(nz_y) == 0:
+        return np.zeros_like(arr)
+    nz_x = np.flatnonzero(arr.any(axis=0))
+    pad = int(math.ceil(radius * 3.0)) + 2
+    y0 = max(0, int(nz_y[0]) - pad)
+    y1 = min(h, int(nz_y[-1]) + 1 + pad)
+    x0 = max(0, int(nz_x[0]) - pad)
+    x1 = min(w, int(nz_x[-1]) + 1 + pad)
+    if y0 == 0 and y1 == h and x0 == 0 and x1 == w:
+        img = Image.fromarray((arr * 255.0).astype(np.uint8), "L")
+        img = img.filter(ImageFilter.GaussianBlur(radius))
+        return np.asarray(img, dtype=np.float32) / np.float32(255.0)
+    sub = arr[y0:y1, x0:x1]
+    img = Image.fromarray((sub * 255.0).astype(np.uint8), "L")
+    img = img.filter(ImageFilter.GaussianBlur(radius))
+    out = np.zeros_like(arr)
+    out[y0:y1, x0:x1] = np.asarray(img, dtype=np.float32) / np.float32(255.0)
+    return out
+
+
+def _rasterize_uv_triangles(
+    tri_uv: np.ndarray, size: int
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Vectorized NumPy bounding-box rasterizer returning ``(fidx, a0, a1, b0, b1)``.
+
+    Unoccupied pixels in ``fidx`` are set to ``-1``; occupied pixels store the
+    highest-index covering triangle. Also returns per-triangle affine barycentric
+    coefficients ``(a0, a1, b0, b1)`` so callers do not recompute them.
+    """
+    n_tris = len(tri_uv)
+    fidx = np.full((size, size), -1, dtype=np.int32)
+    zeros = np.zeros(n_tris, dtype=np.float32)
+    if n_tris == 0:
+        return fidx, zeros, zeros, zeros, zeros
+
+    x0 = tri_uv[:, 0, 0]
+    y0 = tri_uv[:, 0, 1]
+    e01x = tri_uv[:, 1, 0] - x0
+    e01y = tri_uv[:, 1, 1] - y0
+    e02x = tri_uv[:, 2, 0] - x0
+    e02y = tri_uv[:, 2, 1] - y0
+    det = e01x * e02y - e01y * e02x
+
+    inv_det_all = np.divide(
+        np.float32(1.0), det, out=np.zeros_like(det), where=np.abs(det) > 1e-8
+    ).astype(np.float32)
+    a0_all = (e02y * inv_det_all).astype(np.float32)
+    a1_all = (-e02x * inv_det_all).astype(np.float32)
+    b0_all = (-e01y * inv_det_all).astype(np.float32)
+    b1_all = (e01x * inv_det_all).astype(np.float32)
+
+    min_x = np.maximum(0, np.floor(tri_uv[:, :, 0].min(axis=1)).astype(np.int32))
+    max_x = np.minimum(size - 1, np.ceil(tri_uv[:, :, 0].max(axis=1)).astype(np.int32))
+    min_y = np.maximum(0, np.floor(tri_uv[:, :, 1].min(axis=1)).astype(np.int32))
+    max_y = np.minimum(size - 1, np.ceil(tri_uv[:, :, 1].max(axis=1)).astype(np.int32))
+
+    bw = max_x - min_x + 1
+    bh = max_y - min_y + 1
+    active = (bw > 0) & (bh > 0) & (np.abs(det) > 1e-8)
+    tri_ids = np.nonzero(active)[0].astype(np.int32)
+    if len(tri_ids) == 0:
+        return fidx, a0_all, a1_all, b0_all, b1_all
+
+    a0 = a0_all[tri_ids]
+    a1 = a1_all[tri_ids]
+    b0 = b0_all[tri_ids]
+    b1 = b1_all[tri_ids]
+
+    bw_a = bw[tri_ids]
+    bh_a = bh[tri_ids]
+    min_x_a = min_x[tri_ids]
+    min_y_a = min_y[tri_ids]
+    dx0 = min_x_a.astype(np.float32) + np.float32(0.5) - x0[tri_ids]
+    dy0 = min_y_a.astype(np.float32) + np.float32(0.5) - y0[tri_ids]
+    u0 = dx0 * a0 + dy0 * a1
+    v0 = dx0 * b0 + dy0 * b1
+
+    eps_f = np.float32(1e-4)
+    one_plus_eps = np.float32(1.0 + 1e-4)
+    done = np.zeros(len(tri_ids), dtype=bool)
+
+    for cap_w, cap_h in (
+        (2, 2),
+        (3, 3),
+        (4, 4),
+        (6, 6),
+        (8, 8),
+        (12, 6),
+        (6, 12),
+        (12, 12),
+        (16, 16),
+        (24, 12),
+        (12, 24),
+        (24, 24),
+        (32, 32),
+    ):
+        sel = (~done) & (bw_a <= cap_w) & (bh_a <= cap_h)
+        if not np.any(sel):
+            continue
+        done |= sel
+        idx = np.nonzero(sel)[0]
+        gw = np.arange(cap_w, dtype=np.float32)
+        gh = np.arange(cap_h, dtype=np.float32)
+        gwi = np.arange(cap_w, dtype=np.int32)
+        ghi = np.arange(cap_h, dtype=np.int32)
+        u = (u0[idx, None] + a1[idx, None] * gh[None, :])[:, :, None] + (
+            a0[idx, None] * gw[None, :]
+        )[:, None, :]
+        v = (v0[idx, None] + b1[idx, None] * gh[None, :])[:, :, None] + (
+            b0[idx, None] * gw[None, :]
+        )[:, None, :]
+        inside = (u >= -eps_f) & (v >= -eps_f) & (u + v <= one_plus_eps)
+        ti, ly, lx = np.nonzero(inside)
+        if len(ti):
+            py = min_y_a[idx[ti]] + ghi[ly]
+            px = min_x_a[idx[ti]] + gwi[lx]
+            inb = (py < size) & (px < size)
+            py_in = py[inb]
+            px_in = px[inb]
+            fidx[py_in, px_in] = np.maximum(fidx[py_in, px_in], tri_ids[idx[ti[inb]]])
+
+    rem = np.nonzero(~done)[0]
+    for i in rem:
+        w = int(bw_a[i])
+        h = int(bh_a[i])
+        mx = int(min_x_a[i])
+        my = int(min_y_a[i])
+        gx = np.arange(w, dtype=np.float32)[None, :]
+        gy = np.arange(h, dtype=np.float32)[:, None]
+        u = u0[i] + a0[i] * gx + a1[i] * gy
+        v = v0[i] + b0[i] * gx + b1[i] * gy
+        inside = (u >= -eps_f) & (v >= -eps_f) & (u + v <= one_plus_eps)
+        if np.any(inside):
+            sub = fidx[my : my + h, mx : mx + w]
+            sub[inside] = np.maximum(sub[inside], tri_ids[i])
+
+    return fidx, a0_all, a1_all, b0_all, b1_all
+
+
+def _compute_gutter_frontier(
+    valid_mask: np.ndarray,
+    valid_ys: np.ndarray,
+    valid_xs: np.ndarray,
+    steps: int = 4,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Propagate nearest valid UV island texels outward via ``steps``-pass frontier expansion."""
+    size = valid_mask.shape[0]
+    src_y = np.full((size, size), -1, dtype=np.int32)
+    src_x = np.full((size, size), -1, dtype=np.int32)
+    src_y[valid_ys, valid_xs] = valid_ys
+    src_x[valid_ys, valid_xs] = valid_xs
+    filled = valid_mask.copy()
+
+    # Seed frontier with boundary valid pixels (those with at least one invalid 8-neighbor)
+    boundary = valid_mask.copy()
+    if size > 2:
+        interior = (
+            valid_mask[1:-1, 1:-1]
+            & valid_mask[:-2, 1:-1]
+            & valid_mask[2:, 1:-1]
+            & valid_mask[1:-1, :-2]
+            & valid_mask[1:-1, 2:]
+            & valid_mask[:-2, :-2]
+            & valid_mask[:-2, 2:]
+            & valid_mask[2:, :-2]
+            & valid_mask[2:, 2:]
+        )
+        boundary[1:-1, 1:-1] &= ~interior
+    fy, fx = np.nonzero(boundary)
+
+    offsets = ((-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (-1, 1), (1, -1), (1, 1))
+    for _ in range(steps):
+        if len(fy) == 0:
+            break
+        cur_src_y = src_y[fy, fx]
+        cur_src_x = src_x[fy, fx]
+        next_ys: list[np.ndarray] = []
+        next_xs: list[np.ndarray] = []
+        for dy, dx in offsets:
+            ny = fy + dy
+            nx = fx + dx
+            inb = (ny >= 0) & (ny < size) & (nx >= 0) & (nx < size)
+            if not np.any(inb):
+                continue
+            ny_in = ny[inb]
+            nx_in = nx[inb]
+            unfilled = ~filled[ny_in, nx_in]
+            if np.any(unfilled):
+                uy = ny_in[unfilled]
+                ux = nx_in[unfilled]
+                src_y[uy, ux] = cur_src_y[inb][unfilled]
+                src_x[uy, ux] = cur_src_x[inb][unfilled]
+                filled[uy, ux] = True
+                next_ys.append(uy)
+                next_xs.append(ux)
+        if not next_ys:
+            break
+        fy = np.concatenate(next_ys)
+        fx = np.concatenate(next_xs)
+
+    gutter_mask = filled & (~valid_mask)
+    g_ys, g_xs = np.nonzero(gutter_mask)
+    return g_ys, g_xs, src_y[g_ys, g_xs], src_x[g_ys, g_xs]
 
 
 def get_uv_atlas(base: BasePackage, size: int = DEFAULT_TEXTURE_SIZE) -> UVAtlas:
     """Build (or retrieve cached) UV-space canonical field atlas for ``base``."""
     key = (base.id, int(size))
-    cached = _ATLAS_CACHE.get(key)
+    cached = _lru_get(_ATLAS_CACHE, key)
     if cached is not None:
         return cached
     if not base.has_uvs or base.uvs is None or base.uv_triangles is None:
@@ -137,76 +391,66 @@ def get_uv_atlas(base: BasePackage, size: int = DEFAULT_TEXTURE_SIZE) -> UVAtlas
 
     tris = base.triangles[fmask]
     uv_tris = base.uv_triangles[fmask]
-    v_normals = _compute_vertex_normals(base.positions, tris)
+    v_normals = compute_vertex_normals(base.positions, tris, zero_fallback=(0.0, 0.0, 0.0), ensure_outward=True)
 
-    # Rasterize 24-bit triangle index image in exact glTF TEXCOORD_0 pixel coords:
+    # Rasterize triangle index image in exact glTF TEXCOORD_0 pixel coords:
     # (0, 0) = upper-left pixel (x=0, y=0), (1, 1) = lower-right pixel (x=S-1, y=S-1).
     uv_px = (base.uvs * float(size - 1)).astype(np.float32)
     tri_uv = uv_px[uv_tris]
 
-    id_img = Image.new("RGB", (size, size), (255, 255, 255))
-    dr = ImageDraw.Draw(id_img)
-    for fi in range(len(tris)):
-        p = tri_uv[fi]
-        color = (fi & 255, (fi >> 8) & 255, (fi >> 16) & 255)
-        dr.polygon(
-            [
-                (float(p[0, 0]), float(p[0, 1])),
-                (float(p[1, 0]), float(p[1, 1])),
-                (float(p[2, 0]), float(p[2, 1])),
-            ],
-            fill=color,
-        )
-
-    raw = np.asarray(id_img, dtype=np.int32)
-    fidx = raw[..., 0] | (raw[..., 1] << 8) | (raw[..., 2] << 16)
-    valid_mask = fidx < len(tris)
+    fidx, a0_t, a1_t, b0_t, b1_t = _rasterize_uv_triangles(tri_uv, size)
+    valid_mask = fidx >= 0
     valid_ys, valid_xs = np.nonzero(valid_mask)
     f_hit = fidx[valid_ys, valid_xs]
 
-    p0 = tri_uv[f_hit, 0]
-    p1 = tri_uv[f_hit, 1]
-    p2 = tri_uv[f_hit, 2]
-    px = np.stack([valid_xs.astype(np.float32), valid_ys.astype(np.float32)], axis=1)
-
-    v0 = p1 - p0
-    v1 = p2 - p0
-    v2 = px - p0
-    d00 = (v0 * v0).sum(axis=1)
-    d01 = (v0 * v1).sum(axis=1)
-    d11 = (v1 * v1).sum(axis=1)
-    d20 = (v2 * v0).sum(axis=1)
-    d21 = (v2 * v1).sum(axis=1)
-    det = d00 * d11 - d01 * d01
-    denom = np.where(np.abs(det) > 1e-8, det, 1.0)
-    w1 = np.clip((d11 * d20 - d01 * d21) / denom, 0.0, 1.0)
-    w2 = np.clip((d00 * d21 - d01 * d20) / denom, 0.0, 1.0)
-    w0 = np.clip(1.0 - w1 - w2, 0.0, 1.0)
-    wsum = np.maximum(w0 + w1 + w2, 1e-8)
-    w0, w1, w2 = w0 / wsum, w1 / wsum, w2 / wsum
+    # Compute barycentric coordinates using precomputed per-triangle affine coefficients
+    dx_h = valid_xs.astype(np.float32) - tri_uv[f_hit, 0, 0]
+    dy_h = valid_ys.astype(np.float32) - tri_uv[f_hit, 0, 1]
+    w1 = np.clip(dx_h * a0_t[f_hit] + dy_h * a1_t[f_hit], 0.0, 1.0)
+    w2 = np.clip(dx_h * b0_t[f_hit] + dy_h * b1_t[f_hit], 0.0, 1.0)
+    w0 = np.clip(np.float32(1.0) - w1 - w2, 0.0, 1.0)
+    wsum = np.maximum(w0 + w1 + w2, np.float32(1e-8))
+    inv_wsum = np.float32(1.0) / wsum
+    w0 *= inv_wsum
+    w1 *= inv_wsum
+    w2 *= inv_wsum
 
     v_hit = tris[f_hit]
-    pos3d = (
-        w0[:, None] * base.positions[v_hit[:, 0]]
-        + w1[:, None] * base.positions[v_hit[:, 1]]
-        + w2[:, None] * base.positions[v_hit[:, 2]]
-    ).astype(np.float32)
+    v0_idx = v_hit[:, 0]
+    v1_idx = v_hit[:, 1]
+    v2_idx = v_hit[:, 2]
 
-    nrm3d = (
-        w0[:, None] * v_normals[v_hit[:, 0]]
-        + w1[:, None] * v_normals[v_hit[:, 1]]
-        + w2[:, None] * v_normals[v_hit[:, 2]]
-    ).astype(np.float32)
+    pos_f32 = np.asarray(base.positions, dtype=np.float32)
+    pos3d = pos_f32[v0_idx]
+    pos3d *= w0[:, None]
+    pos3d += pos_f32[v1_idx] * w1[:, None]
+    pos3d += pos_f32[v2_idx] * w2[:, None]
+
+    nrm3d = v_normals[v0_idx]
+    nrm3d *= w0[:, None]
+    nrm3d += v_normals[v1_idx] * w1[:, None]
+    nrm3d += v_normals[v2_idx] * w2[:, None]
     nlen = np.linalg.norm(nrm3d, axis=1, keepdims=True)
-    nrm3d = np.divide(nrm3d, nlen, out=np.zeros_like(nrm3d), where=nlen > 1e-8)
+    np.divide(nrm3d, nlen, out=nrm3d, where=nlen > 1e-8)
 
     if base.vertex_regions is not None and len(base.region_names):
-        vr = base.vertex_regions.astype(np.float32)
-        region_weights = (
-            w0[:, None] * vr[v_hit[:, 0]]
-            + w1[:, None] * vr[v_hit[:, 1]]
-            + w2[:, None] * vr[v_hit[:, 2]]
-        ).astype(np.float32)
+        vr = np.asarray(base.vertex_regions, dtype=np.float32)
+        tri_vr0 = vr[tris[:, 0]]
+        tri_mixed = ~(
+            np.all(tri_vr0 == vr[tris[:, 1]], axis=1)
+            & np.all(tri_vr0 == vr[tris[:, 2]], axis=1)
+        )
+        region_weights = vr[v0_idx]
+        mixed_hit = np.flatnonzero(tri_mixed[f_hit])
+        if len(mixed_hit):
+            m0 = v0_idx[mixed_hit]
+            m1 = v1_idx[mixed_hit]
+            m2 = v2_idx[mixed_hit]
+            region_weights[mixed_hit] = (
+                w0[mixed_hit, None] * vr[m0]
+                + w1[mixed_hit, None] * vr[m1]
+                + w2[mixed_hit, None] * vr[m2]
+            )
         region_names = base.region_names
     else:
         region_weights = np.zeros((len(valid_ys), 0), dtype=np.float32)
@@ -214,27 +458,9 @@ def get_uv_atlas(base: BasePackage, size: int = DEFAULT_TEXTURE_SIZE) -> UVAtlas
 
     # Precompute 4-pixel seam gutter propagation indices so UV island borders
     # never bleed background texels under bilinear filtering.
-    src_y = np.full((size, size), -1, dtype=np.int32)
-    src_x = np.full((size, size), -1, dtype=np.int32)
-    src_y[valid_ys, valid_xs] = valid_ys
-    src_x[valid_ys, valid_xs] = valid_xs
-    filled = valid_mask.copy()
-    offsets = ((-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (-1, 1), (1, -1), (1, 1))
-    for _ in range(4):
-        cur_filled = filled.copy()
-        for dy, dx in offsets:
-            y_dst = slice(max(0, dy), size + min(0, dy))
-            x_dst = slice(max(0, dx), size + min(0, dx))
-            y_src = slice(max(0, -dy), size + min(0, -dy))
-            x_src = slice(max(0, -dx), size + min(0, -dx))
-            take = (~filled[y_dst, x_dst]) & cur_filled[y_src, x_src]
-            if np.any(take):
-                src_y[y_dst, x_dst] = np.where(take, src_y[y_src, x_src], src_y[y_dst, x_dst])
-                src_x[y_dst, x_dst] = np.where(take, src_x[y_src, x_src], src_x[y_dst, x_dst])
-                filled[y_dst, x_dst] |= take
-
-    gutter_mask = filled & (~valid_mask)
-    g_ys, g_xs = np.nonzero(gutter_mask)
+    g_ys, g_xs, g_src_ys, g_src_xs = _compute_gutter_frontier(
+        valid_mask, valid_ys, valid_xs, steps=4
+    )
     atlas = UVAtlas(
         base_id=base.id,
         size=size,
@@ -247,10 +473,10 @@ def get_uv_atlas(base: BasePackage, size: int = DEFAULT_TEXTURE_SIZE) -> UVAtlas
         region_weights=region_weights,
         gutter_ys=g_ys,
         gutter_xs=g_xs,
-        gutter_src_ys=src_y[g_ys, g_xs],
-        gutter_src_xs=src_x[g_ys, g_xs],
+        gutter_src_ys=g_src_ys,
+        gutter_src_xs=g_src_xs,
     )
-    _ATLAS_CACHE[key] = atlas
+    _lru_set(_ATLAS_CACHE, key, atlas, _ATLAS_CACHE_MAX)
     return atlas
 
 
@@ -276,17 +502,12 @@ def gen_spots(
     return generate_pattern(kind, cfg, seed=seed, size=size).mask
 
 
-def _smoothstep(edge0: float | np.ndarray, edge1: float | np.ndarray, x: np.ndarray) -> np.ndarray:
-    t = np.clip((x - edge0) / np.maximum(edge1 - edge0, 1e-6), 0.0, 1.0)
-    return t * t * (3.0 - 2.0 * t)
-
-
 def gen_countershade(params: dict[str, Any], atlas: UVAtlas) -> np.ndarray:
     """Smooth ventral/dorsal countershading field in UV space."""
     softness = float(params.get("softness", 0.35))
     ny = atlas.nrm3d[:, 1]
     # Positive ny = anterior/ventral on biped canonical frame; negative ny = dorsal
-    w = _smoothstep(-0.15 - softness * 0.3, 0.55 + softness * 0.3, ny)
+    w = smoothstep(-0.15 - softness * 0.3, 0.55 + softness * 0.3, ny)
     out = np.zeros((atlas.size, atlas.size), dtype=np.float32)
     out[atlas.valid_ys, atlas.valid_xs] = w
     if softness > 0:
@@ -301,8 +522,8 @@ def gen_saddle(params: dict[str, Any], atlas: UVAtlas) -> np.ndarray:
     softness = float(params.get("softness", 0.35))
     ny = atlas.nrm3d[:, 1]
     z = atlas.pos3d[:, 2]
-    dorsal = _smoothstep(-0.05, 0.55 + softness * 0.25, -ny)
-    height = _smoothstep(-0.12, 0.12, z)
+    dorsal = smoothstep(-0.05, 0.55 + softness * 0.25, -ny)
+    height = smoothstep(-0.12, 0.12, z)
     w = dorsal * height
     out = np.zeros((atlas.size, atlas.size), dtype=np.float32)
     out[atlas.valid_ys, atlas.valid_xs] = w
@@ -328,64 +549,62 @@ def eval_preset_marking(preset_id: str, atlas: UVAtlas, region_mask: np.ndarray)
 
     if preset_id == "marking.badger.eye_stripe":
         # Two symmetrical black bands passing from upper snout over eyes to ears
-        band = 1.0 - _smoothstep(0.014, 0.032, np.abs(x - 0.034))
-        z_gate = _smoothstep(0.64, 0.67, z) * (1.0 - _smoothstep(0.79, 0.83, z))
-        y_gate = _smoothstep(-0.06, 0.02, y)
+        band = 1.0 - smoothstep(0.014, 0.032, np.abs(x - 0.034))
+        z_gate = smoothstep(0.64, 0.67, z) * (1.0 - smoothstep(0.79, 0.83, z))
+        y_gate = smoothstep(-0.06, 0.02, y)
         w = band * z_gate * y_gate
     elif preset_id == "marking.badger.head_ground":
-        w = _smoothstep(0.60, 0.64, z)
+        w = smoothstep(0.60, 0.64, z)
     elif preset_id == "marking.badger.ventral_dark":
-        ventral_or_limb = np.maximum(_smoothstep(-0.05, 0.25, ny), _smoothstep(0.11, 0.16, x))
-        limb_low = np.maximum(ventral_or_limb, 1.0 - _smoothstep(-0.05, 0.12, z))
+        ventral_or_limb = np.maximum(smoothstep(-0.05, 0.25, ny), smoothstep(0.11, 0.16, x))
+        limb_low = np.maximum(ventral_or_limb, 1.0 - smoothstep(-0.05, 0.12, z))
         w = limb_low
     elif preset_id == "marking.bear.chest_crescent":
         # Classic moon-bear V-chevron crescent across upper pectoral chest
         v_target = 0.38 + 0.55 * x
-        chevron = 1.0 - _smoothstep(0.022, 0.052, np.abs(z - v_target))
-        width_gate = 1.0 - _smoothstep(0.095, 0.135, x)
-        front_gate = _smoothstep(0.02, 0.08, y) * _smoothstep(0.10, 0.35, ny)
+        chevron = 1.0 - smoothstep(0.022, 0.052, np.abs(z - v_target))
+        width_gate = 1.0 - smoothstep(0.095, 0.135, x)
+        front_gate = smoothstep(0.02, 0.08, y) * smoothstep(0.10, 0.35, ny)
         w = chevron * width_gate * front_gate
     elif preset_id == "marking.bear.muzzle_tan":
-        w = (1.0 - _smoothstep(0.025, 0.055, x)) * _smoothstep(0.04, 0.09, y) * (
-            1.0 - _smoothstep(0.70, 0.73, z)
+        w = (1.0 - smoothstep(0.025, 0.055, x)) * smoothstep(0.04, 0.09, y) * (
+            1.0 - smoothstep(0.70, 0.73, z)
         )
     elif preset_id == "marking.fennec.tear_stripe":
-        line = 1.0 - _smoothstep(0.005, 0.013, np.abs(x - 0.020))
-        z_gate = _smoothstep(0.65, 0.67, z) * (1.0 - _smoothstep(0.71, 0.725, z))
-        w = line * z_gate * _smoothstep(0.04, 0.08, y)
+        line = 1.0 - smoothstep(0.005, 0.013, np.abs(x - 0.020))
+        z_gate = smoothstep(0.65, 0.67, z) * (1.0 - smoothstep(0.71, 0.725, z))
+        w = line * z_gate * smoothstep(0.04, 0.08, y)
     elif preset_id == "marking.saint_bernard.face_mask":
         # Dark orbital mask sparing central white nasal blaze
-        orbital = _smoothstep(0.016, 0.028, x) * _smoothstep(0.66, 0.69, z)
-        ear_back = _smoothstep(0.05, 0.08, x) * _smoothstep(0.68, 0.72, z)
+        orbital = smoothstep(0.016, 0.028, x) * smoothstep(0.66, 0.69, z)
+        ear_back = smoothstep(0.05, 0.08, x) * smoothstep(0.68, 0.72, z)
         w = np.maximum(orbital, ear_back)
     elif preset_id == "marking.saint_bernard.mantle_white":
         # White ruff collar, chest, belly, hands/feet/forelimbs
-        chest = _smoothstep(0.05, 0.30, ny)
-        collar = _smoothstep(0.50, 0.55, z) * (1.0 - _smoothstep(0.62, 0.66, z))
-        distal = np.maximum(_smoothstep(0.22, 0.32, x), 1.0 - _smoothstep(-0.35, -0.20, z))
+        chest = smoothstep(0.05, 0.30, ny)
+        collar = smoothstep(0.50, 0.55, z) * (1.0 - smoothstep(0.62, 0.66, z))
+        distal = np.maximum(smoothstep(0.22, 0.32, x), 1.0 - smoothstep(-0.35, -0.20, z))
         w = np.maximum(np.maximum(chest, collar), distal)
     elif preset_id == "marking.equine.blaze":
-        blaze = 1.0 - _smoothstep(0.012, 0.024, x)
-        z_gate = _smoothstep(0.63, 0.65, z) * (1.0 - _smoothstep(0.76, 0.79, z))
-        w = blaze * z_gate * _smoothstep(0.03, 0.07, y)
+        blaze = 1.0 - smoothstep(0.012, 0.024, x)
+        z_gate = smoothstep(0.63, 0.65, z) * (1.0 - smoothstep(0.76, 0.79, z))
+        w = blaze * z_gate * smoothstep(0.03, 0.07, y)
     elif preset_id == "marking.equine.socks":
-        low_legs = 1.0 - _smoothstep(-0.42, -0.34, z)
-        fore_wrists = _smoothstep(0.28, 0.35, x) * (1.0 - _smoothstep(0.22, 0.28, z))
+        low_legs = 1.0 - smoothstep(-0.42, -0.34, z)
+        fore_wrists = smoothstep(0.28, 0.35, x) * (1.0 - smoothstep(0.22, 0.28, z))
         w = np.maximum(low_legs, fore_wrists)
     elif preset_id == "marking.avian.throat_patch":
-        gorget = (1.0 - _smoothstep(0.025, 0.050, np.abs(z - 0.50))) * (
-            1.0 - _smoothstep(0.065, 0.095, x)
+        gorget = (1.0 - smoothstep(0.025, 0.050, np.abs(z - 0.50))) * (
+            1.0 - smoothstep(0.065, 0.095, x)
         )
-        w = gorget * _smoothstep(0.01, 0.06, y)
+        w = gorget * smoothstep(0.01, 0.06, y)
     elif preset_id == "marking.serval.ear_back_bar":
-        w = _smoothstep(0.715, 0.722, z) * (1.0 - _smoothstep(0.734, 0.740, z))
+        w = smoothstep(0.715, 0.722, z) * (1.0 - smoothstep(0.734, 0.740, z))
 
     out = np.zeros((atlas.size, atlas.size), dtype=np.float32)
     out[atlas.valid_ys, atlas.valid_xs] = np.clip(w, 0.0, 1.0)
     if atlas.size >= 128:
-        img = Image.fromarray((out * 255.0).astype(np.uint8), "L")
-        img = img.filter(ImageFilter.GaussianBlur(max(0.8, atlas.size / 512.0)))
-        out = np.asarray(img, dtype=np.float32) / 255.0
+        out = _gaussian_blur_mask(out, max(0.8, atlas.size / 512.0))
     return np.clip(out * region_mask, 0.0, 1.0)
 
 
@@ -426,24 +645,24 @@ def eval_decal_stamp(
             # Tapered claw/blade slash along local U axis with subtle jaggedness
             along = np.clip(1.0 - np.abs(lu), 0.0, 1.0)
             wiggle = 0.12 * np.sin(lu * 9.0)
-            across = 1.0 - _smoothstep(0.18 * along, 0.48 * along + 0.05, np.abs(lv - wiggle))
-            slash1 = across * _smoothstep(0.0, 0.18, along)
+            across = 1.0 - smoothstep(0.18 * along, 0.48 * along + 0.05, np.abs(lv - wiggle))
+            slash1 = across * smoothstep(0.0, 0.18, along)
             if "claw" in tex_id:
                 slash2 = (
-                    1.0 - _smoothstep(0.15 * along, 0.42 * along + 0.04, np.abs(lv - 0.55 - wiggle))
-                ) * _smoothstep(0.05, 0.22, along)
+                    1.0 - smoothstep(0.15 * along, 0.42 * along + 0.04, np.abs(lv - 0.55 - wiggle))
+                ) * smoothstep(0.05, 0.22, along)
                 slash3 = (
-                    1.0 - _smoothstep(0.15 * along, 0.42 * along + 0.04, np.abs(lv + 0.55 - wiggle))
-                ) * _smoothstep(0.05, 0.22, along)
+                    1.0 - smoothstep(0.15 * along, 0.42 * along + 0.04, np.abs(lv + 0.55 - wiggle))
+                ) * smoothstep(0.05, 0.22, along)
                 stamp = np.maximum(slash1, np.maximum(slash2, slash3))
             else:
                 stamp = slash1
         else:
             # Clan/tattoo emblem: bold ring + inner chevron
             r = np.sqrt(lu * lu + lv * lv)
-            ring = (1.0 - _smoothstep(0.72, 0.95, r)) * _smoothstep(0.45, 0.62, r)
-            chev = (1.0 - _smoothstep(0.12, 0.25, np.abs(lv - 0.45 * np.abs(lu)))) * (
-                1.0 - _smoothstep(0.55, 0.72, r)
+            ring = (1.0 - smoothstep(0.72, 0.95, r)) * smoothstep(0.45, 0.62, r)
+            chev = (1.0 - smoothstep(0.12, 0.25, np.abs(lv - 0.45 * np.abs(lu)))) * (
+                1.0 - smoothstep(0.55, 0.72, r)
             )
             stamp = np.maximum(ring, chev)
         out = np.maximum(out, stamp)
@@ -506,28 +725,21 @@ def _procedural_normal_rgb(
         height += scar_ridge * 0.45
 
     # Central-difference gradients -> OpenGL tangent normal (+X right, +Y up, +Z out)
-    dh_du = np.zeros_like(height)
-    dh_dv = np.zeros_like(height)
-    dh_du[:, 1:-1] = (height[:, 2:] - height[:, :-2]) * 1.5
-    dh_dv[1:-1, :] = (height[2:, :] - height[:-2, :]) * 1.5
-    nx = -dh_du
+    nx = np.zeros_like(height)
+    ny = np.zeros_like(height)
+    nx[:, 1:-1] = (height[:, :-2] - height[:, 2:]) * np.float32(1.5)
     # PNG row increases downward (+v), OpenGL normal +Y points upward (-v)
-    ny = dh_dv
-    nz = np.ones_like(height)
-    nlen = np.sqrt(nx * nx + ny * ny + nz * nz)
-    nx /= nlen
-    ny /= nlen
-    nz /= nlen
+    ny[1:-1, :] = (height[2:, :] - height[:-2, :]) * np.float32(1.5)
+    inv_nlen = np.float32(1.0) / np.sqrt(nx * nx + ny * ny + np.float32(1.0))
+    nx *= inv_nlen
+    ny *= inv_nlen
 
-    rgb = np.stack(
-        [
-            np.clip((nx * 0.5 + 0.5) * 255.0, 0.0, 255.0),
-            np.clip((ny * 0.5 + 0.5) * 255.0, 0.0, 255.0),
-            np.clip((nz * 0.5 + 0.5) * 255.0, 0.0, 255.0),
-        ],
-        axis=-1,
-    )
-    return np.round(rgb).astype(np.uint8)
+    rgb = np.empty((size, size, 3), dtype=np.uint8)
+    half_255 = np.float32(127.5)
+    rgb[..., 0] = np.round(np.clip(nx * half_255 + half_255, 0.0, 255.0)).astype(np.uint8)
+    rgb[..., 1] = np.round(np.clip(ny * half_255 + half_255, 0.0, 255.0)).astype(np.uint8)
+    rgb[..., 2] = np.round(np.clip(inv_nlen * half_255 + half_255, 0.0, 255.0)).astype(np.uint8)
+    return rgb
 
 
 def _encode_png(arr_uint8: np.ndarray, mode: str = "RGB") -> bytes:
@@ -536,8 +748,9 @@ def _encode_png(arr_uint8: np.ndarray, mode: str = "RGB") -> bytes:
     return buf.getvalue()
 
 
-_EYE_CACHE: dict[tuple[str, str, tuple[float, float], float, int], bytes] = {}
-_SURFACE_CACHE: dict[tuple[str, int, str, str], BakedSurfaceMaps] = {}
+_EYE_CACHE: OrderedDict[tuple[str, str, tuple[float, float], float, int], bytes] = OrderedDict()
+_SURFACE_CACHE: OrderedDict[tuple[str, int, str, str], BakedSurfaceMaps] = OrderedDict()
+_NORMAL_CACHE: OrderedDict[tuple[str, float, int], bytes] = OrderedDict()
 
 
 def generate_eye_texture_png(
@@ -556,7 +769,7 @@ def generate_eye_texture_png(
     (MATERIALS.md §3.6: never pure ``#FFFFFF``).
     """
     cache_key = (iris_hex.upper(), pupil, uv_center, float(uv_radius), int(size))
-    cached = _EYE_CACHE.get(cache_key)
+    cached = _lru_get(_EYE_CACHE, cache_key)
     if cached is not None:
         return cached
 
@@ -579,7 +792,7 @@ def generate_eye_texture_png(
 
     canvas = np.broadcast_to(sclera, (size, size, 3)).copy()
     iris_r = 0.52
-    iris_mask = 1.0 - _smoothstep(iris_r - 0.05, iris_r + 0.03, r)
+    iris_mask = 1.0 - smoothstep(iris_r - 0.05, iris_r + 0.03, r)
     fibres = 0.5 + 0.5 * np.sin(theta * 32.0 + 2.5 * np.sin(r * 12.0))
     radial_t = np.clip(r / iris_r, 0.0, 1.0)
     iris_col = (
@@ -587,7 +800,7 @@ def generate_eye_texture_png(
         + iris_rgb[None, None, :] * radial_t[..., None]
     )
     iris_col = iris_col * (0.85 + 0.25 * fibres[..., None])
-    limbal = _smoothstep(iris_r - 0.14, iris_r - 0.02, r) * iris_mask
+    limbal = smoothstep(iris_r - 0.14, iris_r - 0.02, r) * iris_mask
     iris_col = iris_col * (1.0 - 0.75 * limbal[..., None]) + limbal_rgb[None, None, :] * (
         0.75 * limbal[..., None]
     )
@@ -599,12 +812,12 @@ def generate_eye_texture_png(
         pr = np.sqrt((du / 0.34) ** 2 + (dv / 0.11) ** 2)
     else:
         pr = r / 0.21
-    pupil_mask = (1.0 - _smoothstep(0.85, 1.08, pr)) * iris_mask
+    pupil_mask = (1.0 - smoothstep(0.85, 1.08, pr)) * iris_mask
     pupil_rgb = np.array([0.02, 0.02, 0.025], dtype=np.float32)
     canvas = canvas * (1.0 - pupil_mask[..., None]) + pupil_rgb[None, None, :] * pupil_mask[..., None]
 
     png_out = _encode_png(np.round(np.clip(canvas, 0.0, 1.0) * 255.0).astype(np.uint8), "RGB")
-    _EYE_CACHE[cache_key] = png_out
+    _lru_set(_EYE_CACHE, cache_key, png_out, _EYE_CACHE_MAX)
     return png_out
 
 
@@ -655,15 +868,14 @@ def bake_character_surface_maps(
         base_hex = skin_rec.default_base_color_hex()
 
     tex_size = int(size or (DEFAULT_TEXTURE_SIZE if (layers_cfg or character_fur) else 256))
-    import json as _json
 
     surf_key = (
         base.id,
         tex_size,
-        _json.dumps(character_materials or {}, sort_keys=True, separators=(",", ":")),
-        _json.dumps(character_fur or {}, sort_keys=True, separators=(",", ":")),
+        json.dumps(character_materials or {}, sort_keys=True, separators=(",", ":")),
+        json.dumps(character_fur or {}, sort_keys=True, separators=(",", ":")),
     )
-    cached_surf = _SURFACE_CACHE.get(surf_key)
+    cached_surf = _lru_get(_SURFACE_CACHE, surf_key)
     if cached_surf is not None:
         return cached_surf
 
@@ -682,12 +894,18 @@ def bake_character_surface_maps(
     if fur_library is not None and (character_fur or {}).get("profile"):
         fur_prof = fur_library.profile_for(character_fur)
     if fur_prof is not None and palette_name != "unsettled" and "base" in skin_cfg:
+        undertone_scale = np.float32(0.18)
         for reg_name, reg_params in fur_prof.get("regions", {}).items():
             tip_hex = (reg_params.get("colour") or {}).get("tip")
             if is_hex_color(tip_hex) and reg_name in atlas.region_names:
                 tip_rgb = np.array(srgb_hex_to_rgb01(tip_hex), dtype=np.float32)
-                rmask = atlas.region_mask_2d([reg_name]) * 0.18
-                color_map = color_map * (1.0 - rmask[..., None]) + tip_rgb[None, None, :] * rmask[..., None]
+                rmask = atlas.region_mask_2d([reg_name])
+                bbox = atlas._mask_bbox(rmask)
+                if bbox is not None:
+                    y0, y1, x0, x1 = bbox
+                    cm = color_map[y0:y1, x0:x1]
+                    w = (rmask[y0:y1, x0:x1] * undertone_scale)[..., None]
+                    cm += (tip_rgb - cm) * w
 
     scar_mask_accum = np.zeros((tex_size, tex_size), dtype=np.float32)
     scar_angle = 0.0
@@ -699,7 +917,6 @@ def bake_character_surface_maps(
         kind = str(lyr.get("kind", ""))
         opacity = float(lyr.get("opacity", 1.0))
         regions = lyr.get("regions")
-        reg_mask = atlas.region_mask_2d(regions)
 
         if kind == "generator":
             gen = lyr.get("generator") or {}
@@ -745,7 +962,11 @@ def bake_character_surface_maps(
                 )
 
                 full_uv = not regions or "all" in regions
-                blend_w = np.ones((tex_size, tex_size), dtype=np.float32) if full_uv else reg_mask
+                blend_w = (
+                    np.ones((tex_size, tex_size), dtype=np.float32)
+                    if full_uv
+                    else atlas.region_mask_2d(regions)
+                )
 
                 if is_hex_color(hex_col):
                     sp_albedo_f32 = sp_albedo_u8.astype(np.float32) / 255.0
@@ -777,8 +998,11 @@ def bake_character_surface_maps(
                 continue
 
         layer_mask: np.ndarray
+        layer_bbox: tuple[int, int, int, int] | None = None
         rot_rad = 0.0
         if kind == "generator":
+            reg_mask = atlas.region_mask_2d(regions)
+            layer_bbox = atlas._mask_bbox(reg_mask)
             gen = lyr.get("generator") or {}
             gkind = str(gen.get("kind", ""))
             gparams = gen.get("params") or {}
@@ -797,6 +1021,8 @@ def bake_character_surface_maps(
             layer_mask = raw_mask * reg_mask
             hex_col = lyr.get("colour") or gparams.get("colour")
         elif kind == "preset":
+            reg_mask = atlas.region_mask_2d(regions)
+            layer_bbox = atlas._mask_bbox(reg_mask)
             preset_id = str(lyr.get("preset", ""))
             layer_mask = eval_preset_marking(preset_id, atlas, reg_mask)
             hex_col = lyr.get("colour")
@@ -804,6 +1030,7 @@ def bake_character_surface_maps(
             dec = lyr.get("decal") or {}
             anc = dec.get("anchor_region")
             dec_reg_mask = atlas.region_mask_2d([anc] if anc and not regions else regions)
+            layer_bbox = atlas._mask_bbox(dec_reg_mask)
             stamp, rot_rad = eval_decal_stamp(
                 dec,
                 size=tex_size,
@@ -816,27 +1043,31 @@ def bake_character_surface_maps(
             layer_mask = np.zeros((tex_size, tex_size), dtype=np.float32)
             hex_col = lyr.get("colour")
 
-        alpha = np.clip(layer_mask * opacity, 0.0, 1.0)
-        lyr_mat_id = lyr.get("material")
-        if lyr_mat_id == "scar_tissue":
-            scar_rec = materials_registry.get("scar_tissue")
-            if is_hex_color(hex_col):
-                target_rgb = np.broadcast_to(
-                    np.array(srgb_hex_to_rgb01(hex_col), dtype=np.float32), color_map.shape
+        if layer_bbox is not None:
+            y0, y1, x0, x1 = layer_bbox
+            alpha_sub = np.clip(layer_mask[y0:y1, x0:x1] * np.float32(opacity), 0.0, 1.0)
+            cm_sub = color_map[y0:y1, x0:x1]
+            rm_sub = rough_map[y0:y1, x0:x1]
+            lyr_mat_id = lyr.get("material")
+            if lyr_mat_id == "scar_tissue":
+                scar_rec = materials_registry.get("scar_tissue")
+                if is_hex_color(hex_col):
+                    target_rgb = np.array(srgb_hex_to_rgb01(hex_col), dtype=np.float32)
+                else:
+                    target_rgb = derive_scar_rgb(cm_sub)
+                cm_sub += (target_rgb - cm_sub) * alpha_sub[..., None]
+                rm_sub += (np.float32(scar_rec.default_roughness()) - rm_sub) * alpha_sub
+                scar_mask_accum[y0:y1, x0:x1] = np.maximum(
+                    scar_mask_accum[y0:y1, x0:x1], alpha_sub
                 )
-            else:
-                target_rgb = derive_scar_rgb(color_map)
-            color_map = color_map * (1.0 - alpha[..., None]) + target_rgb * alpha[..., None]
-            rough_map = rough_map * (1.0 - alpha) + scar_rec.default_roughness() * alpha
-            scar_mask_accum = np.maximum(scar_mask_accum, alpha)
-            scar_angle = rot_rad
-        elif is_hex_color(hex_col):
-            mark_rgb = np.array(srgb_hex_to_rgb01(hex_col), dtype=np.float32)
-            color_map = color_map * (1.0 - alpha[..., None]) + mark_rgb[None, None, :] * alpha[..., None]
+                scar_angle = rot_rad
+            elif is_hex_color(hex_col):
+                mark_rgb = np.array(srgb_hex_to_rgb01(hex_col), dtype=np.float32)
+                cm_sub += (mark_rgb - cm_sub) * alpha_sub[..., None]
 
-        if lyr_mat_id and lyr_mat_id != "scar_tissue" and lyr_mat_id in materials_registry:
-            override_rec = materials_registry.get(lyr_mat_id)
-            rough_map = rough_map * (1.0 - alpha) + override_rec.default_roughness() * alpha
+            if lyr_mat_id and lyr_mat_id != "scar_tissue" and lyr_mat_id in materials_registry:
+                override_rec = materials_registry.get(lyr_mat_id)
+                rm_sub += (np.float32(override_rec.default_roughness()) - rm_sub) * alpha_sub
 
         applied_layer_ids.append(lid)
 
@@ -852,22 +1083,32 @@ def bake_character_surface_maps(
     mr_u8[..., 1] = np.round(np.clip(rough_map, 0.0, 1.0) * 255.0).astype(np.uint8)
     mr_u8[..., 2] = 0
 
-    nrm_u8 = _procedural_normal_rgb(skin_rec, tex_size, scar_mask_accum, scar_angle)
-    if pattern_normal_accum is not None:
-        base_n = (nrm_u8.astype(np.float32) / 255.0) * 2.0 - 1.0
-        blen = np.maximum(np.linalg.norm(base_n, axis=-1, keepdims=True), 1e-6)
-        base_n = base_n / blen
-        merged_n = blend_normals_whiteout(base_n, pattern_normal_accum, weight=1.0)
-        nrm_u8 = encode_normal_u8(merged_n)
+    has_scars = bool(np.any(scar_mask_accum > 1e-3))
+    if not has_scars and pattern_normal_accum is None:
+        normal_key = (skin_rec.id, float(skin_rec.normal_strength()), tex_size)
+        normal_png = _lru_get(_NORMAL_CACHE, normal_key)
+        if normal_png is None:
+            nrm_u8 = _procedural_normal_rgb(skin_rec, tex_size, scar_mask_accum, scar_angle)
+            normal_png = _encode_png(nrm_u8, "RGB")
+            _lru_set(_NORMAL_CACHE, normal_key, normal_png, _NORMAL_CACHE_MAX)
+    else:
+        nrm_u8 = _procedural_normal_rgb(skin_rec, tex_size, scar_mask_accum, scar_angle)
+        if pattern_normal_accum is not None:
+            base_n = (nrm_u8.astype(np.float32) / 255.0) * 2.0 - 1.0
+            blen = np.maximum(np.linalg.norm(base_n, axis=-1, keepdims=True), 1e-6)
+            base_n = base_n / blen
+            merged_n = blend_normals_whiteout(base_n, pattern_normal_accum, weight=1.0)
+            nrm_u8 = encode_normal_u8(merged_n)
+        normal_png = _encode_png(nrm_u8, "RGB")
 
     result = BakedSurfaceMaps(
         material_id=skin_rec.id,
         size=tex_size,
         base_color_png=_encode_png(base_u8, "RGB"),
         metallic_roughness_png=_encode_png(mr_u8, "RGB"),
-        normal_png=_encode_png(nrm_u8, "RGB"),
+        normal_png=normal_png,
         layer_ids=applied_layer_ids,
         base_color_srgb_hex=base_hex,
     )
-    _SURFACE_CACHE[surf_key] = result
+    _lru_set(_SURFACE_CACHE, surf_key, result, _SURFACE_CACHE_MAX)
     return result

@@ -534,6 +534,39 @@ def test_static_web_packs_bundle_qa_gauntlet_and_seam_weights(tmp_path):
         assert sep_w < 1e-3, f"{body_glb_name}: Wrist_L flexion separation {sep_w*1000:.3f} mm >= 1.0 mm"
 
 
+def test_head_v5_web_pack_includes_skinned_underlayers_and_shared_js_parity():
+    head_gltf, head_bin = _parse_glb_json_and_bin(PACKS_DIR / "neutral_base_head_v5.glb")
+    meshes = head_gltf["meshes"]
+    names = [m["name"] for m in meshes]
+    assert len(meshes) == 24, f"Expected 24 head primitives, got {len(meshes)}: {names}"
+    for req in ("head_v5__Skull", "head_v5__SkullMandible", "head_v5__Muscles"):
+        assert req in names, f"Missing underlayer primitive {req} in neutral_base_head_v5.glb"
+
+    head_idx = CONTRACT_BONES.index("Head")
+    jaw_idx = CONTRACT_BONES.index("Jaw")
+    by_name = {m["name"]: m for m in meshes}
+
+    for mesh_name, expected_joint in (
+        ("head_v5__Skull", head_idx),
+        ("head_v5__Muscles", head_idx),
+        ("head_v5__SkullMandible", jaw_idx),
+    ):
+        prim = by_name[mesh_name]["primitives"][0]
+        j0 = _read_glb_accessor(head_gltf, head_bin, prim["attributes"]["JOINTS_0"])
+        w0 = _read_glb_accessor(head_gltf, head_bin, prim["attributes"]["WEIGHTS_0"])
+        assert np.all(j0[:, 0] == expected_joint), f"{mesh_name} primary joint must be {expected_joint}"
+        assert np.allclose(w0[:, 0], 1.0, atol=1e-5), f"{mesh_name} must be rigidly weighted to {expected_joint}"
+
+    # Verify both copies of pbr_studio.js and shellfur.js remain byte-for-byte identical
+    pbr_mini = (REPO_ROOT / "anthroforge-app" / "telegram-miniapp" / "pbr_studio.js").read_bytes()
+    pbr_v2 = (REPO_ROOT / "anthroforge-v2" / "lib" / "pbr_studio.js").read_bytes()
+    assert pbr_mini == pbr_v2, "pbr_studio.js copies diverged"
+
+    fur_mini = (REPO_ROOT / "anthroforge-app" / "telegram-miniapp" / "shellfur.js").read_bytes()
+    fur_v2 = (REPO_ROOT / "anthroforge-v2" / "fur-craft" / "a10-shellshader" / "shellfur.js").read_bytes()
+    assert fur_mini == fur_v2, "shellfur.js copies diverged"
+
+
 @pytest.mark.skipif(shutil.which("node") is None, reason="Node.js CLI not installed in environment")
 def test_js_coupling_evaluator_matches_python_couplings():
     proc = subprocess.run(
