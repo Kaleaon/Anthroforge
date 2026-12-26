@@ -2673,93 +2673,6 @@
       syncToolbarUI();
     }
 
-    // ------------------------------------------------------------------------
-    // Diagnostic / Verification Metrics Helper
-    // ------------------------------------------------------------------------
-
-    function evaluateMeshMetrics(mesh) {
-      if (!mesh || !mesh.metadata || !mesh.metadata.sculptCache) return null;
-      var cache = mesh.metadata.sculptCache;
-      var pos = mesh.getVerticesData(BABYLON.VertexBuffer.PositionKind);
-      var numVerts = cache.numVerts;
-
-      // 1. Bilateral X-symmetry max/p90 residual
-      var maxSymErr = 0;
-      var symSamples = 0;
-      for (var v = 0; v < numVerts; v++) {
-        if (cache.sideSign[v] === 0) {
-          var midErr = Math.abs(pos[v * 3]);
-          if (midErr > maxSymErr) maxSymErr = midErr;
-          symSamples++;
-          continue;
-        }
-        var m = cache.mirrorIndex[v];
-        if (m > v) {
-          var dx = pos[v * 3] + pos[m * 3];
-          var dy = pos[v * 3 + 1] - pos[m * 3 + 1];
-          var dz = pos[v * 3 + 2] - pos[m * 3 + 2];
-          var err = Math.sqrt(dx * dx + dy * dy + dz * dz);
-          if (err > maxSymErr) maxSymErr = err;
-          symSamples++;
-        }
-      }
-
-      // 2. Min eyeIris ellipsoid_ratio & skull floor violations
-      var minEyeRatio = Infinity;
-      var skullViolations = 0;
-      for (var iv = 0; iv < numVerts; iv++) {
-        var k = iv * 3;
-        var px = pos[k], py = pos[k + 1], pz = pos[k + 2];
-        for (var e = 0; e < eyeFloors.length; e++) {
-          var er = computeEyeEllipsoidRatio(px, py, pz, eyeFloors[e]);
-          if (er < minEyeRatio) minEyeRatio = er;
-        }
-        var dispN = (px - cache.basePositions[k]) * cache.baseNormals[k] +
-          (py - cache.basePositions[k + 1]) * cache.baseNormals[k + 1] +
-          (pz - cache.basePositions[k + 2]) * cache.baseNormals[k + 2];
-        if (dispN < -cache.skullThickness[iv] - 1e-5) skullViolations++;
-      }
-
-      // 3. +X seam continuity (check interior boundary edges not on open caps)
-      var edgeUseCount = new Map();
-      var idx = cache.indices;
-      for (var q = 0; q < idx.length; q += 3) {
-        var tri = [idx[q], idx[q + 1], idx[q + 2]];
-        for (var te = 0; te < 3; te++) {
-          var a = tri[te], b = tri[(te + 1) % 3];
-          var lo = a < b ? a : b, hi = a < b ? b : a;
-          var key = lo + ':' + hi;
-          edgeUseCount.set(key, (edgeUseCount.get(key) || 0) + 1);
-        }
-      }
-      var interiorOpenEdges = 0;
-      if (mesh.metadata.weldedLoft) {
-        var nR = mesh.metadata.numRings, rL = mesh.metadata.ringLen;
-        edgeUseCount.forEach(function (cnt, key) {
-          if (cnt === 1) {
-            var parts = key.split(':');
-            var rA = Math.floor(parseInt(parts[0], 10) / rL);
-            var rB = Math.floor(parseInt(parts[1], 10) / rL);
-            // Open ring ends r=0 and r=nR-1 legitimately have ring-cap boundary edges;
-            // any longitudinal edge (rA !== rB) with cnt===1 would be a seam tear!
-            if (rA !== rB) interiorOpenEdges++;
-          }
-        });
-      }
-
-      return {
-        mesh: mesh.name,
-        vertices: numVerts,
-        triangles: (idx.length / 3) | 0,
-        maxSymmetryErrorMm: maxSymErr * 1000,
-        symmetryPairsChecked: symSamples,
-        minEyeEllipsoidRatio: minEyeRatio === Infinity ? null : minEyeRatio,
-        skullFloorViolations: skullViolations,
-        longitudinalOpenSeamEdges: interiorOpenEdges,
-        plusXSeamGapMm: interiorOpenEdges === 0 ? 0.0 : null
-      };
-    }
-
     return {
       state: state,
       getEyeFloors: function () { return eyeFloors; },
@@ -2780,8 +2693,7 @@
       refreshMeshMaskColors: refreshMeshMaskColors,
       bindPointerHandlers: bindPointerHandlers,
       mountToolbar: mountToolbar,
-      syncToolbarUI: syncToolbarUI,
-      evaluateMeshMetrics: evaluateMeshMetrics
+      syncToolbarUI: syncToolbarUI
     };
   }
 
