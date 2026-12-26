@@ -948,6 +948,7 @@ mockImportedMesh.getBoundingInfo = () => ({
   },
 });
 app.BABYLON.SceneLoader = {
+  IsPluginForExtensionAvailable: (ext) => ext === '.glb',
   ImportMeshAsync: async () => ({ meshes: [mockImportedMesh] }),
 };
 __AF.importExternalGlbFile({ name: 'study_preview.glb' });

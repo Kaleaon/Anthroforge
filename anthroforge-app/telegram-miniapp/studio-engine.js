@@ -16,6 +16,7 @@
     const exposeExtendedDebugHooks = !!opts.exposeExtendedDebugHooks;
     const deferRenderLoopUntilLoad = !!opts.deferRenderLoopUntilLoad;
     const onDemandBabylonPlugins = !!opts.onDemandBabylonPlugins;
+    const localOnlyBabylonPlugins = !!opts.localOnlyBabylonPlugins;
     const enableTouchScrollToggle = !!opts.enableTouchScrollToggle;
     const isMobile = !!opts.isMobile;
     const babylonPluginUrls = opts.babylonPluginUrls || {};
@@ -305,29 +306,35 @@
     const materials = {};
 
     let sculptController = null;
+    let sculptControllerBabylon = null;
     let resizeBound = false;
+
+    function createStudioSculptController(babylonRef) {
+      sculptControllerBabylon = babylonRef || null;
+      return AFSculpt.createStudioController({
+        BABYLON: babylonRef || null,
+        state,
+        getScene: () => scene,
+        getCamera: () => camera,
+        getCanvas: () => document.getElementById('renderCanvas'),
+        getMeshes: () => avatarMeshGroup,
+        getRigNodes: () => rigNodes,
+        boneHierarchy: BONE_HIERARCHY,
+        onSelectBone: (boneName) => selectBoneInUI(boneName),
+        onToast: (msg) => showToast(msg),
+        onStrokeCommit: (label) => {
+          if (window.AFHistoryManager) window.AFHistoryManager.commit(label || 'sculpt_stroke');
+          else if (window.__AFHistory) {
+            window.__AFHistory.record(label || 'Sculpt stroke');
+            if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
+          }
+        }
+      });
+    }
 
     function ensureSculptController() {
       if (!sculptController) {
-        sculptController = AFSculpt.createStudioController({
-          BABYLON: typeof BABYLON !== 'undefined' ? BABYLON : null,
-          state,
-          getScene: () => scene,
-          getCamera: () => camera,
-          getCanvas: () => document.getElementById('renderCanvas'),
-          getMeshes: () => avatarMeshGroup,
-          getRigNodes: () => rigNodes,
-          boneHierarchy: BONE_HIERARCHY,
-          onSelectBone: (boneName) => selectBoneInUI(boneName),
-          onToast: (msg) => showToast(msg),
-          onStrokeCommit: (label) => {
-            if (window.AFHistoryManager) window.AFHistoryManager.commit(label || 'sculpt_stroke');
-            else if (window.__AFHistory) {
-              window.__AFHistory.record(label || 'Sculpt stroke');
-              if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
-            }
-          }
-        });
+        sculptController = createStudioSculptController(typeof BABYLON !== 'undefined' ? BABYLON : null);
       }
       return sculptController;
     }
@@ -369,6 +376,11 @@
         engine = null;
         scene = null;
         studioLoaderReady = false;
+        if (!sculptController || sculptControllerBabylon !== BABYLON) {
+          sculptController = createStudioSculptController(BABYLON);
+          const toolbarRoot = document.getElementById('sculpt-toolbar-root');
+          if (toolbarRoot) sculptController.mountToolbar(toolbarRoot);
+        }
 
         const canvas = document.getElementById('renderCanvas');
         engine = new BABYLON.Engine(canvas, true, { preserveDrawingBuffer: true, stencil: true });
@@ -2412,7 +2424,13 @@
         cdn: 'https://cdn.jsdelivr.net/npm/babylonjs-serializers@7.31.2/babylonjs.serializers.min.js',
         local: babylonPluginUrls.serializers || 'lib/babylonjs.serializers.min.js',
         label: 'GLTF/GLB serializer',
-        isLoaded: () => typeof BABYLON !== 'undefined' && typeof BABYLON.GLTF2Export !== 'undefined'
+        isLoaded: () => typeof BABYLON !== 'undefined' &&
+          (typeof BABYLON.STLExport !== 'undefined' || typeof BABYLON.GLTF2Export !== 'undefined')
+      },
+      print_stl: {
+        local: babylonPluginUrls.print_stl || 'print_stl.js',
+        label: 'Print-ready STL exporter',
+        isLoaded: () => typeof AFPrintSTL !== 'undefined' && typeof AFPrintSTL.buildAvatarSTL === 'function'
       }
     };
     const babylonPluginPromises = {};
@@ -2437,9 +2455,15 @@
       if (cfg.isLoaded()) return Promise.resolve();
       if (babylonPluginPromises[pluginKey]) return babylonPluginPromises[pluginKey];
 
-      const preferLocal = window.location.protocol === 'file:' ||
-        !!document.querySelector('script[src^="lib/babylon.js"], script[src^="./lib/babylon.js"]');
-      const candidates = preferLocal ? [cfg.local, cfg.cdn] : [cfg.cdn, cfg.local];
+      let candidates;
+      if (localOnlyBabylonPlugins || !cfg.cdn) {
+        candidates = [cfg.local];
+      } else {
+        const preferLocal = (typeof window !== 'undefined' && window.location && window.location.protocol === 'file:') ||
+          (typeof document !== 'undefined' && typeof document.querySelector === 'function' &&
+            !!document.querySelector('script[src^="lib/babylon.js"], script[src^="./lib/babylon.js"]'));
+        candidates = preferLocal ? [cfg.local, cfg.cdn] : [cfg.cdn, cfg.local];
+      }
 
       const promise = (async () => {
         let lastErr = null;
@@ -2460,6 +2484,9 @@
 
       babylonPluginPromises[pluginKey] = promise;
       return promise;
+    }
+    if (onDemandBabylonPlugins && typeof window !== 'undefined') {
+      window.ensureBabylonPlugin = ensureBabylonPlugin;
     }
 
     // ============================================================================
@@ -3966,7 +3993,7 @@
 
       // Print-ready Manifold CSG .STL export dialog & handler
       const stlBtn = document.getElementById('btn-export-stl');
-      if (stlBtn && typeof AFPrintSTL !== 'undefined') {
+      if (stlBtn) {
         const stlModal = document.createElement('div');
         stlModal.id = 'stl-export-modal';
         stlModal.style.cssText = 'display:none;position:fixed;inset:0;z-index:60;background:rgba(2,6,23,0.78);align-items:center;justify-content:center;padding:16px;';
@@ -4020,18 +4047,26 @@
         document.getElementById('stl-modal-close').addEventListener('click', () => { stlModal.style.display = 'none'; });
 
         async function runStlExport(shouldDownload) {
-          if (typeof BABYLON.STLExport === 'undefined' && onDemandBabylonPlugins) {
-            qaOut.textContent = '⏳ Loading Babylon.js STL serializer...';
+          if (!scene || typeof BABYLON === 'undefined') {
+            qaOut.textContent = '⚠️ 3D viewport is unavailable — cannot export .STL.';
+            return null;
+          }
+          if ((typeof BABYLON.STLExport === 'undefined' || typeof AFPrintSTL === 'undefined') && onDemandBabylonPlugins) {
+            qaOut.textContent = '⏳ Loading print-ready STL export modules...';
             try {
-              await ensureBabylonPlugin('serializers');
+              await Promise.all([
+                ensureBabylonPlugin('serializers'),
+                ensureBabylonPlugin('print_stl')
+              ]);
             } catch (err) {
-              qaOut.textContent = `⚠️ Failed to load Babylon.js serializer: ${err.message || err}`;
+              qaOut.textContent = `⛔ Failed to load STL export modules: ${err.message || err}`;
+              showToast('⛔ Failed to load STL export modules');
               return null;
             }
           }
-          if (typeof BABYLON.STLExport === 'undefined') {
+          if (typeof BABYLON.STLExport === 'undefined' || typeof AFPrintSTL === 'undefined') {
             qaOut.textContent = onDemandBabylonPlugins
-              ? '⚠️ BABYLON.STLExport serializer is unavailable; please retry.'
+              ? '⚠️ STL export modules failed to initialize; please retry.'
               : '⚠️ BABYLON.STLExport serializer is still loading; please retry.';
             return null;
           }
