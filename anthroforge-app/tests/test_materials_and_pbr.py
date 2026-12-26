@@ -547,3 +547,375 @@ def test_hm08_export_has_outward_normals_ccw_winding_and_anterior_markings(
 
     assert sample_luma(ant_pec) > sample_luma(dor_back) + 0.15
 
+
+# ---------------------------------------------------------------------------
+# 7. Markings baker optimization & LRU cache unit tests
+# ---------------------------------------------------------------------------
+
+
+def test_region_mask_2d_memoizes_and_returns_readonly_arrays(
+    library: Library, monkeypatch: pytest.MonkeyPatch
+):
+    from PIL import ImageFilter
+
+    import core.markings as markings
+
+    base = library.bases.load("makehuman_hm08")
+    markings._ATLAS_CACHE.clear()
+    atlas = markings.get_uv_atlas(base, size=256)
+
+    blur_calls = 0
+    orig_blur = ImageFilter.GaussianBlur
+
+    def counting_blur(*args, **kwargs):
+        nonlocal blur_calls
+        blur_calls += 1
+        return orig_blur(*args, **kwargs)
+
+    monkeypatch.setattr(ImageFilter, "GaussianBlur", counting_blur)
+
+    # First call for ("arms", "torso.front") computes and blurs once
+    m1 = atlas.region_mask_2d(["torso.front", "arms"])
+    assert blur_calls == 1
+    assert m1.flags.writeable is False
+    with pytest.raises(ValueError):
+        m1[0, 0] = 0.5
+
+    # Equivalent normalized inputs hit cache with zero additional GaussianBlur calls
+    m2 = atlas.region_mask_2d(["arms", "torso.front", "arms"])
+    assert blur_calls == 1
+    assert m2 is m1
+
+    # "all" and None share the same normalized "all" key
+    m_all_1 = atlas.region_mask_2d(None)
+    assert blur_calls == 2
+    assert m_all_1.flags.writeable is False
+    m_all_2 = atlas.region_mask_2d(["all"])
+    assert blur_calls == 2
+    assert m_all_2 is m_all_1
+
+    # Wildcard resolving to same indices as explicit list shares cache key
+    torso_cols = [nm for nm in atlas.region_names if nm.startswith("torso.")]
+    m_wild = atlas.region_mask_2d(["torso.*"])
+    assert blur_calls == 3
+    m_explicit = atlas.region_mask_2d(list(reversed(torso_cols)))
+    assert blur_calls == 3
+    assert m_explicit is m_wild
+
+
+def test_decal_layer_calls_region_mask_2d_once(library: Library, monkeypatch: pytest.MonkeyPatch):
+    import core.markings as markings
+
+    base = library.bases.load("makehuman_hm08")
+    markings._ATLAS_CACHE.clear()
+    markings._SURFACE_CACHE.clear()
+    atlas = markings.get_uv_atlas(base, size=256)
+
+    calls: list[list[str] | None] = []
+    orig_rm = atlas.region_mask_2d
+
+    def spy_region_mask_2d(regions: list[str] | None):
+        calls.append(regions)
+        return orig_rm(regions)
+
+    monkeypatch.setattr(atlas, "region_mask_2d", spy_region_mask_2d)
+
+    mats = {
+        "skin": {"material": "skin_smooth", "base": "#C97A2B"},
+        "layers": [
+            {
+                "id": "shoulder_scar",
+                "stack": "decals",
+                "kind": "decal",
+                "material": "scar_tissue",
+                "mirror": False,
+                "decal": {
+                    "texture": "decal.claw_scar",
+                    "anchor_region": "torso.front",
+                    "uv_transform": {"pos": [0.44, 0.70], "scale": [0.09, 0.05], "rot_deg": -28.0},
+                },
+                "opacity": 0.95,
+            }
+        ],
+    }
+    assert library.materials is not None
+    bake_character_surface_maps(base, mats, {}, library.materials, library.fur, size=256)
+    assert calls == [["torso.front"]]
+
+
+def test_markings_lru_caches_are_bounded_and_evict_lru(library: Library):
+    from collections import OrderedDict
+
+    import core.markings as markings
+
+    assert isinstance(markings._ATLAS_CACHE, OrderedDict)
+    assert isinstance(markings._EYE_CACHE, OrderedDict)
+    assert isinstance(markings._SURFACE_CACHE, OrderedDict)
+    assert isinstance(markings._NORMAL_CACHE, OrderedDict)
+    assert library.materials is not None
+
+    base = library.bases.load("makehuman_hm08")
+    markings._SURFACE_CACHE.clear()
+    markings._EYE_CACHE.clear()
+
+    def make_mats(idx: int) -> dict:
+        return {"skin": {"material": "skin_smooth", "base": f"#{idx:02X}6633"}}
+
+    # Insert 26 distinct base-color edits (> _SURFACE_CACHE_MAX)
+    first_key = None
+    second_key = None
+    for i in range(26):
+        mats = make_mats(i)
+        bake_character_surface_maps(base, mats, {}, library.materials, library.fur, size=128)
+        if i == 0:
+            first_key = next(iter(markings._SURFACE_CACHE.keys()))
+        elif i == 1:
+            second_key = list(markings._SURFACE_CACHE.keys())[-1]
+        elif i == 2:
+            # Touch entry 0 so entry 1 becomes least-recently-used before eviction starts
+            bake_character_surface_maps(base, make_mats(0), {}, library.materials, library.fur, size=128)
+
+        assert len(markings._SURFACE_CACHE) <= markings._SURFACE_CACHE_MAX
+
+    assert first_key is not None and second_key is not None
+    # Both early entries were evicted after 26 > _SURFACE_CACHE_MAX unique edits,
+    # and cache stays strictly capped.
+    assert len(markings._SURFACE_CACHE) == markings._SURFACE_CACHE_MAX
+    assert second_key not in markings._SURFACE_CACHE
+
+    # Explicit LRU promotion check at exact cap boundary
+    markings._SURFACE_CACHE.clear()
+    cap = markings._SURFACE_CACHE_MAX
+    for i in range(cap):
+        bake_character_surface_maps(base, make_mats(i), {}, library.materials, library.fur, size=128)
+    keys_before = list(markings._SURFACE_CACHE.keys())
+    # Access oldest entry (index 0) -> promotes it to MRU, so index 1 becomes LRU
+    bake_character_surface_maps(base, make_mats(0), {}, library.materials, library.fur, size=128)
+    # Insert one more entry -> must evict index 1, keeping index 0
+    bake_character_surface_maps(base, make_mats(cap + 10), {}, library.materials, library.fur, size=128)
+    assert len(markings._SURFACE_CACHE) == cap
+    assert keys_before[0] in markings._SURFACE_CACHE
+    assert keys_before[1] not in markings._SURFACE_CACHE
+
+    # Eye cache cap check
+    for i in range(markings._EYE_CACHE_MAX + 5):
+        markings.generate_eye_texture_png(iris_hex=f"#{i:02X}8A2D", size=64)
+        assert len(markings._EYE_CACHE) <= markings._EYE_CACHE_MAX
+    assert len(markings._EYE_CACHE) == markings._EYE_CACHE_MAX
+
+
+def test_scar_free_normal_map_cache_reused_across_color_edits(
+    library: Library, monkeypatch: pytest.MonkeyPatch
+):
+    import core.markings as markings
+
+    assert library.materials is not None
+    base = library.bases.load("makehuman_hm08")
+    markings._SURFACE_CACHE.clear()
+    markings._NORMAL_CACHE.clear()
+
+    normal_calls = 0
+    orig_normal = markings._procedural_normal_rgb
+
+    def counting_normal(*args, **kwargs):
+        nonlocal normal_calls
+        normal_calls += 1
+        return orig_normal(*args, **kwargs)
+
+    monkeypatch.setattr(markings, "_procedural_normal_rgb", counting_normal)
+
+    baked1 = bake_character_surface_maps(
+        base,
+        {"skin": {"material": "skin_furred_base", "base": "#8F8A7C"}},
+        {},
+        library.materials,
+        library.fur,
+        size=128,
+    )
+    assert normal_calls == 1
+
+    # Different base color without scars -> reuses cached scar-free normal PNG
+    baked2 = bake_character_surface_maps(
+        base,
+        {"skin": {"material": "skin_furred_base", "base": "#334455"}},
+        {},
+        library.materials,
+        library.fur,
+        size=128,
+    )
+    assert normal_calls == 1
+    assert baked2.normal_png == baked1.normal_png
+
+    # Adding a scar decal bypasses the scar-free cache and computes scar relief
+    baked_scar = bake_character_surface_maps(
+        base,
+        {
+            "skin": {"material": "skin_furred_base", "base": "#334455"},
+            "layers": [
+                {
+                    "id": "scar",
+                    "stack": "decals",
+                    "kind": "decal",
+                    "material": "scar_tissue",
+                    "decal": {
+                        "texture": "decal.claw_scar",
+                        "anchor_region": "torso.front",
+                        "uv_transform": {"pos": [0.44, 0.70], "scale": [0.09, 0.05], "rot_deg": -28.0},
+                    },
+                    "opacity": 0.95,
+                }
+            ],
+        },
+        {},
+        library.materials,
+        library.fur,
+        size=128,
+    )
+    assert normal_calls == 2
+    assert baked_scar.normal_png != baked1.normal_png
+
+
+def test_baked_surface_maps_pixel_equivalence_brand_and_sen(library: Library):
+    """Vectorized UVAtlas rasterization and frontier gutter bleed must stay within
+    strict visual tolerance of the reference ImageDraw.polygon rasterizer."""
+    from PIL import ImageDraw
+
+    import core.markings as markings
+
+    assert library.materials is not None
+    base = library.bases.load("makehuman_hm08")
+    size = 256
+
+    # Build reference atlas using the original ImageDraw.polygon rasterizer
+    fmask = base.face_group_mask("body")
+    tris = base.triangles[fmask]
+    uv_tris = base.uv_triangles[fmask]
+    uv_px = (base.uvs * float(size - 1)).astype(np.float32)
+    tri_uv = uv_px[uv_tris]
+    id_img = Image.new("RGB", (size, size), (255, 255, 255))
+    dr = ImageDraw.Draw(id_img)
+    for fi in range(len(tris)):
+        p = tri_uv[fi]
+        dr.polygon(
+            [(float(p[0, 0]), float(p[0, 1])), (float(p[1, 0]), float(p[1, 1])), (float(p[2, 0]), float(p[2, 1]))],
+            fill=(fi & 255, (fi >> 8) & 255, (fi >> 16) & 255),
+        )
+    raw = np.asarray(id_img, dtype=np.int32)
+    ref_fidx = raw[..., 0] | (raw[..., 1] << 8) | (raw[..., 2] << 16)
+    ref_valid = ref_fidx < len(tris)
+
+    markings._ATLAS_CACHE.clear()
+    markings._SURFACE_CACHE.clear()
+    new_atlas = markings.get_uv_atlas(base, size=size)
+
+    # UV validity coverage must closely match reference (>97% IoU at 256x256)
+    iou = float((ref_valid & new_atlas.valid_mask).sum()) / float((ref_valid | new_atlas.valid_mask).sum())
+    assert iou > 0.97
+
+    # Frontier gutter expansion must match 4-pass full-image expansion bit-for-bit on the same valid_mask
+    src_y = np.full((size, size), -1, dtype=np.int32)
+    src_x = np.full((size, size), -1, dtype=np.int32)
+    src_y[new_atlas.valid_ys, new_atlas.valid_xs] = new_atlas.valid_ys
+    src_x[new_atlas.valid_ys, new_atlas.valid_xs] = new_atlas.valid_xs
+    filled = new_atlas.valid_mask.copy()
+    offsets = ((-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (-1, 1), (1, -1), (1, 1))
+    for _ in range(4):
+        cur_filled = filled.copy()
+        for dy, dx in offsets:
+            y_dst = slice(max(0, dy), size + min(0, dy))
+            x_dst = slice(max(0, dx), size + min(0, dx))
+            y_src = slice(max(0, -dy), size + min(0, -dy))
+            x_src = slice(max(0, -dx), size + min(0, -dx))
+            take = (~filled[y_dst, x_dst]) & cur_filled[y_src, x_src]
+            if np.any(take):
+                src_y[y_dst, x_dst] = np.where(take, src_y[y_src, x_src], src_y[y_dst, x_dst])
+                src_x[y_dst, x_dst] = np.where(take, src_x[y_src, x_src], src_x[y_dst, x_dst])
+                filled[y_dst, x_dst] |= take
+    ref_g_ys, ref_g_xs = np.nonzero(filled & (~new_atlas.valid_mask))
+    assert np.array_equal(new_atlas.gutter_ys, ref_g_ys)
+    assert np.array_equal(new_atlas.gutter_xs, ref_g_xs)
+    assert np.array_equal(new_atlas.gutter_src_ys, src_y[ref_g_ys, ref_g_xs])
+    assert np.array_equal(new_atlas.gutter_src_xs, src_x[ref_g_ys, ref_g_xs])
+
+    # Build reference UVAtlas from ref_valid and compare baked PNGs for brand & sen
+    v_normals = markings._compute_vertex_normals(base.positions, tris)
+    ref_ys, ref_xs = np.nonzero(ref_valid)
+    f_hit = ref_fidx[ref_ys, ref_xs]
+    p0, p1, p2 = tri_uv[f_hit, 0], tri_uv[f_hit, 1], tri_uv[f_hit, 2]
+    px = np.stack([ref_xs.astype(np.float32), ref_ys.astype(np.float32)], axis=1)
+    v0, v1, v2 = p1 - p0, p2 - p0, px - p0
+    d00, d01, d11 = (v0 * v0).sum(axis=1), (v0 * v1).sum(axis=1), (v1 * v1).sum(axis=1)
+    d20, d21 = (v2 * v0).sum(axis=1), (v2 * v1).sum(axis=1)
+    det = d00 * d11 - d01 * d01
+    denom = np.where(np.abs(det) > 1e-8, det, 1.0)
+    w1 = np.clip((d11 * d20 - d01 * d21) / denom, 0.0, 1.0)
+    w2 = np.clip((d00 * d21 - d01 * d20) / denom, 0.0, 1.0)
+    w0 = np.clip(1.0 - w1 - w2, 0.0, 1.0)
+    wsum = np.maximum(w0 + w1 + w2, 1e-8)
+    w0, w1, w2 = w0 / wsum, w1 / wsum, w2 / wsum
+    v_hit = tris[f_hit]
+    pos3d = (
+        w0[:, None] * base.positions[v_hit[:, 0]]
+        + w1[:, None] * base.positions[v_hit[:, 1]]
+        + w2[:, None] * base.positions[v_hit[:, 2]]
+    ).astype(np.float32)
+    nrm3d = (
+        w0[:, None] * v_normals[v_hit[:, 0]]
+        + w1[:, None] * v_normals[v_hit[:, 1]]
+        + w2[:, None] * v_normals[v_hit[:, 2]]
+    ).astype(np.float32)
+    nlen = np.linalg.norm(nrm3d, axis=1, keepdims=True)
+    nrm3d = np.divide(nrm3d, nlen, out=np.zeros_like(nrm3d), where=nlen > 1e-8)
+    vr = base.vertex_regions.astype(np.float32)
+    reg_w = (
+        w0[:, None] * vr[v_hit[:, 0]]
+        + w1[:, None] * vr[v_hit[:, 1]]
+        + w2[:, None] * vr[v_hit[:, 2]]
+    ).astype(np.float32)
+    rg_ys, rg_xs, rg_sy, rg_sx = markings._compute_gutter_frontier(ref_valid, ref_ys, ref_xs, steps=4)
+    ref_atlas = markings.UVAtlas(
+        base_id=base.id,
+        size=size,
+        valid_mask=ref_valid,
+        valid_ys=ref_ys,
+        valid_xs=ref_xs,
+        pos3d=pos3d,
+        nrm3d=nrm3d,
+        region_names=base.region_names,
+        region_weights=reg_w,
+        gutter_ys=rg_ys,
+        gutter_xs=rg_xs,
+        gutter_src_ys=rg_sy,
+        gutter_src_xs=rg_sx,
+    )
+
+    for preset_name in ("brand", "sen"):
+        ch = Character.load(LIB / "presets" / f"{preset_name}.afchar.json")
+        markings._SURFACE_CACHE.clear()
+        markings._ATLAS_CACHE[(base.id, size)] = new_atlas
+        new_baked = bake_character_surface_maps(
+            base, ch.materials, ch.fur, library.materials, library.fur, size=size
+        )
+
+        markings._SURFACE_CACHE.clear()
+        markings._ATLAS_CACHE[(base.id, size)] = ref_atlas
+        ref_baked = bake_character_surface_maps(
+            base, ch.materials, ch.fur, library.materials, library.fur, size=size
+        )
+
+        # Metallic-roughness and normal maps must be bit-identical
+        mr_new = np.asarray(Image.open(io.BytesIO(new_baked.metallic_roughness_png)), dtype=np.int16)
+        mr_ref = np.asarray(Image.open(io.BytesIO(ref_baked.metallic_roughness_png)), dtype=np.int16)
+        assert int(np.abs(mr_new - mr_ref).max()) == 0
+
+        nrm_new = np.asarray(Image.open(io.BytesIO(new_baked.normal_png)), dtype=np.int16)
+        nrm_ref = np.asarray(Image.open(io.BytesIO(ref_baked.normal_png)), dtype=np.int16)
+        assert int(np.abs(nrm_new - nrm_ref).max()) == 0
+
+        # Base color must stay within strict visual tolerance (<1.5/255 mean abs diff)
+        bc_new = np.asarray(Image.open(io.BytesIO(new_baked.base_color_png)), dtype=np.int16)
+        bc_ref = np.asarray(Image.open(io.BytesIO(ref_baked.base_color_png)), dtype=np.int16)
+        diff = np.abs(bc_new - bc_ref)
+        assert float(diff.mean()) < 1.5, f"{preset_name}: mean base_color diff {diff.mean():.3f} >= 1.5"
+
+
