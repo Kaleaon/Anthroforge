@@ -321,6 +321,78 @@ class ValidateGlbFoldAndBloatTests(unittest.TestCase):
             self.assertGreater(rep_bad["welded_exterior_folds"], 0)
             self.assertEqual(rep_bad["status"]["geometry"], "fail", rep_bad)
 
+    def test_read_accessor_sparse_zero_base_and_dense_override(self):
+        # 1. Zero-base sparse VEC3 accessor (no bufferView) with uint16 indices
+        sp_idx_u16 = np.array([1, 4], dtype="<u2")
+        sp_val_f32 = np.array([[0.25, -0.5, 1.0], [2.0, 3.0, -4.0]], dtype="<f4")
+        # 2. Dense-base sparse VEC3 accessor with uint32 indices overriding row 2
+        dense_base = np.full((5, 3), 1.5, dtype="<f4")
+        sp_idx_u32 = np.array([2], dtype="<u4")
+        sp_val2_f32 = np.array([[-9.0, 0.0, 9.0]], dtype="<f4")
+
+        bin_chunks = []
+        bvs = []
+        off = 0
+        for arr in (sp_idx_u16, sp_val_f32, dense_base, sp_idx_u32, sp_val2_f32):
+            raw = arr.tobytes()
+            bvs.append({"buffer": 0, "byteOffset": off, "byteLength": len(raw)})
+            pad = -len(raw) % 4
+            bin_chunks.append(raw + b"\x00" * pad)
+            off += len(raw) + pad
+        binbuf = b"".join(bin_chunks)
+
+        gltf = {
+            "bufferViews": bvs,
+            "accessors": [
+                {
+                    "componentType": 5126,
+                    "count": 5,
+                    "type": "VEC3",
+                    "sparse": {
+                        "count": 2,
+                        "indices": {"bufferView": 0, "componentType": 5123},
+                        "values": {"bufferView": 1},
+                    },
+                },
+                {
+                    "bufferView": 2,
+                    "componentType": 5126,
+                    "count": 5,
+                    "type": "VEC3",
+                    "sparse": {
+                        "count": 1,
+                        "indices": {"bufferView": 3, "componentType": 5125},
+                        "values": {"bufferView": 4},
+                    },
+                },
+                # Malformed: sparse index out of bounds
+                {
+                    "componentType": 5126,
+                    "count": 3,
+                    "type": "VEC3",
+                    "sparse": {
+                        "count": 2,
+                        "indices": {"bufferView": 0, "componentType": 5123},
+                        "values": {"bufferView": 1},
+                    },
+                },
+            ],
+        }
+
+        decoded_zero = validate_glb.read_accessor(gltf, binbuf, 0)
+        expected_zero = np.zeros((5, 3), dtype=np.float32)
+        expected_zero[1] = [0.25, -0.5, 1.0]
+        expected_zero[4] = [2.0, 3.0, -4.0]
+        np.testing.assert_array_equal(decoded_zero, expected_zero)
+
+        decoded_dense = validate_glb.read_accessor(gltf, binbuf, 1)
+        expected_dense = np.full((5, 3), 1.5, dtype=np.float32)
+        expected_dense[2] = [-9.0, 0.0, 9.0]
+        np.testing.assert_array_equal(decoded_dense, expected_dense)
+
+        with self.assertRaises(validate_glb.GLBError):
+            validate_glb.read_accessor(gltf, binbuf, 2)
+
 
 class AuditWeldedMeshVectorizedTests(unittest.TestCase):
     @staticmethod

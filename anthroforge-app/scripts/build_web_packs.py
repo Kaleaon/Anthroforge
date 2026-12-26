@@ -351,6 +351,10 @@ def _write_single_or_multi_prim_glb(
     first = prims[0]
     first_targets = first.get("morph_targets")
     skin_dict = rig.to_skin_dict(first["joints_0"], first["weights_0"])
+    extra_prims = [
+        {**p, "compute_missing_tangents": True} if p.get("tangents") is None else p
+        for p in prims[1:]
+    ]
     return write_glb(
         out_path,
         first["positions"],
@@ -361,7 +365,7 @@ def _write_single_or_multi_prim_glb(
         morph_targets=first_targets,
         morph_weights=[0.0] * len(first_targets) if first_targets else None,
         colors=first.get("colors"),
-        extra_primitives=prims[1:],
+        extra_primitives=extra_prims,
         mesh_name=first["name"],
         convert_frame1=False,
     )

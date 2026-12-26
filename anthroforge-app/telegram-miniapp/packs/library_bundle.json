@@ -579,8 +579,8 @@
         "id": "neutral_base_head_v5",
         "glb": "packs/neutral_base_head_v5.glb",
         "primitive_count": 24,
-        "vertex_count": 20191,
-        "triangle_count": 34440,
+        "vertex_count": 18945,
+        "triangle_count": 34436,
         "submeshes": [
           "TissueHead",
           "Ear_L",

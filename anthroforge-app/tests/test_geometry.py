@@ -710,6 +710,121 @@ def test_write_glb_reuses_face_normals_and_validates_inputs(tmp_path, bases, mon
         write_glb(tmp_path / "bad_fn_nan.glb", good_pos, tri, face_normals=np.array([[0.0, np.inf, 1.0]]))
 
 
+def test_write_glb_uint16_indices_uint8_joints_and_sparse_morph_roundtrip(tmp_path):
+    import sys
+
+    sys.path.insert(0, str(WS / "anthroforge-v2" / "qa-gauntlet"))
+    import validate_glb as v1
+
+    # 10-vertex quad strip (<= 65535 verts -> uint16 indices, <= 255 joints -> uint8 JOINTS_0)
+    n_verts = 20
+    xs = np.linspace(0.0, 1.0, n_verts // 2)
+    pos = np.vstack([
+        np.column_stack([xs, np.zeros_like(xs), np.zeros_like(xs)]),
+        np.column_stack([xs, np.ones_like(xs), np.zeros_like(xs)]),
+    ]).astype(np.float32)
+    tris = []
+    half = n_verts // 2
+    for i in range(half - 1):
+        tris.append([i, i + 1, half + i])
+        tris.append([i + 1, half + i + 1, half + i])
+    tris_arr = np.array(tris, dtype=np.uint32)
+
+    j0 = np.zeros((n_verts, 4), dtype=np.uint16)
+    j0[:, 0] = 1
+    w0 = np.zeros((n_verts, 4), dtype=np.float32)
+    w0[:, 0] = 1.0
+    skin = {
+        "bone_names": ["Root", "Spine1"],
+        "parents": {"Root": None, "Spine1": "Root"},
+        "local_translations": {"Root": [0.0, 0.0, 0.0], "Spine1": [0.0, 0.5, 0.0]},
+        "inverse_bind_matrices": np.stack([np.eye(4, dtype=np.float32), np.eye(4, dtype=np.float32)]),
+        "joints_0": j0,
+        "weights_0": w0,
+    }
+
+    # Sparse target: 3 non-zero out of 20 (14*3=42 < 12*20=240 -> must emit accessor.sparse)
+    sparse_delta = np.zeros((n_verts, 3), dtype=np.float32)
+    sparse_delta[2] = [0.01, -0.02, 0.03]
+    sparse_delta[9] = [0.04, 0.0, -0.01]
+    sparse_delta[17] = [-0.05, 0.06, 0.07]
+
+    # Dense target: 19 non-zero out of 20 (14*19=266 >= 12*20=240 -> must emit dense bufferView)
+    dense_delta = np.full((n_verts, 3), 0.005, dtype=np.float32)
+    dense_delta[0] = 0.0
+
+    out = write_glb(
+        tmp_path / "compact_morphs.glb",
+        pos,
+        tris_arr,
+        skin=skin,
+        morph_targets=[
+            {"name": "sparse_t", "positions": sparse_delta, "weight": 0.0},
+            {"name": "dense_t", "positions": dense_delta, "weight": 0.0},
+        ],
+        morph_weights=[0.0, 0.0],
+        convert_frame1=False,
+    )
+    gltf, binbuf = v1.parse_glb(str(out))
+    assert "extensionsRequired" not in gltf
+    prim = gltf["meshes"][0]["primitives"][0]
+
+    # uint16 indices & uint8 JOINTS_0
+    idx_acc = gltf["accessors"][prim["indices"]]
+    assert idx_acc["componentType"] == 5123
+    j_acc = gltf["accessors"][prim["attributes"]["JOINTS_0"]]
+    assert j_acc["componentType"] == 5121
+
+    # Sparse target uses accessor.sparse with no bufferView and uint16 sparse indices
+    sp_acc_idx = prim["targets"][0]["POSITION"]
+    sp_acc = gltf["accessors"][sp_acc_idx]
+    assert "bufferView" not in sp_acc
+    assert "sparse" in sp_acc
+    assert sp_acc["sparse"]["count"] == 3
+    assert sp_acc["sparse"]["indices"]["componentType"] == 5123
+    # Per glTF 2.0 §3.6.2, sparse bufferViews must omit target
+    assert "target" not in gltf["bufferViews"][sp_acc["sparse"]["indices"]["bufferView"]]
+    assert "target" not in gltf["bufferViews"][sp_acc["sparse"]["values"]["bufferView"]]
+    # Full-array min/max includes implicit zeros
+    np.testing.assert_allclose(sp_acc["min"], sparse_delta.min(axis=0).tolist(), atol=1e-7)
+    np.testing.assert_allclose(sp_acc["max"], sparse_delta.max(axis=0).tolist(), atol=1e-7)
+    # Exact bit-for-bit float32 round-trip via validate_glb.read_accessor
+    decoded_sp = v1.read_accessor(gltf, binbuf, sp_acc_idx)
+    np.testing.assert_array_equal(decoded_sp, sparse_delta)
+
+    # Dense target stays dense bufferView with exact round-trip
+    dn_acc_idx = prim["targets"][1]["POSITION"]
+    dn_acc = gltf["accessors"][dn_acc_idx]
+    assert "bufferView" in dn_acc and "sparse" not in dn_acc
+    decoded_dn = v1.read_accessor(gltf, binbuf, dn_acc_idx)
+    np.testing.assert_array_equal(decoded_dn, dense_delta)
+
+    # Verify uint16 JOINTS_0 fallback when joint index > 255
+    j0_big = j0.copy()
+    j0_big[0, 0] = 300
+    skin_big = dict(skin, joints_0=j0_big)
+    out_big_j = write_glb(
+        tmp_path / "big_joints.glb",
+        pos,
+        tris_arr,
+        skin=skin_big,
+        convert_frame1=False,
+    )
+    gltf_bj, _ = v1.parse_glb(str(out_big_j))
+    assert gltf_bj["accessors"][gltf_bj["meshes"][0]["primitives"][0]["attributes"]["JOINTS_0"]]["componentType"] == 5123
+
+    # Verify uint32 indices fallback when vertex count > 65535
+    big_n = 65536
+    big_pos = np.zeros((big_n, 3), dtype=np.float32)
+    big_pos[:, 0] = np.arange(big_n, dtype=np.float32) * 1e-4
+    big_pos[1, 1] = 0.01
+    big_pos[2, 2] = 0.01
+    big_tris = np.array([[0, 1, 2]], dtype=np.uint32)
+    out_big_i = write_glb(tmp_path / "big_idx.glb", big_pos, big_tris, convert_frame1=False)
+    gltf_bi, _ = v1.parse_glb(str(out_big_i))
+    assert gltf_bi["accessors"][gltf_bi["meshes"][0]["primitives"][0]["indices"]]["componentType"] == 5125
+
+
 def test_head_mesh_prep_cache_lru_eviction(tmp_path, monkeypatch):
     from collections import OrderedDict
     import core.geometry as geom
@@ -1042,6 +1157,5 @@ def test_smoothstep_ascending_descending_zero_width_and_dtypes():
     f64 = smoothstep(0.0, 1.0, np.array([0.0, 0.5, 1.0], dtype=np.float32), dtype=np.float64)
     assert f64.dtype == np.float64
     assert np.allclose(f64, [0.0, 0.5, 1.0])
-
 
 
