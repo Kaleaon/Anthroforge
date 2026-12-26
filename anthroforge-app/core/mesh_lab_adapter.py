@@ -21,7 +21,6 @@ from __future__ import annotations
 import json
 import math
 import re
-import struct
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -39,6 +38,7 @@ from .anatomy import (
 )
 from .errors import AnthroForgeError
 from .fur import FurLibrary
+from .glb_io import pack_glb
 
 MESH_LAB_AXES: dict[str, str] = {
     "x": "character right",
@@ -657,17 +657,9 @@ def build_anatomy_part_glb(
         "bufferViews": views,
         "accessors": accessors,
     }
-    raw_json = json.dumps(gltf, separators=(",", ":")).encode("utf-8")
-    json_blob = raw_json + b" " * (-len(raw_json) % 4)
-
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    with out_path.open("wb") as fh:
-        fh.write(struct.pack("<4sII", b"glTF", 2, 12 + 8 + len(json_blob) + 8 + len(bin_blob)))
-        fh.write(struct.pack("<I4s", len(json_blob), b"JSON"))
-        fh.write(json_blob)
-        fh.write(struct.pack("<I4s", len(bin_blob), b"BIN\x00"))
-        fh.write(bin_blob)
+    out_path.write_bytes(pack_glb(gltf, bin_blob))
     return out_path
 
 
