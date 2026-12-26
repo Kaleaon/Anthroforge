@@ -828,3 +828,170 @@ def test_v2_common_geom_import_and_helpers():
     assert geom.tri_tri(p1, p2, p3, p1 + [0, 0, 1], p2 + [0, 0, 1], p3 + [0, 0, 1]) is False
 
 
+def test_v2_common_blender_scene_helpers(monkeypatch, capsys):
+    """Mocked unit tests for ``aim_camera``, ``point_camera``, ``add_camera``,
+    ``bbox_of``, ``render_view``, ``set_world``, and ``append_from``."""
+    import contextlib
+    import math
+    from types import SimpleNamespace
+    from v2_common import blender_scene
+
+    class _FakeQuat:
+        def __init__(self, track, up, vec):
+            self.track = track
+            self.up = up
+            self.vec = vec
+
+        def to_euler(self):
+            return (self.track, self.up, tuple(self.vec))
+
+    class _FakeVec:
+        def __init__(self, vals):
+            self._v = tuple(float(x) for x in vals)
+
+        def __iter__(self):
+            return iter(self._v)
+
+        def __sub__(self, other):
+            return _FakeVec(a - b for a, b in zip(self._v, other._v))
+
+        def to_track_quat(self, track, up):
+            return _FakeQuat(track, up, self._v)
+
+    class _FakeMat:
+        def __init__(self, offset):
+            self._off = offset
+
+        def __matmul__(self, vec):
+            return _FakeVec(a + b for a, b in zip(vec, self._off))
+
+    linked_objects = []
+    render_calls = []
+
+    class _FakeCollectionObjects:
+        def link(self, obj):
+            linked_objects.append(obj)
+
+    class _FakeLibraries:
+        def __init__(self, available):
+            self._available = available
+
+        @contextlib.contextmanager
+        def load(self, path, link=False):
+            assert link is False
+            src = SimpleNamespace(objects=list(self._available.keys()))
+            dst = SimpleNamespace(objects=[])
+            yield src, dst
+            dst.objects = [self._available[n] for n in dst.objects]
+
+    available_lib_objs = {"TissueHead": SimpleNamespace(name="TissueHead"), "Ear_L": SimpleNamespace(name="Ear_L")}
+    fake_bpy = SimpleNamespace(
+        data=SimpleNamespace(
+            cameras=SimpleNamespace(new=lambda name: SimpleNamespace(name=name, lens=50)),
+            objects=SimpleNamespace(
+                new=lambda name, data: SimpleNamespace(name=name, data=data, location=None, rotation_euler=None)
+            ),
+            libraries=_FakeLibraries(available_lib_objs),
+        ),
+        context=SimpleNamespace(collection=SimpleNamespace(objects=_FakeCollectionObjects())),
+        ops=SimpleNamespace(
+            render=SimpleNamespace(render=lambda write_still=True: render_calls.append(write_still))
+        ),
+    )
+
+    monkeypatch.setattr(blender_scene, "bpy", fake_bpy)
+    monkeypatch.setattr(blender_scene, "Vector", _FakeVec)
+
+    # aim_camera without loc and with loc
+    obj = SimpleNamespace(location=(1.0, 2.0, 3.0), rotation_euler=None)
+    blender_scene.aim_camera(obj, (4.0, 6.0, 3.0))
+    assert obj.rotation_euler == ("-Z", "Y", (3.0, 4.0, 0.0))
+
+    blender_scene.aim_camera(obj, (0.0, 0.0, 1.0), loc=(0.0, -2.0, 1.0))
+    assert obj.location == (0.0, -2.0, 1.0)
+    assert obj.rotation_euler == ("-Z", "Y", (0.0, 2.0, 0.0))
+
+    # point_camera default target and explicit target
+    cam = SimpleNamespace(location=None, rotation_euler=None)
+    blender_scene.point_camera(cam, (-2.1, -0.35, 1.02))
+    d = np.array((0, 0, 0.95), dtype=float) - np.array((-2.1, -0.35, 1.02), dtype=float)
+    assert cam.location == (-2.1, -0.35, 1.02)
+    assert cam.rotation_euler == pytest.approx(
+        (
+            math.atan2(d[2], math.hypot(d[0], d[1])) + math.pi / 2,
+            0,
+            math.atan2(d[1], d[0]) - math.pi / 2,
+        )
+    )
+
+    # add_camera with default aim=aim_camera and explicit custom aim callback
+    co = blender_scene.add_camera("CamDefault", (0.0, -2.0, 1.0), (0.0, 0.0, 1.0), lens=42)
+    assert co.location == (0.0, -2.0, 1.0)
+    assert co.data.lens == 42
+    assert co.rotation_euler == ("-Z", "Y", (0.0, 2.0, 0.0))
+    assert co in linked_objects
+
+    custom_calls = []
+    co2 = blender_scene.add_camera(
+        "CamCustom", (1.0, 0.0, 0.0), (0.0, 0.0, 0.0), aim=lambda c, t: custom_calls.append((c.name, t))
+    )
+    assert custom_calls == [("CamCustom", (0.0, 0.0, 0.0))]
+    assert co2.data.lens == 55
+
+    # bbox_of skips non-MESH objects and transforms corners by matrix_world
+    mesh_obj = SimpleNamespace(
+        type="MESH",
+        bound_box=[(0, 0, 0), (1, 2, 3)],
+        matrix_world=_FakeMat((10, 20, 30)),
+    )
+    light_obj = SimpleNamespace(
+        type="LIGHT",
+        bound_box=[(-999, -999, -999)],
+        matrix_world=_FakeMat((0, 0, 0)),
+    )
+    mn, mx = blender_scene.bbox_of([light_obj, mesh_obj])
+    assert tuple(mn) == (10.0, 20.0, 30.0)
+    assert tuple(mx) == (11.0, 22.0, 33.0)
+
+    # render_view sets camera/filepath, invokes render, and prints path
+    scene = SimpleNamespace(camera=None, render=SimpleNamespace(filepath=None))
+    blender_scene.render_view(scene, co, "/tmp/out_a.png")
+    blender_scene.render_view(scene, co2, "/tmp/out_b.png", flush=False)
+    assert scene.camera is co2
+    assert scene.render.filepath == "/tmp/out_b.png"
+    assert render_calls == [True, True]
+    out_lines = capsys.readouterr().out.splitlines()
+    assert out_lines == ["RENDERED /tmp/out_a.png", "RENDERED /tmp/out_b.png"]
+
+    # set_world writes inverse-transformed local vertex coords and calls update()
+    written = {}
+    updated = []
+
+    class _Verts:
+        def foreach_set(self, attr, vals):
+            written[attr] = np.array(vals, dtype=np.float64)
+
+    mesh_target = SimpleNamespace(
+        data=SimpleNamespace(vertices=_Verts(), update=lambda: updated.append(True))
+    )
+    M = np.array(
+        [
+            [0.0, -1.0, 0.0, 1.0],
+            [1.0, 0.0, 0.0, 2.0],
+            [0.0, 0.0, 1.0, 3.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ]
+    )
+    world_pts = np.array([[1.0, 3.0, 3.0], [-1.0, 2.0, 3.0]])
+    blender_scene.set_world(mesh_target, world_pts, M)
+    assert np.allclose(written["co"].reshape(-1, 3), [[1.0, 0.0, 0.0], [0.0, 2.0, 0.0]])
+    assert updated == [True]
+
+    # append_from filters by present names and links into collection
+    got = blender_scene.append_from("/tmp/lib.blend", ["TissueHead", "Missing", "Ear_L"])
+    assert [o.name for o in got] == ["TissueHead", "Ear_L"]
+    assert available_lib_objs["TissueHead"] in linked_objects
+    assert available_lib_objs["Ear_L"] in linked_objects
+
+
+

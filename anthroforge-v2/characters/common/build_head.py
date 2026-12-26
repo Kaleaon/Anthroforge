@@ -67,18 +67,12 @@ for _p in (_CHARS_DIR, _V2):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 from common.spatial import SpatialIndex  # noqa: E402
+from v2_common.blender_scene import set_world  # noqa: E402
 from v2_common.geom import (  # noqa: E402
     dihedral_dots,
     vertex_dihedral_loss,
     world_co,
 )
-
-
-def set_world(o, W, M):
-    Minv = np.linalg.inv(M)
-    local = W @ Minv[:3, :3].T + Minv[:3, 3]
-    o.data.vertices.foreach_set("co", local.ravel())
-    o.data.update()
 
 
 def _detect_lipcage_rows(F):

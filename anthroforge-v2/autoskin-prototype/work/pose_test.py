@@ -8,17 +8,18 @@ displacement, teeth discipline vs a geometric upper/lower reference split,
 edge strain on the bust (collapse / candy-wrapper detector), stray verts.
 """
 import sys
+from pathlib import Path
 import numpy as np
-import matplotlib
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
-from matplotlib.collections import PolyCollection
 from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import connected_components
 
 W = "/home/hatch/workspace/anthroforge-v2/autoskin-prototype/work"
-sys.path.insert(0, W)
-from geo_weights import BONES, BONE_NAMES
+_HERE = str(Path(__file__).resolve().parent)
+for _p in (W, _HERE):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+from geo_weights import BONES, BONE_NAMES  # noqa: E402
+from render_common import render  # noqa: E402
 
 PARENTS = {
     "Root": None, "Pelvis": "Root", "Spine1": "Pelvis", "Chest": "Spine1",
@@ -79,30 +80,6 @@ def deform(verts, bi, w4, A):
             out[m] += wgt[m, None] * (verts[m] @ R.T + t)
     return out
 
-def render(objs, out, az, el, title=""):
-    tris, cols = [], []
-    palette = [(0.75,0.55,0.45),(0.25,0.22,0.2),(0.9,0.8,0.3),(0.9,0.9,0.95),(0.95,0.93,0.85),(0.85,0.5,0.5)]
-    for i, (vv, ff) in enumerate(objs):
-        tris.append(vv[ff]); cols.append(np.tile(palette[i % len(palette)], (len(ff), 1)))
-    tris = np.vstack(tris); cols = np.vstack(cols)
-    azr, elr = np.radians(az), np.radians(el)
-    vd = np.array([np.cos(elr)*np.sin(azr), np.cos(elr)*np.cos(azr), np.sin(elr)])
-    up = np.array([0, 0, 1.0]); right = np.cross(vd, up); right /= np.linalg.norm(right)
-    up2 = np.cross(right, vd)
-    P = tris.reshape(-1, 3); x = P @ right; y = P @ up2; z = P @ vd
-    depth = z.reshape(-1, 3).mean(1)
-    n = np.cross(tris[:, 1]-tris[:, 0], tris[:, 2]-tris[:, 0])
-    n /= (np.linalg.norm(n, axis=1, keepdims=True) + 1e-9)
-    light = np.array([0.4, 0.8, 0.6]); light /= np.linalg.norm(light)
-    shade = np.abs(n @ light) * 0.7 + 0.3
-    fc = np.clip(cols * shade[:, None], 0, 1)
-    order = np.argsort(depth)
-    polys = np.stack([x.reshape(-1, 3), y.reshape(-1, 3)], -1)[order]
-    fig, ax = plt.subplots(figsize=(6, 7))
-    ax.add_collection(PolyCollection(polys, facecolors=fc[order], edgecolors="none"))
-    ax.set_xlim(-4, 4); ax.set_ylim(-3.4, 2.2); ax.set_aspect("equal"); ax.axis("off"); ax.set_title(title)
-    plt.tight_layout(); plt.savefig(out, dpi=90); plt.close()
-
 def teeth_reference(verts, faces):
     E = np.vstack([faces[:, [0,1]], faces[:, [1,2]], faces[:, [2,0]]])
     E = np.unique(np.sort(E, axis=1), axis=0)
@@ -157,8 +134,8 @@ def main():
             hdr = f"[{mname} / {pname}]"
             report.append(hdr); report.extend(lines)
             print(hdr); print("\n".join(lines))
-            render(objs, f"{W}/pose_{mname}_{pname}_front.png", 180, 5, f"{mname} {pname} front")
-            render(objs, f"{W}/pose_{mname}_{pname}_side.png", 90, 5, f"{mname} {pname} side")
+            render(objs, f"{W}/pose_{mname}_{pname}_front.png", 180, 5, f"{mname} {pname} front", xlim=(-4, 4), ylim=(-3.4, 2.2), verbose=False)
+            render(objs, f"{W}/pose_{mname}_{pname}_side.png", 90, 5, f"{mname} {pname} side", xlim=(-4, 4), ylim=(-3.4, 2.2), verbose=False)
     with open(f"{W}/pose_metrics.txt", "w") as fh:
         fh.write("\n".join(report) + "\n")
     print("saved pose_metrics.txt + renders")
