@@ -17,6 +17,8 @@ globalThis.BABYLON = BABYLON;
 const AFStudioPBR = require(path.join(APP_ROOT, 'library', 'materials', 'studio_pbr.js'));
 const AFStudioPBRMini = require(path.join(APP_ROOT, 'telegram-miniapp', 'pbr-studio.js'));
 const ShellFur = require(path.join(REPO_ROOT, 'anthroforge-v2', 'fur-craft', 'a10-shellshader', 'shellfur.js'));
+const AFPBRStudio = require(path.join(APP_ROOT, 'telegram-miniapp', 'pbr_studio.js'));
+globalThis.ShellFur = ShellFur;
 
 function approxEqual(actual, expected, tol = 1e-4, msg = '') {
   assert.ok(
@@ -341,6 +343,160 @@ const a10Mobile = ShellFur.attach(scene, shellTarget, { platform: 'webgl_mobile'
 assert.equal(a10Mobile.meshes.length, 0, 'ShellFur disables shells on mobile');
 assert.equal(a10Mobile.drawCalls, 1, 'ShellFur stays at 1 draw call on mobile');
 a10Mobile.dispose();
+
+// 8. AFPBRStudio.createShellFurManager: budgets, material pooling, single observer,
+//    skinned onBeforeRenderObservable without TypeError, and zero-clone incremental sync
+{
+  const organicSkin = new BABYLON.PBRMaterial('mgrOrganicSkin', scene);
+  const secondary = new BABYLON.PBRMaterial('mgrSecondary', scene);
+  const mgrMats = { organicSkin, secondary };
+  const keyLight = new BABYLON.DirectionalLight('mgrKey', new BABYLON.Vector3(-0.5, -0.7, -0.4), scene);
+
+  const makeMgrMesh = (name, mat, slot) => {
+    const m = makeSkinnedZoneLoft(name, 1.0);
+    m.material = mat;
+    m.metadata = { defaultMaterial: mat, slot };
+    return m;
+  };
+
+  const mRuff = makeMgrMesh('chestRuffLoft', secondary, 'torso');
+  const mTail0 = makeMgrMesh('tailSegLoft_0', organicSkin, 'tail');
+  const mTail1 = makeMgrMesh('tailSegLoft_1', organicSkin, 'tail');
+  const mTail2 = makeMgrMesh('tailSegLoft_2', organicSkin, 'tail');
+  const mEarL = makeMgrMesh('pinnaLoft_L', organicSkin, 'ears');
+  const mEarR = makeMgrMesh('pinnaLoft_R', organicSkin, 'ears');
+  const mChest = makeMgrMesh('chestLoft', organicSkin, 'torso');
+  const mSnout = makeMgrMesh('headSnoutLoft', organicSkin, 'head');
+  const mPawL = makeMgrMesh('handPalmLoft_L', organicSkin, 'armL');
+  const mgrGroup = [mRuff, mTail0, mTail1, mTail2, mEarL, mEarR, mChest, mSnout, mPawL];
+  const mgrState = {
+    colors: { primary: '#e09f5a', secondary: '#fff3e0', finish: 'fur' },
+    showWeightHeatmap: false,
+  };
+
+  // 8a. Mobile defaults to 0 shells and registers 0 observers
+  delete globalThis.__AF_SHELL_BUDGET;
+  const activeBeforeRenderObservers = () =>
+    scene.onBeforeRenderObservable.observers.filter((o) => !o._willBeUnregistered).length;
+  const obsBaseline = activeBeforeRenderObservers();
+  const mobileMgr = AFPBRStudio.createShellFurManager({ isMobile: true });
+  assert.equal(mobileMgr.getShellBudget(), 0, 'mobile default shell budget must be 0');
+  mobileMgr.sync(BABYLON, scene, mgrGroup, mgrState, mgrMats, keyLight);
+  assert.equal(mobileMgr.handles.length, 0, 'mobile default sync attaches 0 handles');
+  assert.equal(mobileMgr.shellMeshCount, 0, 'mobile default sync creates 0 shell meshes');
+  assert.equal(activeBeforeRenderObservers(), obsBaseline, 'mobile default adds 0 observers');
+
+  // 8b. global.__AF_SHELL_BUDGET override still works on mobile
+  globalThis.__AF_SHELL_BUDGET = 3;
+  try {
+    assert.equal(mobileMgr.getShellBudget(), 3, '__AF_SHELL_BUDGET overrides mobile budget');
+    mobileMgr.sync(BABYLON, scene, mgrGroup, mgrState, mgrMats, keyLight);
+    assert.equal(mobileMgr.handles.length, 6, 'override scopes to 6 budgeted silhouette meshes');
+    assert.equal(mobileMgr.shellMeshCount, 18, '3 shells x 6 silhouette meshes == 18');
+  } finally {
+    delete globalThis.__AF_SHELL_BUDGET;
+    mobileMgr.disposeAll();
+  }
+  assert.equal(activeBeforeRenderObservers(), obsBaseline, 'observer removed after mobileMgr disposeAll');
+  assert.equal(scene.__shellfurRuntime.observer, null, 'runtime observer cleared after mobileMgr disposeAll');
+
+  // 8c. Desktop silhouette scoping, material pooling, single observer, and skinned render
+  const desktopMgr = AFPBRStudio.createShellFurManager({ isMobile: false });
+  assert.equal(desktopMgr.getShellBudget(), 8, 'desktop shell cap remains 8');
+  desktopMgr.sync(BABYLON, scene, mgrGroup, mgrState, mgrMats, keyLight);
+
+  assert.equal(desktopMgr.handles.length, 6, 'desktop sync attaches only budgeted silhouette zones');
+  assert.equal(desktopMgr.shellMeshCount, 48, 'desktop sync creates 6 x 8 = 48 shell meshes');
+  assert.equal(mChest.material, organicSkin, 'non-silhouette body mesh retains original material');
+  assert.equal(mSnout.material, organicSkin, 'muzzle mesh remains texture-only');
+  assert.equal(mPawL.material, organicSkin, 'paw mesh remains texture-only');
+
+  // Pooled materials: 2 _furbase (organicSkin + secondary) and 24 ShaderMaterials (8 ruff + 8 tail + 8 pinna)
+  const runtime = scene.__shellfurRuntime;
+  assert.ok(runtime, 'scene.__shellfurRuntime pool initialized');
+  assert.equal(runtime.basePool.size, 2, 'pooled _furbase materials shared across meshes (2 total)');
+  assert.equal(runtime.shaderPool.size, 24, 'pooled ShaderMaterials shared across matching zones (24 vs 48)');
+  assert.equal(mTail0.material, mTail1.material, 'tail segments share pooled _furbase material');
+  assert.equal(mTail1.material, mTail2.material, 'all tail segments share pooled _furbase material');
+  assert.equal(
+    activeBeforeRenderObservers(),
+    obsBaseline + 1,
+    'exactly 1 scene-level onBeforeRenderObservable observer registered across all furred meshes'
+  );
+
+  // Skinned onBeforeRenderObservable runs without TypeError and calls skeleton.prepare() once per frame
+  const origPrepare = skeleton.prepare.bind(skeleton);
+  let prepareCalls = 0;
+  skeleton.prepare = (...args) => {
+    prepareCalls++;
+    return origPrepare(...args);
+  };
+  try {
+    scene.onBeforeRenderObservable.notifyObservers(scene);
+    assert.equal(prepareCalls, 1, 'skeleton.prepare() called exactly once per skeleton per frame');
+  } finally {
+    skeleton.prepare = origPrepare;
+  }
+
+  // 8d. Zero-clone incremental sync (unchanged + color update)
+  const cloneSpyMeshes = [mRuff, mTail0, mTail1, mTail2, mEarL, mEarR];
+  let cloneCount = 0;
+  const origClones = cloneSpyMeshes.map((m) => m.clone.bind(m));
+  cloneSpyMeshes.forEach((m, i) => {
+    m.clone = (...args) => {
+      cloneCount++;
+      return origClones[i](...args);
+    };
+  });
+  try {
+    const handlesBefore = desktopMgr.handles.slice();
+    desktopMgr.sync(BABYLON, scene, mgrGroup, mgrState, mgrMats, keyLight);
+    assert.equal(cloneCount, 0, 'repeated incremental sync performs 0 mesh clones');
+    assert.deepEqual(desktopMgr.handles, handlesBefore, 'existing handles preserved on unchanged sync');
+
+    // Update coat colors incrementally: 0 mesh clones, pooled material counts remain compact
+    mgrState.colors.primary = '#8c5230';
+    mgrState.colors.secondary = '#f5e6d3';
+    desktopMgr.sync(BABYLON, scene, mgrGroup, mgrState, mgrMats, keyLight);
+    assert.equal(cloneCount, 0, 'color update incremental sync performs 0 mesh clones');
+    assert.equal(runtime.basePool.size, 2, 'old _furbase materials released after color update');
+    assert.equal(runtime.shaderPool.size, 24, 'old ShaderMaterials released after color update');
+  } finally {
+    cloneSpyMeshes.forEach((m, i) => { m.clone = origClones[i]; });
+  }
+
+  // 8e. Partial disposeMeshes keeps untouched handles intact
+  desktopMgr.disposeMeshes([mEarL, mEarR]);
+  assert.equal(desktopMgr.handles.length, 4, 'disposeMeshes removes only dirty-slot handles');
+  assert.equal(mEarL.material, organicSkin, 'disposed ear mesh restores original material');
+  assert.equal(mEarR.material, organicSkin, 'disposed ear mesh restores original material');
+  assert.notEqual(mTail0.material, organicSkin, 'untouched tail mesh keeps fur base material');
+
+  // Re-sync re-attaches only the 2 ears without cloning untouched meshes
+  desktopMgr.sync(BABYLON, scene, mgrGroup, mgrState, mgrMats, keyLight);
+  assert.equal(desktopMgr.handles.length, 6, 'incremental sync re-attaches only missing silhouette meshes');
+
+  // 8f. Switching finish away from 'fur' and enabling showWeightHeatmap cleanly restores source.material & clears pools
+  mgrState.colors.finish = 'smooth';
+  desktopMgr.sync(BABYLON, scene, mgrGroup, mgrState, mgrMats, keyLight);
+  assert.equal(desktopMgr.handles.length, 0, 'non-fur finish disposes all shell handles');
+  assert.equal(mRuff.material, secondary, 'ruff restores secondary material when finish != fur');
+  assert.equal(mTail0.material, organicSkin, 'tail restores organicSkin material when finish != fur');
+  assert.equal(runtime.basePool.size, 0, 'basePool empty after last handle disposes');
+  assert.equal(runtime.shaderPool.size, 0, 'shaderPool empty after last handle disposes');
+  assert.equal(activeBeforeRenderObservers(), obsBaseline, 'scene observer removed when last handle disposes');
+
+  mgrState.colors.finish = 'fur';
+  desktopMgr.sync(BABYLON, scene, mgrGroup, mgrState, mgrMats, keyLight);
+  assert.equal(desktopMgr.handles.length, 6, 'switching back to fur re-attaches shells');
+  mgrState.showWeightHeatmap = true;
+  desktopMgr.sync(BABYLON, scene, mgrGroup, mgrState, mgrMats, keyLight);
+  assert.equal(desktopMgr.handles.length, 0, 'showWeightHeatmap disposes all shell handles');
+  assert.equal(mTail0.material, organicSkin, 'showWeightHeatmap restores source.material');
+  assert.equal(runtime.basePool.size, 0, 'basePool empty under showWeightHeatmap');
+  assert.equal(runtime.shaderPool.size, 0, 'shaderPool empty under showWeightHeatmap');
+  assert.equal(activeBeforeRenderObservers(), obsBaseline, 'observer removed under showWeightHeatmap');
+}
 
 scene.dispose();
 engine.dispose();

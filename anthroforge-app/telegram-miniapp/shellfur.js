@@ -171,6 +171,131 @@
     };
   }
 
+  function getSceneRuntime(scene) {
+    const key = '__shellfurRuntime';
+    if (!scene[key]) {
+      scene[key] = {
+        basePool: new Map(),
+        shaderPool: new Map(),
+        observer: null
+      };
+    }
+    return scene[key];
+  }
+
+  function ensureSceneObserver(scene, runtime) {
+    if (runtime.shaderPool.size === 0) {
+      if (runtime.observer) {
+        scene.onBeforeRenderObservable.remove(runtime.observer);
+        runtime.observer = null;
+      }
+      return;
+    }
+    if (runtime.observer) return;
+    runtime.observer = scene.onBeforeRenderObservable.add(() => {
+      const cam = scene.activeCamera;
+      const preparedSkeletons = new Set();
+      const skeletonMatrices = new Map();
+      for (const entry of runtime.shaderPool.values()) {
+        if (entry.refCount <= 0) continue;
+        const mt = entry.material;
+        if (cam) mt.setVector3('uCamPos', cam.globalPosition);
+        const skel = entry.skeleton;
+        if (skel) {
+          if (!preparedSkeletons.has(skel)) {
+            skel.prepare();
+            preparedSkeletons.add(skel);
+          }
+          if (skel.isUsingTextureForMatrices && skel._transformMatrixTexture) {
+            mt.setTexture('boneSampler', skel._transformMatrixTexture);
+            mt.setFloat('boneTextureWidth', skel._transformMatrixTexture.getSize().width);
+          } else {
+            let mats = skeletonMatrices.get(skel);
+            if (!mats) {
+              let liveSource = null;
+              for (const s of entry.sources) {
+                if (s && !s.isDisposed()) { liveSource = s; break; }
+              }
+              mats = skel.getTransformMatrices(liveSource);
+              skeletonMatrices.set(skel, mats);
+            }
+            if (mats) {
+              mt.setFloats('mBones', mats);
+            }
+          }
+        }
+      }
+    });
+  }
+
+  function fmtColor3(c) {
+    return `${c.r.toFixed(3)},${c.g.toFixed(3)},${c.b.toFixed(3)}`;
+  }
+
+  function fmtVec3(v) {
+    return `${v.x.toFixed(3)},${v.y.toFixed(3)},${v.z.toFixed(3)}`;
+  }
+
+  function paramValuesEqual(a, b) {
+    if (a === b) return true;
+    if (typeof a === 'number' && typeof b === 'number') return Math.abs(a - b) < 1e-6;
+    if (a && b && typeof a === 'object' && typeof b === 'object') {
+      if ('r' in a && 'r' in b) {
+        return Math.abs(a.r - b.r) < 1e-5 && Math.abs(a.g - b.g) < 1e-5 && Math.abs(a.b - b.b) < 1e-5;
+      }
+      if ('x' in a && 'x' in b) {
+        return Math.abs(a.x - b.x) < 1e-5 && Math.abs(a.y - b.y) < 1e-5 && Math.abs(a.z - b.z) < 1e-5;
+      }
+    }
+    return false;
+  }
+
+  function isMaterialAlive(scene, mat) {
+    if (!mat) return false;
+    if (typeof mat.isDisposed === 'function' && mat.isDisposed()) return false;
+    if (scene.materials && scene.materials.indexOf(mat) === -1) return false;
+    return true;
+  }
+
+  function acquireBaseMaterial(B, scene, runtime, origMaterial, rootColor) {
+    if (!origMaterial ||
+        !(origMaterial instanceof B.StandardMaterial ||
+          origMaterial instanceof B.PBRMaterial)) {
+      return null;
+    }
+    const matId = origMaterial.uniqueId !== undefined ? origMaterial.uniqueId : origMaterial.name;
+    const kind = origMaterial instanceof B.PBRMaterial ? 'pbr' : 'std';
+    const key = `${kind}|${matId}|${fmtColor3(rootColor)}`;
+    let entry = runtime.basePool.get(key);
+    if (entry && !isMaterialAlive(scene, entry.material)) {
+      runtime.basePool.delete(key);
+      entry = null;
+    }
+    if (!entry) {
+      const cloned = origMaterial.clone((origMaterial.name || 'coat') + '_furbase');
+      const dk = rootColor.scale(1.6);
+      if (cloned instanceof B.PBRMaterial) {
+        cloned.metallic = 0.0;
+        cloned.albedoColor = cloned.albedoColor.scale(0.45).add(dk.scale(0.4));
+      } else {
+        cloned.diffuseColor = cloned.diffuseColor.scale(0.45).add(dk.scale(0.4));
+      }
+      entry = { key, material: cloned, refCount: 0 };
+      runtime.basePool.set(key, entry);
+    }
+    entry.refCount++;
+    return entry;
+  }
+
+  function releaseBaseMaterial(runtime, entry) {
+    if (!entry) return;
+    entry.refCount--;
+    if (entry.refCount <= 0) {
+      runtime.basePool.delete(entry.key);
+      try { entry.material.dispose(); } catch (e) {}
+    }
+  }
+
   /**
    * Attach budgeted bone-skinned shell fur to a mesh.
    * Respects library/fur/budgets.json:
@@ -184,6 +309,7 @@
     const mobile = isMobileTier(options);
     params.shells = mobile ? 0 : Math.max(0, Math.min(DESKTOP_SHELL_LAYERS_MAX, Math.round(params.shells)));
 
+    const runtime = getSceneRuntime(scene);
     const noise = getNoiseTexture(scene);
     const hasUV = source.isVerticesDataPresent(B.VertexBuffer.UVKind);
     const hasSkin = !!(source.skeleton &&
@@ -193,61 +319,19 @@
     const boneTexWidth = (hasSkin && source.skeleton.isUsingTextureForMatrices && source.skeleton._transformMatrixTexture)
       ? source.skeleton._transformMatrixTexture.getSize().width : 0;
     const patternSpace = hasUV ? 'uv' : 'object';
+    const skeleton = hasSkin ? source.skeleton : null;
+    const skeletonId = skeleton ? (skeleton.uniqueId !== undefined ? skeleton.uniqueId : (skeleton.id || skeleton.name || 'skel')) : 'none';
+    const bonesPerMesh = skeleton ? (skeleton.bones.length + 1) : 0;
+    const useBoneTex = !!(skeleton && skeleton.isUsingTextureForMatrices);
 
     const origMaterial = source.material;
-    let baseMaterial = null;
-    if (origMaterial &&
-        (origMaterial instanceof B.StandardMaterial ||
-         origMaterial instanceof B.PBRMaterial)) {
-      baseMaterial = origMaterial.clone(source.name + '_furbase');
-      const dk = params.rootColor.scale(1.6);
-      if (baseMaterial instanceof B.PBRMaterial) {
-        baseMaterial.metallic = 0.0;
-        baseMaterial.albedoColor = baseMaterial.albedoColor.scale(0.45).add(dk.scale(0.4));
-      } else {
-        baseMaterial.diffuseColor = baseMaterial.diffuseColor.scale(0.45).add(dk.scale(0.4));
-      }
-      source.material = baseMaterial;
+    let baseEntry = acquireBaseMaterial(B, scene, runtime, origMaterial, params.rootColor);
+    if (baseEntry) {
+      source.material = baseEntry.material;
     }
 
-    const group = { meshes: [], materials: [] };
+    const group = { meshes: [], materials: [], entries: [], layers: [] };
     let disposed = false;
-
-    function makeShellMaterial(t, isFuzz) {
-      const attrs = ['position', 'normal'];
-      if (hasUV) attrs.push('uv');
-      if (hasSkin) attrs.push('matricesIndices', 'matricesWeights');
-
-      const defines = [];
-      if (hasUV) defines.push('#define PATTERN_UV');
-      if (hasSkin) {
-        defines.push('#define NUM_BONE_INFLUENCERS ' + numInfluencers);
-        defines.push('#define BonesPerMesh ' + (source.skeleton.bones.length + 1));
-        if (source.skeleton.isUsingTextureForMatrices) {
-          defines.push('#define BONETEXTURE');
-        }
-      }
-
-      const mat = new B.ShaderMaterial(
-        source.name + '_shell_' + (isFuzz ? 'fuzz' : t.toFixed(3)), scene,
-        { vertex: 'shellfur', fragment: 'shellfur' },
-        {
-          attributes: attrs,
-          uniforms: ['world', 'viewProjection', 'worldViewProjection', 'mBones', 'boneTextureWidth',
-                     'uShellT', 'uFurLength', 'uBendDir', 'uDensity', 'uPatternScale',
-                     'uFuzz', 'uRim', 'uRootColor', 'uTipColor', 'uLightDirW', 'uCamPos'],
-          samplers: ['uNoise', 'boneSampler'],
-          defines: defines
-        });
-      mat.setTexture('uNoise', noise);
-      mat.setFloat('uShellT', t);
-      mat.backFaceCulling = true;
-      if (hasSkin && boneTexWidth > 0) {
-        mat.setFloat('boneTextureWidth', boneTexWidth);
-      }
-      applyUniforms(mat, isFuzz ? 1 : 0);
-      return mat;
-    }
 
     function applyUniforms(mat, fuzzFlag) {
       mat.setFloat('uFurLength', params.furLength * (fuzzFlag ? 1.3 : 1.0));
@@ -261,10 +345,130 @@
       mat.setVector3('uLightDirW', params.lightDir);
     }
 
+    function shaderPoolKey(t, isFuzz) {
+      const fuzzFlag = isFuzz ? 1 : 0;
+      const effLen = params.furLength * (fuzzFlag ? 1.3 : 1.0);
+      const effFuzz = fuzzFlag ? params.fuzz : 0.0;
+      return [
+        hasUV ? 1 : 0,
+        hasSkin ? 1 : 0,
+        numInfluencers,
+        bonesPerMesh,
+        useBoneTex ? 1 : 0,
+        skeletonId,
+        t.toFixed(4),
+        fuzzFlag,
+        effLen.toFixed(4),
+        params.density.toFixed(4),
+        params.patternScale.toFixed(2),
+        effFuzz.toFixed(4),
+        (params.rim || 0).toFixed(4),
+        fmtColor3(params.rootColor),
+        fmtColor3(params.tipColor),
+        params.bend.toFixed(3),
+        fmtVec3(params.bendDir),
+        fmtVec3(params.lightDir)
+      ].join('|');
+    }
+
+    function acquireShellMaterial(t, isFuzz) {
+      const key = shaderPoolKey(t, isFuzz);
+      let entry = runtime.shaderPool.get(key);
+      if (entry && !isMaterialAlive(scene, entry.material)) {
+        runtime.shaderPool.delete(key);
+        entry = null;
+      }
+      if (!entry) {
+        const attrs = ['position', 'normal'];
+        if (hasUV) attrs.push('uv');
+        if (hasSkin) attrs.push('matricesIndices', 'matricesWeights');
+
+        const defines = [];
+        if (hasUV) defines.push('#define PATTERN_UV');
+        if (hasSkin) {
+          defines.push('#define NUM_BONE_INFLUENCERS ' + numInfluencers);
+          defines.push('#define BonesPerMesh ' + bonesPerMesh);
+          if (useBoneTex) {
+            defines.push('#define BONETEXTURE');
+          }
+        }
+
+        const mat = new B.ShaderMaterial(
+          'shellfur_shared_' + (isFuzz ? 'fuzz' : t.toFixed(3)), scene,
+          { vertex: 'shellfur', fragment: 'shellfur' },
+          {
+            attributes: attrs,
+            uniforms: ['world', 'viewProjection', 'worldViewProjection', 'mBones', 'boneTextureWidth',
+                       'uShellT', 'uFurLength', 'uBendDir', 'uDensity', 'uPatternScale',
+                       'uFuzz', 'uRim', 'uRootColor', 'uTipColor', 'uLightDirW', 'uCamPos'],
+            samplers: ['uNoise', 'boneSampler'],
+            defines: defines
+          });
+        mat.setTexture('uNoise', noise);
+        mat.setFloat('uShellT', t);
+        mat.backFaceCulling = true;
+        if (hasSkin && boneTexWidth > 0) {
+          mat.setFloat('boneTextureWidth', boneTexWidth);
+        }
+        applyUniforms(mat, isFuzz ? 1 : 0);
+        entry = {
+          key,
+          material: mat,
+          refCount: 0,
+          skeleton,
+          sources: new Set()
+        };
+        runtime.shaderPool.set(key, entry);
+      }
+      entry.refCount++;
+      entry.sources.add(source);
+      ensureSceneObserver(scene, runtime);
+      return entry;
+    }
+
+    function releaseShellMaterial(entry) {
+      if (!entry) return;
+      entry.refCount--;
+      entry.sources.delete(source);
+      if (entry.refCount <= 0) {
+        runtime.shaderPool.delete(entry.key);
+        try { entry.material.dispose(); } catch (e) {}
+        ensureSceneObserver(scene, runtime);
+      }
+    }
+
+    function syncPooledShaderMaterials() {
+      for (let i = 0; i < group.entries.length; i++) {
+        const layer = group.layers[i];
+        const oldEntry = group.entries[i];
+        const newKey = shaderPoolKey(layer.t, layer.isFuzz);
+        if (oldEntry && oldEntry.key === newKey) continue;
+
+        if (oldEntry && oldEntry.refCount === 1 && !runtime.shaderPool.has(newKey)) {
+          runtime.shaderPool.delete(oldEntry.key);
+          oldEntry.key = newKey;
+          runtime.shaderPool.set(newKey, oldEntry);
+          applyUniforms(oldEntry.material, layer.isFuzz ? 1 : 0);
+          continue;
+        }
+
+        const newEntry = acquireShellMaterial(layer.t, layer.isFuzz);
+        group.entries[i] = newEntry;
+        group.materials[i] = newEntry.material;
+        if (group.meshes[i] && !group.meshes[i].isDisposed()) {
+          group.meshes[i].material = newEntry.material;
+        }
+        releaseShellMaterial(oldEntry);
+      }
+    }
+
     function buildShells() {
       for (const m of group.meshes) m.dispose(false, false);
-      for (const mt of group.materials) mt.dispose();
-      group.meshes.length = 0; group.materials.length = 0;
+      for (const entry of group.entries) releaseShellMaterial(entry);
+      group.meshes.length = 0;
+      group.materials.length = 0;
+      group.entries.length = 0;
+      group.layers.length = 0;
 
       if (params.shells <= 0) return;
 
@@ -284,13 +488,15 @@
           shell.skeleton = source.skeleton;
           shell.numBoneInfluencers = numInfluencers;
         }
-        const mat = makeShellMaterial(t, isFuzz);
-        shell.material = mat;
+        const entry = acquireShellMaterial(t, isFuzz);
+        shell.material = entry.material;
         shell.isPickable = false;
         shell.setBoundingInfo(new B.BoundingInfo(bmin, bmax));
         // IMPORTANT: Do NOT call shell.freezeWorldMatrix() — shells must follow skeletal poses & transforms live!
         group.meshes.push(shell);
-        group.materials.push(mat);
+        group.materials.push(entry.material);
+        group.entries.push(entry);
+        group.layers.push({ t, isFuzz });
       }
 
       const clampedShells = Math.min(DESKTOP_SHELL_LAYERS_MAX, params.shells);
@@ -302,22 +508,6 @@
 
     buildShells();
 
-    const camObserver = scene.onBeforeRenderObservable.add(() => {
-      const cam = scene.activeCamera;
-      for (const mt of group.materials) {
-        if (cam) mt.setVector3('uCamPos', cam.globalPosition);
-        if (hasSkin && source.skeleton) {
-          source.skeleton.prepare();
-          if (source.skeleton.isUsingTextureForMatrices && source.skeleton._transformMatrixTexture) {
-            mt.setTexture('boneSampler', source.skeleton._transformMatrixTexture);
-            mt.setFloat('boneTextureWidth', source.skeleton._transformMatrixTexture.getSize().width);
-          } else {
-            mt.setMatrices('mBones', source.skeleton.getTransformMatrices(source));
-          }
-        }
-      }
-    });
-
     return {
       params,
       patternSpace,
@@ -325,29 +515,46 @@
       get meshes() { return group.meshes; },
       get drawCalls() { return 1 + group.meshes.length; },
       setParam(name, value) {
+        if (disposed) return;
+        if (paramValuesEqual(params[name], value)) return;
         params[name] = value;
         if (name === 'fuzz' || name === 'shells') {
           params.shells = mobile ? 0 : Math.max(0, Math.min(DESKTOP_SHELL_LAYERS_MAX, Math.round(params.shells)));
           buildShells();
           return;
         }
-        group.materials.forEach((mt, idx) =>
-          applyUniforms(mt, idx === group.materials.length - 1 && params.fuzz > 0 ? 1 : 0));
+        if (name === 'rootColor' && baseEntry) {
+          const nextBase = acquireBaseMaterial(B, scene, runtime, origMaterial, params.rootColor);
+          if (nextBase && !source.isDisposed() && source.material === baseEntry.material) {
+            source.material = nextBase.material;
+          }
+          releaseBaseMaterial(runtime, baseEntry);
+          baseEntry = nextBase;
+        }
+        syncPooledShaderMaterials();
       },
       setShellCount(n) {
-        params.shells = mobile ? 0 : Math.max(0, Math.min(DESKTOP_SHELL_LAYERS_MAX, Math.round(n)));
+        if (disposed) return;
+        const clamped = mobile ? 0 : Math.max(0, Math.min(DESKTOP_SHELL_LAYERS_MAX, Math.round(n)));
+        if (params.shells === clamped) return;
+        params.shells = clamped;
         buildShells();
       },
       dispose() {
-        if (disposed) return; disposed = true;
-        scene.onBeforeRenderObservable.remove(camObserver);
+        if (disposed) return;
+        disposed = true;
         for (const m of group.meshes) m.dispose(false, false);
-        for (const mt of group.materials) mt.dispose();
-        if (baseMaterial) {
-          if (!source.isDisposed() && source.material === baseMaterial) {
+        for (const entry of group.entries) releaseShellMaterial(entry);
+        group.meshes.length = 0;
+        group.materials.length = 0;
+        group.entries.length = 0;
+        group.layers.length = 0;
+        if (baseEntry) {
+          if (!source.isDisposed() && source.material === baseEntry.material) {
             source.material = origMaterial;
           }
-          baseMaterial.dispose();
+          releaseBaseMaterial(runtime, baseEntry);
+          baseEntry = null;
         }
       }
     };
