@@ -11,7 +11,6 @@ import AFPresets from '../telegram-miniapp/presets.js';
 import AFRecord from '../telegram-miniapp/record.js';
 import AFPBRStudio from '../telegram-miniapp/pbr_studio.js';
 import AFAvatarPipeline from '../telegram-miniapp/avatar_pipeline.js';
-import AFStudioPBR from '../library/materials/studio_pbr.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '../..');
@@ -598,7 +597,7 @@ async function runStudioHtmlFinishTest(htmlRelPath) {
   let buildAvatarCalls = 0;
 
   const context = {
-    BABYLON, AFShareCode, AFVocabulary, AFPresets, AFRecord, AFSculpt, AFPBRStudio, AFStudioPBR, AFAvatarPipeline,
+    BABYLON, AFShareCode, AFVocabulary, AFPresets, AFRecord, AFSculpt, AFPBRStudio, AFAvatarPipeline,
     URL: URLMock, Blob: MockBlob,
     fetch: async (url) => ({
       ok: true, status: 200,

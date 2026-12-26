@@ -28,6 +28,88 @@ const BONE_HIERARCHY = [
 ];
 const BONE_INDEX_MAP = Object.fromEntries(BONE_HIERARCHY.map((b, i) => [b.name, i]));
 
+function evaluateMeshMetrics(sculpt, mesh) {
+  if (!mesh || !mesh.metadata || !mesh.metadata.sculptCache) return null;
+  const cache = mesh.metadata.sculptCache;
+  const pos = mesh.getVerticesData(BABYLON.VertexBuffer.PositionKind);
+  const numVerts = cache.numVerts;
+  const eyeFloors = sculpt.getEyeFloors();
+
+  // 1. Bilateral X-symmetry max residual
+  let maxSymErr = 0;
+  let symSamples = 0;
+  for (let v = 0; v < numVerts; v++) {
+    if (cache.sideSign[v] === 0) {
+      const midErr = Math.abs(pos[v * 3]);
+      if (midErr > maxSymErr) maxSymErr = midErr;
+      symSamples++;
+      continue;
+    }
+    const m = cache.mirrorIndex[v];
+    if (m > v) {
+      const dx = pos[v * 3] + pos[m * 3];
+      const dy = pos[v * 3 + 1] - pos[m * 3 + 1];
+      const dz = pos[v * 3 + 2] - pos[m * 3 + 2];
+      const err = Math.sqrt(dx * dx + dy * dy + dz * dz);
+      if (err > maxSymErr) maxSymErr = err;
+      symSamples++;
+    }
+  }
+
+  // 2. Min eyeIris ellipsoid_ratio & skull floor violations
+  let minEyeRatio = Infinity;
+  let skullViolations = 0;
+  for (let iv = 0; iv < numVerts; iv++) {
+    const k = iv * 3;
+    const px = pos[k], py = pos[k + 1], pz = pos[k + 2];
+    for (let e = 0; e < eyeFloors.length; e++) {
+      const er = AFSculpt.computeEyeEllipsoidRatio(px, py, pz, eyeFloors[e]);
+      if (er < minEyeRatio) minEyeRatio = er;
+    }
+    const dispN = (px - cache.basePositions[k]) * cache.baseNormals[k] +
+      (py - cache.basePositions[k + 1]) * cache.baseNormals[k + 1] +
+      (pz - cache.basePositions[k + 2]) * cache.baseNormals[k + 2];
+    if (dispN < -cache.skullThickness[iv] - 1e-5) skullViolations++;
+  }
+
+  // 3. +X seam continuity (check interior boundary edges not on open caps)
+  const edgeUseCount = new Map();
+  const idx = cache.indices;
+  for (let q = 0; q < idx.length; q += 3) {
+    const tri = [idx[q], idx[q + 1], idx[q + 2]];
+    for (let te = 0; te < 3; te++) {
+      const a = tri[te], b = tri[(te + 1) % 3];
+      const lo = a < b ? a : b, hi = a < b ? b : a;
+      const key = lo + ':' + hi;
+      edgeUseCount.set(key, (edgeUseCount.get(key) || 0) + 1);
+    }
+  }
+  let interiorOpenEdges = 0;
+  if (mesh.metadata.weldedLoft) {
+    const rL = mesh.metadata.ringLen;
+    edgeUseCount.forEach((cnt, key) => {
+      if (cnt === 1) {
+        const parts = key.split(':');
+        const rA = Math.floor(parseInt(parts[0], 10) / rL);
+        const rB = Math.floor(parseInt(parts[1], 10) / rL);
+        if (rA !== rB) interiorOpenEdges++;
+      }
+    });
+  }
+
+  return {
+    mesh: mesh.name,
+    vertices: numVerts,
+    triangles: (idx.length / 3) | 0,
+    maxSymmetryErrorMm: maxSymErr * 1000,
+    symmetryPairsChecked: symSamples,
+    minEyeEllipsoidRatio: minEyeRatio === Infinity ? null : minEyeRatio,
+    skullFloorViolations: skullViolations,
+    longitudinalOpenSeamEdges: interiorOpenEdges,
+    plusXSeamGapMm: interiorOpenEdges === 0 ? 0.0 : null,
+  };
+}
+
 function createTestRigHarness(headId = 'head_wolf', customState = {}) {
   const engine = new BABYLON.NullEngine();
   const scene = new BABYLON.Scene(engine);
@@ -410,7 +492,7 @@ const summary = {};
     h.sculpt.applyBrushTick({ pickedMesh: head, pickedPoint: seamPt }, { space: 'bind' });
   }
 
-  const loftMetrics = h.sculpt.evaluateMeshMetrics(head);
+  const loftMetrics = evaluateMeshMetrics(h.sculpt, head);
   assert.equal(loftMetrics.longitudinalOpenSeamEdges, 0, '0 open longitudinal seam edges');
   assert.equal(loftMetrics.plusXSeamGapMm, 0.0, '0.0 mm +X seam separation');
   assert.ok(loftMetrics.maxSymmetryErrorMm < 0.005, `Symmetry residual ${loftMetrics.maxSymmetryErrorMm} mm >= 0.005 mm`);
@@ -588,7 +670,7 @@ const summary = {};
 
   const afterPos = head.getVerticesData(BABYLON.VertexBuffer.PositionKind);
   const afterMinEdge = minFootprintEdgeLength(afterPos, curPt, 0.12);
-  const grabMetrics = h.sculpt.evaluateMeshMetrics(head);
+  const grabMetrics = evaluateMeshMetrics(h.sculpt, head);
 
   assert.ok(grabMetrics.maxSymmetryErrorMm < 0.005, `10-tick grab symmetry error ${grabMetrics.maxSymmetryErrorMm} mm must be < 0.005 mm`);
   assert.ok(afterMinEdge / initialMinEdge > 0.70, `Grab must translate cleanly without radial pinch collapse (ratio=${afterMinEdge / initialMinEdge})`);
@@ -641,7 +723,7 @@ const summary = {};
     const eyes = h.sculpt.getEyeFloors();
     assert.equal(eyes.length, 2, `${headId} must register 2 orbital eye floor ellipsoids`);
 
-    const initMetrics = h.sculpt.evaluateMeshMetrics(primaryMesh);
+    const initMetrics = evaluateMeshMetrics(h.sculpt, primaryMesh);
     assert.ok(initMetrics.minEyeEllipsoidRatio >= 1.05, `${headId} initial eye ellipsoid_ratio (${initMetrics.minEyeEllipsoidRatio}) < 1.05`);
 
     // Target orbital rim directly over right eyeIris
@@ -655,7 +737,7 @@ const summary = {};
         { space: 'bind', tool: 'deflate', radius: 0.10, strength: 0.35 }
       );
     }
-    const afterDeflate = h.sculpt.evaluateMeshMetrics(primaryMesh);
+    const afterDeflate = evaluateMeshMetrics(h.sculpt, primaryMesh);
     assert.ok(afterDeflate.minEyeEllipsoidRatio >= 1.05, `${headId} 20-tick deflate breached eyeIris: ratio=${afterDeflate.minEyeEllipsoidRatio}`);
     assert.equal(afterDeflate.skullFloorViolations, 0, `${headId} 20-tick deflate breached skull floor`);
 
@@ -667,7 +749,7 @@ const summary = {};
         { space: 'bind', tool: 'scrape', radius: 0.10, strength: 0.35 }
       );
     }
-    const afterScrape = h.sculpt.evaluateMeshMetrics(primaryMesh);
+    const afterScrape = evaluateMeshMetrics(h.sculpt, primaryMesh);
     assert.ok(afterScrape.minEyeEllipsoidRatio >= 1.05, `${headId} 20-tick scrape breached eyeIris: ratio=${afterScrape.minEyeEllipsoidRatio}`);
     assert.equal(afterScrape.skullFloorViolations, 0, `${headId} 20-tick scrape breached skull floor`);
 
@@ -1254,6 +1336,236 @@ const summary = {};
     };
     bigMesh.dispose();
   }
+
+  scene.dispose();
+  engine.dispose();
+}
+
+// ----------------------------------------------------------------------------
+// 9. Authored GLB head_v5__* matchers, eye floors, no-weld, replay & undo
+// ----------------------------------------------------------------------------
+{
+  // 9a. Mesh matchers for authored head_v5__* and legacy procedural submeshes
+  for (const eyeName of ['head_v5__Eyeball_L', 'head_v5__Eyeball_R', 'head_v5__Iris_L', 'head_v5__Iris_R', 'eyeIris_L', 'protoEye_1']) {
+    assert.equal(AFSculpt.isEyeFloorMesh(eyeName), true, `${eyeName} must match isEyeFloorMesh`);
+    assert.equal(AFSculpt.isProtectedHeadSubmesh(eyeName), true, `${eyeName} must match isProtectedHeadSubmesh`);
+    assert.equal(AFSculpt.isSculptableFacialMesh(eyeName, 'Head'), false, `${eyeName} must not be sculptable`);
+  }
+  for (const protName of ['head_v5__Eyelid_L', 'head_v5__Eyelid_R', 'head_v5__LidMargin_L', 'head_v5__LidMargin_R', 'head_v5__Pupil_L', 'head_v5__Pupil_R', 'head_v5__TeethLower', 'head_v5__TeethUpper']) {
+    assert.equal(AFSculpt.isEyeFloorMesh(protName), false, `${protName} must not be an eye floor`);
+    assert.equal(AFSculpt.isProtectedHeadSubmesh(protName), true, `${protName} must be protected`);
+    assert.equal(AFSculpt.isSculptableFacialMesh(protName, 'Head'), false, `${protName} must not be sculptable`);
+  }
+  for (const nonSculpt of ['head_v5__Ear_L', 'head_v5__Ear_R', 'head_v5__NeckSocket', 'head_v5__Throat', 'head_v5__Tongue', 'head_v5__NeckCollarSeam']) {
+    assert.equal(AFSculpt.isSculptableFacialMesh(nonSculpt, 'Head'), false, `${nonSculpt} must not be sculptable`);
+    assert.equal(AFSculpt.isSculptableFacialMesh(nonSculpt, 'Jaw'), false, `${nonSculpt} must not be sculptable on Jaw`);
+  }
+  assert.equal(AFSculpt.isSculptableFacialMesh('head_v5__TissueHead', 'Head'), true);
+  assert.equal(AFSculpt.isSculptableFacialMesh('head_v5__Jaw', 'Jaw'), true);
+  assert.equal(AFSculpt.isSculptableFacialMesh('head_v5__NoseLeather', 'Head'), true);
+  assert.equal(AFSculpt.isSculptableFacialMesh('head_v5__TissueHead', 'Spine1'), false);
+
+  // 9b. Authored GLB pack registration: no welding, CCW normals, 4 eye floors, raycast, 10 brushes, replay & undo
+  const engine = new BABYLON.NullEngine();
+  const scene = new BABYLON.Scene(engine);
+  const camera = new BABYLON.ArcRotateCamera('camGlb', Math.PI / 2, Math.PI / 2.2, 1.2, new BABYLON.Vector3(0, 1.49, 0.12), scene);
+  const state = AFSculpt.ensureSculptState({
+    activeSpecies: 'wolf',
+    equipped: { head: 'head_wolf' },
+    symmetry: true,
+    morphs: { height: 1.05 },
+  });
+  const rigNodes = {};
+  for (const def of BONE_HIERARCHY) {
+    const node = new BABYLON.TransformNode(def.name, scene);
+    if (def.parent && rigNodes[def.parent]) node.parent = rigNodes[def.parent];
+    node.position = new BABYLON.Vector3(def.pos[0], def.pos[1], def.pos[2]);
+    rigNodes[def.name] = node;
+  }
+
+  let avatarMeshes = [];
+  const sculpt = AFSculpt.createStudioController({
+    BABYLON,
+    state,
+    getScene: () => scene,
+    getCamera: () => camera,
+    getCanvas: () => null,
+    getMeshes: () => avatarMeshes,
+    getRigNodes: () => rigNodes,
+    boneHierarchy: BONE_HIERARCHY,
+  });
+  sculpt.captureBindPoseMatrices();
+
+  // Helper to build a CCW-wound authored GLB-style sphere with duplicate UV-seam vertices
+  function buildAuthoredCcwSphere(name, cx, cy, cz, rx, ry, rz, boneName) {
+    const m = BABYLON.MeshBuilder.CreateSphere(name, { diameterX: rx * 2, diameterY: ry * 2, diameterZ: rz * 2, segments: 12 }, scene);
+    const pos = m.getVerticesData(BABYLON.VertexBuffer.PositionKind);
+    const nrm = m.getVerticesData(BABYLON.VertexBuffer.NormalKind);
+    const idx = m.getIndices();
+    const movedPos = new Float32Array(pos.length);
+    for (let i = 0; i < pos.length; i += 3) {
+      movedPos[i] = pos[i] + cx;
+      movedPos[i + 1] = pos[i + 1] + cy;
+      movedPos[i + 2] = pos[i + 2] + cz;
+    }
+    // Flip triangle winding to right-handed CCW while keeping outward normals (matches glTF/GLB import)
+    const ccwIdx = new Uint32Array(idx.length);
+    for (let t = 0; t < idx.length; t += 3) {
+      ccwIdx[t] = idx[t];
+      ccwIdx[t + 1] = idx[t + 2];
+      ccwIdx[t + 2] = idx[t + 1];
+    }
+    m.setVerticesData(BABYLON.VertexBuffer.PositionKind, movedPos, true);
+    m.setVerticesData(BABYLON.VertexBuffer.NormalKind, new Float32Array(nrm), true);
+    m.setIndices(ccwIdx);
+    m.overrideMaterialSideOrientation = BABYLON.Material.CounterClockWiseSideOrientation;
+    const nv = movedPos.length / 3;
+    const bIdx = BONE_INDEX_MAP[boneName] || 0;
+    const mi = new Float32Array(nv * 4);
+    const mw = new Float32Array(nv * 4);
+    for (let v = 0; v < nv; v++) { mi[v * 4] = bIdx; mw[v * 4] = 1.0; }
+    m.metadata = { authoredPack: true, boneName, matricesIndices: mi, matricesWeights: mw };
+    return m;
+  }
+
+  function buildAuthoredHeadScene() {
+    avatarMeshes.forEach(m => m.dispose());
+    avatarMeshes = [];
+    sculpt.beginHeadRebuild();
+
+    const tissue = buildAuthoredCcwSphere('head_v5__TissueHead', 0, 1.50, 0.08, 0.066, 0.075, 0.11, 'Head');
+    const jaw = buildAuthoredCcwSphere('head_v5__Jaw', 0, 1.43, 0.10, 0.055, 0.04, 0.09, 'Jaw');
+    const nose = buildAuthoredCcwSphere('head_v5__NoseLeather', 0, 1.46, 0.20, 0.011, 0.009, 0.008, 'Head');
+    const eyeSpecs = [
+      ['head_v5__Eyeball_L', 0.032, 1.50, 0.11, 0.018, 0.018, 0.018],
+      ['head_v5__Eyeball_R', -0.032, 1.50, 0.11, 0.018, 0.018, 0.018],
+      ['head_v5__Iris_L', 0.044, 1.505, 0.12, 0.007, 0.008, 0.007],
+      ['head_v5__Iris_R', -0.044, 1.505, 0.12, 0.007, 0.008, 0.007],
+    ];
+    const origVertCounts = {
+      tissue: tissue.getTotalVertices(),
+      jaw: jaw.getTotalVertices(),
+      nose: nose.getTotalVertices(),
+    };
+    const origTissueIdx = Array.from(tissue.getIndices());
+
+    sculpt.registerPartOnAttach(tissue, 'Head', null);
+    sculpt.registerPartOnAttach(jaw, 'Jaw', null);
+    sculpt.registerPartOnAttach(nose, 'Head', null);
+    for (const [eName, ecx, ecy, ecz, erx, ery, erz] of eyeSpecs) {
+      const em = buildAuthoredCcwSphere(eName, ecx, ecy, ecz, erx, ery, erz, 'Head');
+      sculpt.registerPartOnAttach(em, 'Head', {
+        worldCenter: new BABYLON.Vector3(ecx, ecy, ecz),
+        rx: erx, ry: ery, rz: erz, rotY: 0,
+      });
+      avatarMeshes.push(em);
+    }
+    avatarMeshes.push(tissue, jaw, nose);
+    sculpt.finalizeHeadGeometry();
+
+    // Vertex count & index order must remain completely untouched (weldMeshVertices skipped)
+    assert.equal(tissue.getTotalVertices(), origVertCounts.tissue, 'authoredPack TissueHead vertex count must not change');
+    assert.equal(jaw.getTotalVertices(), origVertCounts.jaw, 'authoredPack Jaw vertex count must not change');
+    assert.equal(nose.getTotalVertices(), origVertCounts.nose, 'authoredPack NoseLeather vertex count must not change');
+    assert.deepEqual(Array.from(tissue.getIndices()), origTissueIdx, 'authoredPack index order must stay intact');
+    return { tissue, jaw, nose };
+  }
+
+  let built = buildAuthoredHeadScene();
+  assert.equal(sculpt.getEyeFloors().length, 4, 'All 4 GLB eye submeshes must register as eyeFloors');
+  assert.equal(built.tissue.metadata.sculptCache.normalSign, -1, 'CCW GLB mesh must detect normalSign = -1');
+
+  // Raycast hits on all 3 sculptable GLB meshes
+  for (const m of [built.tissue, built.jaw, built.nose]) {
+    [built.tissue, built.jaw, built.nose].forEach(o => { o.isVisible = (o === m); });
+    const p = m.getVerticesData(BABYLON.VertexBuffer.PositionKind);
+    let maxZ = -Infinity, bx = 0, by = 0, bz = 0;
+    for (let i = 0; i < p.length; i += 3) {
+      if (p[i + 2] > maxZ) { maxZ = p[i + 2]; bx = p[i]; by = p[i + 1]; bz = p[i + 2]; }
+    }
+    const hit = sculpt.raycastPosedSculptMeshes(new BABYLON.Vector3(bx, by, bz + 0.4), new BABYLON.Vector3(0, 0, -1));
+    assert.ok(hit && hit.pickedMesh === m, `raycastPosedSculptMeshes must hit ${m.name}`);
+  }
+  [built.tissue, built.jaw, built.nose].forEach(o => { o.isVisible = true; });
+
+  // All 10 brushes deform head_v5__TissueHead while keeping eye floor >= 1.05, 0 skull violations, and bilateral symmetry
+  for (const toolDef of AFSculpt.TOOLS) {
+    sculpt.resetAllSculpt();
+    const before = new Float32Array(built.tissue.getVerticesData(BABYLON.VertexBuffer.PositionKind));
+    for (let k = 0; k < 4; k++) {
+      const opts = toolDef.id === 'grab'
+        ? { space: 'bind', tool: 'grab', radius: 0.045, strength: 0.45, dragDelta: new BABYLON.Vector3(0.004, 0.002, 0.003) }
+        : { space: 'bind', tool: toolDef.id, radius: 0.045, strength: 0.45 };
+      sculpt.applyBrushTick({ pickedMesh: built.tissue, pickedPoint: new BABYLON.Vector3(0.03, 1.50, 0.17) }, opts);
+    }
+    const after = built.tissue.getVerticesData(BABYLON.VertexBuffer.PositionKind);
+    if (toolDef.id === 'mask') {
+      const mSum = built.tissue.metadata.sculptCache.sculptMask.reduce((a, b) => a + b, 0);
+      assert.ok(mSum > 0, 'mask brush must paint .sculpt_mask on authored GLB mesh');
+    } else {
+      let maxD = 0;
+      for (let i = 0; i < before.length; i += 3) {
+        const d = Math.hypot(after[i] - before[i], after[i + 1] - before[i + 1], after[i + 2] - before[i + 2]);
+        if (d > maxD) maxD = d;
+      }
+      assert.ok(maxD > 1e-4, `brush ${toolDef.id} must deform authored GLB mesh`);
+    }
+    const met = evaluateMeshMetrics(sculpt, built.tissue);
+    assert.ok(met.minEyeEllipsoidRatio >= 1.05, `${toolDef.id} breached eye floor (${met.minEyeEllipsoidRatio})`);
+    assert.equal(met.skullFloorViolations, 0, `${toolDef.id} breached skull floor`);
+    assert.ok(met.maxSymmetryErrorMm < 0.005, `${toolDef.id} symmetry error ${met.maxSymmetryErrorMm} mm >= 0.005 mm`);
+  }
+
+  // 9c. Single replay path in finalizeHeadGeometry for Float32Array, dense Array, and sparse_v1 (both headPart:meshName and meshName keys) + post-rebuild undoStroke
+  sculpt.resetAllSculpt();
+  state.sculptUndo = [];
+  sculpt.pushUndo(built.tissue);
+  for (let k = 0; k < 5; k++) {
+    sculpt.applyBrushTick({ pickedMesh: built.tissue, pickedPoint: new BABYLON.Vector3(0.03, 1.50, 0.17) }, { space: 'bind', tool: 'inflate', radius: 0.045, strength: 0.5 });
+  }
+  const sculptedRef = new Float32Array(built.tissue.getVerticesData(BABYLON.VertexBuffer.PositionKind));
+  const savedF32 = new Float32Array(state.headSculpt['head_wolf:head_v5__TissueHead']);
+
+  // Replay Float32Array keyed by headPart:meshName & preserve sculptUndo
+  built = buildAuthoredHeadScene();
+  const replayedF32 = built.tissue.getVerticesData(BABYLON.VertexBuffer.PositionKind);
+  for (let i = 0; i < sculptedRef.length; i++) {
+    assert.ok(Math.abs(replayedF32[i] - sculptedRef[i]) < 1e-5, 'Float32Array replay mismatch');
+  }
+  assert.equal(state.sculptUndo.length, 1, 'sculptUndo preserved across rebuild');
+  assert.equal(sculpt.undoStroke(), true, 'undoStroke must succeed on rebuilt GLB mesh');
+  const afterUndo = built.tissue.getVerticesData(BABYLON.VertexBuffer.PositionKind);
+  const basePos = built.tissue.metadata.sculptCache.basePositions;
+  for (let i = 0; i < basePos.length; i++) {
+    assert.ok(Math.abs(afterUndo[i] - basePos[i]) < 1e-5, 'undoStroke must restore base positions after rebuild');
+  }
+
+  // Replay sparse_v1 keyed by legacy meshName
+  state.headSculpt = { head_v5__TissueHead: AFSculpt.serializeMeshOffsets(savedF32) };
+  state.headSculptTiers = { high: {}, base: {} };
+  built = buildAuthoredHeadScene();
+  const replayedSparse = built.tissue.getVerticesData(BABYLON.VertexBuffer.PositionKind);
+  let maxSparseDiff = 0;
+  for (let i = 0; i < sculptedRef.length; i++) {
+    const d = Math.abs(replayedSparse[i] - sculptedRef[i]);
+    if (d > maxSparseDiff) maxSparseDiff = d;
+  }
+  assert.ok(maxSparseDiff < 1e-4, `sparse_v1 legacy-key replay diff ${maxSparseDiff} too high`);
+
+  // Replay dense Array keyed by legacy meshName
+  state.headSculpt = { head_v5__TissueHead: Array.from(savedF32) };
+  state.headSculptTiers = { high: {}, base: {} };
+  built = buildAuthoredHeadScene();
+  const replayedDense = built.tissue.getVerticesData(BABYLON.VertexBuffer.PositionKind);
+  for (let i = 0; i < sculptedRef.length; i++) {
+    assert.ok(Math.abs(replayedDense[i] - sculptedRef[i]) < 1e-5, 'dense Array legacy-key replay mismatch');
+  }
+
+  summary.authoredGlbHeadV5 = {
+    eyeFloorsRegistered: sculpt.getEyeFloors().length,
+    normalSign: built.tissue.metadata.sculptCache.normalSign,
+    sparseReplayMaxDiffMm: Number((maxSparseDiff * 1000).toFixed(4)),
+  };
 
   scene.dispose();
   engine.dispose();

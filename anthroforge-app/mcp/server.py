@@ -11,7 +11,6 @@ working tools to connected agents and hides unimplemented blueprint stubs.
 from __future__ import annotations
 
 import json
-import struct
 import sys
 from pathlib import Path
 from typing import Any, TextIO
@@ -25,6 +24,7 @@ from core.errors import (
     SchemaError,
     ValidationError,
 )
+from core.glb_io import read_glb_json
 
 MCP_PROTOCOL_VERSION = "2024-11-05"
 SERVER_INFO = {"name": "anthroforge-mcp", "version": "0.1.0"}
@@ -731,15 +731,8 @@ def _validate_character(arguments: dict[str, Any]) -> dict[str, Any]:
 def _glb_is_rigged(glb_path: Path) -> bool:
     """Return True if *glb_path* is a GLB containing at least one glTF skin."""
     try:
-        with glb_path.open("rb") as fh:
-            header = fh.read(20)
-            if len(header) < 20:
-                return False
-            magic, _ver, _total, chunk_len, chunk_type = struct.unpack("<4sIII4s", header)
-            if magic != b"glTF" or chunk_type != b"JSON":
-                return False
-            gltf = json.loads(fh.read(chunk_len).decode("utf-8"))
-    except (OSError, struct.error, ValueError):
+        gltf = read_glb_json(glb_path)
+    except (OSError, GeometryError):
         return False
     extras = (gltf.get("asset") or {}).get("extras") or {}
     if "rigged" in extras:
