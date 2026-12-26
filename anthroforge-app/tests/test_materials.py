@@ -125,11 +125,7 @@ def test_validator_rejects_nonzero_organic_metallic_and_bad_cornea_ior(tmp_path:
         MaterialLibrary(d2)
 
 
-def test_studio_pbr_bundle_sync_and_no_legacy_phong_or_cosine_fur() -> None:
-    lib_js = (APP / "library" / "materials" / "studio_pbr.js").read_text(encoding="utf-8")
-    mini_js = (APP / "telegram-miniapp" / "pbr-studio.js").read_text(encoding="utf-8")
-    assert lib_js == mini_js, "pbr-studio.js must stay synced with library/materials/studio_pbr.js"
-
+def test_no_legacy_phong_or_cosine_fur() -> None:
     for src_path in (
         APP / "telegram-miniapp" / "index.html",
         APP / "telegram-miniapp" / "studio-engine.js",

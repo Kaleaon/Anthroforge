@@ -62,16 +62,23 @@
   }
 
   function isEyeFloorMesh(meshName) {
-    return typeof meshName === 'string' && /^(eyeIris_|protoEye_)/i.test(meshName);
+    return typeof meshName === 'string' &&
+      (/^(eyeIris_|protoEye_)/i.test(meshName) ||
+       /^head_v5__(Eyeball|Iris)_[LR]$/i.test(meshName));
   }
 
   function isProtectedHeadSubmesh(meshName) {
-    return typeof meshName === 'string' && /(eyeIris|eyeCornea|eyeLid|eyePupil|protoEye|lowerFang|fang|tooth|teeth|mouthTube)/i.test(meshName);
+    return typeof meshName === 'string' &&
+      (/(eyeIris|eyeCornea|eyeLid|eyePupil|protoEye|lowerFang|fang|tooth|teeth|mouthTube)/i.test(meshName) ||
+       /^head_v5__(Eyeball|Iris|Eyelid|LidMargin|Pupil|TeethLower|TeethUpper)/i.test(meshName));
   }
 
   function isSculptableFacialMesh(meshName, boneName) {
     if (boneName !== 'Head' && boneName !== 'Jaw') return false;
     if (!meshName || isProtectedHeadSubmesh(meshName)) return false;
+    if (/^head_v5__/i.test(meshName)) {
+      return /^head_v5__(TissueHead|Jaw|NoseLeather)$/i.test(meshName);
+    }
     return /^(headSnoutLoft|mandibleLoft|rhinarium|beakHook|protoVisorLoft|protoCowlLoft|protoCheek_)/i.test(meshName) ||
       /head|snout|muzzle|mandible|jaw|rhinarium|beak|visor|cowl|cheek/i.test(meshName);
   }
@@ -80,7 +87,8 @@
   // Fast zero-allocation normal computation & mesh topology helpers
   // --------------------------------------------------------------------------
 
-  function computeNormalsInto(positions, indices, outNormals) {
+  function computeNormalsInto(positions, indices, outNormals, normalSign) {
+    var sgn = (normalSign === -1) ? -1 : 1;
     outNormals.fill(0);
     var triCount = indices.length;
     for (var t = 0; t < triCount; t += 3) {
@@ -94,11 +102,10 @@
       var e2y = positions[i2 + 1] - positions[i0 + 1];
       var e2z = positions[i2 + 2] - positions[i0 + 2];
       // Left-handed Babylon.js convention matches (p1-p2) x (p3-p2) == -(e1 x e2);
-      // sign is verified against outward centroids during loft creation and matched
-      // consistently for all subsequent sculpt updates.
-      var nx = -(e1y * e2z - e1z * e2y);
-      var ny = -(e1z * e2x - e1x * e2z);
-      var nz = -(e1x * e2y - e1y * e2x);
+      // right-handed CCW authored GLB meshes pass normalSign = -1 for outward normals.
+      var nx = -sgn * (e1y * e2z - e1z * e2y);
+      var ny = -sgn * (e1z * e2x - e1x * e2z);
+      var nz = -sgn * (e1x * e2y - e1y * e2x);
       outNormals[i0] += nx; outNormals[i0 + 1] += ny; outNormals[i0 + 2] += nz;
       outNormals[i1] += nx; outNormals[i1 + 1] += ny; outNormals[i1 + 2] += nz;
       outNormals[i2] += nx; outNormals[i2 + 1] += ny; outNormals[i2 + 2] += nz;
@@ -707,9 +714,9 @@
 
   function computeRegionalSkullThickness(meshName, px, py, pz, headOrigin, heightScale) {
     var h = heightScale > 0 ? heightScale : 1.0;
-    if (/rhinarium/i.test(meshName)) return 0.006 * h;
+    if (/rhinarium|NoseLeather/i.test(meshName)) return 0.006 * h;
     if (/beakHook/i.test(meshName)) return 0.005 * h;
-    if (/mandibleLoft/i.test(meshName)) return 0.009 * h;
+    if (/mandibleLoft|^head_v5__Jaw$/i.test(meshName)) return 0.009 * h;
     if (/proto/i.test(meshName)) return 0.007 * h;
 
     var yRel = (py - headOrigin.y) / h;
@@ -743,54 +750,129 @@
     var numVerts = (positions.length / 3) | 0;
     var eyes = eyeFloors || [];
 
-    // Seat unsculpted headSnoutLoft orbital vertices cleanly outside eyeIris spheres
+    // Seat unsculpted headSnoutLoft / head_v5__TissueHead orbital vertices cleanly outside eye ellipsoids
     var seated = false;
-    if (/^headSnoutLoft$/i.test(mesh.name) && eyes.length > 0) {
+    if (/^(headSnoutLoft|head_v5__TissueHead)$/i.test(mesh.name) && eyes.length > 0) {
       for (var v = 0; v < numVerts; v++) {
         var vk = v * 3;
-        for (var e = 0; e < eyes.length; e++) {
-          if (clampPointOutsideEye(positions, vk, eyes[e], EYE_SOCKET_SEAT_RATIO, true)) {
-            seated = true;
+        for (var seatPass = 0; seatPass < 4; seatPass++) {
+          var passChanged = false;
+          for (var e = 0; e < eyes.length; e++) {
+            if (clampPointOutsideEye(positions, vk, eyes[e], EYE_SOCKET_SEAT_RATIO, seatPass === 0)) {
+              seated = true;
+              passChanged = true;
+            }
           }
+          if (!passChanged) break;
         }
       }
     }
 
     // Normalize initial bilateral symmetry across mirror pairs on centered facial meshes
-    var preMirror = buildBilateralMirrorMap(positions, seated ? 0.02 : 5e-4);
+    var isAuthoredPack = !!(mesh.metadata && mesh.metadata.authoredPack);
+    var mirrorTol = isAuthoredPack ? 5e-4 : (seated ? 0.02 : 5e-4);
+    var preMirror = buildBilateralMirrorMap(positions, mirrorTol);
     var symAdjusted = seated;
-    for (var sv = 0; sv < numVerts; sv++) {
-      var mv = preMirror.mirrorIndex[sv];
-      if (mv > sv) {
-        var ax = 0.5 * (Math.abs(positions[sv * 3]) + Math.abs(positions[mv * 3]));
-        var ay = 0.5 * (positions[sv * 3 + 1] + positions[mv * 3 + 1]);
-        var az = 0.5 * (positions[sv * 3 + 2] + positions[mv * 3 + 2]);
-        var sxNew = (positions[sv * 3] >= 0 ? 1 : -1) * ax;
-        var mxNew = (positions[mv * 3] >= 0 ? 1 : -1) * ax;
-        if (positions[sv * 3] !== sxNew || positions[mv * 3] !== mxNew ||
-            positions[sv * 3 + 1] !== ay || positions[mv * 3 + 1] !== ay ||
-            positions[sv * 3 + 2] !== az || positions[mv * 3 + 2] !== az) {
-          positions[sv * 3] = sxNew; positions[mv * 3] = mxNew;
-          positions[sv * 3 + 1] = ay; positions[mv * 3 + 1] = ay;
-          positions[sv * 3 + 2] = az; positions[mv * 3 + 2] = az;
+    function sanitizeMirrorMap(mirrorMap) {
+      for (var bv = 0; bv < numVerts; bv++) {
+        var bm = mirrorMap.mirrorIndex[bv];
+        if (bm >= 0 && bm !== bv) {
+          if (mirrorMap.mirrorIndex[bm] !== bv || mirrorMap.sideSign[bv] * mirrorMap.sideSign[bm] >= 0) {
+            mirrorMap.mirrorIndex[bv] = -1;
+          }
+        }
+      }
+      return mirrorMap;
+    }
+    function normalizeSymmetryPairs(mirrorMap) {
+      for (var sv = 0; sv < numVerts; sv++) {
+        var mv = mirrorMap.mirrorIndex[sv];
+        if (mv > sv) {
+          var ax = 0.5 * (Math.abs(positions[sv * 3]) + Math.abs(positions[mv * 3]));
+          var ay = 0.5 * (positions[sv * 3 + 1] + positions[mv * 3 + 1]);
+          var az = 0.5 * (positions[sv * 3 + 2] + positions[mv * 3 + 2]);
+          var sxNew = (positions[sv * 3] >= 0 ? 1 : -1) * ax;
+          var mxNew = (positions[mv * 3] >= 0 ? 1 : -1) * ax;
+          if (positions[sv * 3] !== sxNew || positions[mv * 3] !== mxNew ||
+              positions[sv * 3 + 1] !== ay || positions[mv * 3 + 1] !== ay ||
+              positions[sv * 3 + 2] !== az || positions[mv * 3 + 2] !== az) {
+            positions[sv * 3] = sxNew; positions[mv * 3] = mxNew;
+            positions[sv * 3 + 1] = ay; positions[mv * 3 + 1] = ay;
+            positions[sv * 3 + 2] = az; positions[mv * 3 + 2] = az;
+            symAdjusted = true;
+          }
+        } else if (mirrorMap.sideSign[sv] === 0 && positions[sv * 3] !== 0) {
+          positions[sv * 3] = 0;
           symAdjusted = true;
         }
-      } else if (preMirror.sideSign[sv] === 0 && positions[sv * 3] !== 0) {
-        positions[sv * 3] = 0;
-        symAdjusted = true;
       }
+    }
+    sanitizeMirrorMap(preMirror);
+    normalizeSymmetryPairs(preMirror);
+    var sym = symAdjusted ? sanitizeMirrorMap(buildBilateralMirrorMap(positions, 5e-4)) : preMirror;
+    if (sym !== preMirror) {
+      normalizeSymmetryPairs(sym);
+    }
+    if (seated && eyes.length > 0) {
+      for (var ev2 = 0; ev2 < numVerts; ev2++) {
+        var evk = ev2 * 3;
+        for (var sp2 = 0; sp2 < 4; sp2++) {
+          var pc2 = false;
+          for (var e2 = 0; e2 < eyes.length; e2++) {
+            if (clampPointOutsideEye(positions, evk, eyes[e2], EYE_SOCKET_SEAT_RATIO, false)) {
+              pc2 = true;
+            }
+          }
+          if (!pc2) break;
+        }
+      }
+      normalizeSymmetryPairs(sym);
     }
     if (symAdjusted) {
       mesh.updateVerticesData(BABYLON.VertexBuffer.PositionKind, positions, true);
     }
 
+    var normalSign = 1;
+    var existingNormals = mesh.getVerticesData(BABYLON.VertexBuffer.NormalKind);
     var baseNormals = new Float32Array(numVerts * 3);
-    computeNormalsInto(positions, indices, baseNormals);
+    computeNormalsInto(positions, indices, baseNormals, 1);
+    if (existingNormals && existingNormals.length === baseNormals.length) {
+      var alignDot = 0;
+      for (var ni = 0; ni < baseNormals.length; ni++) {
+        alignDot += baseNormals[ni] * existingNormals[ni];
+      }
+      if (alignDot < 0) {
+        normalSign = -1;
+        for (var fi = 0; fi < baseNormals.length; fi++) baseNormals[fi] = -baseNormals[fi];
+      }
+    }
+    // Symmetrize baseNormals across mirror pairs so skull-floor clamps preserve exact bilateral symmetry
+    for (var nv = 0; nv < numVerts; nv++) {
+      var nm = sym.mirrorIndex[nv];
+      if (nm > nv) {
+        var nk = nv * 3, mk2 = nm * 3;
+        var anx = 0.5 * (baseNormals[nk] - baseNormals[mk2]);
+        var any = 0.5 * (baseNormals[nk + 1] + baseNormals[mk2 + 1]);
+        var anz = 0.5 * (baseNormals[nk + 2] + baseNormals[mk2 + 2]);
+        var alen = Math.sqrt(anx * anx + any * any + anz * anz);
+        if (alen > 1e-12) {
+          anx /= alen; any /= alen; anz /= alen;
+          baseNormals[nk] = anx; baseNormals[nk + 1] = any; baseNormals[nk + 2] = anz;
+          baseNormals[mk2] = -anx; baseNormals[mk2 + 1] = any; baseNormals[mk2 + 2] = anz;
+        }
+      } else if (sym.sideSign[nv] === 0) {
+        var nk0 = nv * 3;
+        var ny0 = baseNormals[nk0 + 1], nz0 = baseNormals[nk0 + 2];
+        var len0 = Math.sqrt(ny0 * ny0 + nz0 * nz0);
+        if (len0 > 1e-12) {
+          baseNormals[nk0] = 0; baseNormals[nk0 + 1] = ny0 / len0; baseNormals[nk0 + 2] = nz0 / len0;
+        }
+      }
+    }
     mesh.updateVerticesData(BABYLON.VertexBuffer.NormalKind, baseNormals, true);
 
     var basePositions = new Float32Array(positions);
     var csr = buildUniqueNeighborsCSR(numVerts, indices);
-    var sym = symAdjusted ? buildBilateralMirrorMap(basePositions, 5e-4) : preMirror;
 
     // Compute cross-section axis centers & regional skull thickness per vertex
     var axisCenters = new Float32Array(numVerts * 3);
@@ -868,6 +950,7 @@
 
     var cache = {
       numVerts: numVerts,
+      normalSign: normalSign,
       indices: indices instanceof Uint32Array ? indices : new Uint32Array(indices),
       basePositions: basePositions,
       baseNormals: baseNormals,
@@ -927,10 +1010,16 @@
       }
     }
 
-    // 3. Orbital eyeIris ellipsoid shell floor (ellipsoid_ratio >= 1.05)
+    // 3. Orbital eyeIris / Eyeball / Iris ellipsoid shell floors (ellipsoid_ratio >= 1.05)
     if (eyeFloors && eyeFloors.length > 0) {
-      for (var e = 0; e < eyeFloors.length; e++) {
-        clampPointOutsideEye(positions, k, eyeFloors[e], EYE_FLOOR_CLAMP_RATIO, false);
+      for (var ePass = 0; ePass < 3; ePass++) {
+        var eyeMoved = false;
+        for (var e = 0; e < eyeFloors.length; e++) {
+          if (clampPointOutsideEye(positions, k, eyeFloors[e], EYE_FLOOR_CLAMP_RATIO, false)) {
+            eyeMoved = true;
+          }
+        }
+        if (!eyeMoved) break;
       }
     }
 
@@ -942,6 +1031,15 @@
       positions[k] = 0;
     } else if (sgn === 0 && enforceSymmetryMidline) {
       positions[k] = 0;
+    }
+
+    // 5. Re-verify analytic normal-offset skull floor after eye/midline adjustments
+    var dispNAfter = (positions[k] - bx) * nx + (positions[k + 1] - by) * ny + (positions[k + 2] - bz) * nz;
+    if (dispNAfter < -tau) {
+      var pushOut2 = -tau - dispNAfter;
+      positions[k] += nx * pushOut2;
+      positions[k + 1] += ny * pushOut2;
+      positions[k + 2] += nz * pushOut2;
     }
   }
 
@@ -956,7 +1054,7 @@
         continue;
       }
       var m = mirror[v];
-      if (m > v) {
+      if (m >= 0 && (m > v || (touchedMask && !touchedMask[m]))) {
         var vk = v * 3, mk = m * 3;
         var absX = 0.5 * (Math.abs(positions[vk]) + Math.abs(positions[mk]));
         var avgY = 0.5 * (positions[vk + 1] + positions[mk + 1]);
@@ -1552,15 +1650,16 @@
       mesh.metadata = mesh.metadata || {};
       if (isEyeFloorMesh(mesh.name) && preBakeInfo) {
         var hScale = (state.morphs && state.morphs.height > 0) ? state.morphs.height : 1.0;
+        var rScale = mesh.metadata.authoredPack ? 1.0 : hScale;
         var centerWorld = preBakeInfo.worldCenter;
         eyeFloors.push({
           name: mesh.name,
           cx: centerWorld.x,
           cy: centerWorld.y,
           cz: centerWorld.z,
-          rx: preBakeInfo.rx * hScale,
-          ry: preBakeInfo.ry * hScale,
-          rz: preBakeInfo.rz * hScale,
+          rx: preBakeInfo.rx * rScale,
+          ry: preBakeInfo.ry * rScale,
+          rz: preBakeInfo.rz * rScale,
           rotY: preBakeInfo.rotY || 0
         });
         var eyeVerts = (mesh.getTotalVertices && mesh.getTotalVertices()) || 0;
@@ -1584,7 +1683,7 @@
       }
 
       if (isSculptableFacialMesh(mesh.name, boneName)) {
-        if (!mesh.metadata.weldedLoft && !mesh.metadata.weldedPrimitive) {
+        if (!mesh.metadata.weldedLoft && !mesh.metadata.weldedPrimitive && !mesh.metadata.authoredPack) {
           weldMeshVertices(BABYLON, mesh, 1e-5);
         }
         mesh.metadata.sculptable = true;
@@ -1606,7 +1705,12 @@
 
       for (var i = 0; i < pendingFacialMeshes.length; i++) {
         var mesh = pendingFacialMeshes[i];
-        var cache = prepareSculptableMesh(BABYLON, mesh, eyeFloors, headOrigin, hScale);
+        var isAuthored = !!(mesh.metadata && mesh.metadata.authoredPack);
+        var meshScale = isAuthored ? 1.0 : hScale;
+        var meshHeadOrigin = (isAuthored && hScale > 0)
+          ? { x: headOrigin.x / hScale, y: headOrigin.y / hScale, z: headOrigin.z / hScale }
+          : headOrigin;
+        var cache = prepareSculptableMesh(BABYLON, mesh, eyeFloors, meshHeadOrigin, meshScale);
         if (!cache) continue;
 
         var sculptKey = getSculptKey(mesh.name);
@@ -1629,7 +1733,7 @@
           if (denseOffsets) {
             for (var k = 0; k < positions.length; k++) {
               if (denseOffsets[k] !== 0) {
-                positions[k] = cache.basePositions[k] + denseOffsets[k] * hScale;
+                positions[k] = cache.basePositions[k] + denseOffsets[k] * meshScale;
                 anyMoved = true;
               }
             }
@@ -1641,13 +1745,13 @@
             if (state.symmetry) reconcileMirrorSymmetry(positions, cache);
             if (!resolvedInfo.resampled) {
               for (var u = 0; u < positions.length; u++) {
-                denseOffsets[u] = (positions[u] - cache.basePositions[u]) / hScale;
+                denseOffsets[u] = (positions[u] - cache.basePositions[u]) / meshScale;
               }
               state.headSculpt[sculptKey] = denseOffsets;
               tiers[tier][sculptKey] = new Float32Array(denseOffsets);
             }
             mesh.updateVerticesData(BABYLON.VertexBuffer.PositionKind, positions, true);
-            computeNormalsInto(positions, cache.indices, cache.workNormals);
+            computeNormalsInto(positions, cache.indices, cache.workNormals, cache.normalSign);
             mesh.updateVerticesData(BABYLON.VertexBuffer.NormalKind, cache.workNormals, true);
           }
         }
@@ -1792,6 +1896,7 @@
         }
 
         if (mesh) {
+          var meshScale = (mesh.metadata && mesh.metadata.authoredPack) ? 1.0 : hScale;
           var cache = mesh.metadata && mesh.metadata.sculptCache;
           var pos = null;
           if (item.mesh === mesh && item.positions && (!cache || item.positions.length === cache.basePositions.length)) {
@@ -1802,7 +1907,7 @@
               var resolved = resolveSavedOffsetsForMesh(mesh, restoredOffsets, pos.length).offsets;
               if (resolved) {
                 for (var ri = 0; ri < pos.length; ri++) {
-                  pos[ri] += resolved[ri] * hScale;
+                  pos[ri] += resolved[ri] * meshScale;
                 }
               }
             }
@@ -1812,7 +1917,7 @@
           if (pos) {
             mesh.updateVerticesData(BABYLON.VertexBuffer.PositionKind, pos, true);
             if (cache) {
-              computeNormalsInto(pos, cache.indices, cache.workNormals);
+              computeNormalsInto(pos, cache.indices, cache.workNormals, cache.normalSign);
               mesh.updateVerticesData(BABYLON.VertexBuffer.NormalKind, cache.workNormals, true);
               if (item.mask && cache.sculptMask && item.mask.length === cache.sculptMask.length) {
                 cache.sculptMask.set(item.mask);
@@ -1863,7 +1968,7 @@
         var resetPos = new Float32Array(cache.basePositions);
         cache.sculptMask.fill(0);
         mesh.updateVerticesData(BABYLON.VertexBuffer.PositionKind, resetPos, true);
-        computeNormalsInto(resetPos, cache.indices, cache.workNormals);
+        computeNormalsInto(resetPos, cache.indices, cache.workNormals, cache.normalSign);
         mesh.updateVerticesData(BABYLON.VertexBuffer.NormalKind, cache.workNormals, true);
         refreshMeshMaskColors(mesh);
       });
@@ -2222,24 +2327,38 @@
 
       if (symmetry) {
         reconcileMirrorSymmetry(positions, cache, touched);
+        // Ensure both sides of every touched mirror pair are marked before reconciling & clamping
+        for (var tv = 0; tv < numVerts; tv++) {
+          if (touched[tv]) {
+            var tm = cache.mirrorIndex[tv];
+            if (tm >= 0) touched[tm] = 1;
+          }
+        }
+        reconcileMirrorSymmetry(positions, cache, touched);
         for (var fv = 0; fv < numVerts; fv++) {
           if (touched[fv]) {
             applyVertexFloorsAndGuardrails(positions, fv, cache, eyeFloors, true);
           }
         }
         reconcileMirrorSymmetry(positions, cache, touched);
+        for (var fv2 = 0; fv2 < numVerts; fv2++) {
+          if (touched[fv2]) {
+            applyVertexFloorsAndGuardrails(positions, fv2, cache, eyeFloors, true);
+          }
+        }
       }
 
       // Update accumulated height-normalized offsets relative to unsculpted basePositions
       var sculptKey = (mesh.metadata && mesh.metadata.sculptKey) || getSculptKey(mesh.name);
       var hScale = (state.morphs && state.morphs.height > 0) ? state.morphs.height : 1.0;
+      var offsetScale = (mesh.metadata && mesh.metadata.authoredPack) ? 1.0 : hScale;
       var offsets = state.headSculpt[sculptKey];
       if (!offsets || offsets.length !== positions.length || !(offsets instanceof Float32Array)) {
         offsets = new Float32Array(positions.length);
         state.headSculpt[sculptKey] = offsets;
       }
       for (var oi = 0; oi < positions.length; oi++) {
-        var delta = (positions[oi] - cache.basePositions[oi]) / hScale;
+        var delta = (positions[oi] - cache.basePositions[oi]) / offsetScale;
         offsets[oi] = isFinite(delta) ? delta : 0;
       }
       var activeTier = getSubdTier();
@@ -2247,7 +2366,7 @@
       tiersMap[activeTier][sculptKey] = new Float32Array(offsets);
 
       mesh.updateVerticesData(BABYLON.VertexBuffer.PositionKind, positions, true);
-      computeNormalsInto(positions, cache.indices, cache.workNormals);
+      computeNormalsInto(positions, cache.indices, cache.workNormals, cache.normalSign);
       mesh.updateVerticesData(BABYLON.VertexBuffer.NormalKind, cache.workNormals, true);
       return true;
     }
@@ -2554,93 +2673,6 @@
       syncToolbarUI();
     }
 
-    // ------------------------------------------------------------------------
-    // Diagnostic / Verification Metrics Helper
-    // ------------------------------------------------------------------------
-
-    function evaluateMeshMetrics(mesh) {
-      if (!mesh || !mesh.metadata || !mesh.metadata.sculptCache) return null;
-      var cache = mesh.metadata.sculptCache;
-      var pos = mesh.getVerticesData(BABYLON.VertexBuffer.PositionKind);
-      var numVerts = cache.numVerts;
-
-      // 1. Bilateral X-symmetry max/p90 residual
-      var maxSymErr = 0;
-      var symSamples = 0;
-      for (var v = 0; v < numVerts; v++) {
-        if (cache.sideSign[v] === 0) {
-          var midErr = Math.abs(pos[v * 3]);
-          if (midErr > maxSymErr) maxSymErr = midErr;
-          symSamples++;
-          continue;
-        }
-        var m = cache.mirrorIndex[v];
-        if (m > v) {
-          var dx = pos[v * 3] + pos[m * 3];
-          var dy = pos[v * 3 + 1] - pos[m * 3 + 1];
-          var dz = pos[v * 3 + 2] - pos[m * 3 + 2];
-          var err = Math.sqrt(dx * dx + dy * dy + dz * dz);
-          if (err > maxSymErr) maxSymErr = err;
-          symSamples++;
-        }
-      }
-
-      // 2. Min eyeIris ellipsoid_ratio & skull floor violations
-      var minEyeRatio = Infinity;
-      var skullViolations = 0;
-      for (var iv = 0; iv < numVerts; iv++) {
-        var k = iv * 3;
-        var px = pos[k], py = pos[k + 1], pz = pos[k + 2];
-        for (var e = 0; e < eyeFloors.length; e++) {
-          var er = computeEyeEllipsoidRatio(px, py, pz, eyeFloors[e]);
-          if (er < minEyeRatio) minEyeRatio = er;
-        }
-        var dispN = (px - cache.basePositions[k]) * cache.baseNormals[k] +
-          (py - cache.basePositions[k + 1]) * cache.baseNormals[k + 1] +
-          (pz - cache.basePositions[k + 2]) * cache.baseNormals[k + 2];
-        if (dispN < -cache.skullThickness[iv] - 1e-5) skullViolations++;
-      }
-
-      // 3. +X seam continuity (check interior boundary edges not on open caps)
-      var edgeUseCount = new Map();
-      var idx = cache.indices;
-      for (var q = 0; q < idx.length; q += 3) {
-        var tri = [idx[q], idx[q + 1], idx[q + 2]];
-        for (var te = 0; te < 3; te++) {
-          var a = tri[te], b = tri[(te + 1) % 3];
-          var lo = a < b ? a : b, hi = a < b ? b : a;
-          var key = lo + ':' + hi;
-          edgeUseCount.set(key, (edgeUseCount.get(key) || 0) + 1);
-        }
-      }
-      var interiorOpenEdges = 0;
-      if (mesh.metadata.weldedLoft) {
-        var nR = mesh.metadata.numRings, rL = mesh.metadata.ringLen;
-        edgeUseCount.forEach(function (cnt, key) {
-          if (cnt === 1) {
-            var parts = key.split(':');
-            var rA = Math.floor(parseInt(parts[0], 10) / rL);
-            var rB = Math.floor(parseInt(parts[1], 10) / rL);
-            // Open ring ends r=0 and r=nR-1 legitimately have ring-cap boundary edges;
-            // any longitudinal edge (rA !== rB) with cnt===1 would be a seam tear!
-            if (rA !== rB) interiorOpenEdges++;
-          }
-        });
-      }
-
-      return {
-        mesh: mesh.name,
-        vertices: numVerts,
-        triangles: (idx.length / 3) | 0,
-        maxSymmetryErrorMm: maxSymErr * 1000,
-        symmetryPairsChecked: symSamples,
-        minEyeEllipsoidRatio: minEyeRatio === Infinity ? null : minEyeRatio,
-        skullFloorViolations: skullViolations,
-        longitudinalOpenSeamEdges: interiorOpenEdges,
-        plusXSeamGapMm: interiorOpenEdges === 0 ? 0.0 : null
-      };
-    }
-
     return {
       state: state,
       getEyeFloors: function () { return eyeFloors; },
@@ -2661,8 +2693,7 @@
       refreshMeshMaskColors: refreshMeshMaskColors,
       bindPointerHandlers: bindPointerHandlers,
       mountToolbar: mountToolbar,
-      syncToolbarUI: syncToolbarUI,
-      evaluateMeshMetrics: evaluateMeshMetrics
+      syncToolbarUI: syncToolbarUI
     };
   }
 

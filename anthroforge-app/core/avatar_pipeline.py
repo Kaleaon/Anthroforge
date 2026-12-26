@@ -23,7 +23,6 @@ export-gate contract across AnthroForge Core, Blender, and Web:
 
 from __future__ import annotations
 
-import json
 import math
 import struct
 import zlib
@@ -34,6 +33,7 @@ import numpy as np
 
 from .errors import GeometryError
 from .geometry import compute_vertex_normals, export_head_positions, export_positions
+from .glb_io import pack_glb, parse_glb_bytes, read_glb_accessor
 
 # ---------------------------------------------------------------------------
 # 1. Canonical 54-Bone Humanoid Rig Contract (shared with Web & Blender)
@@ -1166,35 +1166,15 @@ def write_avatar_glb_or_vrm(
             }
         }
 
-    raw_json = json.dumps(gltf, separators=(",", ":")).encode("utf-8")
-    json_blob = raw_json + b" " * (-len(raw_json) % 4)
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("wb") as fh:
-        fh.write(struct.pack("<4sII", b"glTF", 2, 12 + 8 + len(json_blob) + 8 + len(bin_blob)))
-        fh.write(struct.pack("<I4s", len(json_blob), b"JSON"))
-        fh.write(json_blob)
-        fh.write(struct.pack("<I4s", len(bin_blob), b"BIN\x00"))
-        fh.write(bin_blob)
+    path.write_bytes(pack_glb(gltf, bin_blob))
     return path
 
 
 # ---------------------------------------------------------------------------
 # 8. Automated Export Gate & Binary Inspector
 # ---------------------------------------------------------------------------
-
-def _read_accessor_array(gltf: dict[str, Any], bin_data: bytes, acc_idx: int) -> np.ndarray:
-    acc = gltf["accessors"][acc_idx]
-    bv = gltf["bufferViews"][acc["bufferView"]]
-    comp_map = {5120: np.int8, 5121: np.uint8, 5122: np.int16, 5123: np.uint16, 5125: np.uint32, 5126: np.float32}
-    dim_map = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT4": 16}
-    dtype = comp_map[acc["componentType"]]
-    dim = dim_map[acc["type"]]
-    count = int(acc["count"])
-    start = int(bv.get("byteOffset", 0)) + int(acc.get("byteOffset", 0))
-    arr = np.frombuffer(bin_data, dtype=dtype, count=count * dim, offset=start)
-    return arr.reshape((count, dim)) if dim > 1 else arr
-
 
 def evaluate_export_package(
     source: str | Path | bytes,
@@ -1211,35 +1191,17 @@ def evaluate_export_package(
     blocking: list[str] = []
     warnings: list[str] = []
 
-    if len(raw) < 28 or raw[:4] != b"glTF":
+    try:
+        gltf, bin_data = parse_glb_bytes(raw)
+    except GeometryError as exc:
         return {
             "profile": profile,
             "passed": False,
             "blocked": True,
-            "blocking_errors": ["Invalid GLB/VRM header magic"],
+            "blocking_errors": [str(exc)],
             "warnings": [],
             "stats": {},
         }
-
-    _magic, version, _total_len = struct.unpack_from("<4sII", raw, 0)
-    json_len, json_type = struct.unpack_from("<I4s", raw, 12)
-    if version != 2 or json_type != b"JSON":
-        return {
-            "profile": profile,
-            "passed": False,
-            "blocked": True,
-            "blocking_errors": [f"Unsupported glTF version {version} or malformed JSON chunk"],
-            "warnings": [],
-            "stats": {},
-        }
-
-    gltf = json.loads(raw[20:20 + json_len].decode("utf-8"))
-    bin_off = 20 + json_len
-    bin_data = b""
-    if bin_off + 8 <= len(raw):
-        bin_len, bin_type = struct.unpack_from("<I4s", raw, bin_off)
-        if bin_type == b"BIN\x00":
-            bin_data = raw[bin_off + 8:bin_off + 8 + bin_len]
 
     nodes = gltf.get("nodes") or []
     meshes = gltf.get("meshes") or []
@@ -1279,7 +1241,7 @@ def evaluate_export_package(
                 total_tris += int(gltf["accessors"][attrs["POSITION"]]["count"]) // 3
 
             if "POSITION" in attrs:
-                p_arr = _read_accessor_array(gltf, bin_data, attrs["POSITION"])
+                p_arr = read_glb_accessor(gltf, bin_data, attrs["POSITION"])
                 nonfinite_verts += int((~np.isfinite(p_arr).all(axis=1)).sum())
 
             if is_skinned:
@@ -1287,7 +1249,7 @@ def evaluate_export_package(
                     n_v = int(gltf["accessors"][attrs["POSITION"]]["count"]) if "POSITION" in attrs else 1
                     dropped_skin_verts += n_v
                 else:
-                    w_arr = _read_accessor_array(gltf, bin_data, attrs["WEIGHTS_0"]).astype(np.float64)
+                    w_arr = read_glb_accessor(gltf, bin_data, attrs["WEIGHTS_0"]).astype(np.float64)
                     if not np.isfinite(w_arr).all():
                         dropped_skin_verts += int((~np.isfinite(w_arr).all(axis=1)).sum())
                     w_sum = w_arr.sum(axis=1)

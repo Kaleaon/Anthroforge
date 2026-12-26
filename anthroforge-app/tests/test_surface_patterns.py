@@ -325,6 +325,250 @@ def test_materials_json_scales_feathers_and_physical_invariants():
 
 
 # ---------------------------------------------------------------------------
+# smoothstep float32 preservation & masked shingled-tile regression tests
+# ---------------------------------------------------------------------------
+
+
+def test_smoothstep_preserves_float32_and_edge_cases():
+    x = np.linspace(-0.2, 1.2, 64, dtype=np.float32)
+
+    # Standard ascending scalar edges
+    y_asc = sp.smoothstep(0.2, 0.8, x, dtype=np.float32)
+    assert y_asc.dtype == np.float32
+    assert y_asc.shape == x.shape
+    t_ref = np.clip((x.astype(np.float64) - 0.2) / 0.6, 0.0, 1.0)
+    ref_asc = (t_ref * t_ref * (3.0 - 2.0 * t_ref)).astype(np.float32)
+    assert np.allclose(y_asc, ref_asc, atol=1e-6)
+
+    # Reversed scalar edges (edge0 > edge1)
+    y_rev = sp.smoothstep(1.0, 0.88, x, dtype=np.float32)
+    assert y_rev.dtype == np.float32
+    t_rev = np.clip((x.astype(np.float64) - 1.0) / (0.88 - 1.0), 0.0, 1.0)
+    ref_rev = (t_rev * t_rev * (3.0 - 2.0 * t_rev)).astype(np.float32)
+    assert np.allclose(y_rev, ref_rev, atol=1e-6)
+
+    # Degenerate equal scalar edges (edge0 == edge1 -> denom = 1.0, no divide-by-zero)
+    with np.errstate(all="raise"):
+        y_eq = sp.smoothstep(0.5, 0.5, x, dtype=np.float32)
+    assert y_eq.dtype == np.float32
+    assert np.all(np.isfinite(y_eq))
+    t_eq = np.clip(x.astype(np.float64) - 0.5, 0.0, 1.0)
+    ref_eq = (t_eq * t_eq * (3.0 - 2.0 * t_eq)).astype(np.float32)
+    assert np.allclose(y_eq, ref_eq, atol=1e-6)
+
+    # Array-valued edges (including elementwise edge0 == edge1 and mixed scalar/array)
+    e0 = np.linspace(0.1, 0.5, 64, dtype=np.float32)
+    e1 = np.linspace(0.4, 0.9, 64, dtype=np.float32)
+    e1[10] = e0[10]  # degenerate element
+    with np.errstate(all="raise"):
+        y_arr = sp.smoothstep(e0, e1, x, dtype=np.float32)
+        y_mix = sp.smoothstep(e0, 0.9, x, dtype=np.float32)
+    assert y_arr.dtype == np.float32
+    assert y_mix.dtype == np.float32
+    assert np.all(np.isfinite(y_arr))
+    denom_ref = np.where(e1 != e0, e1 - e0, 1.0)
+    t_arr = np.clip((x - e0) / denom_ref, 0.0, 1.0)
+    ref_arr = (t_arr * t_arr * (3.0 - 2.0 * t_arr)).astype(np.float32)
+    assert np.allclose(y_arr, ref_arr, atol=1e-6)
+
+
+@pytest.mark.parametrize("kind", ["scales_hex", "scales_diamond", "feathers_layered"])
+def test_shingled_generators_avoid_full_image_smoothstep(kind: str, monkeypatch: pytest.MonkeyPatch):
+    size = 64
+    full_pixels = size * size
+    calls: list[tuple[tuple[int, ...], np.dtype]] = []
+    orig_smoothstep = sp.smoothstep
+
+    def spy_smoothstep(edge0, edge1, x, *, dtype=None):
+        calls.append((x.shape, x.dtype))
+        out = orig_smoothstep(edge0, edge1, x, dtype=dtype)
+        assert out.dtype == np.float32
+        return out
+
+    monkeypatch.setattr(sp, "smoothstep", spy_smoothstep)
+    res = generate_pattern(kind, seed=42, size=size)
+    assert res.height is not None
+    assert res.height.dtype == np.float32
+    assert len(calls) > 0
+
+    for shape, dtype in calls:
+        assert dtype == np.float32
+        assert len(shape) == 1, f"{kind}: expected 1-D masked smoothstep input, got {shape}"
+        assert shape[0] < full_pixels, f"{kind}: smoothstep called on full image ({shape[0]} >= {full_pixels})"
+
+
+@pytest.mark.parametrize("kind", ["scales_hex", "scales_diamond", "feathers_layered"])
+def test_shingled_generators_preserve_wrapping_seams(kind: str):
+    # With jitter=0 and even cols/rows, wrapped neighbor cells align cleanly across borders.
+    res = generate_pattern(
+        kind,
+        seed=17,
+        size=64,
+        params={"cols": 4, "rows": 4, "jitter": 0.0, "variation": 0.0},
+    )
+    assert res.height is not None
+    h = res.height
+
+    # Border rows and columns should match smoothly across the wrap seam (no zeroed-out strip)
+    assert float(h[0, :].max()) > 0.2
+    assert float(h[-1, :].max()) > 0.2
+    assert float(h[:, 0].max()) > 0.2
+    assert float(h[:, -1].max()) > 0.2
+
+    # For scales_hex and scales_diamond with jitter=0 and variation=0,
+    # the height field (before micro-grain) is periodic every 2 rows and 1 col.
+    if kind in ("scales_hex", "scales_diamond"):
+        # Wrap seam jump between last and first row/col should be comparable to interior pixel step
+        interior_dy = float(np.abs(np.diff(h, axis=0)).mean())
+        seam_dy = float(np.abs(h[0, :] - h[-1, :]).mean())
+        assert seam_dy < interior_dy * 2.5 + 0.05
+
+        interior_dx = float(np.abs(np.diff(h, axis=1)).mean())
+        seam_dx = float(np.abs(h[:, 0] - h[:, -1]).mean())
+        assert seam_dx < interior_dx * 2.5 + 0.05
+
+
+def test_shingled_generators_match_unmasked_reference():
+    """Verify masked active-pixel shading matches unmasked float64 reference within float32 tolerance."""
+    size = (48, 48)
+    w, h = size
+
+    # Reference unmasked scales_hex
+    seed = 42
+    params_hex = {"cols": 6, "rows": 6, "bevel": 0.22, "dome": 0.65, "jitter": 0.07, "variation": 0.14}
+    res_hex = generate_pattern("scales_hex", seed=seed, size=size, params=params_hex)
+    rng = np.random.default_rng(seed)
+    cols, rows = 6, 6
+    jx = rng.uniform(-0.07, 0.07, size=(rows, cols)).astype(np.float32)
+    jy = rng.uniform(-0.07, 0.07, size=(rows, cols)).astype(np.float32)
+    hv = (1.0 + rng.uniform(-0.14, 0.14, size=(rows, cols))).astype(np.float32)
+    u = (np.arange(w, dtype=np.float32) + 0.5) / w
+    v = (np.arange(h, dtype=np.float32) + 0.5) / h
+    gx, gy = u[None, :] * cols, v[:, None] * rows
+    base_row = np.floor(gy).astype(np.int32)
+    ref_h = np.zeros((h, w), dtype=np.float32)
+
+    def _ss_ref(e0, e1, x):
+        denom = np.where(e1 != e0, e1 - e0, 1.0)
+        t = np.clip((x - e0) / denom, 0.0, 1.0)
+        return (t * t * (3.0 - 2.0 * t)).astype(np.float32)
+
+    for dr in (1, 0, -1):
+        rr = base_row + dr
+        rr_mod = rr % rows
+        row_shift = (rr_mod & 1).astype(np.float32) * 0.5
+        base_col = np.floor(gx - row_shift).astype(np.int32)
+        for dc in (-1, 0, 1):
+            cc = base_col + dc
+            cc_mod = cc % cols
+            cx = cc.astype(np.float32) + 0.5 + row_shift + jx[rr_mod, cc_mod]
+            cy = rr.astype(np.float32) + 0.5 + jy[rr_mod, cc_mod]
+            lx = (gx - cx) / 0.54
+            ly = (gy - cy) / 0.72
+            hex_d = np.maximum(np.abs(lx) * 0.8660254 + np.abs(ly) * 0.5, np.abs(ly)) + np.maximum(-ly, 0.0) * 0.08
+            inside = hex_d < 1.0
+            if not np.any(inside):
+                continue
+            ep = _ss_ref(1.0, 1.0 - 0.22, hex_d)
+            rd = np.sqrt(np.clip(1.0 - hex_d * hex_d, 0.0, 1.0))
+            sr = 0.55 + 0.45 * np.clip((ly + 0.85) / 1.7, 0.0, 1.0)
+            th = ep * (0.28 + 0.42 * sr + 0.30 * 0.65 * rd) * hv[rr_mod, cc_mod]
+            bl = _ss_ref(1.0, 0.88, hex_d)
+            ref_h = np.where(inside, ref_h * (1.0 - bl) + th * bl, ref_h)
+    grain = sp._value_noise_2d(h, w, max(8, rows * 4), max(8, cols * 4), rng, wrap=True)
+    ref_h = np.clip(ref_h * (0.94 + 0.06 * grain), 0.0, 1.0).astype(np.float32)
+    assert res_hex.height is not None
+    assert np.allclose(res_hex.height, ref_h, atol=1e-5)
+
+    # Reference unmasked scales_diamond
+    params_dia = {"cols": 6, "rows": 8, "keel": 0.35, "bevel": 0.20, "jitter": 0.06, "variation": 0.14}
+    res_dia = generate_pattern("scales_diamond", seed=seed, size=size, params=params_dia)
+    rng_d = np.random.default_rng(seed)
+    dcols, drows = 6, 8
+    djx = rng_d.uniform(-0.06, 0.06, size=(drows, dcols)).astype(np.float32)
+    djy = rng_d.uniform(-0.06, 0.06, size=(drows, dcols)).astype(np.float32)
+    dhv = (1.0 + rng_d.uniform(-0.14, 0.14, size=(drows, dcols))).astype(np.float32)
+    dgx, dgy = u[None, :] * dcols, v[:, None] * drows
+    dbase_row = np.floor(dgy).astype(np.int32)
+    ref_dh = np.zeros((h, w), dtype=np.float32)
+    for dr in (1, 0, -1):
+        rr = dbase_row + dr
+        rr_mod = rr % drows
+        row_shift = (rr_mod & 1).astype(np.float32) * 0.5
+        base_col = np.floor(dgx - row_shift).astype(np.int32)
+        for dc in (-1, 0, 1):
+            cc = base_col + dc
+            cc_mod = cc % dcols
+            cx = cc.astype(np.float32) + 0.5 + row_shift + djx[rr_mod, cc_mod]
+            cy = rr.astype(np.float32) + 0.5 + djy[rr_mod, cc_mod]
+            lx = (dgx - cx) / 0.56
+            ly = (dgy - cy) / 0.86
+            dd = 0.78 * (np.abs(lx) + np.abs(ly)) + 0.22 * np.sqrt(lx * lx + ly * ly)
+            inside = dd < 1.0
+            if not np.any(inside):
+                continue
+            ep = _ss_ref(1.0, 1.0 - 0.20, dd)
+            dh = np.clip(1.0 - dd * dd, 0.0, 1.0)
+            kr = 0.35 * np.exp(-((lx / 0.16) ** 2)) * np.clip(1.0 - np.abs(ly) * 0.9, 0.0, 1.0)
+            sr = 0.55 + 0.45 * np.clip((ly + 0.9) / 1.8, 0.0, 1.0)
+            th = ep * (0.24 + 0.36 * sr + 0.25 * dh + kr) * dhv[rr_mod, cc_mod]
+            bl = _ss_ref(1.0, 0.88, dd)
+            ref_dh = np.where(inside, ref_dh * (1.0 - bl) + th * bl, ref_dh)
+    dgrain = sp._value_noise_2d(h, w, max(8, drows * 4), max(8, dcols * 4), rng_d, wrap=True)
+    ref_dh = np.clip(ref_dh * (0.95 + 0.05 * dgrain), 0.0, 1.0).astype(np.float32)
+    assert res_dia.height is not None
+    assert np.allclose(res_dia.height, ref_dh, atol=1e-5)
+
+    # Reference unmasked feathers_layered (exercises candidate pre-filter + array-valued smoothstep)
+    params_f = {"cols": 5, "rows": 6}
+    res_f = generate_pattern("feathers_layered", seed=seed, size=size, params=params_f)
+    rng_f = np.random.default_rng(seed)
+    fcols, frows = 5, 6
+    fjx = rng_f.uniform(-0.07, 0.07, size=(frows, fcols)).astype(np.float32)
+    fjy = rng_f.uniform(-0.07, 0.07, size=(frows, fcols)).astype(np.float32)
+    fhv = (1.0 + rng_f.uniform(-0.14, 0.14, size=(frows, fcols))).astype(np.float32)
+    fph = rng_f.uniform(0.0, 2.0 * np.pi, size=(frows, fcols)).astype(np.float32)
+    fgx, fgy = u[None, :] * fcols, v[:, None] * frows
+    fbase_row = np.floor(fgy).astype(np.int32)
+    ref_fh = np.zeros((h, w), dtype=np.float32)
+    theta = np.radians(32.0)
+    cos_t, sin_t = float(np.cos(theta)), float(np.sin(theta))
+    for dr in (1, 0, -1):
+        rr = fbase_row + dr
+        rr_mod = rr % frows
+        row_shift = (rr_mod & 1).astype(np.float32) * 0.5
+        base_col = np.floor(fgx - row_shift).astype(np.int32)
+        for dc in (-1, 0, 1):
+            cc = base_col + dc
+            cc_mod = cc % fcols
+            cx = cc.astype(np.float32) + 0.5 + row_shift + fjx[rr_mod, cc_mod]
+            cy = rr.astype(np.float32) + 0.5 + fjy[rr_mod, cc_mod]
+            lx = (fgx - cx) / 0.56
+            ly = (fgy - cy) / 0.88
+            wt = np.clip(1.0 - 0.22 * np.maximum(-ly, 0.0) - 0.12 * np.maximum(ly, 0.0) ** 2, 0.55, 1.15)
+            fd = np.sqrt((lx / wt) ** 2 + ly * ly)
+            bc = np.abs(lx) * cos_t + (ly + 1.0) * sin_t
+            notch = 0.025 * np.sin(2.0 * np.pi * 26.0 * 0.35 * bc + fph[rr_mod, cc_mod])
+            vd = fd + notch * _ss_ref(0.65, 1.0, fd)
+            inside = vd < 1.0
+            if not np.any(inside):
+                continue
+            ea = _ss_ref(1.0, 0.84, vd)
+            sr = 0.45 + 0.55 * np.clip((ly + 0.95) / 1.9, 0.0, 1.0)
+            vdom = np.clip(1.0 - 0.55 * fd * fd, 0.0, 1.0)
+            rt = np.clip(1.0 - 0.65 * (ly + 1.0) * 0.5, 0.25, 1.0)
+            rw = 0.065 * rt
+            rachis = 0.22 * np.exp(-((lx / rw) ** 2)) * np.clip(1.0 - np.maximum(ly - 0.55, 0.0) * 2.2, 0.0, 1.0)
+            bw = 0.5 + 0.5 * np.sin(2.0 * np.pi * 26.0 * bc + fph[rr_mod, cc_mod])
+            bm = _ss_ref(rw * 0.8, rw * 2.4, np.abs(lx)) * _ss_ref(1.0, 0.78, fd)
+            th = ea * (0.22 + 0.36 * sr + 0.22 * vdom + rachis + 0.18 * bw * bm) * fhv[rr_mod, cc_mod]
+            ref_fh = np.where(inside, ref_fh * (1.0 - ea) + th * ea, ref_fh)
+    ref_fh = np.clip(ref_fh, 0.0, 1.0).astype(np.float32)
+    assert res_f.height is not None
+    assert np.allclose(res_f.height, ref_fh, atol=1e-5)
+
+
+# ---------------------------------------------------------------------------
 # Consolidated generator extensions & cross-module parity
 # ---------------------------------------------------------------------------
 
