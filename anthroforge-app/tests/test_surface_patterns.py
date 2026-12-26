@@ -567,3 +567,122 @@ def test_shingled_generators_match_unmasked_reference():
     assert res_f.height is not None
     assert np.allclose(res_f.height, ref_fh, atol=1e-5)
 
+
+# ---------------------------------------------------------------------------
+# Consolidated generator extensions & cross-module parity
+# ---------------------------------------------------------------------------
+
+
+def test_marking_regions_reexported_from_materials():
+    from core import materials
+
+    assert sp.MARKING_REGIONS is materials.MARKING_REGIONS
+    assert len(sp.MARKING_REGIONS) == 16
+
+
+@pytest.mark.parametrize("size,expected_shape", [(64, (64, 64)), ((96, 48), (48, 96))])
+def test_horizontal_barring_stripes(
+    size: int | tuple[int, int],
+    expected_shape: tuple[int, int],
+    monkeypatch: pytest.MonkeyPatch,
+):
+    # Must work without Pillow installed
+    monkeypatch.setattr(sp, "_PILImage", None)
+
+    params = {
+        "orientation": "horizontal",
+        "freq": 18.0,
+        "duty": 0.35,
+        "warp_amp": 0.12,
+        "softness": 0.25,
+    }
+    a = generate_pattern("stripes", params, seed=71, size=size)
+    b = generate_pattern("stripes", params, seed=71, size=size)
+    c = generate_pattern("stripes", params, seed=72, size=size)
+
+    assert a.mask.shape == expected_shape
+    assert a.mask.dtype == np.float32
+    assert np.all(np.isfinite(a.mask))
+    assert float(a.mask.min()) >= 0.0 and float(a.mask.max()) <= 1.0
+    assert float(a.mask.std()) > 0.05
+    assert np.array_equal(a.mask, b.mask)
+    assert not np.array_equal(a.mask, c.mask)
+
+    # Higher duty produces higher mean coverage
+    wider = generate_pattern("stripes", {**params, "duty": 0.75}, seed=71, size=size)
+    assert float(wider.mask.mean()) > float(a.mask.mean())
+
+
+@pytest.mark.parametrize("kind", ("spots", "rosettes"))
+@pytest.mark.parametrize("size,expected_shape", [(64, (64, 64)), ((96, 48), (48, 96))])
+def test_spots_and_rosettes_cells_radius_and_jitter(
+    kind: str,
+    size: int | tuple[int, int],
+    expected_shape: tuple[int, int],
+):
+    # `cells` is an exact alias for `cols`
+    by_cols = generate_pattern(kind, {"cols": 6, "radius": 0.28, "jitter": 0.4}, seed=17, size=size)
+    by_cells = generate_pattern(kind, {"cells": 6, "radius": 0.28, "jitter": 0.4}, seed=17, size=size)
+    assert by_cells.mask.shape == expected_shape
+    assert by_cells.mask.dtype == np.float32
+    assert np.array_equal(by_cols.mask, by_cells.mask)
+
+    # Larger fractional `radius` increases coverage
+    small_r = generate_pattern(kind, {"cells": 6, "radius": 0.18, "jitter": 0.0}, seed=17, size=size)
+    large_r = generate_pattern(kind, {"cells": 6, "radius": 0.36, "jitter": 0.0}, seed=17, size=size)
+    assert float(large_r.mask.mean()) > float(small_r.mask.mean())
+
+    # Different `jitter` values shift spot placement
+    no_jitter = generate_pattern(kind, {"cells": 6, "radius": 0.25, "jitter": 0.0}, seed=17, size=size)
+    high_jitter = generate_pattern(kind, {"cells": 6, "radius": 0.25, "jitter": 0.8}, seed=17, size=size)
+    assert not np.array_equal(no_jitter.mask, high_jitter.mask)
+
+
+def test_generate_markings_pil_matches_core_markings_quantized():
+    import importlib.util
+
+    from PIL import Image
+    from core.markings import gen_spots as core_gen_spots
+    from core.markings import gen_stripes as core_gen_stripes
+
+    script_path = REPO_ROOT / "anthroforge-v2" / "markings-lab" / "generate_markings.py"
+    spec = importlib.util.spec_from_file_location("generate_markings_under_test", script_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    stripe_params = {
+        "seed": 4177,
+        "count": 30,
+        "width_px": 11,
+        "branch_prob": 0.35,
+        "softness": 0.3,
+    }
+    pil_stripes = mod.gen_stripes(stripe_params, size=128)
+    assert isinstance(pil_stripes, Image.Image)
+    assert pil_stripes.mode == "L"
+    assert pil_stripes.size == (128, 128)
+
+    core_stripes = core_gen_stripes(stripe_params, size=128)
+    assert core_stripes.dtype == np.float32
+    expected_u8 = np.clip(np.rint(core_stripes * 255.0), 0.0, 255.0).astype(np.uint8)
+    assert np.array_equal(np.asarray(pil_stripes), expected_u8)
+
+    # Also verify horizontal barring and spots/rosettes parity
+    horiz_params = {"seed": 71, "orientation": "horizontal", "freq": 18.0, "duty": 0.35}
+    pil_horiz = mod.gen_stripes(horiz_params, size=128)
+    core_horiz = core_gen_stripes(horiz_params, size=128)
+    assert np.array_equal(
+        np.asarray(pil_horiz),
+        np.clip(np.rint(core_horiz * 255.0), 0.0, 255.0).astype(np.uint8),
+    )
+
+    spot_params = {"seed": 51, "cells": 7, "radius": 0.25, "jitter": 0.4}
+    pil_spots = mod.gen_spots(spot_params, size=128, rosettes=False)
+    core_spots = core_gen_spots(spot_params, size=128, rosettes=False)
+    assert isinstance(pil_spots, Image.Image) and pil_spots.mode == "L"
+    assert np.array_equal(
+        np.asarray(pil_spots),
+        np.clip(np.rint(core_spots * 255.0), 0.0, 255.0).astype(np.uint8),
+    )
+
