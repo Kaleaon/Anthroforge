@@ -504,9 +504,15 @@ def test_hm08_export_has_outward_normals_ccw_winding_and_anterior_markings(
     fn = np.cross(tri_pos[:, 1] - tri_pos[:, 0], tri_pos[:, 2] - tri_pos[:, 0])
     outward_dot = np.einsum("ij,ij->i", tri_pos.mean(axis=1) - pos.mean(axis=0), fn).sum()
     assert outward_dot > 0.0
-    # Normalize grounded, export_scale-scaled positions back to unit height fraction
+    # Normalize grounded, export_scale-scaled positions back to full character height fraction
     y_min = float(pos[:, 1].min())
-    y_span = float(pos[:, 1].max()) - y_min
+    all_y_max = max(
+        float(read_f32(p["attributes"]["POSITION"], 3)[:, 1].max())
+        for m in gltf["meshes"]
+        for p in m["primitives"]
+        if "POSITION" in p.get("attributes", {})
+    )
+    y_span = all_y_max - y_min
     assert y_min == pytest.approx(0.0, abs=1e-3)
     h_frac = (pos[:, 1] - y_min) / y_span
     scale = float(sen.species_preset.get("export_scale", 1.0))

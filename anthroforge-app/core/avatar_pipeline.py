@@ -1446,7 +1446,7 @@ def export_avatar_package(
                 rgba = [0.62, 0.58, 0.55, 1.0]
             head_parts.append({
                 "positions": gp,
-                "triangles": np.asarray(htris, dtype=np.uint32),
+                "triangles": np.asarray(htris, dtype=np.uint32)[:, [0, 2, 1]],
                 "colors": np.tile(np.array(rgba, dtype=np.float32), (len(gp), 1)),
                 "uvs": np.full((len(gp), 2), 0.75, dtype=np.float32),
             })

@@ -87,6 +87,7 @@ from .rig import (
     frame1_delta_to_gltf_yup,
     frame1_to_gltf_yup,
     reseat_joints,
+    trim_body_for_anthro_head,
 )
 from .sliders import (
     ClampWarning,
@@ -741,6 +742,14 @@ def _extract_group_submesh(
     return sub_pos, sub_nrm, sub_tris, sub_uv_tris, used_verts
 
 
+_HEAD_EYE_SUBMESHES = frozenset({
+    "Eyeball_L", "Eyeball_R", "Iris_L", "Iris_R", "Pupil_L", "Pupil_R",
+})
+_HEAD_TEETH_SUBMESHES = frozenset({"TeethUpper", "TeethLower"})
+_HEAD_TONGUE_SUBMESHES = frozenset({"Tongue", "Throat"})
+_HEAD_NOSE_SUBMESHES = frozenset({"NoseLeather"})
+
+
 def _build_pbr_primitives_and_materials(
     character: Character,
     base: BasePackage,
@@ -755,7 +764,10 @@ def _build_pbr_primitives_and_materials(
     joints_0: np.ndarray | None = None,
     weights_0: np.ndarray | None = None,
     morph_targets: list[dict[str, Any]] | None = None,
-) -> tuple[list[dict], list[dict], list[str], list[str], int]:
+    body_face_mask_override: np.ndarray | None = None,
+    head_mesh_names: Iterable[str] | None = None,
+    skip_hm08_head_helpers: bool = False,
+) -> tuple[list[dict], list[dict], list[str], list[str], int, dict[str, int]]:
     """Assemble UV-split primitives, calibrated PBR material specs, and embedded PNG maps."""
     assert library.materials is not None
     assert base.uvs is not None and base.uv_triangles is not None
@@ -817,12 +829,21 @@ def _build_pbr_primitives_and_materials(
     material_ids: list[str] = [skin_rec.id]
     embedded_tex_count = 3  # baseColor + metallicRoughness + normal on body skin
     prim_positions = pos_yup if pos_yup is not None else positions
+    eye_idx: int | None = None
+    teeth_idx: int | None = None
+    mouth_idx: int | None = None
+    nose_idx: int | None = None
 
-    if "body" in base.face_group_names:
-        body_mask = base.face_group_mask("body")
+    if "body" in base.face_group_names or body_face_mask_override is not None:
+        if body_face_mask_override is not None:
+            body_mask = body_face_mask_override
+            body_cache_tag = None
+        else:
+            body_mask = base.face_group_mask("body")
+            body_cache_tag = "body"
         b_pos, b_nrm, b_tris, b_uv_tris, b_used = _extract_group_submesh(
             prim_positions, canonical_normals, export_triangles, export_uv_triangles, body_mask,
-            cache_tag="body",
+            cache_tag=body_cache_tag,
         )
         primitives.append(
             {
@@ -838,7 +859,7 @@ def _build_pbr_primitives_and_materials(
         )
 
         # Eyes primitive (helper-l-eye + helper-r-eye)
-        if "helper-l-eye" in base.face_group_names and "helper-r-eye" in base.face_group_names:
+        if not skip_hm08_head_helpers and "helper-l-eye" in base.face_group_names and "helper-r-eye" in base.face_group_names:
             eye_mask = base.face_group_mask("helper-l-eye") | base.face_group_mask("helper-r-eye")
             if np.any(eye_mask):
                 e_pos_f1, _, _, _, _ = _extract_group_submesh(
@@ -902,7 +923,8 @@ def _build_pbr_primitives_and_materials(
 
         # Teeth primitive (helper-upper-teeth + helper-lower-teeth)
         if (
-            "helper-upper-teeth" in base.face_group_names
+            not skip_hm08_head_helpers
+            and "helper-upper-teeth" in base.face_group_names
             and "helper-lower-teeth" in base.face_group_names
         ):
             teeth_mask = base.face_group_mask("helper-upper-teeth") | base.face_group_mask(
@@ -940,7 +962,7 @@ def _build_pbr_primitives_and_materials(
                 )
 
         # Mouth / tongue primitive (helper-tongue)
-        if "helper-tongue" in base.face_group_names:
+        if not skip_hm08_head_helpers and "helper-tongue" in base.face_group_names:
             tongue_mask = base.face_group_mask("helper-tongue")
             if np.any(tongue_mask):
                 mouth_cfg = slots_cfg.get("mouth") or {}
@@ -985,7 +1007,92 @@ def _build_pbr_primitives_and_materials(
             }
         )
 
-    return primitives, materials_out, material_ids, baked.layer_ids, embedded_tex_count
+    head_material_map: dict[str, int] = {}
+    if head_mesh_names is not None:
+        h_names = list(head_mesh_names)
+        if any(n in _HEAD_EYE_SUBMESHES for n in h_names):
+            if eye_idx is None:
+                eye_cfg = slots_cfg.get("eyes") or {}
+                eye_mat_id = str(eye_cfg.get("material") or "eye")
+                eye_rec = library.materials.get(eye_mat_id)
+                iris_hex = eye_cfg.get("iris_base") or eye_cfg.get("base") or eye_rec.default_base_color_hex()
+                pupil = str(eye_cfg.get("pupil") or "round")
+                eye_png = generate_eye_texture_png(
+                    iris_hex=iris_hex,
+                    pupil=pupil,
+                    uv_center=(0.5, 0.5),
+                    uv_radius=0.25,
+                )
+                eye_spec = build_gltf_material_spec(
+                    eye_rec,
+                    name=eye_rec.id,
+                    base_color_hex=iris_hex,
+                    coat_weight=eye_cfg.get("coat_weight"),
+                    base_color_png=eye_png,
+                )
+                eye_idx = len(materials_out)
+                materials_out.append(eye_spec)
+                material_ids.append(eye_rec.id)
+                embedded_tex_count += 1
+        if any(n in _HEAD_TEETH_SUBMESHES for n in h_names):
+            if teeth_idx is None:
+                teeth_cfg = slots_cfg.get("teeth") or {}
+                teeth_mat_id = str(teeth_cfg.get("material") or "teeth_enamel")
+                teeth_rec = library.materials.get(teeth_mat_id)
+                teeth_spec = build_gltf_material_spec(
+                    teeth_rec,
+                    name=teeth_rec.id,
+                    base_color_hex=teeth_cfg.get("base"),
+                    roughness=teeth_cfg.get("roughness"),
+                    coat_weight=teeth_cfg.get("coat_weight"),
+                )
+                teeth_idx = len(materials_out)
+                materials_out.append(teeth_spec)
+                material_ids.append(teeth_rec.id)
+        if any(n in _HEAD_TONGUE_SUBMESHES for n in h_names):
+            if mouth_idx is None:
+                mouth_cfg = slots_cfg.get("mouth") or {}
+                mouth_mat_id = str(mouth_cfg.get("material") or "tongue_mouth")
+                mouth_rec = library.materials.get(mouth_mat_id)
+                mouth_spec = build_gltf_material_spec(
+                    mouth_rec,
+                    name=mouth_rec.id,
+                    base_color_hex=mouth_cfg.get("base"),
+                    roughness=mouth_cfg.get("roughness"),
+                    coat_weight=mouth_cfg.get("coat_weight"),
+                )
+                mouth_idx = len(materials_out)
+                materials_out.append(mouth_spec)
+                material_ids.append(mouth_rec.id)
+        if any(n in _HEAD_NOSE_SUBMESHES for n in h_names):
+            if nose_idx is None:
+                nose_cfg = slots_cfg.get("nose") or slots_cfg.get("nose_leather") or {}
+                nose_mat_id = str(nose_cfg.get("material") or "nose_leather")
+                nose_rec = library.materials.get(nose_mat_id)
+                nose_spec = build_gltf_material_spec(
+                    nose_rec,
+                    name=nose_rec.id,
+                    base_color_hex=nose_cfg.get("base"),
+                    roughness=nose_cfg.get("roughness"),
+                    coat_weight=nose_cfg.get("coat_weight"),
+                )
+                nose_idx = len(materials_out)
+                materials_out.append(nose_spec)
+                material_ids.append(nose_rec.id)
+
+        for mname in h_names:
+            if mname in _HEAD_EYE_SUBMESHES and eye_idx is not None:
+                head_material_map[mname] = eye_idx
+            elif mname in _HEAD_TEETH_SUBMESHES and teeth_idx is not None:
+                head_material_map[mname] = teeth_idx
+            elif mname in _HEAD_TONGUE_SUBMESHES and mouth_idx is not None:
+                head_material_map[mname] = mouth_idx
+            elif mname in _HEAD_NOSE_SUBMESHES and nose_idx is not None:
+                head_material_map[mname] = nose_idx
+            else:
+                head_material_map[mname] = 0
+
+    return primitives, materials_out, material_ids, baked.layer_ids, embedded_tex_count, head_material_map
 
 
 def _resolve_head_sliders(
@@ -1237,7 +1344,7 @@ def build_character(
     body_plan: str | None = None,
     strict_parts: bool = True,
     texture_size: int | None = None,
-    include_anatomy_layers: bool = True,
+    include_anatomy_layers: bool = False,
     include_morph_targets: bool = False,
     include_morphs: bool | None = None,
     profile: str = "glb",
@@ -1655,6 +1762,8 @@ def build_character(
         head_glb_meshes = {}
         head_is_neutral = not head_res.applied
         for mname, mp in head_base.meshes.items():
+            if mname == "NeckSocketDisc":
+                continue
             if mp.role == "anatomy" and not include_anatomy_layers:
                 continue
             h_arr = mp.positions if head_is_neutral else head_res.meshes[mname]
@@ -1699,6 +1808,31 @@ def build_character(
         glb_morph_targets = None
         glb_morph_weights = None
 
+    # Trim untrimmed HM08 head vertices above the neck cut whenever a multi-mesh
+    # anthro head is active so the human head never bleeds through the snout.
+    # Evaluate the cut on rest-pose grounded base.positions so trimmed body
+    # topology and TEXCOORD_0 remain bit-identical across slider deformations.
+    trimmed_body_face_mask: np.ndarray | None = None
+    trimmed_used_verts: np.ndarray | None = None
+    if head_glb_meshes and profile == "glb" and base.body_end > 0:
+        base_pos_yup = export_positions(base.positions).astype(np.float64, copy=True)
+        if len(base_pos_yup):
+            base_pos_yup[:, 1] -= float(base.positions[:, 2].min())
+        t_used, _t_pos, _t_tris = trim_body_for_anthro_head(
+            base_pos_yup, base.triangles, base.body_end
+        )
+        if len(t_used) > 0:
+            kept_v = np.zeros(len(export_pos_yup), dtype=bool)
+            kept_v[t_used] = True
+            t_fmask = (
+                kept_v[base.triangles[:, 0]]
+                & kept_v[base.triangles[:, 1]]
+                & kept_v[base.triangles[:, 2]]
+            )
+            if np.any(t_fmask):
+                trimmed_body_face_mask = t_fmask
+                trimmed_used_verts = t_used
+
     export_report: dict | None = None
     fur_report: dict | None = None
     material_ids: list[str] = []
@@ -1712,7 +1846,7 @@ def build_character(
                 face_cross=body_def_cross_yup if export_pos_yup is pos_yup else None,
             )
             if library.materials is not None:
-                prims, gltf_mats, material_ids, marking_layers, embedded_textures = (
+                prims, gltf_mats, material_ids, marking_layers, embedded_textures, head_mat_map = (
                     _build_pbr_primitives_and_materials(
                         character,
                         base,
@@ -1726,6 +1860,9 @@ def build_character(
                         joints_0=joints_0,
                         weights_0=weights_0,
                         morph_targets=prim_morph_targets,
+                        body_face_mask_override=trimmed_body_face_mask,
+                        head_mesh_names=head_glb_meshes.keys() if head_glb_meshes else None,
+                        skip_hm08_head_helpers=bool(head_glb_meshes),
                     )
                 )
                 if library.fur is not None and (character.fur or {}).get("profile"):
@@ -1765,17 +1902,109 @@ def build_character(
                     extra_primitives=extra_primitives,
                     head_meshes=head_glb_meshes,
                     head_mount=head_mount,
+                    head_material_map=head_mat_map if head_glb_meshes else None,
                     extras=asset_extras,
                     convert_frame1=False,
                 )
             else:
+                if trimmed_body_face_mask is not None and trimmed_used_verts is not None:
+                    b_pos, b_nrm, b_tris, b_uv_tris, b_used = _extract_group_submesh(
+                        export_pos_yup,
+                        canonical_normals,
+                        base.triangles,
+                        base.uv_triangles,
+                        trimmed_body_face_mask,
+                    )
+                    sub_skin = rig.to_skin_dict(joints_0[b_used], weights_0[b_used])
+                    sub_morphs = (
+                        [
+                            {"name": mt["name"], "positions": mt["positions"][b_used]}
+                            if isinstance(mt, dict)
+                            else (mt[0], mt[1][b_used])
+                            for mt in glb_morph_targets
+                        ]
+                        if glb_morph_targets
+                        else None
+                    )
+                    glb = write_glb(
+                        out_path,
+                        b_pos,
+                        b_tris,
+                        normals=b_nrm,
+                        uvs=base.uvs,
+                        uv_triangles=b_uv_tris,
+                        skin=sub_skin,
+                        morph_targets=sub_morphs,
+                        morph_weights=glb_morph_weights,
+                        extra_primitives=extra_primitives,
+                        head_meshes=head_glb_meshes,
+                        head_mount=head_mount,
+                        extras=asset_extras,
+                        convert_frame1=False,
+                    )
+                else:
+                    glb = write_glb(
+                        out_path,
+                        export_pos_yup,
+                        base.triangles,
+                        normals=canonical_normals,
+                        uvs=base.uvs,
+                        uv_triangles=base.uv_triangles,
+                        skin=skin_dict,
+                        morph_targets=glb_morph_targets,
+                        morph_weights=glb_morph_weights,
+                        extra_primitives=extra_primitives,
+                        head_meshes=head_glb_meshes,
+                        head_mount=head_mount,
+                        extras=asset_extras,
+                        convert_frame1=False,
+                    )
+        else:
+            canonical_normals = compute_vertex_normals(
+                export_pos_yup,
+                base.triangles,
+                face_cross=body_def_cross_yup if export_pos_yup is pos_yup else None,
+            )
+            if trimmed_body_face_mask is not None and trimmed_used_verts is not None:
+                sub_tris_g = base.triangles[trimmed_body_face_mask]
+                b_used = np.unique(sub_tris_g)
+                remap = np.full(len(export_pos_yup), -1, dtype=np.int64)
+                remap[b_used] = np.arange(len(b_used), dtype=np.int64)
+                b_pos = export_pos_yup[b_used]
+                b_nrm = canonical_normals[b_used]
+                b_tris = clean_nondegenerate_triangles(b_pos, remap[sub_tris_g])
+                sub_skin = rig.to_skin_dict(joints_0[b_used], weights_0[b_used])
+                sub_morphs = (
+                    [
+                        {"name": mt["name"], "positions": mt["positions"][b_used]}
+                        if isinstance(mt, dict)
+                        else (mt[0], mt[1][b_used])
+                        for mt in glb_morph_targets
+                    ]
+                    if glb_morph_targets
+                    else None
+                )
+                glb = write_glb(
+                    out_path,
+                    b_pos,
+                    b_tris,
+                    normals=b_nrm,
+                    skin=sub_skin,
+                    morph_targets=sub_morphs,
+                    morph_weights=glb_morph_weights,
+                    extra_primitives=extra_primitives,
+                    head_meshes=head_glb_meshes,
+                    head_mount=head_mount,
+                    extras=asset_extras,
+                    convert_frame1=False,
+                )
+            else:
+                export_tris = clean_nondegenerate_triangles(export_pos_yup, base.triangles)
                 glb = write_glb(
                     out_path,
                     export_pos_yup,
-                    base.triangles,
+                    export_tris,
                     normals=canonical_normals,
-                    uvs=base.uvs,
-                    uv_triangles=base.uv_triangles,
                     skin=skin_dict,
                     morph_targets=glb_morph_targets,
                     morph_weights=glb_morph_weights,
@@ -1785,27 +2014,6 @@ def build_character(
                     extras=asset_extras,
                     convert_frame1=False,
                 )
-        else:
-            canonical_normals = compute_vertex_normals(
-                export_pos_yup,
-                base.triangles,
-                face_cross=body_def_cross_yup if export_pos_yup is pos_yup else None,
-            )
-            export_tris = clean_nondegenerate_triangles(export_pos_yup, base.triangles)
-            glb = write_glb(
-                out_path,
-                export_pos_yup,
-                export_tris,
-                normals=canonical_normals,
-                skin=skin_dict,
-                morph_targets=glb_morph_targets,
-                morph_weights=glb_morph_weights,
-                extra_primitives=extra_primitives,
-                head_meshes=head_glb_meshes,
-                head_mount=head_mount,
-                extras=asset_extras,
-                convert_frame1=False,
-            )
     else:
         glb, export_report = export_avatar_package(
             out_path,
@@ -2151,7 +2359,7 @@ class CharacterSession:
         library: Library | None = None,
         *,
         belly_variant: str | None = None,
-        include_anatomy_layers: bool = True,
+        include_anatomy_layers: bool = False,
         workspace_root: Path = WORKSPACE_ROOT,
     ) -> None:
         self.character = Character.from_dict(character.to_dict(include_provenance=True))

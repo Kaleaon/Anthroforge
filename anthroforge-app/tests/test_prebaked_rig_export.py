@@ -203,7 +203,7 @@ def test_optional_unbaked_morph_targets_core_and_mcp(tmp_path, library):
     assert len(targets) == 2
     assert len(body_mesh.get("weights", [])) == 2
     pos_count = gltf["accessors"][prim["attributes"]["POSITION"]]["count"]
-    assert pos_count >= 13380
+    assert pos_count >= 9000
     for t in targets:
         acc_idx = t["POSITION"]
         acc = gltf["accessors"][acc_idx]

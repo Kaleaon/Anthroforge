@@ -173,7 +173,14 @@ def test_character_session_matches_build_character_across_core_presets(tmp_path)
         if rep.export_scale != 1.0:
             sess_pos *= rep.export_scale
         if sess.base.has_uvs and "body" in sess.base.face_group_names:
-            used_v = np.unique(sess.base.triangles[sess.base.face_group_mask("body")].ravel())
+            if rep.head_base_id:
+                from core.rig import trim_body_for_anthro_head
+
+                base_yup = export_positions(sess.base.positions).astype(np.float64, copy=True)
+                base_yup[:, 1] -= float(sess.base.positions[:, 2].min())
+                used_v, _, _ = trim_body_for_anthro_head(base_yup, sess.base.triangles, sess.base.body_end)
+            else:
+                used_v = np.unique(sess.base.triangles[sess.base.face_group_mask("body")].ravel())
             err = float(np.max(np.abs(sess_pos[used_v] - glb_pos[:len(used_v)])))
         else:
             err = float(np.max(np.abs(sess_pos - glb_pos[:len(sess_pos)])))
@@ -200,7 +207,14 @@ def test_character_session_matches_build_character_across_core_presets(tmp_path)
     if rep_sen.export_scale != 1.0:
         sen_sess_pos *= rep_sen.export_scale
     if sess.base.has_uvs and "body" in sess.base.face_group_names:
-        used_v = np.unique(sess.base.triangles[sess.base.face_group_mask("body")].ravel())
+        if rep_sen.head_base_id:
+            from core.rig import trim_body_for_anthro_head
+
+            base_yup = export_positions(sess.base.positions).astype(np.float64, copy=True)
+            base_yup[:, 1] -= float(sess.base.positions[:, 2].min())
+            used_v, _, _ = trim_body_for_anthro_head(base_yup, sess.base.triangles, sess.base.body_end)
+        else:
+            used_v = np.unique(sess.base.triangles[sess.base.face_group_mask("body")].ravel())
         err = float(np.max(np.abs(sen_sess_pos[used_v] - sen_glb_pos[:len(used_v)])))
     else:
         err = float(np.max(np.abs(sen_sess_pos - sen_glb_pos[:len(sen_sess_pos)])))
