@@ -335,9 +335,17 @@ class OffsetTracker:
         self._offset_file = offset_file
         self._committed = int(initial_offset)
         self._lock = threading.Lock()
+        self._cond = threading.Condition(self._lock)
         self._pending = []
         self._pending_set = set()
         self._completed = set()
+        self._persisted = self._committed
+        self._attempted = self._committed
+        self._retry_requested = 0
+        self._retry_handled = 0
+        self._writer_thread = None
+        self._writer_closed = False
+        self._writer_alive = False
 
     @property
     def committed(self):
@@ -359,8 +367,97 @@ class OffsetTracker:
             return self._advance_locked()
 
     def flush(self):
-        with self._lock:
-            return self._advance_locked()
+        with self._cond:
+            target = self._advance_locked()
+            if not self._offset_file or self._persisted >= target or self._writer_closed:
+                return target
+            self._ensure_writer_locked()
+            if self._attempted >= target:
+                self._retry_requested += 1
+                wait_retry = self._retry_requested
+                self._cond.notify_all()
+                self._cond.wait_for(
+                    lambda: (
+                        self._persisted >= target
+                        or self._retry_handled >= wait_retry
+                        or self._writer_closed
+                        or not self._writer_alive
+                    )
+                )
+            else:
+                self._cond.notify_all()
+                self._cond.wait_for(
+                    lambda: (
+                        self._attempted >= target
+                        or self._writer_closed
+                        or not self._writer_alive
+                    )
+                )
+            return self._committed
+
+    def close(self):
+        self.flush()
+        with self._cond:
+            self._writer_closed = True
+            self._cond.notify_all()
+            thread = self._writer_thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join()
+
+    def _ensure_writer_locked(self):
+        if self._writer_thread is None and not self._writer_closed and self._offset_file:
+            self._writer_alive = True
+            self._writer_thread = threading.Thread(
+                target=self._writer_loop,
+                name="offset-writer",
+                daemon=True,
+            )
+            self._writer_thread.start()
+
+    def _writer_loop(self):
+        try:
+            while True:
+                with self._cond:
+                    while (
+                        not self._writer_closed
+                        and self._committed <= self._attempted
+                        and not (
+                            self._retry_requested > self._retry_handled
+                            and self._persisted < self._committed
+                        )
+                    ):
+                        self._cond.wait()
+                    has_work = self._committed > self._attempted or (
+                        self._retry_requested > self._retry_handled
+                        and self._persisted < self._committed
+                    )
+                    if not has_work:
+                        return
+                    target = self._committed
+                    retry_gen = self._retry_requested
+                try:
+                    _atomic_write_text(self._offset_file, str(target))
+                except OSError as exc:
+                    print(f"offset write failed: {exc}", flush=True)
+                    with self._cond:
+                        if target > self._attempted:
+                            self._attempted = target
+                        if retry_gen > self._retry_handled:
+                            self._retry_handled = retry_gen
+                        self._cond.notify_all()
+                else:
+                    with self._cond:
+                        if target > self._persisted:
+                            self._persisted = target
+                        if target > self._attempted:
+                            self._attempted = target
+                        if retry_gen > self._retry_handled:
+                            self._retry_handled = retry_gen
+                        self._cond.notify_all()
+        finally:
+            with self._cond:
+                self._writer_alive = False
+                self._cond.notify_all()
 
     def _advance_locked(self):
         advanced = False
@@ -371,11 +468,9 @@ class OffsetTracker:
             if uid + 1 > self._committed:
                 self._committed = uid + 1
                 advanced = True
-        if advanced and self._offset_file:
-            try:
-                _atomic_write_text(self._offset_file, str(self._committed))
-            except OSError as exc:
-                print(f"offset write failed: {exc}", flush=True)
+        if advanced and self._offset_file and not self._writer_closed:
+            self._ensure_writer_locked()
+            self._cond.notify_all()
         return self._committed
 
 
@@ -519,6 +614,7 @@ def main(stop_event=None, max_workers=MAX_WORKERS, register_signals=True):
     finally:
         dispatcher.shutdown(wait=True)
         tracker.flush()
+        tracker.close()
         for sig, prev in prev_handlers.items():
             signal.signal(sig, prev)
 

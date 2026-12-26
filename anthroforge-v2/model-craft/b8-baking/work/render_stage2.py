@@ -33,12 +33,13 @@ bsdf.inputs["Roughness"].default_value = 0.95
 
 t_col = tex("orc_head_color", 'sRGB')
 t_ao = tex("orc_head_ao", 'Non-Color')
-mix = nt.nodes.new("ShaderNodeMixRGB")
+mix = nt.nodes.new("ShaderNodeMix")
+mix.data_type = "RGBA"
 mix.blend_type = 'MULTIPLY'
-mix.inputs[0].default_value = 1.0
-nt.links.new(t_col.outputs["Color"], mix.inputs[1])
-nt.links.new(t_ao.outputs["Color"], mix.inputs[2])
-nt.links.new(mix.outputs["Color"], bsdf.inputs["Base Color"])
+mix.inputs["Factor"].default_value = 1.0
+nt.links.new(t_col.outputs["Color"], mix.inputs[6])
+nt.links.new(t_ao.outputs["Color"], mix.inputs[7])
+nt.links.new(mix.outputs[2], bsdf.inputs["Base Color"])
 
 t_n = tex("orc_head_normal", 'Non-Color')
 nmap = nt.nodes.new("ShaderNodeNormalMap")
