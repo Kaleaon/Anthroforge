@@ -904,7 +904,7 @@
           var composer = getBodyComposer();
           var vCount = (restPositions.length / 3) | 0;
           if (composer && originalIndices) {
-            bodyEdges = composer.buildUniqueEdges(originalIndices, vCount);
+            bodyEdges = composer.buildUniqueEdges(originalIndices, vCount, restPositions);
           }
           composedPositions = new Float32Array(restPositions.length);
           composedNormals = new Float32Array(restPositions.length);

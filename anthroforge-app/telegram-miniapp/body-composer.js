@@ -222,19 +222,57 @@
   /**
    * Build unique undirected mesh edges and per-vertex Laplacian inverse degrees
    * from triangle indices once on body load.
+   *
+   * When restPositions is provided, coincident UV-seam-split vertices are
+   * welded into canonical topological vertex IDs so circumferential wrap means
+   * and graph Laplacian smoothing match the unsplit mesh with zero seam cracks.
    */
-  function buildUniqueEdges(indices, vertexCount) {
+  function buildUniqueEdges(indices, vertexCount, restPositions) {
     if (!indices || !indices.length || !vertexCount) return null;
     var nv = vertexCount;
+    var canonOf = null;
+    var canonFirst = null;
+    var isCanonical = null;
+    var cCount = nv;
+
+    if (restPositions && restPositions.length >= nv * 3) {
+      var posMap = new Map();
+      canonOf = new Int32Array(nv);
+      isCanonical = new Uint8Array(nv);
+      var firstList = [];
+      for (var vi = 0; vi < nv; vi++) {
+        var vi3 = vi * 3;
+        var pk = restPositions[vi3] + ',' + restPositions[vi3 + 1] + ',' + restPositions[vi3 + 2];
+        var cid = posMap.get(pk);
+        if (cid === undefined) {
+          cid = firstList.length;
+          posMap.set(pk, cid);
+          firstList.push(vi);
+          isCanonical[vi] = 1;
+        }
+        canonOf[vi] = cid;
+      }
+      cCount = firstList.length;
+      if (cCount < nv) {
+        canonFirst = new Int32Array(firstList);
+      } else {
+        canonOf = null;
+        isCanonical = null;
+      }
+    }
+
     var seen = new Set();
     var e0List = [];
     var e1List = [];
 
     function addEdge(a, b) {
-      if (a === b || a < 0 || b < 0 || a >= nv || b >= nv) return;
-      var u = a < b ? a : b;
-      var v = a < b ? b : a;
-      var key = u * nv + v;
+      if (a < 0 || b < 0 || a >= nv || b >= nv) return;
+      var ca = canonOf ? canonOf[a] : a;
+      var cb = canonOf ? canonOf[b] : b;
+      if (ca === cb) return;
+      var u = ca < cb ? ca : cb;
+      var v = ca < cb ? cb : ca;
+      var key = u * cCount + v;
       if (!seen.has(key)) {
         seen.add(key);
         e0List.push(u);
@@ -254,7 +292,7 @@
     var eCount = e0List.length;
     var e0 = new Int32Array(eCount);
     var e1 = new Int32Array(eCount);
-    var deg = new Float32Array(nv);
+    var deg = new Float32Array(cCount);
     deg.fill(1.0);
     for (var j = 0; j < eCount; j++) {
       var u = e0List[j];
@@ -265,8 +303,8 @@
       deg[v] += 1.0;
     }
 
-    var invDeg = new Float32Array(nv);
-    for (var k = 0; k < nv; k++) {
+    var invDeg = new Float32Array(cCount);
+    for (var k = 0; k < cCount; k++) {
       invDeg[k] = 1.0 / deg[k];
     }
 
@@ -275,7 +313,11 @@
       e1: e1,
       invDeg: invDeg,
       edgeCount: eCount,
-      vertexCount: nv
+      vertexCount: nv,
+      canonCount: cCount,
+      canonOf: canonOf,
+      canonFirst: canonFirst,
+      isCanonical: isCanonical
     };
   }
 
@@ -306,6 +348,10 @@
     var erX = substrates.erX;
     var erZ = substrates.erZ;
     var floor = typeof floorRatio === 'number' ? floorRatio : 0.40;
+    var isCanonical = (edges && edges.isCanonical && edges.isCanonical.length === n) ? edges.isCanonical : null;
+    var canonOf = (edges && edges.canonOf && edges.canonOf.length === n) ? edges.canonOf : null;
+    var canonFirst = (edges && edges.canonFirst) ? edges.canonFirst : null;
+    var cCount = (canonOf && canonFirst && edges.canonCount < n) ? edges.canonCount : n;
 
     var buf = (scratch && scratch.vertexCount === n) ? scratch : createScratchBuffers(n);
     var boostX = buf.boostX;
@@ -340,6 +386,7 @@
       var sideCnt = 0;
 
       for (var i = 0; i < n; i++) {
+        if (isCanonical && !isCanonical[i]) continue;
         if (!mask[i]) continue;
         var hi = h[i];
         if (hi < hLo || hi >= hHi) continue;
@@ -368,6 +415,7 @@
       if (drSide < targetSide) {
         var deficit = targetSide - drSide;
         for (var v = 0; v < n; v++) {
+          if (isCanonical && !isCanonical[v]) continue;
           if (!mask[v]) continue;
           var hv = h[v];
           var hBell = sstep(hv, hLo - 0.08, hLo + 0.05) * (1.0 - sstep(hv, hHi - 0.05, hHi + 0.08));
@@ -385,6 +433,14 @@
 
     if (!anyBoost) return false;
 
+    if (canonOf && canonFirst && cCount < n) {
+      for (var ci = 0; ci < cCount; ci++) {
+        var fv = canonFirst[ci];
+        boostX[ci] = boostX[fv];
+        boostZ[ci] = boostZ[fv];
+      }
+    }
+
     if (edges && edges.edgeCount > 0) {
       var e0 = edges.e0;
       var e1 = edges.e1;
@@ -394,8 +450,10 @@
       var accZ = buf.lapAccZ;
 
       for (var iter = 0; iter < 4; iter++) {
-        accX.set(boostX);
-        accZ.set(boostZ);
+        for (var ci2 = 0; ci2 < cCount; ci2++) {
+          accX[ci2] = boostX[ci2];
+          accZ[ci2] = boostZ[ci2];
+        }
         for (var e = 0; e < eCount; e++) {
           var u = e0[e];
           var w = e1[e];
@@ -404,7 +462,7 @@
           accZ[u] += boostZ[w];
           accZ[w] += boostZ[u];
         }
-        for (var k = 0; k < n; k++) {
+        for (var k = 0; k < cCount; k++) {
           var id = invDeg[k];
           boostX[k] = accX[k] * id;
           boostZ[k] = accZ[k] * id;
@@ -412,10 +470,19 @@
       }
     }
 
-    for (var p = 0; p < n; p++) {
-      var p3 = p * 3;
-      tissueInc[p3] += boostX[p];
-      tissueInc[p3 + 2] += boostZ[p];
+    if (canonOf && canonFirst && cCount < n) {
+      for (var p = 0; p < n; p++) {
+        var cp = canonOf[p];
+        var p3 = p * 3;
+        tissueInc[p3] += boostX[cp];
+        tissueInc[p3 + 2] += boostZ[cp];
+      }
+    } else {
+      for (var p2 = 0; p2 < n; p2++) {
+        var p23 = p2 * 3;
+        tissueInc[p23] += boostX[p2];
+        tissueInc[p23 + 2] += boostZ[p2];
+      }
     }
     return true;
   }

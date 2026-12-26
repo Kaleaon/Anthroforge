@@ -449,7 +449,7 @@
       "makehuman_hm08": {
         "id": "makehuman_hm08",
         "glb": "packs/makehuman_hm08_body.glb",
-        "vertex_count": 9193,
+        "vertex_count": 10182,
         "triangle_count": 18338,
         "morph_target_count": 13,
         "instanced_sliders": [
@@ -550,8 +550,8 @@
           "bin": "packs/makehuman_hm08_substrates.bin",
           "format": "AFSB",
           "version": 1,
-          "vertex_count": 9193,
-          "byte_length": 671113,
+          "vertex_count": 10182,
+          "byte_length": 743310,
           "flags": 511,
           "macro_names": [
             "chest",
@@ -578,7 +578,7 @@
       "makehuman_hm08_masculine": {
         "id": "makehuman_hm08_masculine",
         "glb": "packs/makehuman_hm08_masculine_body.glb",
-        "vertex_count": 8972,
+        "vertex_count": 9952,
         "triangle_count": 17892,
         "morph_target_count": 1,
         "instanced_sliders": [
@@ -597,8 +597,8 @@
           "bin": "packs/makehuman_hm08_masculine_substrates.bin",
           "format": "AFSB",
           "version": 1,
-          "vertex_count": 8972,
-          "byte_length": 654980,
+          "vertex_count": 9952,
+          "byte_length": 726520,
           "flags": 511,
           "macro_names": [
             "chest",
@@ -5308,6 +5308,8 @@
     "all_contract_36_ok": true,
     "all_geometry_ok": true,
     "all_scale_ok": true,
+    "all_uvs_ok": true,
+    "all_tangents_ok": true,
     "neck_seam_matched_vertices": 46,
     "neck_seam_max_l1_divergence": 0.0,
     "part_seam_max_l1_divergence": 0.0

@@ -64,8 +64,10 @@ from body_machinery import (  # noqa: E402
     SK_UNIT_M,
     extract_limbs as _extract_limbs,
     girth_ellipse,
+    graph_smooth,
     limb_params,
     load_mpfb_base_obj,
+    repair_attenuated,
     smoothstep,
 )
 from core.geometry import face_normals, write_target  # noqa: E402
@@ -480,13 +482,6 @@ def build_terminal(CAL):
                 0.9 * edge)
     return T
 
-def graph_smooth_support(V, supp_mask, passes=3, keep=0.35):
-    V = V.copy()
-    for _ in range(passes):
-        sm = Lop @ V
-        V = np.where(supp_mask[:, None], (1 - keep) * V + keep * sm, V)
-    return V
-
 # wrist girth measurement (v5 method: axis-band ellipse at s=0.72)
 def station_girth(P, limb_name, s_t, gate_r):
     lb = mh_limbs[limb_name]
@@ -511,7 +506,7 @@ CAL = 1.0
 for _ in range(8):
     T = build_terminal(CAL)
     supp = np.linalg.norm(T, axis=1) > 0.0002
-    T = graph_smooth_support(T, supp)
+    T = graph_smooth(T, Lop, supp, passes=3, blend=0.35)
     g = station_girth(mh_pos + D5 + T, "arm_R", 0.72, 0.135)
     gain = (g - base_wrist) * 100
     print(f"CAL {CAL:.3f}: composed wrist gain {gain:.2f} cm")
@@ -560,7 +555,7 @@ for _ in range(4):
     FBOOST = float(np.clip(FBOOST * 0.150 / max(fg, 0.01), 0.5, 3.5))
     T = build_terminal(CAL)
     supp_ = np.linalg.norm(T, axis=1) > 0.0002
-    TERM = graph_smooth_support(T, supp_)
+    TERM = graph_smooth(T, Lop, supp_, passes=3, blend=0.35)
 print(f"calibrated FBOOST = {FBOOST:.3f}")
 
 # ------------------------------------------------------------- fold gate
@@ -576,22 +571,18 @@ supp = np.linalg.norm(TERM, axis=1) > 0.0002
 pre = (flips_on(D5 + TERM, "raw"), flips_on(D5 + TERM, "macro"))
 print(f"pre-repair flips (composed +1): raw {pre[0]}, macro {pre[1]}")
 if pre[0][0] or pre[1][0]:
-    att = np.ones(len(TERM)); Av = TERM.copy()
-    for rnd in range(60):
-        D = D5 + Av
-        if flips_on(D, "raw")[0] == 0 and flips_on(D, "macro")[0] == 0:
-            break
-        bad = np.zeros(len(Fb), bool)
-        for k in BASES:
-            nn = face_normals(BASES[k] + D, Fb)
-            bad |= np.einsum("ij,ij->i", n0_all[k], nn) < 0.01
-        bad_verts = np.unique(Fb[bad])
-        ring = np.unique(np.concatenate([nbrs[v] for v in bad_verts]))
-        att[bad_verts] *= 0.82; att[ring] *= 0.94
-        att = np.where(supp, 0.65 * att + 0.35 * (Lop @ att), att)
-        att = np.clip(att, 0.10, 1.0)
-        Av = att[:, None] * TERM
-    TERM = Av
+    TERM, att, _, _ = repair_attenuated(
+        D5,
+        TERM,
+        list(BASES.values()),
+        Fb,
+        nbrs,
+        Lop,
+        supp,
+        max_rounds=60,
+        smooth_passes=1,
+        smooth_blend=0.35,
+    )
     print(f"attenuation repair: min att {att.min():.2f}, "
           f"{int((att < 0.99).sum())} verts attenuated")
 else:

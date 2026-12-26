@@ -510,11 +510,14 @@ def test_web_exporters_emit_canonical_transform_nodes_and_preserve_joint_markers
         "anthroforge-app/telegram-miniapp/index.html",
     ):
         html = (REPO_ROOT / rel).read_text(encoding="utf-8")
-        assert "new BABYLON.TransformNode(def.name, scene)" in html
+        assert "studio-engine.js" in html
         assert "new BABYLON.TransformNode('bone_' + def.name, scene)" not in html
-        assert "'joint_' + def.name" in html
-        assert "AFAvatarPipeline.compileAvatarBinary" in html
-        assert "0 bone_ prefixes" in html
+    studio_engine_js = (REPO_ROOT / "anthroforge-app" / "telegram-miniapp" / "studio-engine.js").read_text(encoding="utf-8")
+    assert "new BABYLON.TransformNode(def.name, scene)" in studio_engine_js
+    assert "new BABYLON.TransformNode('bone_' + def.name, scene)" not in studio_engine_js
+    assert "'joint_' + def.name" in studio_engine_js
+    assert "AFAvatarPipeline.compileAvatarBinary" in studio_engine_js
+    assert "0 bone_ prefixes" in studio_engine_js
     pipeline_js = (REPO_ROOT / "anthroforge-app" / "telegram-miniapp" / "avatar_pipeline.js").read_text(encoding="utf-8")
     assert "Joints carry forbidden bone_ prefix" in pipeline_js
 

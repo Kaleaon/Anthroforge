@@ -340,7 +340,16 @@ for bid in ("makehuman_hm08", "makehuman_hm08_masculine"):
     base = lib.bases.load(bid)
     z_floor = float(base.positions[:base.body_end, 2].min())
     yup, _ = frame1_to_gltf_yup(base.positions, z_floor=z_floor)
-    used, sub_pos, _ = trim_body_for_anthro_head(yup, base.triangles, base.body_end, neck_cut_y=1.435)
+    if base.uvs is not None and base.uv_triangles is not None:
+        used, sub_pos, sub_tris, sub_uv_tris = trim_body_for_anthro_head(
+            yup, base.triangles, base.body_end, neck_cut_y=1.435, uv_triangles=base.uv_triangles
+        )
+        _, _, _, _, uv_vmap = geom.split_uv_seams(
+            sub_pos, sub_tris, base.uvs, sub_uv_tris, return_vertex_map=True
+        )
+        used = used[uv_vmap]
+    else:
+        used, sub_pos, _ = trim_body_for_anthro_head(yup, base.triangles, base.body_end, neck_cut_y=1.435)
     meta[bid] = {"vertex_count": int(len(used)), "cases": []}
     for tc in cases:
         eff = evaluate_effective_vector(lib.sliders, lib.couplings, tc["raw"])
@@ -378,7 +387,7 @@ for ch in out_chunks:
     const substrates = AFBodyComposer.parseSubstratePack(subBuf, bodySpec.substrates);
     const vCount = glbData.restPositions.length / 3;
     assert.equal(substrates.vertexCount, vCount, `${baseId} substrate vertex count mismatch`);
-    const edges = AFBodyComposer.buildUniqueEdges(glbData.indices, vCount);
+    const edges = AFBodyComposer.buildUniqueEdges(glbData.indices, vCount, glbData.restPositions);
     const scratch = AFBodyComposer.createScratchBuffers(vCount);
     const outPositions = new Float32Array(glbData.restPositions.length);
     loadedBases[baseId] = { bodySpec, glbData, substrates, edges, scratch };
@@ -386,11 +395,10 @@ for ch in out_chunks:
     const composedByCase = {};
     for (const tc of parityCases) {
       const byteCount = vCount * 3 * 4;
-      const pyArr = new Float32Array(
-        pyVertsBin.buffer,
-        pyVertsBin.byteOffset + binCursor,
-        vCount * 3
-      );
+      const pySlice = pyVertsBin.subarray(binCursor, binCursor + byteCount);
+      const pyArr = ((pySlice.byteOffset & 3) === 0)
+        ? new Float32Array(pySlice.buffer, pySlice.byteOffset, vCount * 3)
+        : new Float32Array(pySlice.buffer.slice(pySlice.byteOffset, pySlice.byteOffset + byteCount));
       binCursor += byteCount;
 
       const evalRes = AFCouplings.evaluateEffectiveVector(bundle.sliders, bundle.couplings, tc.raw);

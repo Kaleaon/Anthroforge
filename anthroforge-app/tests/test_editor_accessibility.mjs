@@ -99,25 +99,8 @@ for (const editor of EDITORS) {
     }
   }
 
-  // 1b. Check user-facing JS catalog / profile / socket / toast strings
-  const catalogEndIdx = html.indexOf('const ADULT_PREF_STORAGE_KEY') !== -1
-    ? html.indexOf('const ADULT_PREF_STORAGE_KEY')
-    : html.indexOf('const state =');
-  const uiJsSlice = html.slice(
-    html.indexOf('const BASE_BODY_PROFILES'),
-    catalogEndIdx,
-  );
-  for (const re of FORBIDDEN_VISIBLE_TERMS) {
-    // Allow comment lines in JS slice, only check string literals
-    const stringLiterals = [...uiJsSlice.matchAll(/'([^'\\]|\\.)*'|"([^"\\]|\\.)*"/g)].map(m => m[0]);
-    for (const lit of stringLiterals) {
-      assert.equal(
-        re.test(lit),
-        false,
-        `${editor.name}: JS catalog literal ${lit} contains forbidden term ${re}`,
-      );
-    }
-  }
+  // 1b. Check user-facing JS catalog / profile / socket / toast strings in shared studio-engine.js
+  // (checked once below against studio-engine.js so both editors share the same verified engine)
 
   // 1c. No global user-select: none in * rule
   const starRuleMatch = html.match(/\*\s*\{([^}]*)\}/);
@@ -201,29 +184,54 @@ for (const editor of EDITORS) {
     `${editor.name}: visible markup still contains text-[9px] or text-[10px]`,
   );
 
-  // 1j. Part cards and sockets created as <button>
-  assert.ok(
-    /const card = document\.createElement\('button'\)/.test(html),
-    `${editor.name}: part cards must be created as <button>`,
-  );
-  assert.ok(
-    /const slotEl = document\.createElement\('button'\)/.test(html),
-    `${editor.name}: rig sockets must be created as <button>`,
-  );
-
-  // 1k. Pose reset toast reports 36 bones (literal 36 or BONE_HIERARCHY.length)
-  assert.ok(
-    html.includes('Reset all 36 bones to rest pose') || html.includes('Reset all ${BONE_HIERARCHY.length} bones to rest pose'),
-    `${editor.name}: pose reset toast must report 36 bones`,
-  );
+  // 1j-1k. Part cards, sockets, and pose reset toast are verified in shared studio-engine.js below.
 }
 
 // ---------------------------------------------------------------------------
-// 2. Sculpt.js parity & aria-valuetext checks
+// 1b/1j/1k. Shared studio-engine.js catalog, button, and 36-bone checks
+// ---------------------------------------------------------------------------
+const studioEngineJs = fs.readFileSync(
+  path.join(REPO_ROOT, 'anthroforge-app', 'telegram-miniapp', 'studio-engine.js'),
+  'utf8',
+);
+const catalogStartIdx = studioEngineJs.indexOf('const BASE_BODY_PROFILES');
+const catalogEndIdx = studioEngineJs.indexOf('const ADULT_PREF_STORAGE_KEY') !== -1
+  ? studioEngineJs.indexOf('const ADULT_PREF_STORAGE_KEY')
+  : studioEngineJs.indexOf('const state =');
+assert.ok(catalogStartIdx !== -1 && catalogEndIdx > catalogStartIdx, 'studio-engine.js: expected BASE_BODY_PROFILES catalog slice');
+const uiJsSlice = studioEngineJs.slice(catalogStartIdx, catalogEndIdx);
+for (const re of FORBIDDEN_VISIBLE_TERMS) {
+  const stringLiterals = [...uiJsSlice.matchAll(/'([^'\\]|\\.)*'|"([^"\\]|\\.)*"/g)].map(m => m[0]);
+  for (const lit of stringLiterals) {
+    assert.equal(
+      re.test(lit),
+      false,
+      `studio-engine.js: JS catalog literal ${lit} contains forbidden term ${re}`,
+    );
+  }
+}
+assert.ok(
+  /const card = document\.createElement\('button'\)/.test(studioEngineJs),
+  'studio-engine.js: part cards must be created as <button>',
+);
+assert.ok(
+  /const slotEl = document\.createElement\('button'\)/.test(studioEngineJs),
+  'studio-engine.js: rig sockets must be created as <button>',
+);
+assert.ok(
+  studioEngineJs.includes('Reset all 36 bones to rest pose') || studioEngineJs.includes('Reset all ${BONE_HIERARCHY.length} bones to rest pose'),
+  'studio-engine.js: pose reset toast must report 36 bones',
+);
+
+// ---------------------------------------------------------------------------
+// 2. Canonical sculpt.js single-source & aria-valuetext checks
 // ---------------------------------------------------------------------------
 const sculptMini = fs.readFileSync(path.join(REPO_ROOT, 'anthroforge-app', 'telegram-miniapp', 'sculpt.js'), 'utf8');
-const sculptV2 = fs.readFileSync(path.join(REPO_ROOT, 'anthroforge-v2', 'lib', 'sculpt.js'), 'utf8');
-assert.equal(sculptMini, sculptV2, 'telegram-miniapp/sculpt.js and anthroforge-v2/lib/sculpt.js must stay in sync');
+assert.equal(
+  fs.existsSync(path.join(REPO_ROOT, 'anthroforge-v2', 'lib', 'sculpt.js')),
+  false,
+  'duplicate anthroforge-v2/lib/sculpt.js must not exist (use canonical telegram-miniapp/sculpt.js)',
+);
 assert.ok(sculptMini.includes('aria-valuetext'), 'sculpt.js sliders must set aria-valuetext');
 assert.ok(sculptMini.includes('aria-label="Sculpt brush"'), 'sculpt.js brush select must have aria-label');
 

@@ -35,7 +35,7 @@ WORKSPACE_ROOT = APP_ROOT.parent
 sys.path.insert(0, str(APP_ROOT))
 
 from core.build import Library  # noqa: E402
-from core.geometry import load_instance, write_glb  # noqa: E402
+from core.geometry import load_instance, split_uv_seams, write_glb  # noqa: E402
 from core.rig import (  # noqa: E402
     BODY_SOMATIC_BONES,
     RigSpec,
@@ -137,11 +137,16 @@ def _build_neck_collar_primitive(
 
     tris = clean_nondegenerate_triangles(collar_pos, np.array(tris_list, dtype=np.uint32))
     j0, w0 = compute_seam_unified_weights(collar_pos, rig, allowed_bones=BODY_SOMATIC_BONES)
+    u_ring = 0.02 + 0.96 * (np.arange(n, dtype=np.float64) / max(n - 1, 1))
+    lower_uv = np.stack([u_ring, np.full(n, 0.02, dtype=np.float64)], axis=1)
+    upper_uv = np.stack([u_ring, np.full(n, 0.98, dtype=np.float64)], axis=1)
+    collar_uvs = np.ascontiguousarray(np.vstack([lower_uv, upper_uv]), dtype=np.float32)
     return {
         "name": "head_v5__NeckCollarSeam",
         "node_name": "NeckCollarSeam",
         "positions": collar_pos.astype(np.float32),
         "triangles": tris,
+        "uvs": collar_uvs,
         "colors": None,
         "joints_0": j0,
         "weights_0": w0,
@@ -270,9 +275,15 @@ def _build_body_web_pack(
     base = lib.bases.load(base_id)
     z_floor = float(base.positions[: base.body_end, 2].min())
     base_yup, _ = frame1_to_gltf_yup(base.positions, z_floor=z_floor)
-    used_verts, sub_pos, sub_tris = trim_body_for_anthro_head(
-        base_yup, base.triangles, base.body_end, neck_cut_y=1.435
-    )
+    sub_uv_tris: np.ndarray | None = None
+    if base.uvs is not None and base.uv_triangles is not None:
+        used_verts, sub_pos, sub_tris, sub_uv_tris = trim_body_for_anthro_head(
+            base_yup, base.triangles, base.body_end, neck_cut_y=1.435, uv_triangles=base.uv_triangles
+        )
+    else:
+        used_verts, sub_pos, sub_tris = trim_body_for_anthro_head(
+            base_yup, base.triangles, base.body_end, neck_cut_y=1.435
+        )
     j0, w0 = compute_seam_unified_weights(sub_pos, rig, allowed_bones=BODY_SOMATIC_BONES)
     skin_dict = rig.to_skin_dict(j0, w0)
 
@@ -333,6 +344,8 @@ def _build_body_web_pack(
         out_dir / fname,
         sub_pos.astype(np.float32),
         sub_tris,
+        uvs=base.uvs if sub_uv_tris is not None else None,
+        uv_triangles=sub_uv_tris,
         skin=skin_dict,
         morph_targets=morph_targets,
         morph_weights=[0.0] * len(morph_targets),
@@ -340,14 +353,21 @@ def _build_body_web_pack(
         convert_frame1=False,
     )
 
+    glb_used_verts = used_verts
+    if sub_uv_tris is not None:
+        _, _, _, _, uv_vmap = split_uv_seams(
+            sub_pos, sub_tris, base.uvs, sub_uv_tris, return_vertex_map=True
+        )
+        glb_used_verts = used_verts[uv_vmap]
+
     substrate_fname = f"{base_id}_substrates.bin"
-    substrates_meta = _write_substrate_pack(out_dir / substrate_fname, base, used_verts)
+    substrates_meta = _write_substrate_pack(out_dir / substrate_fname, base, glb_used_verts)
 
     neck_loop_idx = _extract_ordered_boundary_loop(sub_pos, sub_tris, min_y=1.38)
     meta = {
         "id": base_id,
         "glb": f"packs/{fname}",
-        "vertex_count": int(len(sub_pos)),
+        "vertex_count": int(len(glb_used_verts)),
         "triangle_count": int(len(sub_tris)),
         "morph_target_count": len(morph_targets),
         "instanced_sliders": instanced_sliders,
@@ -464,6 +484,8 @@ def _write_single_or_multi_prim_glb(
         out_path,
         first["positions"],
         first["triangles"],
+        uvs=first.get("uvs"),
+        tangents=first.get("tangents"),
         skin=skin_dict,
         morph_targets=first_targets,
         morph_weights=[0.0] * len(first_targets) if first_targets else None,
@@ -506,7 +528,7 @@ def _validate_all_glbs(out_dir: Path, expected_count: int) -> dict[str, Any]:
 
     for rep in reports:
         st = rep.get("status", {})
-        for gate in ("parse", "skin", "contract", "geometry", "scale"):
+        for gate in ("parse", "skin", "contract", "geometry", "scale", "uvs", "tangents"):
             if st.get(gate) != "ok":
                 raise RuntimeError(
                     f"Web pack QA gate {gate!r} failed for {rep.get('file')}: {st} "
@@ -520,6 +542,8 @@ def _validate_all_glbs(out_dir: Path, expected_count: int) -> dict[str, Any]:
         "all_contract_36_ok": True,
         "all_geometry_ok": True,
         "all_scale_ok": True,
+        "all_uvs_ok": True,
+        "all_tangents_ok": True,
     }
 
 
