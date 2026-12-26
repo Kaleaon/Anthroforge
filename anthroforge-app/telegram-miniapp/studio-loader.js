@@ -26,6 +26,8 @@
   'use strict';
 
   var glbBufferCache = new Map();
+  var substratePackCache = new Map();
+  var cachedSliderGroups = null;
   var mountedSlots = new Map();
   var slotTokens = new Map();
   var pendingSpecs = new Map();
@@ -269,6 +271,24 @@
     return (typeof window !== 'undefined' && window.AFLibraryBundle) || null;
   }
 
+  function getBodyComposer() {
+    return (typeof window !== 'undefined' && window.AFBodyComposer) || null;
+  }
+
+  function getSliderGroupsMap() {
+    if (cachedSliderGroups) return cachedSliderGroups;
+    var map = Object.create(null);
+    var bundle = getBundle();
+    if (bundle && Array.isArray(bundle.sliders)) {
+      for (var i = 0; i < bundle.sliders.length; i++) {
+        var s = bundle.sliders[i];
+        if (s && s.id) map[s.id] = s.group || '';
+      }
+      cachedSliderGroups = map;
+    }
+    return map;
+  }
+
   function getPackBaseDir() {
     if (typeof window !== 'undefined' && typeof window.AF_PACK_BASE_DIR === 'string') {
       return window.AF_PACK_BASE_DIR.replace(/\/+$/, '');
@@ -294,6 +314,36 @@
       glbBufferCache.set(url, p);
     }
     return glbBufferCache.get(url);
+  }
+
+  function fetchSubstratePack(bodySpec) {
+    var composer = getBodyComposer();
+    if (!composer || !bodySpec || !bodySpec.substrates || !bodySpec.substrates.bin) {
+      return Promise.resolve(null);
+    }
+    var url = resolvePackUrl(bodySpec.substrates.bin);
+    if (!substratePackCache.has(url)) {
+      var meta = bodySpec.substrates;
+      var p = fetch(url)
+        .then(function (resp) {
+          if (!resp.ok) {
+            throw new Error('Failed to load substrate pack ' + url + ' (' + resp.status + ')');
+          }
+          return resp.arrayBuffer();
+        })
+        .then(function (ab) {
+          return composer.parseSubstratePack(ab, meta);
+        })
+        .catch(function (err) {
+          if (typeof console !== 'undefined' && console.warn) {
+            console.warn('[AFStudioLoader] Substrate pack unavailable, falling back to GPU morph targets:', err && err.message ? err.message : err);
+          }
+          substratePackCache.delete(url);
+          return null;
+        });
+      substratePackCache.set(url, p);
+    }
+    return substratePackCache.get(url);
   }
 
   function clamp(val, lo, hi) {
@@ -1251,6 +1301,16 @@
       }
 
       var isSculptableHeadMesh = (packCategory === 'head' && /^head_v5__(TissueHead|Jaw|NoseLeather)$/i.test(m.name));
+      var isBodyMesh = (packCategory === 'body');
+      var restPositions = null;
+      var restNormals = null;
+      var originalIndices = null;
+      var morphTargetDeltas = null;
+      var bodyEdges = null;
+      var composedPositions = null;
+      var composedNormals = null;
+      var composerScratch = null;
+
       var isTissueHead = (packCategory === 'head' && m.name.indexOf('TissueHead') >= 0);
       var weldedTissueHead = false;
       if (isTissueHead && window.AFSculpt && typeof window.AFSculpt.weldMeshVertices === 'function') {
@@ -1259,11 +1319,48 @@
         mWeights = m.getVerticesData(BABYLON.VertexBuffer.MatricesWeightsKind);
         weldedTissueHead = !!(m.metadata && m.metadata.weldedPrimitive);
       }
-      if (isSculptableHeadMesh) {
+
+      if (isSculptableHeadMesh || isBodyMesh) {
         var pos = m.getVerticesData(BABYLON.VertexBuffer.PositionKind);
         var nrm = m.getVerticesData(BABYLON.VertexBuffer.NormalKind);
         if (pos) m.setVerticesData(BABYLON.VertexBuffer.PositionKind, pos.slice(), true);
         if (nrm) m.setVerticesData(BABYLON.VertexBuffer.NormalKind, nrm.slice(), true);
+
+        if (isBodyMesh && pos) {
+          restPositions = new Float32Array(pos);
+          restNormals = nrm ? new Float32Array(nrm) : new Float32Array(pos.length);
+          var rawIdx = m.getIndices();
+          originalIndices = rawIdx ? Array.from(rawIdx) : null;
+          morphTargetDeltas = Object.create(null);
+
+          var bodyMtm = m.morphTargetManager;
+          if (bodyMtm && bodyMtm.numTargets > 0) {
+            for (var ti = 0; ti < bodyMtm.numTargets; ti++) {
+              var mt = bodyMtm.getTarget(ti);
+              if (!mt || !mt.name) continue;
+              var tPos = mt.getPositions();
+              if (tPos && tPos.length === restPositions.length) {
+                // Babylon's glTF loader stores absolute target positions (rest + delta)
+                var delta = new Float32Array(restPositions.length);
+                for (var vi = 0; vi < restPositions.length; vi++) {
+                  delta[vi] = tPos[vi] - restPositions[vi];
+                }
+                morphTargetDeltas[mt.name] = delta;
+              }
+            }
+          }
+
+          var composer = getBodyComposer();
+          var vCount = (restPositions.length / 3) | 0;
+          if (composer && originalIndices) {
+            bodyEdges = composer.buildUniqueEdges(originalIndices, vCount, restPositions);
+          }
+          composedPositions = new Float32Array(restPositions.length);
+          composedNormals = new Float32Array(restPositions.length);
+          if (composer) {
+            composerScratch = composer.createScratchBuffers(vCount);
+          }
+        }
       }
 
       var headBoneName = (packCategory === 'head')
@@ -1284,6 +1381,16 @@
         matricesIndices: mIndices ? new Float32Array(mIndices) : null,
         matricesWeights: mWeights ? new Float32Array(mWeights) : null,
         sculptable: isSculptableHeadMesh,
+        originalIndices: originalIndices,
+        restPositions: restPositions,
+        restNormals: restNormals,
+        morphTargetDeltas: morphTargetDeltas,
+        bodyEdges: bodyEdges,
+        composedPositions: composedPositions,
+        composedNormals: composedNormals,
+        composerScratch: composerScratch,
+        substrates: null,
+        cpuComposed: false,
         weldedPrimitive: weldedTissueHead
       };
       if (appearance.underlayer) {
@@ -1460,48 +1567,107 @@
     var eff = evalRes.sliders || evalRes.effective || {};
     var derived = evalRes.derived || {};
     var bodySpec = resolveBodySpec(ctx.state.baseBody);
+    var composer = getBodyComposer();
+    var BABYLON = window.BABYLON;
+    var activeBodyMesh = null;
 
-    // 1. Update Babylon MorphTargetManager influences on all loaded meshes
+    // 1. Update body via staged CPU composer (with GPU fallback) and head via GPU MorphTargetManager
     var meshes = ctx.getAvatarMeshes();
     meshes.forEach(function (mesh) {
       var mtm = mesh.morphTargetManager;
-      if (!mtm || mtm.numTargets === 0) return;
-
-      var byName = {};
-      for (var i = 0; i < mtm.numTargets; i++) {
-        var t = mtm.getTarget(i);
-        if (t && t.name) byName[t.name] = t;
-      }
 
       if (mesh.metadata && mesh.metadata.packCategory === 'body' && bodySpec && bodySpec.morph_targets) {
-        Object.keys(bodySpec.morph_targets).forEach(function (sid) {
-          var spec = bodySpec.morph_targets[sid];
-          var w = typeof eff[sid] === 'number' ? eff[sid] : 0;
+        activeBodyMesh = mesh;
+        var canComposeCpu = Boolean(
+          composer &&
+          mesh.metadata.substrates &&
+          mesh.metadata.restPositions &&
+          mesh.metadata.morphTargetDeltas &&
+          mesh.metadata.substrates.vertexCount === ((mesh.metadata.restPositions.length / 3) | 0)
+        );
 
-          if (spec.mode === 'lin_sag') {
-            var gamma = typeof derived[sid + '.__sag_gamma'] === 'number'
-              ? derived[sid + '.__sag_gamma']
-              : (spec.gamma || 2.0);
-            var wSag = w === 0 ? 0 : Math.sign(w) * Math.pow(Math.abs(w), gamma);
-            var useContact = !!(ctx.state.bellyContactVariant && spec.variants && spec.variants.contact && byName[spec.variants.contact]);
-
-            if (byName[spec.lin_target]) {
-              byName[spec.lin_target].influence = useContact ? 0 : w;
+        if (canComposeCpu) {
+          // Zero GPU morph influences so the GPU does not double-apply morph targets
+          if (mtm && mtm.numTargets > 0) {
+            for (var zi = 0; zi < mtm.numTargets; zi++) {
+              var zt = mtm.getTarget(zi);
+              if (zt) zt.influence = 0;
             }
-            if (spec.variants && spec.variants.contact && byName[spec.variants.contact]) {
-              byName[spec.variants.contact].influence = useContact ? w : 0;
-            }
-            if (spec.sag_target && byName[spec.sag_target]) {
-              byName[spec.sag_target].influence = wSag;
-            }
-          } else if (byName[spec.lin_target]) {
-            byName[spec.lin_target].influence = w;
           }
-        });
+
+          var compRes = composer.composeBodyPositions({
+            basePositions: mesh.metadata.restPositions,
+            morphDeltas: mesh.metadata.morphTargetDeltas,
+            morphMeta: bodySpec.morph_targets,
+            sliderGroups: getSliderGroupsMap(),
+            substrates: mesh.metadata.substrates,
+            effectiveSliders: eff,
+            derived: derived,
+            bellyVariant: ctx.state.bellyContactVariant ? 'contact' : null,
+            edges: mesh.metadata.bodyEdges,
+            outPositions: mesh.metadata.composedPositions,
+            scratch: mesh.metadata.composerScratch
+          });
+
+          mesh.updateVerticesData(BABYLON.VertexBuffer.PositionKind, compRes.positions);
+          var nrmIndices = mesh.metadata.originalIndices || mesh.getIndices();
+          if (nrmIndices && mesh.metadata.composedNormals && BABYLON.VertexData && typeof BABYLON.VertexData.ComputeNormals === 'function') {
+            BABYLON.VertexData.ComputeNormals(compRes.positions, nrmIndices, mesh.metadata.composedNormals, { useRightHandedSystem: true });
+            mesh.updateVerticesData(BABYLON.VertexBuffer.NormalKind, mesh.metadata.composedNormals);
+          }
+          mesh.metadata.cpuComposed = true;
+          mesh.metadata.lastAppliedSliders = compRes.applied;
+        } else {
+          // Clean fallback to GPU morph targets when substrate pack is absent or failed to load
+          if (mesh.metadata.cpuComposed && mesh.metadata.restPositions) {
+            mesh.updateVerticesData(BABYLON.VertexBuffer.PositionKind, mesh.metadata.restPositions);
+            if (mesh.metadata.restNormals) {
+              mesh.updateVerticesData(BABYLON.VertexBuffer.NormalKind, mesh.metadata.restNormals);
+            }
+            mesh.metadata.cpuComposed = false;
+          }
+          if (!mtm || mtm.numTargets === 0) return;
+
+          var byNameBody = {};
+          for (var bi = 0; bi < mtm.numTargets; bi++) {
+            var bt = mtm.getTarget(bi);
+            if (bt && bt.name) byNameBody[bt.name] = bt;
+          }
+          Object.keys(bodySpec.morph_targets).forEach(function (sid) {
+            var spec = bodySpec.morph_targets[sid];
+            var w = typeof eff[sid] === 'number' ? eff[sid] : 0;
+
+            if (spec.mode === 'lin_sag') {
+              var gamma = typeof derived[sid + '.__sag_gamma'] === 'number'
+                ? derived[sid + '.__sag_gamma']
+                : (spec.gamma || 2.0);
+              var wSag = w === 0 ? 0 : Math.sign(w) * Math.pow(Math.abs(w), gamma);
+              var useContact = !!(ctx.state.bellyContactVariant && spec.variants && spec.variants.contact && byNameBody[spec.variants.contact]);
+
+              if (byNameBody[spec.lin_target]) {
+                byNameBody[spec.lin_target].influence = useContact ? 0 : w;
+              }
+              if (spec.variants && spec.variants.contact && byNameBody[spec.variants.contact]) {
+                byNameBody[spec.variants.contact].influence = useContact ? w : 0;
+              }
+              if (spec.sag_target && byNameBody[spec.sag_target]) {
+                byNameBody[spec.sag_target].influence = wSag;
+              }
+            } else if (byNameBody[spec.lin_target]) {
+              byNameBody[spec.lin_target].influence = w;
+            }
+          });
+        }
       } else if (mesh.metadata && mesh.metadata.packCategory === 'head') {
-        Object.keys(byName).forEach(function (targetName) {
+        if (!mtm || mtm.numTargets === 0) return;
+        var byNameHead = {};
+        for (var hi = 0; hi < mtm.numTargets; hi++) {
+          var ht = mtm.getTarget(hi);
+          if (ht && ht.name) byNameHead[ht.name] = ht;
+        }
+        Object.keys(byNameHead).forEach(function (targetName) {
           var wHead = typeof eff[targetName] === 'number' ? eff[targetName] : (raw[targetName] || 0);
-          byName[targetName].influence = wHead;
+          byNameHead[targetName].influence = wHead;
         });
       }
     });
@@ -1553,15 +1719,17 @@
     if (rn.Wing_R1) rn.Wing_R1.scaling.setAll(wingScale);
 
     // 3. Update live coupling & vocabulary-only inspector UI
-    updateCouplingInspectorDom(bodySpec, raw, evalRes);
+    updateCouplingInspectorDom(bodySpec, raw, evalRes, activeBodyMesh);
     return evalRes;
   }
 
-  function updateCouplingInspectorDom(bodySpec, raw, evalRes) {
+  function updateCouplingInspectorDom(bodySpec, raw, evalRes, bodyMesh) {
     if (typeof document === 'undefined') return;
+    var substrates = (bodyMesh && bodyMesh.metadata && bodyMesh.metadata.substrates) || null;
+    var cpuComposed = Boolean(bodyMesh && bodyMesh.metadata && bodyMesh.metadata.cpuComposed);
     var baseBadge = document.getElementById('lbl-active-pack-base');
     if (baseBadge && bodySpec) {
-      baseBadge.textContent = bodySpec.id + ' (' + bodySpec.morph_target_count + ' morphs)';
+      baseBadge.textContent = bodySpec.id + ' (' + bodySpec.morph_target_count + ' morphs' + (cpuComposed ? ' • CPU staged' : ' • GPU') + ')';
     }
 
     var readout = document.getElementById('af-coupling-readout');
@@ -1570,13 +1738,21 @@
       var derived = evalRes.derived || {};
       var wBelly = eff['body.belly.protrusion'] || 0;
       var gamma = derived['body.belly.protrusion.__sag_gamma'] ?? 2.0;
-      var wSag = wBelly === 0 ? 0 : Math.sign(wBelly) * Math.pow(Math.abs(wBelly), gamma);
+      var wSag = wBelly > 0 ? Math.pow(wBelly, gamma) : 0;
+      var coreShare = typeof derived['power_belly.core_share'] === 'number' ? derived['power_belly.core_share'] : 0;
+      var drapeShare = typeof derived['power_belly.drape_share'] === 'number' ? derived['power_belly.drape_share'] : 1;
       var warnMsgs = (evalRes.warnings || [])
         .map(function (w) { return typeof w === 'string' ? w : (w && w.message) || ''; })
         .filter(Boolean);
       var html =
         '<div class="flex justify-between"><span>belly LIN / SAG (γ=' + gamma.toFixed(2) + '):</span>' +
         '<span class="text-cyan-300">' + wBelly.toFixed(2) + ' / ' + wSag.toFixed(2) + '</span></div>' +
+        '<div class="flex justify-between"><span>core / drape / tissue:</span>' +
+        '<span class="text-cyan-200">' +
+          coreShare.toFixed(2) + ' / ' +
+          drapeShare.toFixed(2) + ' / ' +
+          (derived['tissue.level'] || 0).toFixed(2) +
+        '</span></div>' +
         '<div class="flex justify-between"><span>bara / muscle / chest:</span>' +
         '<span class="text-emerald-300">' +
           (eff['body.build.bara_strongman'] || 0).toFixed(2) + ' / ' +
@@ -1606,13 +1782,27 @@
           instanced.add(s);
         });
       }
-      // Driver sliders whose effect IS instanced via couplings are active coupled drivers, not dead
-      var coupledDrivers = new Set([
-        'body.definition.dial',
-        'body.tissue.level',
-        'body.chubby',
-        'body.distribution'
-      ]);
+      // Gate each coupled driver on whether its backing substrate or target geometry is loaded
+      var composer = getBodyComposer();
+      var coupledDrivers;
+      if (composer && typeof composer.resolveSupportedCoupledDrivers === 'function') {
+        coupledDrivers = composer.resolveSupportedCoupledDrivers(
+          instanced,
+          substrates,
+          bundle ? bundle.couplings : [],
+          cpuComposed
+        );
+      } else {
+        coupledDrivers = new Set();
+        if (
+          instanced.has('body.definition.back') ||
+          instanced.has('body.definition.flat_abs') ||
+          instanced.has('body.definition.pecs_crease') ||
+          instanced.has('body.definition.traps_valleys')
+        ) {
+          coupledDrivers.add('body.definition.dial');
+        }
+      }
       var effMap = (evalRes && (evalRes.sliders || evalRes.effective)) || raw || {};
       var activeVocabOnly = [];
       Object.keys(effMap).sort().forEach(function (sid) {
@@ -2058,7 +2248,8 @@
     slots.body = bodySpec ? {
       kind: 'authored',
       specKey: 'body:' + bodySpec.id + ':' + bodySpec.glb,
-      packs: [{ relPath: bodySpec.glb, category: 'body', filterFn: null }]
+      packs: [{ relPath: bodySpec.glb, category: 'body', filterFn: null }],
+      bodySpec: bodySpec
     } : { kind: 'authored', specKey: null, packs: [] };
 
     slots.head = (useAuthoredHead && headSpec) ? {
@@ -2476,7 +2667,12 @@
         var packPromises = sDesired.packs.map(function (p) {
           return importPackMeshes(p.relPath, p.category, p.filterFn, isStale);
         });
-        asyncTasks.push(Promise.all(packPromises).then(function (groups) {
+        var substratePromise = (sName === 'body' && sDesired.bodySpec)
+          ? fetchSubstratePack(sDesired.bodySpec)
+          : Promise.resolve(null);
+        asyncTasks.push(Promise.all([Promise.all(packPromises), substratePromise]).then(function (resolved) {
+          var groups = resolved[0];
+          var loadedSubstrates = resolved[1];
           var flat = [];
           for (var g = 0; g < groups.length; g++) {
             for (var k = 0; k < groups[g].length; k++) {
@@ -2486,6 +2682,13 @@
           if (isStale()) {
             disposeMeshes(flat);
             return { slotName: sName, committed: false };
+          }
+          if (sName === 'body') {
+            for (var b = 0; b < flat.length; b++) {
+              if (flat[b] && flat[b].metadata && flat[b].metadata.packCategory === 'body') {
+                flat[b].metadata.substrates = loadedSubstrates;
+              }
+            }
           }
           pendingSpecs.delete(sName);
           if (sName === 'head' && !headReplaced) {

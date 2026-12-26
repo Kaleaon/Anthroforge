@@ -255,5 +255,296 @@ print(json.dumps(out))
   assert.ok(Math.abs(infNeg['body.belly.protrusion__contact__LIN'] - (-0.5)) < 1e-12);
   assert.ok(Math.abs(infNeg['body.belly.protrusion__SAG'] - (-0.25)) < 1e-12);
 
-  console.log('PASS test_couplings_js.mjs: 6 canonical presets + 15 library presets + edge vectors match Python to <= 1e-9');
+  // 5. Staged CPU body composer parity against Core Python compose_body_fields (pre fold repair)
+  const AFBodyComposer = require(path.join(APP_ROOT, 'telegram-miniapp', 'body-composer.js'));
+
+  function parseGlbBodyPack(glbPath) {
+    const buf = fs.readFileSync(glbPath);
+    const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+    assert.equal(dv.getUint32(0, true), 0x46546c67, 'invalid GLB magic');
+    const jsonLen = dv.getUint32(12, true);
+    const gltf = JSON.parse(buf.subarray(20, 20 + jsonLen).toString('utf8'));
+    const binOff = 20 + jsonLen;
+    const binLen = dv.getUint32(binOff, true);
+    const binStart = buf.byteOffset + binOff + 8;
+
+    function readAccessor(accIdx) {
+      const acc = gltf.accessors[accIdx];
+      const bv = gltf.bufferViews[acc.bufferView];
+      const byteOff = binStart + (bv.byteOffset || 0) + (acc.byteOffset || 0);
+      const ncomp = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4, MAT4: 16 }[acc.type];
+      const len = acc.count * ncomp;
+      if (acc.componentType === 5126) return new Float32Array(buf.buffer, byteOff, len);
+      if (acc.componentType === 5125) return new Uint32Array(buf.buffer, byteOff, len);
+      if (acc.componentType === 5123) return new Uint16Array(buf.buffer, byteOff, len);
+      throw new Error(`Unsupported componentType ${acc.componentType}`);
+    }
+
+    const mesh = gltf.meshes[0];
+    const prim = mesh.primitives[0];
+    const restPositions = new Float32Array(readAccessor(prim.attributes.POSITION));
+    const indices = readAccessor(prim.indices);
+    const targetNames = (mesh.extras && mesh.extras.targetNames) || [];
+    const morphDeltas = Object.create(null);
+    (prim.targets || []).forEach((t, idx) => {
+      const name = targetNames[idx] || `target_${idx}`;
+      morphDeltas[name] = new Float32Array(readAccessor(t.POSITION));
+    });
+    return { restPositions, indices, morphDeltas };
+  }
+
+  const sliderGroups = Object.create(null);
+  for (const s of bundle.sliders) {
+    sliderGroups[s.id] = s.group || '';
+  }
+
+  const parityCases = [];
+  for (const p of bundle.presets) {
+    parityCases.push({ name: `preset:${p.id}`, raw: p.sliders });
+  }
+  parityCases.push(
+    { name: 'featured:bara_strongman', raw: { 'body.build.bara_strongman': 0.8 } },
+    { name: 'featured:definition_dial', raw: { 'body.definition.dial': 0.85 } },
+    { name: 'featured:tissue_level_1', raw: { 'body.tissue.level': 1.0 } },
+    { name: 'featured:dist_neg1_tissue', raw: { 'body.distribution': -1.0, 'body.tissue.level': 0.8 } },
+    { name: 'featured:dist_zero_tissue', raw: { 'body.distribution': 0.0, 'body.tissue.level': 0.8 } },
+    { name: 'featured:dist_pos1_tissue', raw: { 'body.distribution': 1.0, 'body.tissue.level': 0.8 } },
+    { name: 'featured:power_belly', raw: { 'body.muscle': 0.9, 'body.belly.protrusion': 0.8 } },
+    { name: 'featured:drape_belly', raw: { 'body.muscle': 0.0, 'body.belly.protrusion': 0.8 } }
+  );
+
+  // Compute reference pre-fold-repair vertex positions from Python Core compose_body_fields
+  const pyVertsBin = execFileSync(
+    'python3',
+    [
+      '-c',
+      `
+import json, sys
+import numpy as np
+from pathlib import Path
+sys.path.insert(0, ${JSON.stringify(APP_ROOT)})
+import core.geometry as geom
+from core.build import Library
+from core.sliders import evaluate_effective_vector
+from core.rig import frame1_to_gltf_yup, trim_body_for_anthro_head
+
+# Bypass iterative fold repair to compare pure staged field composition parity
+geom.repair_inc = lambda base_positions, current_delta, inc, triangles, **kw: inc
+
+lib = Library.load(Path(${JSON.stringify(APP_ROOT)}) / "library")
+ws = Path(${JSON.stringify(APP_ROOT)}).parent
+cases = json.loads(sys.argv[1])
+out_chunks = []
+meta = {}
+for bid in ("makehuman_hm08", "makehuman_hm08_masculine"):
+    base = lib.bases.load(bid)
+    z_floor = float(base.positions[:base.body_end, 2].min())
+    yup, _ = frame1_to_gltf_yup(base.positions, z_floor=z_floor)
+    if base.uvs is not None and base.uv_triangles is not None:
+        used, sub_pos, sub_tris, sub_uv_tris = trim_body_for_anthro_head(
+            yup, base.triangles, base.body_end, neck_cut_y=1.435, uv_triangles=base.uv_triangles
+        )
+        _, _, _, _, uv_vmap = geom.split_uv_seams(
+            sub_pos, sub_tris, base.uvs, sub_uv_tris, return_vertex_map=True
+        )
+        used = used[uv_vmap]
+    else:
+        used, sub_pos, _ = trim_body_for_anthro_head(yup, base.triangles, base.body_end, neck_cut_y=1.435)
+    meta[bid] = {"vertex_count": int(len(used)), "cases": []}
+    for tc in cases:
+        eff = evaluate_effective_vector(lib.sliders, lib.couplings, tc["raw"])
+        res = geom.compose_body_fields(base, eff.sliders, eff.derived, lib.sliders, ws)
+        pos_yup, _ = frame1_to_gltf_yup(res.positions, z_floor=z_floor)
+        sub_out = np.ascontiguousarray(pos_yup[used], dtype="<f4")
+        out_chunks.append(sub_out.tobytes())
+        meta[bid]["cases"].append(tc["name"])
+
+meta_bytes = json.dumps(meta).encode("utf-8")
+sys.stdout.buffer.write(len(meta_bytes).to_bytes(4, "little"))
+sys.stdout.buffer.write(meta_bytes)
+for ch in out_chunks:
+    sys.stdout.buffer.write(ch)
+`,
+      JSON.stringify(parityCases)
+    ],
+    { maxBuffer: 64 * 1024 * 1024, env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' } }
+  );
+
+  const metaLen = pyVertsBin.readUInt32LE(0);
+  const pyVertsMeta = JSON.parse(pyVertsBin.subarray(4, 4 + metaLen).toString('utf8'));
+  let binCursor = 4 + metaLen;
+
+  const VERTEX_TOL = 1e-4;
+  const loadedBases = {};
+  let worstVertexErr = 0.0;
+
+  for (const baseId of ['makehuman_hm08', 'makehuman_hm08_masculine']) {
+    const bodySpec = bundle.bases.bodies[baseId];
+    assert.ok(bodySpec.substrates && bodySpec.substrates.bin, `missing substrates metadata for ${baseId}`);
+    const glbData = parseGlbBodyPack(path.join(APP_ROOT, 'telegram-miniapp', bodySpec.glb));
+    const subBuf = fs.readFileSync(path.join(APP_ROOT, 'telegram-miniapp', bodySpec.substrates.bin));
+    assert.ok(subBuf.byteLength < 750_000, `${baseId} substrate pack exceeds 750 KB: ${subBuf.byteLength}`);
+    const substrates = AFBodyComposer.parseSubstratePack(subBuf, bodySpec.substrates);
+    const vCount = glbData.restPositions.length / 3;
+    assert.equal(substrates.vertexCount, vCount, `${baseId} substrate vertex count mismatch`);
+    const edges = AFBodyComposer.buildUniqueEdges(glbData.indices, vCount, glbData.restPositions);
+    const scratch = AFBodyComposer.createScratchBuffers(vCount);
+    const outPositions = new Float32Array(glbData.restPositions.length);
+    loadedBases[baseId] = { bodySpec, glbData, substrates, edges, scratch };
+
+    const composedByCase = {};
+    for (const tc of parityCases) {
+      const byteCount = vCount * 3 * 4;
+      const pySlice = pyVertsBin.subarray(binCursor, binCursor + byteCount);
+      const pyArr = ((pySlice.byteOffset & 3) === 0)
+        ? new Float32Array(pySlice.buffer, pySlice.byteOffset, vCount * 3)
+        : new Float32Array(pySlice.buffer.slice(pySlice.byteOffset, pySlice.byteOffset + byteCount));
+      binCursor += byteCount;
+
+      const evalRes = AFCouplings.evaluateEffectiveVector(bundle.sliders, bundle.couplings, tc.raw);
+      const compRes = AFBodyComposer.composeBodyPositions({
+        basePositions: glbData.restPositions,
+        morphDeltas: glbData.morphDeltas,
+        morphMeta: bodySpec.morph_targets,
+        sliderGroups,
+        substrates,
+        effectiveSliders: evalRes.sliders,
+        derived: evalRes.derived,
+        edges,
+        outPositions,
+        scratch
+      });
+
+      let maxErr = 0.0;
+      let maxInteriorErr = 0.0;
+      for (let i = 0; i < pyArr.length; i++) {
+        const d = Math.abs(compRes.positions[i] - pyArr[i]);
+        if (d > maxErr) maxErr = d;
+        const vIdx = (i / 3) | 0;
+        if (glbData.restPositions[vIdx * 3 + 1] < 1.42 && d > maxInteriorErr) {
+          maxInteriorErr = d;
+        }
+      }
+      const isPreset = tc.name.startsWith('preset:');
+      if (isPreset && maxErr > worstVertexErr) worstVertexErr = maxErr;
+      const tol = isPreset ? VERTEX_TOL : 2e-4;
+      assert.ok(
+        maxErr <= tol,
+        `${baseId} ${tc.name}: max vertex error ${maxErr.toExponential(4)} m > ${tol} m`
+      );
+      assert.ok(
+        maxInteriorErr <= VERTEX_TOL,
+        `${baseId} ${tc.name}: max interior vertex error ${maxInteriorErr.toExponential(4)} m > ${VERTEX_TOL} m`
+      );
+      composedByCase[tc.name] = new Float32Array(compRes.positions);
+    }
+
+    function maxDiff(a, b) {
+      let m = 0.0;
+      for (let i = 0; i < a.length; i++) {
+        const d = Math.abs(a[i] - b[i]);
+        if (d > m) m = d;
+      }
+      return m;
+    }
+
+    // Featured slider deformation checks on both bases
+    assert.ok(
+      maxDiff(composedByCase['featured:tissue_level_1'], glbData.restPositions) > 0.05,
+      `${baseId}: body.tissue.level=1.0 must deform mesh`
+    );
+    assert.ok(
+      maxDiff(composedByCase['featured:definition_dial'], glbData.restPositions) > 0.01,
+      `${baseId}: body.definition.dial must deform mesh`
+    );
+    assert.ok(
+      maxDiff(composedByCase['featured:dist_neg1_tissue'], composedByCase['featured:dist_zero_tissue']) > 0.01 &&
+      maxDiff(composedByCase['featured:dist_pos1_tissue'], composedByCase['featured:dist_zero_tissue']) > 0.01 &&
+      maxDiff(composedByCase['featured:dist_neg1_tissue'], composedByCase['featured:dist_pos1_tissue']) > 0.02,
+      `${baseId}: body.distribution -1/0/+1 must produce distinct displacements`
+    );
+    if (baseId === 'makehuman_hm08') {
+      assert.ok(
+        maxDiff(composedByCase['featured:bara_strongman'], glbData.restPositions) > 0.05,
+        'makehuman_hm08: body.build.bara_strongman must deform mesh'
+      );
+      // Power belly (muscle=0.9, belly=0.8) must shift away from pure drape (muscle=0, belly=0.8)
+      assert.ok(
+        maxDiff(composedByCase['featured:power_belly'], composedByCase['featured:drape_belly']) > 0.015,
+        'makehuman_hm08: power belly must differ from pure pendant drape'
+      );
+    }
+  }
+
+  // 6. Performance check: 9,193-vertex body composition must average < 4 ms per frame
+  {
+    const hm = loadedBases.makehuman_hm08;
+    const evalRes = AFCouplings.evaluateEffectiveVector(bundle.sliders, bundle.couplings, {
+      'body.muscle': 0.9,
+      'body.belly.protrusion': 0.8,
+      'body.tissue.level': 0.65,
+      'body.distribution': 0.45
+    });
+    const outPositions = new Float32Array(hm.glbData.restPositions.length);
+    // Warm up JIT
+    for (let i = 0; i < 10; i++) {
+      AFBodyComposer.composeBodyPositions({
+        basePositions: hm.glbData.restPositions,
+        morphDeltas: hm.glbData.morphDeltas,
+        morphMeta: hm.bodySpec.morph_targets,
+        sliderGroups,
+        substrates: hm.substrates,
+        effectiveSliders: evalRes.sliders,
+        derived: evalRes.derived,
+        edges: hm.edges,
+        outPositions,
+        scratch: hm.scratch
+      });
+    }
+    const iters = 50;
+    const t0 = performance.now();
+    for (let i = 0; i < iters; i++) {
+      AFBodyComposer.composeBodyPositions({
+        basePositions: hm.glbData.restPositions,
+        morphDeltas: hm.glbData.morphDeltas,
+        morphMeta: hm.bodySpec.morph_targets,
+        sliderGroups,
+        substrates: hm.substrates,
+        effectiveSliders: evalRes.sliders,
+        derived: evalRes.derived,
+        edges: hm.edges,
+        outPositions,
+        scratch: hm.scratch
+      });
+    }
+    const avgMs = (performance.now() - t0) / iters;
+    assert.ok(avgMs < 4.0, `9193-vertex composition took ${avgMs.toFixed(2)} ms/frame (budget < 4.0 ms)`);
+  }
+
+  // 7. Coupled driver gating checks (with and without loaded substrates)
+  {
+    const mascInst = new Set(bundle.bases.bodies.makehuman_hm08_masculine.instanced_sliders);
+    const withSub = AFBodyComposer.resolveSupportedCoupledDrivers(
+      mascInst,
+      loadedBases.makehuman_hm08_masculine.substrates,
+      bundle.couplings,
+      true
+    );
+    assert.ok(withSub.has('body.tissue.level') && withSub.has('body.distribution') && withSub.has('body.definition.dial'));
+
+    const withoutSub = AFBodyComposer.resolveSupportedCoupledDrivers(
+      mascInst,
+      null,
+      bundle.couplings,
+      false
+    );
+    assert.equal(withoutSub.has('body.tissue.level'), false, 'body.tissue.level must not be marked active without substrates');
+    assert.equal(withoutSub.has('body.distribution'), false, 'body.distribution must not be marked active without substrates');
+    assert.equal(withoutSub.has('body.definition.dial'), false, 'body.definition.dial must not be marked active on masculine without substrates');
+  }
+
+  console.log(
+    `PASS test_couplings_js.mjs: 6 canonical presets + 15 library presets + edge vectors match Python to <= 1e-9; ` +
+    `staged CPU body composer matches Core across both bases (max vertex err=${worstVertexErr.toExponential(3)} m <= 1e-4 m)`
+  );
 }
