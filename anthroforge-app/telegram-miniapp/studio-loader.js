@@ -712,6 +712,14 @@
     syncAdultGateUI();
   }
 
+  function linearizeCoatColorsInPlace(cols, material) {
+    if (!cols) return null;
+    if (window.AFPBRStudio && typeof window.AFPBRStudio.linearizeColorBuffer === 'function') {
+      return window.AFPBRStudio.linearizeColorBuffer(cols, material, { targetBuffer: cols });
+    }
+    return cols;
+  }
+
   var CONSTANT_COLOR_ROLES = {
     underlayer: true,
     sclera: true,
@@ -739,6 +747,7 @@
     } else {
       mesh.setVerticesData(BABYLON.VertexBuffer.ColorKind, colors, true);
     }
+    mesh.hasVertexAlpha = false;
   }
 
   function normalizeDirtyColorSet(dirtyColors) {
@@ -872,7 +881,6 @@
       weights[v * 2] = wS;
       weights[v * 2 + 1] = wA;
     }
-
     meta.coatBlendWeights = weights;
     meta.coatBlendWeightsMeta = {
       colorRole: colorRole,
@@ -885,6 +893,7 @@
   function computeMeshCoatColors(mesh, colorRole, parsedPalette) {
     var BABYLON = window.BABYLON;
     var meta = mesh.metadata || (mesh.metadata = {});
+    var targetMat = meta.defaultMaterial || mesh.material;
     var count = (typeof mesh.getTotalVertices === 'function') ? mesh.getTotalVertices() : 0;
     var positions = null;
     if (!count) {
@@ -902,28 +911,32 @@
 
     if (colorRole === 'underlayer') {
       var isMuscle = String(mesh.name || '').toLowerCase().indexOf('muscle') >= 0;
-      return fillUniformColor(
+      fillUniformColor(
         cols, count,
         isMuscle ? 0.76 : 0.91,
         isMuscle ? 0.24 : 0.87,
         isMuscle ? 0.26 : 0.78
       );
+      return linearizeCoatColorsInPlace(cols, targetMat);
     }
     if (colorRole === 'teeth' || colorRole === 'nose' || colorRole === 'pads' || colorRole === 'eyelid') {
       // Dedicated AFPBRStudio PBR materials (teeth, noseLeather, eyelid) supply calibrated albedo
       return fillUniformColor(cols, count, 1, 1, 1);
     }
     if (colorRole === 'sclera') {
-      return fillUniformColor(cols, count, 0.95, 0.96, 0.98);
+      fillUniformColor(cols, count, 0.95, 0.96, 0.98);
+      return linearizeCoatColorsInPlace(cols, targetMat);
     }
     if (colorRole === 'tongue') {
-      return fillUniformColor(cols, count, 0.78, 0.34, 0.38);
+      fillUniformColor(cols, count, 0.78, 0.34, 0.38);
+      return linearizeCoatColorsInPlace(cols, targetMat);
     }
     if (colorRole === 'pupil') {
-      return fillUniformColor(cols, count, 0.05, 0.05, 0.07);
+      fillUniformColor(cols, count, 0.05, 0.05, 0.07);
+      return linearizeCoatColorsInPlace(cols, targetMat);
     }
 
-    var palette = parsedPalette || parseLiveColorsPalette();
+    var palette = (parsedPalette && parsedPalette.primary) ? parsedPalette : parseLiveColorsPalette();
     var cPrimary = palette.primary;
     var cSecondary = palette.secondary;
     var cAccent = palette.accent;
@@ -931,26 +944,30 @@
     var cClaws = palette.claws;
 
     if (colorRole === 'iris') {
-      return fillUniformColor(cols, count, cGlow.r, cGlow.g, cGlow.b);
+      fillUniformColor(cols, count, cGlow.r, cGlow.g, cGlow.b);
+      return linearizeCoatColorsInPlace(cols, targetMat);
     }
     if (colorRole === 'claws') {
-      return fillUniformColor(cols, count, cClaws.r, cClaws.g, cClaws.b);
+      fillUniformColor(cols, count, cClaws.r, cClaws.g, cClaws.b);
+      return linearizeCoatColorsInPlace(cols, targetMat);
     }
     if (colorRole === 'tuft_secondary') {
-      return fillUniformColor(
+      fillUniformColor(
         cols, count,
         cPrimary.r + (cSecondary.r - cPrimary.r) * 0.72,
         cPrimary.g + (cSecondary.g - cPrimary.g) * 0.72,
         cPrimary.b + (cSecondary.b - cPrimary.b) * 0.72
       );
+      return linearizeCoatColorsInPlace(cols, targetMat);
     }
     if (colorRole === 'ear_inner') {
-      return fillUniformColor(
+      fillUniformColor(
         cols, count,
         cPrimary.r + (cSecondary.r - cPrimary.r) * 0.80,
         cPrimary.g + (cSecondary.g - cPrimary.g) * 0.80,
         cPrimary.b + (cSecondary.b - cPrimary.b) * 0.80
       );
+      return linearizeCoatColorsInPlace(cols, targetMat);
     }
 
     // Organic coat countershading (body, head, ear_outer, tail, limb_lower) via cached coatBlendWeights
@@ -977,61 +994,62 @@
         cols[o + 2] = pB * wP + sB * wS + aB * wA;
         cols[o + 3] = 1.0;
       }
-      return cols;
+      return linearizeCoatColorsInPlace(cols, targetMat);
     }
 
-    return fillUniformColor(cols, count, cPrimary.r, cPrimary.g, cPrimary.b);
+    fillUniformColor(cols, count, cPrimary.r, cPrimary.g, cPrimary.b);
+    return linearizeCoatColorsInPlace(cols, targetMat);
   }
 
   function classifySubmeshAppearance(meshName, packCategory) {
     var lower = String(meshName || '').toLowerCase();
     var mats = ctx.materials;
     if (packCategory === 'body') {
-      return { role: 'body', mat: mats.organicSkin, furEligible: true };
+      return { role: 'body', mat: mats.organicSkin, isFurred: true, furEligible: true };
     }
     if (packCategory === 'head') {
       if (lower.indexOf('skull') >= 0 || lower.indexOf('muscle') >= 0) {
-        return { role: 'underlayer', mat: mats.organicSkin, furEligible: false, underlayer: true };
+        return { role: 'underlayer', mat: mats.organicSkin, isFurred: false, furEligible: false, underlayer: true };
       }
-      if (lower.indexOf('eyeball') >= 0) return { role: 'sclera', mat: mats.organicSkin, furEligible: false };
-      if (lower.indexOf('teeth') >= 0) return { role: 'teeth', mat: mats.teeth || mats.organicSkin, furEligible: false };
-      if (lower.indexOf('iris') >= 0) return { role: 'iris', mat: mats.glow, furEligible: false };
-      if (lower.indexOf('pupil') >= 0 || lower.indexOf('throat') >= 0) return { role: 'pupil', mat: mats.organicSkin, furEligible: false };
-      if (lower.indexOf('noseleather') >= 0) return { role: 'nose', mat: mats.noseLeather || mats.organicSkin, furEligible: false };
-      if (lower.indexOf('eyelid') >= 0 || lower.indexOf('lidmargin') >= 0) {
-        return { role: 'eyelid', mat: mats.eyelid || mats.organicSkin, furEligible: false };
+      if (lower.indexOf('eyeball') >= 0) return { role: 'sclera', mat: mats.eyeSclera || mats.eyeIris, isFurred: false, furEligible: false };
+      if (lower.indexOf('teeth') >= 0) return { role: 'teeth', mat: mats.teeth || mats.organicSkin, isFurred: false, furEligible: false };
+      if (lower.indexOf('iris') >= 0) return { role: 'iris', mat: mats.eyeIris, isFurred: false, furEligible: false };
+      if (lower.indexOf('pupil') >= 0) return { role: 'pupil', mat: mats.eyeSclera || mats.eyelid, isFurred: false, furEligible: false };
+      if (lower.indexOf('throat') >= 0 || lower.indexOf('tongue') >= 0) return { role: 'tongue', mat: mats.tongueMouth || mats.eyelid, isFurred: false, furEligible: false };
+      if (lower.indexOf('noseleather') >= 0) return { role: 'nose', mat: mats.noseLeather || mats.organicSkin, isFurred: false, furEligible: false };
+      if (lower.indexOf('lidmargin') >= 0 || lower.indexOf('eyelid') >= 0) {
+        return { role: 'eyelid', mat: mats.eyelid || mats.organicSkin, isFurred: false, furEligible: false };
       }
-      if (lower.indexOf('tongue') >= 0) return { role: 'tongue', mat: mats.organicSkin, furEligible: false };
       if (lower.indexOf('ear_l') >= 0 || lower.indexOf('ear_r') >= 0) {
-        return { role: 'ear_outer', mat: mats.organicSkin, furEligible: true };
+        return { role: 'ear_outer', mat: mats.organicSkin, isFurred: true, furEligible: true };
       }
-      return { role: 'head', mat: mats.organicSkin, furEligible: true };
+      return { role: 'head', mat: mats.organicSkin, isFurred: true, furEligible: true };
     }
     if (packCategory === 'horns') {
-      return { role: 'claws', mat: mats.claws, furEligible: false };
+      return { role: 'claws', mat: mats.claws, isFurred: false, furEligible: false };
     }
     if (packCategory === 'ears') {
       if (lower.indexOf('primitive1') >= 0 || lower.indexOf('inner') >= 0) {
-        return { role: 'ear_inner', mat: mats.organicSkin, furEligible: false };
+        return { role: 'ear_inner', mat: mats.organicSkin, isFurred: false, furEligible: false };
       }
-      return { role: 'ear_outer', mat: mats.organicSkin, furEligible: true };
+      return { role: 'ear_outer', mat: mats.organicSkin, isFurred: true, furEligible: true };
     }
     if (packCategory === 'tufts') {
-      return { role: 'tuft_secondary', mat: mats.organicSkin, furEligible: true };
+      return { role: 'tuft_secondary', mat: mats.organicSkin, isFurred: true, furEligible: true };
     }
     if (packCategory === 'tail') {
       if (lower.indexOf('tip') >= 0 || lower.indexOf('primitive1') >= 0) {
-        return { role: 'tuft_secondary', mat: mats.organicSkin, furEligible: true };
+        return { role: 'tuft_secondary', mat: mats.organicSkin, isFurred: true, furEligible: true };
       }
-      return { role: 'tail', mat: mats.organicSkin, furEligible: true };
+      return { role: 'tail', mat: mats.organicSkin, isFurred: true, furEligible: true };
     }
     if (lower.indexOf('claws') >= 0) {
-      return { role: 'claws', mat: mats.claws, furEligible: false };
+      return { role: 'claws', mat: mats.claws, isFurred: false, furEligible: false };
     }
     if (lower.indexOf('pads') >= 0) {
-      return { role: 'pads', mat: mats.noseLeather || mats.organicSkin, furEligible: false };
+      return { role: 'pads', mat: mats.noseLeather || mats.organicSkin, isFurred: false, furEligible: false };
     }
-    return { role: 'limb_lower', mat: mats.organicSkin, furEligible: true };
+    return { role: 'limb_lower', mat: mats.organicSkin, isFurred: true, furEligible: true };
   }
 
   function getTissueHeadXrayMaterial() {
@@ -1224,6 +1242,7 @@
         boneName: headBoneName,
         colorRole: appearance.role,
         defaultMaterial: appearance.mat,
+        isFurred: !!appearance.isFurred,
         furEligible: !!appearance.furEligible,
         underlayer: !!appearance.underlayer,
         matricesIndices: mIndices ? new Float32Array(mIndices) : null,
@@ -1239,7 +1258,25 @@
       var coatColors = computeMeshCoatColors(m, appearance.role);
       if (coatColors) {
         m.setVerticesData(BABYLON.VertexBuffer.ColorKind, coatColors, true);
+        m.hasVertexAlpha = false;
         m.metadata.coatColors = coatColors;
+      }
+
+      // Ensure non-degenerate UVs exist for PBR bumpTexture & anisotropy tangent basis
+      if (!m.isVerticesDataPresent(BABYLON.VertexBuffer.UVKind)) {
+        var posUv = m.getVerticesData(BABYLON.VertexBuffer.PositionKind);
+        if (posUv && posUv.length >= 3) {
+          var vCount = posUv.length / 3;
+          var uvs = new Float32Array(vCount * 2);
+          for (var ui = 0; ui < vCount; ui++) {
+            var ux = posUv[ui * 3];
+            var uy = posUv[ui * 3 + 1];
+            var uz = posUv[ui * 3 + 2];
+            uvs[ui * 2] = Math.atan2(ux, uz) / (Math.PI * 2) + 0.5;
+            uvs[ui * 2 + 1] = uy;
+          }
+          m.setVerticesData(BABYLON.VertexBuffer.UVKind, uvs, false);
+        }
       }
 
       if (packCategory === 'head' && ctx.sculptController && typeof ctx.sculptController.registerPartOnAttach === 'function') {
@@ -2101,6 +2138,7 @@
       ctx.rebuildShellFur();
     }
     if (typeof ctx.updateBoneOverlayVisibility === 'function') ctx.updateBoneOverlayVisibility();
+    if (typeof ctx.rebuildShellFur === 'function') ctx.rebuildShellFur();
     if (typeof ctx.updatePolyCounter === 'function') ctx.updatePolyCounter();
 
     var meshModeEl = document.getElementById('lbl-mesh-mode');
@@ -2323,6 +2361,7 @@
     buildAvatar: buildAvatar,
     applyLiveSliders: applyLiveSliders,
     applyLiveColors: applyLiveColors,
+    classifySubmeshAppearance: classifySubmeshAppearance,
     computeMeshCoatColors: computeMeshCoatColors,
     invalidateCoatBlendWeights: invalidateCoatBlendWeights,
     applyUnderlayerVisibility: applyUnderlayerVisibility,
