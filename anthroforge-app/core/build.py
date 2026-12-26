@@ -51,6 +51,7 @@ from .bases import BasePackage, BaseRegistry
 from .character import Character
 from .errors import EXPORT_VALIDATION, LICENCE_TIER, GeometryError, LicenceError
 from .fur import FurLibrary
+from .fur_cards import generate_fur_cards
 from .geometry import (
     _triangle_cross,
     build_gltf_material_spec,
@@ -274,6 +275,8 @@ class Library:
         part_folders: list[Path] = []
         if (library / "parts").is_dir():
             part_folders.append(library / "parts")
+        if (library / "intake").is_dir():
+            part_folders.append(library / "intake")
         if library.resolve() == DEFAULT_LIBRARY.resolve() and V2_PARTS_ROOT.is_dir():
             part_folders.append(V2_PARTS_ROOT)
         return part_folders
@@ -453,6 +456,7 @@ class BuildReport:
     identity: dict = field(default_factory=dict)
     export_profile: str = "glb"
     export_report: dict | None = None                   # rank & export gate verdict
+    fur_report: dict | None = None                      # fur card/shell budget summary
 
     @property
     def ok(self) -> bool:
@@ -1264,6 +1268,8 @@ def build_character(
     include_morph_targets: bool = False,
     include_morphs: bool | None = None,
     profile: str = "glb",
+    fur_platform: str = "desktop_glb",
+    fur_tier: str | None = None,
 ) -> BuildReport:
     """Evaluate a character onto its body and head bases, assemble parts,
     and export a self-contained 36-bone skinned & PBR GLB (or Social-VR/VRM package).
@@ -1725,6 +1731,7 @@ def build_character(
     )
 
     export_report: dict | None = None
+    fur_report: dict | None = None
     material_ids: list[str] = []
     marking_layers: list[str] = []
     embedded_textures = 0
@@ -1753,6 +1760,31 @@ def build_character(
                         host_trim_mask=host_trim_mask,
                     )
                 )
+                if library.fur is not None and (character.fur or {}).get("profile"):
+                    fur_tris_src = base.triangles[base.body_face_mask]
+                    fur_res = generate_fur_cards(
+                        character.fur,
+                        library.fur,
+                        library.materials,
+                        base,
+                        export_pos_yup,
+                        canonical_normals,
+                        fur_tris_src,
+                        joints_0=joints_0,
+                        weights_0=weights_0,
+                        platform=fur_platform,
+                        tier=fur_tier,
+                        export_scale=export_scale,
+                    )
+                    if fur_res is not None:
+                        fur_mat_idx = len(gltf_mats)
+                        gltf_mats.append(fur_res.material_spec)
+                        material_ids.append("fur_card")
+                        embedded_textures += 1
+                        for fp in fur_res.primitives:
+                            fp["material"] = fur_mat_idx
+                            extra_primitives.append(fp)
+                        fur_report = fur_res.summary_dict()
                 glb = write_glb(
                     out_path,
                     export_pos_yup,
@@ -1900,6 +1932,7 @@ def build_character(
         identity=dict(character.identity),
         export_profile=profile,
         export_report=export_report,
+        fur_report=fur_report,
     )
 
 
@@ -2759,6 +2792,8 @@ def build_web_bundle(
         out_path / glb_name,
         base.positions,
         base.triangles,
+        uvs=base.uvs if (base.uvs is not None and base.uv_triangles is not None) else None,
+        uv_triangles=base.uv_triangles if (base.uvs is not None and base.uv_triangles is not None) else None,
         morph_targets=m_targets,
         morph_weights=[0.0] * len(m_targets),
     )
