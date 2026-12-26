@@ -9,61 +9,10 @@ from mathutils.bvhtree import BVHTree
 _V2 = Path(__file__).resolve().parents[2]
 if str(_V2) not in sys.path:
     sys.path.insert(0, str(_V2))
-from v2_common.geom import loop_roughness  # noqa: E402
-from v2_common.head_measure import measure  # noqa: E402
+from v2_common.head_measure import measure, surface_metrics  # noqa: E402
 
 V3D = "/home/hatch/workspace/anthroforge-v2/base-head-v3"
 V4D = "/home/hatch/workspace/anthroforge-v2/base-head-v4"
-
-def cent(vs):
-    c = Vector((0, 0, 0))
-    for v in vs: c += v
-    return c / len(vs)
-
-def key5(c):
-    return (round(float(c[0]), 5), round(float(c[1]), 5), round(float(c[2]), 5))
-
-def surface_metrics():
-    """facet dihedral + vertex-normal step + seam roughness on TissueHead+Jaw."""
-    T = bpy.data.objects["TissueHead"]; J = bpy.data.objects["Jaw"]
-    H = np.array(tuple(J.location))
-    Pv = [tuple(v.co) for v in T.data.vertices] + [tuple(np.array(tuple(v.co)) + H) for v in J.data.vertices]
-    off = len(T.data.vertices)
-    Pf = [tuple(p.vertices) for p in T.data.polygons] + [tuple(i + off for i in p.vertices) for p in J.data.polygons]
-    P = np.array(Pv)
-    # face normals (on triangles/fan)
-    tris = []
-    for f in Pf:
-        for t in range(1, len(f) - 1): tris.append((f[0], f[t], f[t + 1]))
-    tris = np.array(tris)
-    fn = np.cross(P[tris[:, 1]] - P[tris[:, 0]], P[tris[:, 2]] - P[tris[:, 0]])
-    fn /= np.maximum(np.linalg.norm(fn, axis=1, keepdims=True), 1e-12)
-    cent = P[tris].mean(axis=1)
-    # edge -> faces
-    from collections import defaultdict
-    ef = defaultdict(list)
-    for fi, t in enumerate(tris):
-        for a, b in ((t[0], t[1]), (t[1], t[2]), (t[2], t[0])):
-            ef[(min(a, b), max(a, b))].append(fi)
-    eye_z = -0.00787
-    dih, nstep = [], []
-    vn = np.zeros_like(P)
-    for fi, t in enumerate(tris):
-        for vi in t: vn[vi] += fn[fi]
-    vn /= np.maximum(np.linalg.norm(vn, axis=1, keepdims=True), 1e-12)
-    for (a, b), fs in ef.items():
-        if len(fs) != 2: continue
-        c = cent[fs[0]]
-        if abs(c[1] + 0.02) < 0.17 and c[2] < eye_z + 0.05:
-            dih.append(math.degrees(math.acos(max(-1, min(1, float(fn[fs[0]] @ fn[fs[1]]))))))
-            nstep.append(math.degrees(math.acos(max(-1, min(1, float(vn[a] @ vn[b]))))))
-    # seam roughness
-    A = {key5(tuple(v.co)) for v in T.data.vertices}
-    Bv = [np.array(tuple(v.co)) + H for v in J.data.vertices]
-    pts = [p for p in Bv if key5(p) in A]
-    return {"cheek_facet_deg": round(float(np.mean(dih)), 2),
-            "cheek_vnormal_step_deg": round(float(np.mean(nstep)), 2),
-            "seam_rough": round(loop_roughness(pts), 5), "seam_pts": len(pts)}
 
 def teeth_verify(upper_name, lower_names):
     """lower_names: list of objects that rotate with the jaw (split parts)."""
