@@ -136,7 +136,21 @@ def test_all_15_presets_pass_strict_character_qa_and_bind_pose_deviation(tmp_pat
 
 
 def test_sen_muscle_bear_with_paw_hand_r_posed_wrist_flexion_separation(tmp_path, library):
-    char_data = Character.load(LIB / "presets" / "sen_muscle_bear.afchar.json").to_dict()
+    base_data = Character.load(LIB / "presets" / "sen_muscle_bear.afchar.json").to_dict()
+    base_data["parts"] = []
+    ref_out = tmp_path / "sen_muscle_bear_ref.glb"
+    ref_rep = build_character(
+        Character.from_dict(base_data), library, out_path=ref_out, run_qa=False, allow_study_tier=True
+    )
+    assert ref_rep.ok is True
+    ref_gltf, ref_bin = v1.parse_glb(str(ref_out))
+    ref_prim = ref_gltf["meshes"][0]["primitives"][0]
+    ref_attrs = ref_prim["attributes"]
+    b_pos = v1.read_accessor(ref_gltf, ref_bin, ref_attrs["POSITION"]).astype(np.float64)
+    b_j = v1.read_accessor(ref_gltf, ref_bin, ref_attrs["JOINTS_0"]).astype(np.int64)
+    b_w = v1.read_accessor(ref_gltf, ref_bin, ref_attrs["WEIGHTS_0"]).astype(np.float64)
+
+    char_data = dict(base_data)
     char_data["parts"] = [{"slot": "arm.R", "part": "paw_hand_r"}]
     char = Character.from_dict(char_data)
     out = tmp_path / "sen_muscle_bear_paw.glb"
@@ -160,13 +174,14 @@ def test_sen_muscle_bear_with_paw_hand_r_posed_wrist_flexion_separation(tmp_path
             v1.read_accessor(gltf, binbuf, attrs["WEIGHTS_0"]).astype(np.float64),
         )
 
-    b_pos, b_j, b_w = meshes["body"]
+    # Host Wrist_R hand triangles are trimmed when paw_hand_r is equipped; compare posed
+    # paw_hand_r flexion against the untrimmed host hand reference from the same rig.
     rot_wr = {"Wrist_R": ([0.0, 0.0, 1.0], 30.0)}
     b_flex = evaluate_posed_lbs(b_pos, b_j, b_w, jw, rot_wr, RIG_PARENTS)
     el_r = jw[BONE_INDEX["Elbow_R"]]
     wr_r = jw[BONE_INDEX["Wrist_R"]]
     u_r = (wr_r - el_r) / np.linalg.norm(wr_r - el_r)
-    b_distal = (((b_pos - wr_r) @ u_r) >= 0.0) & (b_pos[:, 0] < -0.30)
+    b_distal = (((b_pos - wr_r) @ u_r) >= 0.0) & (b_pos[:, 0] < -0.30) & (b_pos[:, 1] > 1.0)
     assert b_distal.sum() > 100
 
     paw_keys = [k for k in meshes if "paw_hand" in k]

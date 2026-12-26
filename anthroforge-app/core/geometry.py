@@ -23,6 +23,7 @@ import os
 import stat
 import struct
 import threading
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -105,8 +106,9 @@ def _freeze_head_instance_field(hfld: HeadInstanceField) -> HeadInstanceField:
     return hfld
 
 
-_HEAD_MESH_PREP_CACHE: dict[tuple[str, tuple[int, ...], tuple[int, ...], bytes], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[float], list[float], list[float], list[float]]] = {}
-_HEAD_MESH_PREP_ID_CACHE: dict[tuple[str, int, int], tuple[np.ndarray, np.ndarray, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[float], list[float], list[float], list[float]]]] = {}
+_MAX_HEAD_MESH_PREP_CACHE_ENTRIES = 512
+_HEAD_MESH_PREP_CACHE: OrderedDict[tuple[str, tuple[int, ...], tuple[int, ...], bytes], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[float], list[float], list[float], list[float]]] = OrderedDict()
+_HEAD_MESH_PREP_ID_CACHE: OrderedDict[tuple[str, int, int], tuple[np.ndarray, np.ndarray, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[float], list[float], list[float], list[float]]]] = OrderedDict()
 _HEAD_SKIN_CACHE: dict[tuple[int, int], tuple[np.ndarray, np.ndarray]] = {}
 _UV_SEAM_SPLIT_CACHE: dict[
     tuple[int, int, int, int], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]
@@ -1229,18 +1231,6 @@ def face_normals(positions: np.ndarray, triangles: np.ndarray) -> np.ndarray:
     return normals
 
 
-def vertex_normals(positions: np.ndarray, triangles: np.ndarray) -> np.ndarray:
-    """Smooth per-vertex unit normals averaged over incident faces."""
-    fn = np.ascontiguousarray(face_normals(positions, triangles), dtype=np.float32)
-    if not np.isfinite(fn).all():
-        raise GeometryError("write_glb: computed normals contain non-finite values")
-    vn = np.zeros_like(positions, dtype=np.float32)
-    flat = triangles.ravel()
-    np.add.at(vn, flat, np.repeat(fn, 3, axis=0))
-    ln = np.linalg.norm(vn, axis=1, keepdims=True)
-    return np.divide(vn, ln, out=np.zeros_like(vn), where=ln > 0).astype(np.float32)
-
-
 def count_flips(
     base_positions: np.ndarray,
     positions: np.ndarray,
@@ -1698,9 +1688,37 @@ def classify_body_slider_stage(slider_id: str, group: str = "") -> str:
     return "muscle_field"
 
 
-def _sstep(x: np.ndarray, a: float, b: float) -> np.ndarray:
-    t = np.clip((x - a) / (b - a), 0.0, 1.0)
-    return t * t * (3.0 - 2.0 * t)
+def smoothstep(
+    edge0: float | np.ndarray,
+    edge1: float | np.ndarray,
+    x: float | np.ndarray,
+    *,
+    dtype: Any = None,
+) -> np.ndarray:
+    """Hermite smoothstep interpolation on ``[edge0, edge1]``.
+
+    Supports both ascending (``edge0 < edge1``) and descending
+    (``edge0 > edge1``) edge pairs, guarding zero-width edges safely.
+    """
+    if dtype == np.float32:
+        x32 = np.asarray(x, dtype=np.float32)
+        e0 = np.asarray(edge0, dtype=np.float32) if isinstance(edge0, np.ndarray) else np.float32(edge0)
+        e1 = np.asarray(edge1, dtype=np.float32) if isinstance(edge1, np.ndarray) else np.float32(edge1)
+        if isinstance(e0, np.ndarray) or isinstance(e1, np.ndarray):
+            diff = e1 - e0
+            denom = np.where(diff != np.float32(0.0), diff, np.float32(1.0))
+        else:
+            diff = np.float32(e1 - e0)
+            denom = diff if diff != np.float32(0.0) else np.float32(1.0)
+        t = np.clip((x32 - e0) / denom, np.float32(0.0), np.float32(1.0))
+        return t * t * (np.float32(3.0) - np.float32(2.0) * t)
+    x_arr = np.asarray(x, dtype=np.float64) if dtype == np.float64 else np.asarray(x)
+    denom = np.where(edge1 != edge0, edge1 - edge0, 1.0)
+    t = np.clip((x_arr - edge0) / denom, 0.0, 1.0)
+    res = t * t * (3.0 - 2.0 * t)
+    if dtype is not None:
+        return np.asarray(res, dtype=dtype)
+    return res
 
 
 def enforce_circumferential_wrap(
@@ -1759,9 +1777,9 @@ def enforce_circumferential_wrap(
         target_side = dr_front * req_ratio
         if dr_side < target_side:
             deficit = target_side - dr_side
-            h_bell = _sstep(h, h_lo - 0.08, h_lo + 0.05) * (1.0 - _sstep(h, h_hi - 0.05, h_hi + 0.08))
+            h_bell = smoothstep(h_lo - 0.08, h_lo + 0.05, h) * (1.0 - smoothstep(h_hi - 0.05, h_hi + 0.08, h))
             th_abs = np.abs(th)
-            th_bell = _sstep(th_abs, 0.65, 1.15) * (1.0 - _sstep(th_abs, 1.85, 2.35))
+            th_bell = smoothstep(0.65, 1.15, th_abs) * (1.0 - smoothstep(1.85, 2.35, th_abs))
             w_flank = np.where(torso, h_bell * th_bell, 0.0)
             boost_total[:, 0] += deficit * w_flank * er_x
             boost_total[:, 1] += deficit * w_flank * er_y
@@ -2359,9 +2377,9 @@ def compose_body_fields(
                         if base.torso_h is not None and base.torso_theta is not None and base.torso_mask is not None:
                             ab_dome = (
                                 np.where(base.torso_mask, 1.0, 0.0)
-                                * _sstep(base.torso_h, 0.34, 0.52)
-                                * (1.0 - _sstep(base.torso_h, 0.62, 0.78))
-                                * (1.0 - _sstep(np.abs(base.torso_theta), 0.55, 1.35))
+                                * smoothstep(0.34, 0.52, base.torso_h)
+                                * (1.0 - smoothstep(0.62, 0.78, base.torso_h))
+                                * (1.0 - smoothstep(0.55, 1.35, np.abs(base.torso_theta)))
                             )
                             d_core[:, 1] += 0.014 * val * ab_dome
                             d_core[:, 2] += 0.016 * abs(val) * ab_dome
@@ -2864,9 +2882,10 @@ def _vertex_normals_from_face_normals(
     coord_mode: str = "frame1",
     prefix: str = "write_glb: ",
     zero_fallback: np.ndarray | None = None,
+    dtype: Any = np.float32,
 ) -> np.ndarray:
     """Validate precomputed face normals, transform into glTF space, and
-    accumulate unit float32 per-vertex normals via ``np.bincount``."""
+    accumulate unit per-vertex normals via ``np.bincount``."""
     fn_src = np.asarray(face_normals_arr, dtype=np.float64)
     if fn_src.shape != (len(triangles), 3):
         raise GeometryError(
@@ -2895,8 +2914,8 @@ def _vertex_normals_from_face_normals(
     if zero_fallback is not None:
         ln = np.sqrt(np.einsum("ij,ij->i", vn, vn))[:, None]
         unit = np.where(ln > 1e-12, vn / np.maximum(ln, 1e-12), zero_fallback)
-        return np.ascontiguousarray(unit, dtype=np.float32)
-    return np.ascontiguousarray(_unit_rows(vn), dtype=np.float32)
+        return np.ascontiguousarray(unit, dtype=dtype)
+    return np.ascontiguousarray(_unit_rows(vn), dtype=dtype)
 
 
 def compute_vertex_normals(
@@ -2906,8 +2925,12 @@ def compute_vertex_normals(
     face_normals: np.ndarray | None = None,
     coord_mode: str = "gltf",
     face_cross: np.ndarray | None = None,
+    zero_fallback: tuple[float, float, float] | np.ndarray = (0.0, 1.0, 0.0),
+    dtype: Any = np.float32,
+    unit_face_normals: bool = False,
+    ensure_outward: bool = False,
 ) -> np.ndarray:
-    """Compute unit per-vertex normals (float32) on welded canonical topology."""
+    """Compute unit per-vertex normals on welded canonical topology."""
     pos = np.asarray(positions, dtype=np.float64)
     tris = np.asarray(triangles, dtype=np.int64)
     if pos.ndim != 2 or pos.shape[1:] != (3,) or not len(pos):
@@ -2919,6 +2942,8 @@ def compute_vertex_normals(
     if not np.isfinite(pos).all():
         raise GeometryError("compute_vertex_normals: positions contain non-finite values")
 
+    fallback = np.asarray(zero_fallback, dtype=np.float64)
+
     if face_normals is not None:
         return _vertex_normals_from_face_normals(
             len(pos),
@@ -2926,7 +2951,8 @@ def compute_vertex_normals(
             face_normals,
             coord_mode=coord_mode,
             prefix="compute_vertex_normals: ",
-            zero_fallback=np.array([0.0, 1.0, 0.0]),
+            zero_fallback=fallback,
+            dtype=dtype,
         )
 
     i0, i1, i2 = tris[:, 0], tris[:, 1], tris[:, 2]
@@ -2935,6 +2961,10 @@ def compute_vertex_normals(
     else:
         v0 = pos[i0]
         fn = _cross3(pos[i1] - v0, pos[i2] - v0)
+    fn_orient = fn
+    if unit_face_normals:
+        fl = np.sqrt(np.einsum("ij,ij->i", fn, fn))[:, None]
+        fn = np.divide(fn, fl, out=np.zeros_like(fn), where=fl > 1e-15)
     n_v = len(pos)
     vn = np.empty((n_v, 3), dtype=np.float64)
     for c in range(3):
@@ -2945,8 +2975,13 @@ def compute_vertex_normals(
             + np.bincount(i2, weights=nc, minlength=n_v)
         )
     ln = np.sqrt(np.einsum("ij,ij->i", vn, vn))[:, None]
-    unit = np.where(ln > 1e-12, vn / np.maximum(ln, 1e-12), np.array([0.0, 1.0, 0.0]))
-    return np.ascontiguousarray(unit, dtype=np.float32)
+    unit = np.where(ln > 1e-12, vn / np.maximum(ln, 1e-12), fallback)
+    if ensure_outward:
+        tri_centers = (pos[i0] + pos[i1] + pos[i2]) / 3.0
+        mesh_center = tri_centers.mean(axis=0)
+        if float(np.einsum("ij,ij->i", tri_centers - mesh_center, fn_orient).sum()) < 0.0:
+            unit = -unit
+    return np.ascontiguousarray(unit, dtype=dtype)
 
 def split_uv_seams(
     positions: np.ndarray,
@@ -4050,6 +4085,7 @@ def write_glb(
         return tex_idx
 
     gltf_materials: list[dict[str, Any]] = []
+    resolved_body_base_color: list[float] | None = None
     if materials:
         for m_i, m_in in enumerate(materials):
             m_copy = copy.deepcopy(m_in)
@@ -4062,6 +4098,13 @@ def write_glb(
             mr_png = m_copy.pop("_metallic_roughness_png", None)
             nrm_png = m_copy.pop("_normal_png", None)
             nrm_scale = m_copy.pop("_normal_scale", 1.0)
+            resolved_bcf = m_copy.pop("_resolved_base_color_factor", None)
+            if m_i == 0 and resolved_bcf is not None:
+                bcf_vals = [float(x) for x in resolved_bcf]
+                if len(bcf_vals) == 3:
+                    bcf_vals.append(1.0)
+                if len(bcf_vals) >= 4:
+                    resolved_body_base_color = bcf_vals[:4]
 
             if base_png is not None:
                 t_idx = _embed_png_texture(base_png, f"{m_name}_baseColor")
@@ -4151,24 +4194,83 @@ def write_glb(
 
     meshes: list[dict[str, Any]] = [body_mesh_entry]
 
-    # Attached modular part meshes (each part primitive becomes a named skinned mesh object)
-    # Give extra_primitives without an explicit material index a dedicated untextured
-    # vertex-color PBR material when custom body materials are present so parts never
-    # inherit the body's skin texture or sheen (which also avoids Blender 4.0.2's
-    # KHR_materials_sheen mutation bug on COLOR_0 meshes).
-    extra_mat_idx = 0
-    needs_default_extra_mat = any(ep.get("material") is None for ep in (extra_primitives or []))
-    if extra_primitives and materials and needs_default_extra_mat:
-        extra_mat_idx = len(gltf_materials)
+    # Attached modular part meshes (each part primitive becomes a named skinned mesh object).
+    # Resolve deduplicated per-material glTF entries so authored part PBR (baseColorFactor,
+    # metallicFactor, roughnessFactor, doubleSided) is preserved, primitives without COLOR_0
+    # or authored baseColorFactor fall back to the resolved body base color, and COLOR_0
+    # primitives never receive KHR_materials_sheen (Blender 4.0.2 safety guardrail).
+    if resolved_body_base_color is None:
+        body_pbr = (gltf_materials[0].get("pbrMetallicRoughness") or {}) if gltf_materials else {}
+        body_bcf = body_pbr.get("baseColorFactor")
+        if (
+            isinstance(body_bcf, (list, tuple))
+            and len(body_bcf) >= 3
+            and not (
+                "baseColorTexture" in body_pbr
+                and all(abs(float(c) - 1.0) < 1e-6 for c in body_bcf[:3])
+            )
+        ):
+            resolved_body_base_color = [
+                float(body_bcf[0]),
+                float(body_bcf[1]),
+                float(body_bcf[2]),
+                float(body_bcf[3]) if len(body_bcf) >= 4 else 1.0,
+            ]
+        else:
+            resolved_body_base_color = [0.62, 0.58, 0.55, 1.0]
+
+    extra_mat_cache: dict[tuple[Any, ...], int] = {}
+
+    def _resolve_extra_prim_material(ep: dict[str, Any]) -> int:
+        ep_mat = ep.get("material")
+        if isinstance(ep_mat, int) and not isinstance(ep_mat, bool):
+            if not (0 <= ep_mat < len(gltf_materials)):
+                raise GeometryError(f"write_glb: extra primitive material index {ep_mat} out of range")
+            return ep_mat
+        has_colors = ep.get("colors") is not None
+        mat_dict = ep_mat if isinstance(ep_mat, dict) else {}
+        pbr_in = mat_dict.get("pbrMetallicRoughness") or {}
+        raw_bcf = pbr_in.get("baseColorFactor")
+        if raw_bcf is not None and len(raw_bcf) >= 3:
+            bcf = [
+                float(raw_bcf[0]),
+                float(raw_bcf[1]),
+                float(raw_bcf[2]),
+                float(raw_bcf[3]) if len(raw_bcf) >= 4 else 1.0,
+            ]
+        elif has_colors:
+            bcf = [1.0, 1.0, 1.0, 1.0]
+        else:
+            bcf = list(resolved_body_base_color)
+        metallic = float(pbr_in.get("metallicFactor", 0.0))
+        roughness = float(pbr_in.get("roughnessFactor", 0.82))
+        double_sided = bool(mat_dict.get("doubleSided", False))
+        mat_name = str(
+            mat_dict.get("name")
+            or ("parts_vertex_color" if has_colors else "parts_body_fallback")
+        )
+        key = (
+            mat_name,
+            tuple(round(c, 6) for c in bcf),
+            round(metallic, 6),
+            round(roughness, 6),
+            double_sided,
+        )
+        cached_idx = extra_mat_cache.get(key)
+        if cached_idx is not None:
+            return cached_idx
+        new_idx = len(gltf_materials)
         gltf_materials.append({
-            "name": "parts_vertex_color",
+            "name": mat_name,
             "pbrMetallicRoughness": {
-                "baseColorFactor": [1.0, 1.0, 1.0, 1.0],
-                "metallicFactor": 0.0,
-                "roughnessFactor": 0.82,
+                "baseColorFactor": bcf,
+                "metallicFactor": metallic,
+                "roughnessFactor": roughness,
             },
-            "doubleSided": False,
+            "doubleSided": double_sided,
         })
+        extra_mat_cache[key] = new_idx
+        return new_idx
 
     extra_mesh_indices: list[tuple[str, int, bool]] = []
     for ep in extra_primitives or []:
@@ -4191,9 +4293,12 @@ def write_glb(
                 0.0,
                 1.0,
             ).astype(np.float32)
-        ep_mat = extra_mat_idx if ep.get("material") is None else int(ep["material"])
-        if not (0 <= ep_mat < len(gltf_materials)):
-            raise GeometryError(f"write_glb: extra primitive material index {ep_mat} out of range")
+        ep_mat = _resolve_extra_prim_material(ep)
+        ep_mat_obj = gltf_materials[ep_mat]
+        extra_mat_needs_tangents = (
+            "normalTexture" in ep_mat_obj
+            or "KHR_materials_anisotropy" in (ep_mat_obj.get("extensions") or {})
+        )
         ep_prep = _validate_and_prepare_prim(
             {
                 "positions": ep["positions"],
@@ -4207,11 +4312,14 @@ def write_glb(
                 "morph_targets": ep.get("morph_targets"),
                 "material": ep_mat,
                 "convert_frame1": False,
+                "compute_missing_tangents": ep.get(
+                    "compute_missing_tangents",
+                    compute_missing_tangents and extra_mat_needs_tangents,
+                ),
             }
         )
         ep_prim = _emit_prepared_prim(ep_prep)
         # Enforce KHR_materials_anisotropy guardrail on extra primitives too.
-        ep_mat_obj = gltf_materials[ep_mat]
         ep_exts = ep_mat_obj.get("extensions") or {}
         if (
             "KHR_materials_anisotropy" in ep_exts
@@ -4346,6 +4454,7 @@ def write_glb(
                 with _CACHE_LOCK:
                     id_entry = _HEAD_MESH_PREP_ID_CACHE.get(h_id_key)
                     if id_entry is not None and id_entry[0] is hpos and id_entry[1] is htris:
+                        _HEAD_MESH_PREP_ID_CACHE.move_to_end(h_id_key)
                         cached_h = id_entry[2]
             if cached_h is None:
                 hpos_c = np.ascontiguousarray(hpos)
@@ -4357,11 +4466,14 @@ def write_glb(
                 h_key = (mname, hpos_c.shape, htris_c.shape, h_digest.digest())
                 with _CACHE_LOCK:
                     cached_h = _HEAD_MESH_PREP_CACHE.get(h_key)
+                    if cached_h is not None:
+                        _HEAD_MESH_PREP_CACHE.move_to_end(h_key)
                 if cached_h is not None and can_cache_head_id:
                     with _CACHE_LOCK:
-                        if len(_HEAD_MESH_PREP_ID_CACHE) >= 128:
-                            _HEAD_MESH_PREP_ID_CACHE.clear()
                         _HEAD_MESH_PREP_ID_CACHE[h_id_key] = (hpos, htris, cached_h)
+                        _HEAD_MESH_PREP_ID_CACHE.move_to_end(h_id_key)
+                        while len(_HEAD_MESH_PREP_ID_CACHE) > _MAX_HEAD_MESH_PREP_CACHE_ENTRIES:
+                            _HEAD_MESH_PREP_ID_CACHE.popitem(last=False)
             if cached_h is not None:
                 h_pos, h_vn, h_uv, h_tan, h_idx, h_pos_min, h_pos_max, h_uv_min, h_uv_max = cached_h
             else:
@@ -4398,13 +4510,15 @@ def write_glb(
                     arr.setflags(write=False)
                 packed_h = (h_pos, h_vn, h_uv, h_tan, h_idx, h_pos_min, h_pos_max, h_uv_min, h_uv_max)
                 with _CACHE_LOCK:
-                    if len(_HEAD_MESH_PREP_CACHE) >= 128:
-                        _HEAD_MESH_PREP_CACHE.clear()
                     _HEAD_MESH_PREP_CACHE[h_key] = packed_h
+                    _HEAD_MESH_PREP_CACHE.move_to_end(h_key)
+                    while len(_HEAD_MESH_PREP_CACHE) > _MAX_HEAD_MESH_PREP_CACHE_ENTRIES:
+                        _HEAD_MESH_PREP_CACHE.popitem(last=False)
                     if can_cache_head_id:
-                        if len(_HEAD_MESH_PREP_ID_CACHE) >= 128:
-                            _HEAD_MESH_PREP_ID_CACHE.clear()
                         _HEAD_MESH_PREP_ID_CACHE[h_id_key] = (hpos, htris, packed_h)
+                        _HEAD_MESH_PREP_ID_CACHE.move_to_end(h_id_key)
+                        while len(_HEAD_MESH_PREP_ID_CACHE) > _MAX_HEAD_MESH_PREP_CACHE_ENTRIES:
+                            _HEAD_MESH_PREP_ID_CACHE.popitem(last=False)
 
             h_pos_acc = _add_accessor(h_pos, 5126, "VEC3", 34962)
             accessors[h_pos_acc]["min"] = h_pos_min
