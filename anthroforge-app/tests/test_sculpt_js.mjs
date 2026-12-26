@@ -1510,7 +1510,7 @@ const summary = {};
       }
       assert.ok(maxD > 1e-4, `brush ${toolDef.id} must deform authored GLB mesh`);
     }
-    const met = sculpt.evaluateMeshMetrics(built.tissue);
+    const met = evaluateMeshMetrics(sculpt, built.tissue);
     assert.ok(met.minEyeEllipsoidRatio >= 1.05, `${toolDef.id} breached eye floor (${met.minEyeEllipsoidRatio})`);
     assert.equal(met.skullFloorViolations, 0, `${toolDef.id} breached skull floor`);
     assert.ok(met.maxSymmetryErrorMm < 0.005, `${toolDef.id} symmetry error ${met.maxSymmetryErrorMm} mm >= 0.005 mm`);
