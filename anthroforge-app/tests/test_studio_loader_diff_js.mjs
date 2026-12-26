@@ -636,6 +636,7 @@ async function runStudioHtmlFinishTest(htmlRelPath) {
   context.globalThis = context;
   vm.createContext(context);
   vm.runInContext(fs.readFileSync(path.join(REPO_ROOT, 'anthroforge-app/telegram-miniapp/record.js'), 'utf8'), context);
+  vm.runInContext(fs.readFileSync(path.join(REPO_ROOT, 'anthroforge-app/telegram-miniapp/studio-engine.js'), 'utf8'), context);
   vm.runInContext(STUDIO_LOADER_SRC, context);
 
   // Spy on AFStudioLoader.syncAvatarSlots and buildAvatar
@@ -644,16 +645,13 @@ async function runStudioHtmlFinishTest(htmlRelPath) {
   context.AFStudioLoader.syncAvatarSlots = (...args) => { syncAvatarSlotsCalls++; return origSync(...args); };
   context.AFStudioLoader.buildAvatar = (...args) => { buildAvatarCalls++; return origBuild(...args); };
 
-  const mainIdx = scriptMatches.findIndex((m) => m[1].includes('function rebuildAvatarGeometry'));
   for (let i = 0; i < scriptMatches.length; i++) {
-    let code = scriptMatches[i][1];
-    if (i === mainIdx) {
-      code += `\n;window.__TEST_STUDIO = { state, materials, rebuildAvatarSlots };`;
-    }
-    vm.runInContext(code, context);
+    vm.runInContext(scriptMatches[i][1], context);
   }
   domListeners.forEach((fn) => fn());
   await new Promise((r) => setTimeout(r, 10));
+  assert.ok(context.__afStudio, `expected window.__afStudio in ${htmlRelPath}`);
+  context.__TEST_STUDIO = context.__afStudio;
 
   // Verify #sel-finish updates materials.organicSkin in place with 0 ImportMeshAsync & 0 disposals
   importController.reset();
