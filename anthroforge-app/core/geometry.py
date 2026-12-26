@@ -1535,6 +1535,12 @@ def repair_inc(
     min_dot: float = 0.0015,
     max_iters: int = 60,
     max_repair_fraction: float = 0.15,
+    att_bad: float = 0.78,
+    att_nbr: float = 0.93,
+    apply_slope_limit: bool = True,
+    check_margin_on_entry: bool = False,
+    min_step_tol: float = 0.0,
+    raise_on_nonconvergence: bool = False,
 ) -> np.ndarray:
     """Staged increment fold repair (COUPLING_VALIDATION.md &
     build_coupling_validation.py:L760-L793).
@@ -1560,13 +1566,23 @@ def repair_inc(
     sub_pos = base_positions if current_delta is None else (base_positions + current_delta)
     cand_pos = sub_pos + inc
     cx, cy, cz, cross_dot = _tri_cross_dot_soa(cand_pos, t0, t1, t2, bn0, bn1, bn2)
-    if not np.any(cross_dot < 0.0):
-        return inc
-    if int((cross_dot < 0.0).sum()) > max_repair_fraction * len(active_tris):
-        return inc
+    entry_dots: np.ndarray | None = None
+    if check_margin_on_entry:
+        entry_len = np.sqrt(cx * cx + cy * cy + cz * cz)
+        entry_dots = np.divide(cross_dot, entry_len, out=np.zeros_like(cross_dot), where=entry_len > 0.0)
+        entry_bad = entry_dots < min_dot
+        if not np.any(entry_bad):
+            return inc
+        if int(entry_bad.sum()) > max_repair_fraction * len(active_tris):
+            return inc
+    else:
+        if not np.any(cross_dot < 0.0):
+            return inc
+        if int((cross_dot < 0.0).sum()) > max_repair_fraction * len(active_tris):
+            return inc
 
     n_verts = len(base_positions)
-    work = inc.copy()
+    work = np.array(inc, dtype=np.float64, copy=True)
     v_nbr_off = topo["v_nbr_off"]
     v_nbr_idx = topo["v_nbr_idx"]
     v_tri_off = topo["v_tri_off"]
@@ -1574,7 +1590,7 @@ def repair_inc(
 
     # Slope limiter on steep local steps (KAPPA = 0.55 from build_coupling_validation.py)
     smoothed = False
-    if len(edges):
+    if apply_slope_limit and len(edges):
         wx = np.ascontiguousarray(work[:, 0])
         wy = np.ascontiguousarray(work[:, 1])
         wz = np.ascontiguousarray(work[:, 2])
@@ -1604,11 +1620,14 @@ def repair_inc(
     att = np.ones(n_verts, dtype=np.float64)
     if smoothed:
         cx, cy, cz, cur_dot_raw = _tri_cross_dot_soa(sub_pos + work, t0, t1, t2, bn0, bn1, bn2)
+        cur_len = np.sqrt(cx * cx + cy * cy + cz * cz)
+        cur_dots = np.divide(cur_dot_raw, cur_len, out=np.zeros_like(cur_dot_raw), where=cur_len > 0.0)
+    elif entry_dots is not None:
+        cur_dots = entry_dots
     else:
-        cur_dot_raw = cross_dot
+        cur_len = np.sqrt(cx * cx + cy * cy + cz * cz)
+        cur_dots = np.divide(cross_dot, cur_len, out=np.zeros_like(cross_dot), where=cur_len > 0.0)
 
-    cur_len = np.sqrt(cx * cx + cy * cy + cz * cz)
-    cur_dots = np.divide(cur_dot_raw, cur_len, out=np.zeros_like(cur_dot_raw), where=cur_len > 0.0)
     bad_f_mask = cur_dots < min_dot
     v_bad = np.zeros(n_verts, dtype=bool)
     v_nbr = np.zeros(n_verts, dtype=bool)
@@ -1620,12 +1639,15 @@ def repair_inc(
             break
         v_bad[active_tris[bad_f_idx]] = True
         bad_verts = np.flatnonzero(v_bad)
+        if min_step_tol > 0.0 and float(np.abs(work[bad_verts] * att[bad_verts, None]).max()) < min_step_tol:
+            v_bad[bad_verts] = False
+            break
         v_nbr[_gather_csr(v_nbr_off, v_nbr_idx, bad_verts)] = True
         v_nbr[bad_verts] = False
         only_nbr = np.flatnonzero(v_nbr)
-        att[bad_verts] *= 0.78
+        att[bad_verts] *= att_bad
         if len(only_nbr):
-            att[only_nbr] *= 0.93
+            att[only_nbr] *= att_nbr
         v_nbr[bad_verts] = True
         changed_verts = np.flatnonzero(v_nbr)
         t_dirty[_gather_csr(v_tri_off, v_tri_idx, changed_verts)] = True
@@ -1646,6 +1668,9 @@ def repair_inc(
             t_dirty[dirty_tris] = False
         v_bad[bad_verts] = False
         v_nbr[changed_verts] = False
+    else:
+        if raise_on_nonconvergence and np.any(bad_f_mask):
+            raise GeometryError(f"repair_inc did not converge within {max_iters} iterations")
     return work * att[:, None]
 
 
