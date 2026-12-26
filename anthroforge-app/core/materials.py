@@ -233,7 +233,18 @@ MARKING_REGIONS = frozenset({
 
 LAYER_STACKS = ("markings", "decals", "wear")
 LAYER_KINDS = frozenset({"preset", "generator", "decal", "painted"})
-GENERATOR_KINDS = frozenset({"stripes", "rosettes", "spots", "countershade", "saddle"})
+GENERATOR_KINDS = frozenset({
+    "stripes",
+    "rosettes",
+    "spots",
+    "piebald",
+    "countershade",
+    "saddle",
+    "scales_hex",
+    "scales_diamond",
+    "ventral_scutes",
+    "feathers_layered",
+})
 PUPIL_FAMILIES = frozenset({"round", "vertical_slit", "horizontal"})
 
 

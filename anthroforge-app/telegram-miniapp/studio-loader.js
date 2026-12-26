@@ -567,10 +567,41 @@
     syncAdultGateUI();
   }
 
-  function computeMeshCoatColors(mesh, colorRole) {
+  function linearizeCoatColors(cols, material) {
+    if (!cols) return null;
+    if (window.AFPBRStudio && typeof window.AFPBRStudio.linearizeColorBuffer === 'function') {
+      return window.AFPBRStudio.linearizeColorBuffer(cols, material);
+    }
+    // Inline IEC 61966-2-1 fallback if AFPBRStudio is not present
+    var useSolid = false;
+    if (material && material.albedoColor) {
+      var ac = material.albedoColor;
+      if (Math.abs(ac.r - 1.0) > 1e-4 || Math.abs(ac.g - 1.0) > 1e-4 || Math.abs(ac.b - 1.0) > 1e-4) {
+        useSolid = true;
+      }
+    }
+    var count = Math.floor(cols.length / 4);
+    var out = new Float32Array(count * 4);
+    for (var i = 0; i < count; i++) {
+      if (useSolid) {
+        out[i * 4] = 1.0; out[i * 4 + 1] = 1.0; out[i * 4 + 2] = 1.0; out[i * 4 + 3] = 1.0;
+      } else {
+        for (var ch = 0; ch < 3; ch++) {
+          var v = clamp(cols[i * 4 + ch], 0, 1);
+          out[i * 4 + ch] = v <= 0.04045 ? (v / 12.92) : Math.pow((v + 0.055) / 1.055, 2.4);
+        }
+        out[i * 4 + 3] = cols[i * 4 + 3] !== undefined ? cols[i * 4 + 3] : 1.0;
+      }
+    }
+    return out;
+  }
+
+  function computeMeshCoatColors(mesh, colorRole, material) {
     var BABYLON = window.BABYLON;
     var positions = mesh.getVerticesData(BABYLON.VertexBuffer.PositionKind);
     if (!positions) return null;
+
+    var targetMat = material || (mesh.metadata && mesh.metadata.defaultMaterial) || mesh.material;
 
     var cPrimary = BABYLON.Color3.FromHexString(ctx.state.colors.primary || '#e09f5a');
     var cSecondary = BABYLON.Color3.FromHexString(ctx.state.colors.secondary || '#fff3e0');
@@ -586,44 +617,44 @@
       for (var i = 0; i < count; i++) {
         cols[i * 4] = ivory.r; cols[i * 4 + 1] = ivory.g; cols[i * 4 + 2] = ivory.b; cols[i * 4 + 3] = 1;
       }
-      return cols;
+      return linearizeCoatColors(cols, targetMat);
     }
     if (colorRole === 'tongue') {
       for (var t = 0; t < count; t++) {
         cols[t * 4] = 0.78; cols[t * 4 + 1] = 0.34; cols[t * 4 + 2] = 0.38; cols[t * 4 + 3] = 1;
       }
-      return cols;
+      return linearizeCoatColors(cols, targetMat);
     }
     if (colorRole === 'pupil') {
       for (var p = 0; p < count; p++) {
         cols[p * 4] = 0.05; cols[p * 4 + 1] = 0.05; cols[p * 4 + 2] = 0.07; cols[p * 4 + 3] = 1;
       }
-      return cols;
+      return linearizeCoatColors(cols, targetMat);
     }
     if (colorRole === 'iris') {
       for (var ir = 0; ir < count; ir++) {
         cols[ir * 4] = cGlow.r; cols[ir * 4 + 1] = cGlow.g; cols[ir * 4 + 2] = cGlow.b; cols[ir * 4 + 3] = 1;
       }
-      return cols;
+      return linearizeCoatColors(cols, targetMat);
     }
     if (colorRole === 'claws') {
       for (var cl = 0; cl < count; cl++) {
         cols[cl * 4] = cClaws.r; cols[cl * 4 + 1] = cClaws.g; cols[cl * 4 + 2] = cClaws.b; cols[cl * 4 + 3] = 1;
       }
-      return cols;
+      return linearizeCoatColors(cols, targetMat);
     }
-    if (colorRole === 'pads' || colorRole === 'nose') {
+    if (colorRole === 'pads' || colorRole === 'nose' || colorRole === 'eyelid') {
       for (var np = 0; np < count; np++) {
         cols[np * 4] = cAccent.r; cols[np * 4 + 1] = cAccent.g; cols[np * 4 + 2] = cAccent.b; cols[np * 4 + 3] = 1;
       }
-      return cols;
+      return linearizeCoatColors(cols, targetMat);
     }
     if (colorRole === 'tuft_secondary') {
       for (var ts = 0; ts < count; ts++) {
         var mix = BABYLON.Color3.Lerp(cPrimary, cSecondary, 0.72);
         cols[ts * 4] = mix.r; cols[ts * 4 + 1] = mix.g; cols[ts * 4 + 2] = mix.b; cols[ts * 4 + 3] = 1;
       }
-      return cols;
+      return linearizeCoatColors(cols, targetMat);
     }
 
     // Organic coat countershading (body, head, ears, tail, digitigrade legs, paw hands)
@@ -667,49 +698,50 @@
       cols[v * 4 + 2] = col.b;
       cols[v * 4 + 3] = 1.0;
     }
-    return cols;
+    return linearizeCoatColors(cols, targetMat);
   }
 
   function classifySubmeshAppearance(meshName, packCategory) {
     var lower = String(meshName || '').toLowerCase();
     var mats = ctx.materials;
     if (packCategory === 'body') {
-      return { role: 'body', mat: mats.organicSkin };
+      return { role: 'body', mat: mats.organicSkin, isFurred: true };
     }
     if (packCategory === 'head') {
-      if (lower.indexOf('eyeball') >= 0) return { role: 'sclera', mat: mats.organicSkin };
-      if (lower.indexOf('teeth') >= 0) return { role: 'teeth', mat: mats.organicSkin };
-      if (lower.indexOf('iris') >= 0) return { role: 'iris', mat: mats.glow };
-      if (lower.indexOf('pupil') >= 0 || lower.indexOf('throat') >= 0) return { role: 'pupil', mat: mats.organicSkin };
-      if (lower.indexOf('noseleather') >= 0 || lower.indexOf('lidmargin') >= 0) return { role: 'nose', mat: mats.organicSkin };
-      if (lower.indexOf('tongue') >= 0) return { role: 'tongue', mat: mats.organicSkin };
-      return { role: 'head', mat: mats.organicSkin };
+      if (lower.indexOf('eyeball') >= 0) return { role: 'sclera', mat: mats.eyeSclera || mats.eyeIris, isFurred: false };
+      if (lower.indexOf('teeth') >= 0) return { role: 'teeth', mat: mats.teeth, isFurred: false };
+      if (lower.indexOf('iris') >= 0) return { role: 'iris', mat: mats.eyeIris, isFurred: false };
+      if (lower.indexOf('pupil') >= 0) return { role: 'pupil', mat: mats.eyeSclera || mats.eyelid, isFurred: false };
+      if (lower.indexOf('throat') >= 0 || lower.indexOf('tongue') >= 0) return { role: 'tongue', mat: mats.tongueMouth || mats.eyelid, isFurred: false };
+      if (lower.indexOf('noseleather') >= 0) return { role: 'nose', mat: mats.noseLeather, isFurred: false };
+      if (lower.indexOf('lidmargin') >= 0 || lower.indexOf('eyelid') >= 0) return { role: 'eyelid', mat: mats.eyelid, isFurred: false };
+      return { role: 'head', mat: mats.organicSkin, isFurred: true };
     }
     if (packCategory === 'horns') {
-      return { role: 'claws', mat: mats.claws };
+      return { role: 'claws', mat: mats.claws, isFurred: false };
     }
     if (packCategory === 'ears') {
       if (lower.indexOf('primitive1') >= 0 || lower.indexOf('inner') >= 0) {
-        return { role: 'ear_inner', mat: mats.organicSkin };
+        return { role: 'ear_inner', mat: mats.organicSkin, isFurred: true };
       }
-      return { role: 'ear_outer', mat: mats.organicSkin };
+      return { role: 'ear_outer', mat: mats.organicSkin, isFurred: true };
     }
     if (packCategory === 'tufts') {
-      return { role: 'tuft_secondary', mat: mats.organicSkin };
+      return { role: 'tuft_secondary', mat: mats.organicSkin, isFurred: true };
     }
     if (packCategory === 'tail') {
       if (lower.indexOf('tip') >= 0 || lower.indexOf('primitive1') >= 0) {
-        return { role: 'tuft_secondary', mat: mats.organicSkin };
+        return { role: 'tuft_secondary', mat: mats.organicSkin, isFurred: true };
       }
-      return { role: 'tail', mat: mats.organicSkin };
+      return { role: 'tail', mat: mats.organicSkin, isFurred: true };
     }
     if (lower.indexOf('claws') >= 0) {
-      return { role: 'claws', mat: mats.claws };
+      return { role: 'claws', mat: mats.claws, isFurred: false };
     }
     if (lower.indexOf('pads') >= 0) {
-      return { role: 'pads', mat: mats.organicSkin };
+      return { role: 'pads', mat: mats.noseLeather, isFurred: false };
     }
-    return { role: 'limb_lower', mat: mats.organicSkin };
+    return { role: 'limb_lower', mat: mats.organicSkin, isFurred: true };
   }
 
   function applyBodySlotTriangleMask(bodyMesh, maskOpts) {
@@ -825,15 +857,34 @@
         packCategory: packCategory,
         colorRole: appearance.role,
         defaultMaterial: appearance.mat,
+        isFurred: !!appearance.isFurred,
         matricesIndices: mIndices ? new Float32Array(mIndices) : null,
         matricesWeights: mWeights ? new Float32Array(mWeights) : null,
         sculptable: isTissueHead
       };
 
-      var coatColors = computeMeshCoatColors(m, appearance.role);
+      var coatColors = computeMeshCoatColors(m, appearance.role, appearance.mat);
       if (coatColors) {
         m.setVerticesData(BABYLON.VertexBuffer.ColorKind, coatColors, true);
+        m.hasVertexAlpha = false;
         m.metadata.coatColors = coatColors;
+      }
+
+      // Ensure non-degenerate UVs exist for PBR bumpTexture & anisotropy tangent basis
+      if (!m.isVerticesDataPresent(BABYLON.VertexBuffer.UVKind)) {
+        var posUv = m.getVerticesData(BABYLON.VertexBuffer.PositionKind);
+        if (posUv && posUv.length >= 3) {
+          var vCount = posUv.length / 3;
+          var uvs = new Float32Array(vCount * 2);
+          for (var ui = 0; ui < vCount; ui++) {
+            var ux = posUv[ui * 3];
+            var uy = posUv[ui * 3 + 1];
+            var uz = posUv[ui * 3 + 2];
+            uvs[ui * 2] = Math.atan2(ux, uz) / (Math.PI * 2) + 0.5;
+            uvs[ui * 2 + 1] = uy;
+          }
+          m.setVerticesData(BABYLON.VertexBuffer.UVKind, uvs, false);
+        }
       }
 
       // Replay saved direct-sculpt offsets if present on TissueHead
@@ -1105,11 +1156,13 @@
     var meshes = ctx.getAvatarMeshes();
     meshes.forEach(function (m) {
       if (m.metadata && m.metadata.authoredPack && m.metadata.colorRole) {
-        var cols = computeMeshCoatColors(m, m.metadata.colorRole);
+        var defaultMat = m.metadata.defaultMaterial || m.material;
+        var cols = computeMeshCoatColors(m, m.metadata.colorRole, defaultMat);
         if (cols) {
           m.metadata.coatColors = cols;
           if (!ctx.state.showWeightHeatmap) {
             m.setVerticesData(BABYLON.VertexBuffer.ColorKind, cols, true);
+            m.hasVertexAlpha = false;
           }
         }
       }
@@ -1596,6 +1649,7 @@
     if (typeof ctx.updateMaterialsFromState === 'function') ctx.updateMaterialsFromState();
     if (typeof ctx.refreshSkinWeightHeatmapView === 'function') ctx.refreshSkinWeightHeatmapView();
     if (typeof ctx.updateBoneOverlayVisibility === 'function') ctx.updateBoneOverlayVisibility();
+    if (typeof ctx.rebuildShellFur === 'function') ctx.rebuildShellFur();
     if (typeof ctx.updatePolyCounter === 'function') ctx.updatePolyCounter();
 
     var meshModeEl = document.getElementById('lbl-mesh-mode');
@@ -1812,6 +1866,8 @@
     buildAvatar: buildAvatar,
     applyLiveSliders: applyLiveSliders,
     applyLiveColors: applyLiveColors,
+    classifySubmeshAppearance: classifySubmeshAppearance,
+    computeMeshCoatColors: computeMeshCoatColors,
     handleEquipPart: handleEquipPart,
     applySpeciesAccessories: applySpeciesAccessories,
     decoratePartCardsDom: decoratePartCardsDom,

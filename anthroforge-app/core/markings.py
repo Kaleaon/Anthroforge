@@ -31,6 +31,14 @@ from PIL import Image, ImageDraw, ImageFilter
 from .bases import BasePackage
 from .fur import FurLibrary
 from .materials import MaterialRecord, MaterialRegistry, is_hex_color, srgb_hex_to_rgb01
+from .surface_patterns import (
+    FEATHER_KINDS,
+    NORMAL_CAPABLE_KINDS,
+    SCALE_KINDS,
+    blend_normals_whiteout,
+    composite_stack,
+    encode_normal_u8,
+)
 
 DEFAULT_TEXTURE_SIZE = 512
 
@@ -831,6 +839,7 @@ def bake_character_surface_maps(
 
     scar_mask_accum = np.zeros((tex_size, tex_size), dtype=np.float32)
     scar_angle = 0.0
+    pattern_normal_accum: np.ndarray | None = None
     applied_layer_ids: list[str] = []
 
     for lyr in layers_cfg:
@@ -839,6 +848,81 @@ def bake_character_surface_maps(
         opacity = float(lyr.get("opacity", 1.0))
         regions = lyr.get("regions")
         reg_mask = atlas.region_mask_2d(regions)
+
+        if kind == "generator":
+            gen = lyr.get("generator") or {}
+            gkind = str(gen.get("kind", ""))
+            if gkind in NORMAL_CAPABLE_KINDS:
+                gparams = dict(gen.get("params") or {})
+                seed = int(gen.get("seed", gparams.get("seed", 1)))
+                hex_col = lyr.get("colour") or lyr.get("color") or gparams.get("colour") or gparams.get("color")
+                if is_hex_color(hex_col):
+                    gparams["colour"] = hex_col
+
+                lyr_mat_id = lyr.get("material")
+                if "roughness" in gparams:
+                    target_rough = float(gparams["roughness"])
+                elif "roughness" in lyr and lyr["roughness"] is not None:
+                    target_rough = float(lyr["roughness"])
+                elif lyr_mat_id and lyr_mat_id in materials_registry:
+                    target_rough = materials_registry.get(lyr_mat_id).default_roughness()
+                else:
+                    target_rough = 0.34 if gkind in SCALE_KINDS else 0.48
+                    if abs(target_rough - base_rough) < 0.05:
+                        target_rough = max(0.15, base_rough - 0.18)
+                gparams["roughness"] = target_rough
+
+                sp_layer = {
+                    "id": lid,
+                    "stack": str(lyr.get("stack", "markings")),
+                    "kind": "generator",
+                    "generator": {
+                        "kind": gkind,
+                        "seed": seed,
+                        "params": gparams,
+                    },
+                    "regions": list(regions) if regions else [],
+                    "opacity": opacity,
+                    "mirror": bool(lyr.get("mirror", False)),
+                }
+                sp_albedo_u8, sp_rough_f32, sp_normal_f32 = composite_stack(
+                    base_hex,
+                    [sp_layer],
+                    size=tex_size,
+                    base_roughness=base_rough,
+                )
+
+                full_uv = not regions or "all" in regions
+                blend_w = np.ones((tex_size, tex_size), dtype=np.float32) if full_uv else reg_mask
+
+                if is_hex_color(hex_col):
+                    sp_albedo_f32 = sp_albedo_u8.astype(np.float32) / 255.0
+                    # Recover effective alpha from roughness delta or albedo diff to preserve earlier layers
+                    r_denom = target_rough - base_rough
+                    if abs(r_denom) > 1e-4:
+                        eff_m = np.clip((sp_rough_f32 - base_rough) / r_denom, 0.0, 1.0) * blend_w
+                        mark_rgb = np.array(srgb_hex_to_rgb01(hex_col), dtype=np.float32)
+                        color_map = color_map * (1.0 - eff_m[..., None]) + mark_rgb[None, None, :] * eff_m[..., None]
+                    else:
+                        color_map = color_map * (1.0 - blend_w[..., None]) + sp_albedo_f32 * blend_w[..., None]
+
+                rough_map = np.clip(rough_map + (sp_rough_f32 - base_rough) * blend_w, 0.0, 1.0)
+
+                if sp_normal_f32 is not None:
+                    if pattern_normal_accum is None:
+                        base_n = np.zeros((tex_size, tex_size, 3), dtype=np.float32)
+                        base_n[..., 2] = 1.0
+                    else:
+                        base_n = pattern_normal_accum
+                    merged = blend_normals_whiteout(base_n, sp_normal_f32, weight=1.0)
+                    if not full_uv:
+                        mixed = base_n * (1.0 - blend_w[..., None]) + merged * blend_w[..., None]
+                        mlen = np.maximum(np.linalg.norm(mixed, axis=-1, keepdims=True), 1e-6)
+                        merged = (mixed / mlen).astype(np.float32)
+                    pattern_normal_accum = merged
+
+                applied_layer_ids.append(lid)
+                continue
 
         layer_mask: np.ndarray
         rot_rad = 0.0
@@ -917,6 +1001,12 @@ def bake_character_surface_maps(
     mr_u8[..., 2] = 0
 
     nrm_u8 = _procedural_normal_rgb(skin_rec, tex_size, scar_mask_accum, scar_angle)
+    if pattern_normal_accum is not None:
+        base_n = (nrm_u8.astype(np.float32) / 255.0) * 2.0 - 1.0
+        blen = np.maximum(np.linalg.norm(base_n, axis=-1, keepdims=True), 1e-6)
+        base_n = base_n / blen
+        merged_n = blend_normals_whiteout(base_n, pattern_normal_accum, weight=1.0)
+        nrm_u8 = encode_normal_u8(merged_n)
 
     result = BakedSurfaceMaps(
         material_id=skin_rec.id,

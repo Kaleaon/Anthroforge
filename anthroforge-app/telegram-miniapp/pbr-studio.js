@@ -1,4 +1,12 @@
-/* AnthroForge Unified Studio PBR & Budgeted Skinned Fur Runtime (v1)
+/* DEPRECATED LEGACY MODULE — DO NOT EDIT FOR LIVE WEB STUDIOS
+ *
+ * Live web Studios (anthroforge-app/telegram-miniapp/index.html and
+ * anthroforge-v2/anthroforge_3d_pro_v2.html) load `pbr_studio.js` (AFPBRStudio),
+ * which owns IEC 61966-2-1 vertex color linearization, facial PBR slots, and
+ * ShellFur management. This file (`pbr-studio.js` / `library/materials/studio_pbr.js`)
+ * is retained only for legacy unit-test compatibility.
+ *
+ * AnthroForge Unified Studio PBR & Budgeted Skinned Fur Runtime (v1)
  *
  * Canonical sources:
  * - anthroforge-app/library/materials/materials.json (promoted from MATERIALS.md + FUR_SHADING.md §6)
