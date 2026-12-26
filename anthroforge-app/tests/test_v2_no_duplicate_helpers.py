@@ -416,3 +416,117 @@ def test_scoped_base_head_gate_rejects_redefinition_and_short_duplicates(tmp_pat
         ("base-head-v8/work/measure_v8.py", "custom_three_copy"),
     ]
 
+
+CONSOLIDATED_REPAIR_SCRIPTS: dict[str, set[str]] = {
+    "anthroforge-app/scripts/build_instance_packs.py": {"repair_inc"},
+    "anthroforge-v2/hyper/scripts/build_hyper_proof.py": {"repair_quantised"},
+    "anthroforge-v2/hyper/scripts/fix_coupling_defects.py": {"repair_quantised"},
+    "anthroforge-v2/first-proof/scripts/build_belly_v2.py": {"repair_attenuated"},
+    "anthroforge-v2/first-proof/scripts/build_belly_v3.py": {"repair_attenuated"},
+    "anthroforge-v2/first-proof/scripts/build_belly_v4.py": {"repair_attenuated"},
+    "anthroforge-v2/first-proof/scripts/build_belly_v5.py": {"graph_smooth", "repair_attenuated"},
+    "anthroforge-v2/first-proof/scripts/build_belly_v51.py": {"graph_smooth", "repair_attenuated"},
+    "anthroforge-v2/first-proof/scripts/build_belly_v52.py": {"repair_attenuated"},
+    "anthroforge-v2/first-proof/scripts/build_target.py": {"relax_folds"},
+    "anthroforge-v2/masculine-base/scripts/build_masculine.py": {"relax_folds"},
+}
+
+FORBIDDEN_LOCAL_REPAIR_DEFS: frozenset[str] = frozenset(
+    {
+        "_body_edges",
+        "_repair_increment",
+        "fold_repair_q",
+        "repair",
+        "repair_inc",
+        "graph_smooth",
+        "graph_smooth_support",
+        "bad_faces",
+        "relax_folds",
+    }
+)
+
+
+def _has_inline_fold_repair_loop(tree: ast.AST) -> bool:
+    """Detect inline fold-repair attenuation or relaxation ``for`` loops."""
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.For):
+            continue
+        names = {
+            n.id for n in ast.walk(node) if isinstance(n, ast.Name)
+        }
+        # Attenuation loop pattern (bad_verts/badv + att *= ...)
+        has_att_mult = any(
+            isinstance(n, ast.AugAssign)
+            and isinstance(n.op, ast.Mult)
+            and isinstance(n.target, ast.Subscript)
+            and isinstance(n.target.value, ast.Name)
+            and n.target.value.id == "att"
+            for n in ast.walk(node)
+        )
+        if has_att_mult and ({"bad_verts", "badv"} & names):
+            return True
+        # Relaxation loop pattern (bad_verts + grow + Lop @ ...)
+        has_matmul_lop = any(
+            isinstance(n, ast.BinOp)
+            and isinstance(n.op, ast.MatMult)
+            and isinstance(n.left, ast.Name)
+            and n.left.id == "Lop"
+            for n in ast.walk(node)
+        )
+        if has_matmul_lop and {"bad_verts", "grow"}.issubset(names):
+            return True
+    return False
+
+
+def _is_smoothing_helper(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    """Detect local Laplacian smoothing helpers (``for`` loop with ``@`` matmul)."""
+    has_for = any(isinstance(n, ast.For) for n in ast.walk(fn))
+    has_matmul = any(
+        isinstance(n, ast.BinOp) and isinstance(n.op, ast.MatMult)
+        for n in ast.walk(fn)
+    )
+    return has_for and has_matmul
+
+
+def test_eleven_scripts_delegate_fold_repair_and_smoothing():
+    """None of the eleven consolidated body/pack scripts define local fold-repair
+    helpers, duplicate 3-statement smoothing helpers, or inline fold-repair loops;
+    each imports and calls its canonical repair helper."""
+    by_3stmt_smooth: dict[str, list[tuple[str, str, int]]] = defaultdict(list)
+
+    for rel, required_helpers in CONSOLIDATED_REPAIR_SCRIPTS.items():
+        path = WS / rel
+        assert path.is_file(), f"missing script: {rel}"
+        source = path.read_text(encoding="utf-8")
+        tree = ast.parse(source, filename=rel)
+
+        imported: set[str] = set()
+        defined: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                for alias in node.names:
+                    imported.add(alias.name)
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                defined.add(node.name)
+                body = _strip_docstring(list(node.body))
+                if len(body) >= 3 and _is_smoothing_helper(node):
+                    clone = copy.deepcopy(node)
+                    clone.name = "__fn__"
+                    clone.body = body
+                    sig = ast.dump(clone, include_attributes=False)
+                    by_3stmt_smooth[sig].append((rel, node.name, node.lineno))
+
+        forbidden = defined & FORBIDDEN_LOCAL_REPAIR_DEFS
+        assert not forbidden, f"{rel} still defines local repair/smoothing helper(s): {sorted(forbidden)}"
+        assert not _has_inline_fold_repair_loop(tree), f"{rel} still contains an inline fold-repair loop"
+        missing = required_helpers - imported
+        assert not missing, f"{rel} does not import canonical helper(s): {sorted(missing)}"
+
+    # Zero duplicate >= 3-statement smoothing helpers across the 11 scripts.
+    dups_3 = [
+        sorted(occs)
+        for occs in by_3stmt_smooth.values()
+        if len({rel for rel, _, _ in occs}) >= 2
+    ]
+    assert not dups_3, f"Found duplicate >= 3-statement smoothing helpers across consolidated scripts: {dups_3}"
+

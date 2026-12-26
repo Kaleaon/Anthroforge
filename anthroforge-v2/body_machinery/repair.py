@@ -295,3 +295,168 @@ def dequantise(d_obj_q: np.ndarray) -> np.ndarray:
     """Convert quantised ``.target``-frame dm deltas back to canonical metres."""
     d = np.stack([d_obj_q[:, 0], d_obj_q[:, 2], d_obj_q[:, 1]], axis=1)
     return d * 0.1
+
+
+def repair_quantised(
+    q: np.ndarray,
+    bases: tuple[np.ndarray, ...] | list[np.ndarray],
+    faces: np.ndarray,
+    edges: np.ndarray,
+    *,
+    margin_floor: float = 0.01,
+    margin_band: float = 0.02,
+    att_bad: float = 0.90,
+    att_nbr: float = 0.97,
+    max_rounds: int = 600,
+    decimals: int = 3,
+) -> tuple[np.ndarray, int, bool]:
+    """Attenuation fold repair directly in quantised ``.target`` dm space
+    across multiple ``bases``."""
+    q = q.copy()
+    n_verts = len(q)
+    for rnd in range(max_rounds):
+        cur = dequantise(q)
+        dots_list = [face_dots(base, faces, cur) for base in bases]
+        if all(float(d.min()) >= margin_floor for d in dots_list):
+            return q, rnd, True
+        weak_mask = np.zeros(len(faces), dtype=bool)
+        for d in dots_list:
+            weak_mask |= d < margin_band
+        weak = np.flatnonzero(weak_mask)
+        if len(weak) == 0:
+            return q, rnd, True
+        badv = np.unique(faces[weak].ravel())
+        nbr = neighbours_of(badv, edges)
+        att = np.ones(n_verts)
+        att[badv] *= att_bad
+        att[np.setdiff1d(nbr, badv)] *= att_nbr
+        q = np.round(q * att[:, None], decimals)
+    return q, max_rounds, False
+
+
+def graph_smooth(
+    values: np.ndarray,
+    lap_op,
+    mask: np.ndarray,
+    *,
+    passes: int = 3,
+    blend: float = 0.35,
+) -> np.ndarray:
+    """Iterative graph-Laplacian blend smoothing restricted to ``mask``.
+
+    Accepts any caller-provided ``lap_op`` supporting ``@`` multiplication so
+    ``body_machinery`` remains strictly numpy-only.
+    """
+    out = values.copy()
+    sel = mask[:, None] if out.ndim == 2 else mask
+    keep = 1.0 - blend
+    for _ in range(passes):
+        sm = lap_op @ out
+        out = np.where(sel, keep * out + blend * sm, out)
+    return out
+
+
+def repair_attenuated(
+    base_delta: np.ndarray,
+    inc_raw: np.ndarray,
+    bases: tuple[np.ndarray, ...] | list[np.ndarray],
+    faces: np.ndarray,
+    nbrs,
+    lap_op,
+    smooth_mask: np.ndarray,
+    *,
+    att_bad: float = 0.82,
+    att_nbr: float = 0.94,
+    att_floor: float = 0.10,
+    margin: float = 0.01,
+    smooth_passes: int = 1,
+    smooth_blend: float = 0.35,
+    max_rounds: int = 60,
+    face_support_mask: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray, bool, int]:
+    """Smoothed attenuation fold repair over ``base_delta + inc_raw`` across
+    ``bases`` (first-proof v2-v5.2 convention).
+
+    Preserves neighbor-ring overlap semantics where vertices appearing in both
+    ``bad_verts`` and ``ring`` receive both ``att_bad`` and ``att_nbr``.
+    """
+    att = np.ones(len(inc_raw))
+    cur_inc = inc_raw.copy()
+    face_active = (
+        face_support_mask[faces].any(axis=1)
+        if face_support_mask is not None
+        else None
+    )
+    for rnd in range(max_rounds):
+        D = base_delta + cur_inc
+        dots_list = [face_dots(p, faces, D) for p in bases]
+        if all(not np.any(dots < 0.0) for dots in dots_list):
+            return cur_inc, att, True, rnd
+        bad = np.zeros(len(faces), dtype=bool)
+        for dots in dots_list:
+            bad |= dots < margin
+        if face_active is not None:
+            bad &= face_active
+        bad_verts = np.unique(faces[bad])
+        if len(bad_verts):
+            ring = np.unique(np.concatenate([nbrs[v] for v in bad_verts]))
+            att[bad_verts] *= att_bad
+            att[ring] *= att_nbr
+        att = graph_smooth(
+            att, lap_op, smooth_mask, passes=smooth_passes, blend=smooth_blend
+        )
+        att = np.clip(att, att_floor, 1.0)
+        cur_inc = att[:, None] * inc_raw
+    D = base_delta + cur_inc
+    ok = all(not np.any(face_dots(p, faces, D) < 0.0) for p in bases)
+    return cur_inc, att, ok, max_rounds
+
+
+def bad_faces(
+    delta: np.ndarray,
+    bases: tuple[np.ndarray, ...] | list[np.ndarray],
+    faces: np.ndarray,
+    *,
+    thresh: float = 0.03,
+) -> tuple[np.ndarray, float]:
+    """Union of faces with normalised normal dot below ``thresh`` across ``bases``."""
+    bad = np.zeros(len(faces), dtype=bool)
+    min_dot = 1.0
+    for pos in bases:
+        dots = face_dots(pos, faces, delta)
+        bad |= dots < thresh
+        if len(dots):
+            min_dot = min(min_dot, float(dots.min()))
+    return bad, min_dot
+
+
+def relax_folds(
+    delta: np.ndarray,
+    bases: tuple[np.ndarray, ...] | list[np.ndarray],
+    faces: np.ndarray,
+    nbrs,
+    lap_op,
+    weight: np.ndarray,
+    *,
+    thresh: float = 0.03,
+    weight_floor: float = 0.003,
+    relax_step: float = 0.5,
+    max_rounds: int = 60,
+) -> tuple[np.ndarray, int, float, bool]:
+    """Iteratively relax near-degenerate faces via weighted Laplacian smoothing
+    over ``grow`` vertices inside ``weight > weight_floor``."""
+    out = delta.copy()
+    mind = 1.0
+    for rnd in range(max_rounds):
+        bad, mind = bad_faces(out, bases, faces, thresh=thresh)
+        if not bad.any():
+            return out, rnd, mind, True
+        bad_verts = np.unique(faces[bad])
+        grow = np.unique(np.concatenate([nbrs[v] for v in bad_verts]))
+        grow = grow[weight[grow] > weight_floor]
+        sm = lap_op @ out
+        out[grow] = out[grow] + relax_step * weight[grow][:, None] * (
+            sm[grow] - out[grow]
+        )
+    _, mind = bad_faces(out, bases, faces, thresh=thresh)
+    return out, max_rounds, mind, False
