@@ -17,11 +17,13 @@ from __future__ import annotations
 
 import json
 import math
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
+from itertools import pairwise
 from pathlib import Path
-from typing import Any, Iterable, Optional
+from typing import Any
 
-from .errors import SliderRecordError, UnknownSliderError
+from .errors import CouplingRecordError, SLIDER_RANGE, SliderRecordError, UnknownSliderError
 
 
 @dataclass(frozen=True)
@@ -33,6 +35,7 @@ class ClampWarning:
     applied: float
     kind: str  # "range" (value was changed) | "safe" (value kept, outside safe band)
     message: str
+    code: str = SLIDER_RANGE
 
 
 @dataclass(frozen=True)
@@ -47,11 +50,15 @@ class SliderRecord:
     range_min: float = -1.0
     range_max: float = 1.0
     default: float = 0.0
-    safe_min: Optional[float] = None
-    safe_max: Optional[float] = None
+    safe_min: float | None = None
+    safe_max: float | None = None
     units: str = "normalised"
     endpoint_anchor: str = ""
-    symmetry: Optional[str] = None
+    segments: tuple[dict, ...] = ()
+    correctives: tuple[dict, ...] = ()
+    components: tuple[str, ...] = ()
+    hyper_qa: dict | None = None
+    symmetry: str | None = None
     provenance: dict = field(default_factory=dict)
     instances: dict = field(default_factory=dict)
     raw: dict = field(default_factory=dict, repr=False)
@@ -59,9 +66,12 @@ class SliderRecord:
     # -- construction -----------------------------------------------------
 
     @classmethod
-    def from_dict(cls, data: Any, *, source: str = "<record>") -> "SliderRecord":
+    def from_dict(cls, data: Any, *, source: str = "<record>") -> SliderRecord:
         def fail(msg: str) -> SliderRecordError:
             return SliderRecordError(f"{source}: {msg}")
+
+        def is_finite_num(val: Any) -> bool:
+            return isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val)
 
         if not isinstance(data, dict):
             raise fail("slider record must be a JSON object")
@@ -101,19 +111,128 @@ class SliderRecord:
                 f"field 'range.safe_min' ({rng['safe_min']}) must not exceed "
                 f"'range.safe_max' ({rng['safe_max']})"
             )
+
+        segments: list[dict] = []
+        raw_segments = rng.get("segments")
+        if raw_segments is not None:
+            if not isinstance(raw_segments, list) or not raw_segments:
+                raise fail("field 'range.segments' must be a non-empty list of segment objects")
+            prev_to: float | None = None
+            for idx, seg in enumerate(raw_segments):
+                if not isinstance(seg, dict):
+                    raise fail(f"field 'range.segments[{idx}]' must be an object")
+                for skey in ("from", "to"):
+                    if skey not in seg or not is_finite_num(seg[skey]):
+                        raise fail(f"field 'range.segments[{idx}].{skey}' must be a finite number")
+                seg_from, seg_to = float(seg["from"]), float(seg["to"])
+                if not seg_to > seg_from:
+                    raise fail(
+                        f"field 'range.segments[{idx}].to' ({seg_to}) must exceed 'from' ({seg_from})"
+                    )
+                if prev_to is not None and seg_from != prev_to:
+                    raise fail(
+                        f"field 'range.segments[{idx}].from' ({seg_from}) must match "
+                        f"previous segment 'to' ({prev_to})"
+                    )
+                if not isinstance(seg.get("target"), str) or not seg["target"]:
+                    raise fail(f"field 'range.segments[{idx}].target' must be a non-empty string")
+                for opt_num in ("authored_at", "fold_onset"):
+                    if opt_num in seg and seg[opt_num] is not None and not is_finite_num(seg[opt_num]):
+                        raise fail(
+                            f"field 'range.segments[{idx}].{opt_num}' must be a finite number or null"
+                        )
+                prev_to = seg_to
+                segments.append(dict(seg))
+            if float(segments[0]["from"]) < float(rng["min"]) or float(segments[-1]["to"]) > float(rng["max"]):
+                raise fail(
+                    "field 'range.segments' span must lie within [range.min, range.max]"
+                )
+
+        correctives: list[dict] = []
+        raw_correctives = data.get("correctives")
+        if raw_correctives is not None:
+            if not isinstance(raw_correctives, list):
+                raise fail("field 'correctives' must be a list of corrective objects")
+            for idx, corr in enumerate(raw_correctives):
+                if not isinstance(corr, dict):
+                    raise fail(f"field 'correctives[{idx}]' must be an object")
+                for ckey in ("id", "target"):
+                    if not isinstance(corr.get(ckey), str) or not corr[ckey]:
+                        raise fail(f"field 'correctives[{idx}].{ckey}' must be a non-empty string")
+                if "key_at" in corr and corr["key_at"] is not None and not is_finite_num(corr["key_at"]):
+                    raise fail(f"field 'correctives[{idx}].key_at' must be a finite number")
+                correctives.append(dict(corr))
+
+        components: list[str] = []
+        raw_components = data.get("components")
+        if raw_components is not None:
+            if not isinstance(raw_components, list):
+                raise fail("field 'components' must be a list of slider id strings")
+            for idx, comp_id in enumerate(raw_components):
+                if not isinstance(comp_id, str) or not comp_id:
+                    raise fail(f"field 'components[{idx}]' must be a non-empty string")
+                components.append(comp_id)
+
+        hyper_qa: dict | None = None
+        if "hyper_qa" in data and data["hyper_qa"] is not None:
+            raw_hqa = data["hyper_qa"]
+            if not isinstance(raw_hqa, dict):
+                raise fail("field 'hyper_qa' must be an object")
+            onset = raw_hqa.get("fold_onset_base_segment", raw_hqa.get("fold_onset"))
+            if not is_finite_num(onset):
+                raise fail(
+                    "field 'hyper_qa' must include a finite 'fold_onset_base_segment' or 'fold_onset'"
+                )
+            if "penetrations_at_max" not in raw_hqa or not is_finite_num(raw_hqa["penetrations_at_max"]) \
+                    or float(raw_hqa["penetrations_at_max"]) < 0:
+                raise fail("field 'hyper_qa.penetrations_at_max' must be a non-negative finite number")
+            if "relief_to_mass_at_max" not in raw_hqa or not is_finite_num(raw_hqa["relief_to_mass_at_max"]):
+                raise fail("field 'hyper_qa.relief_to_mass_at_max' must be a finite number")
+            hyper_qa = dict(raw_hqa)
+
+        units = rng.get("units", "normalised")
+        range_min = float(rng["min"])
+        range_max = float(rng["max"])
+        default = float(rng["default"])
+        safe_min = None if rng.get("safe_min") is None else float(rng["safe_min"])
+        safe_max = None if rng.get("safe_max") is None else float(rng["safe_max"])
+
+        # House Rule H8 (HYPER_RANGES.md §1, §6): normalised morph sliders
+        # may not expose hyper ranges (> 1.0) without a validated hyper_qa block.
+        if units == "normalised" and range_max > 1.0 and hyper_qa is None:
+            range_max = 1.0
+            if range_min >= range_max:
+                raise fail(
+                    f"field 'range.min' ({range_min}) must be below capped 'range.max' (1.0 without hyper_qa)"
+                )
+            if default > range_max:
+                raise fail(
+                    f"field 'range.default' ({default}) exceeds capped 'range.max' (1.0 without hyper_qa)"
+                )
+            if safe_max is not None and safe_max > range_max:
+                safe_max = range_max
+            if safe_min is not None and safe_max is not None and safe_min > safe_max:
+                raise fail(
+                    f"field 'range.safe_min' ({safe_min}) exceeds capped 'range.safe_max' ({safe_max})"
+                )
+
         return cls(
             id=data["id"],
             label=data["label"],
             group=data["group"],
             semantics=data.get("semantics", ""),
             region=data.get("region", {}) or {},
-            range_min=float(rng["min"]),
-            range_max=float(rng["max"]),
-            default=float(rng["default"]),
-            safe_min=None if rng.get("safe_min") is None else float(rng["safe_min"]),
-            safe_max=None if rng.get("safe_max") is None else float(rng["safe_max"]),
-            units=rng.get("units", "normalised"),
+            range_min=range_min,
+            range_max=range_max,
+            default=default,
+            safe_min=safe_min,
+            safe_max=safe_max,
+            units=units,
             endpoint_anchor=rng.get("endpoint_anchor", ""),
+            segments=tuple(segments),
+            correctives=tuple(correctives),
+            components=tuple(components),
+            hyper_qa=hyper_qa,
             symmetry=data.get("symmetry"),
             provenance=data.get("provenance", {}) or {},
             instances=data.get("instances", {}) or {},
@@ -160,47 +279,172 @@ class SliderRecord:
         return v, []
 
     @property
-    def licence_tier(self) -> Optional[str]:
+    def licence_tier(self) -> str | None:
         """Provenance licence string, e.g. 'study-only (internal)'."""
         lic = self.provenance.get("licence")
         return lic if isinstance(lic, str) else None
+
+
+def classify_licence_tier(licence: str | None) -> str:
+    """Classify a provenance licence string into blueprint §13 tiers:
+    ``'study'``, ``'reference'``, or ``'build'``."""
+    if not licence or not isinstance(licence, str):
+        return "build"
+    low = licence.strip().lower()
+    if low.startswith("reference"):
+        return "reference"
+    if (
+        low.startswith("study")
+        or "study-only" in low
+        or "study only" in low
+        or "internal" in low
+        or "non-redistributable" in low
+        or "not for redistribution" in low
+    ):
+        return "study"
+    return "build"
+
+
+def is_attributed_licence(provenance: dict | None) -> tuple[bool, bool]:
+    """Return ``(requires_attribution, share_alike)`` for a provenance dict."""
+    if not isinstance(provenance, dict):
+        return False, False
+    lic = str(provenance.get("licence") or "").strip().lower()
+    attr = provenance.get("attribution")
+    has_attr_field = isinstance(attr, str) and bool(attr.strip())
+    share_alike = "by-sa" in lic or "share-alike" in lic or "sharealike" in lic
+    requires_attr = has_attr_field or "cc-by" in lic or "cc by" in lic or share_alike
+    return requires_attr, share_alike
+
+
+@dataclass(frozen=True)
+class ProvenanceSummary:
+    """Licence and attribution summary recomputed from ``SliderRegistry``."""
+
+    tier: str  # "build" | "study" | "reference"
+    study_sliders: tuple[str, ...] = ()
+    reference_sliders: tuple[str, ...] = ()
+    attributed_sliders: tuple[str, ...] = ()
+    share_alike: bool = False
+    entries: tuple[dict[str, str], ...] = ()
+
+    @property
+    def requires_credits(self) -> bool:
+        return self.tier == "study" or bool(self.attributed_sliders)
+
+
+def resolve_slider_provenance(
+    sliders: dict[str, float],
+    registry: SliderRegistry,
+    *,
+    head_sliders: dict[str, float] | None = None,
+) -> ProvenanceSummary:
+    """Recompute active morph licence tiers and attribution entries directly
+    from ``registry``, ignoring any untrusted provenance stored on a character."""
+    combined: dict[str, float] = dict(sliders)
+    if head_sliders:
+        for sid, val in head_sliders.items():
+            if sid not in combined:
+                combined[sid] = val
+
+    study: list[str] = []
+    reference: list[str] = []
+    attributed: list[str] = []
+    entries: list[dict[str, str]] = []
+    share_alike = False
+
+    for sid in sorted(combined):
+        rec = registry.find(sid)
+        if rec is None:
+            continue
+        val = float(combined[sid])
+        if abs(val - rec.default) < 1e-12:
+            continue
+        tier = classify_licence_tier(rec.licence_tier)
+        req_attr, sa = is_attributed_licence(rec.provenance)
+        if sa:
+            share_alike = True
+        if tier == "reference":
+            reference.append(sid)
+        elif tier == "study":
+            study.append(sid)
+        if req_attr:
+            attributed.append(sid)
+        if tier in ("study", "reference") or req_attr:
+            entry: dict[str, str] = {
+                "slider_id": sid,
+                "tier": tier,
+                "licence": rec.licence_tier or "unspecified",
+                "source": str(rec.provenance.get("source") or ""),
+            }
+            if isinstance(rec.provenance.get("attribution"), str) and rec.provenance["attribution"].strip():
+                entry["attribution"] = rec.provenance["attribution"].strip()
+            entries.append(entry)
+
+    overall = "reference" if reference else ("study" if study else "build")
+    return ProvenanceSummary(
+        tier=overall,
+        study_sliders=tuple(study),
+        reference_sliders=tuple(reference),
+        attributed_sliders=tuple(attributed),
+        share_alike=share_alike,
+        entries=tuple(entries),
+    )
+
+
+def _index_records(records: Iterable, kind: str, error_cls: type[Exception]) -> dict:
+    indexed = {}
+    for rec in records:
+        if rec.id in indexed:
+            raise error_cls(f"duplicate {kind} id {rec.id!r}")
+        indexed[rec.id] = rec
+    return indexed
+
+
+def _load_json_folder(
+    folder: str | Path,
+    kind: str,
+    error_cls: type[Exception],
+    parse: Callable[[dict[str, Any], Path], Any],
+    *,
+    record_id: Callable[[Any], Any] = lambda rec: rec.id,
+    stem_note: str = "",
+) -> list:
+    folder = Path(folder)
+    if not folder.is_dir():
+        raise error_cls(f"{kind} folder not found: {folder}")
+    records = []
+    for path in sorted(folder.glob("*.json")):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise error_cls(f"{path}: unreadable JSON ({exc})") from exc
+        if not isinstance(data, dict):
+            raise error_cls(f"{path}: {kind} record must be a JSON object")
+        rec = parse(data, path)
+        rid = record_id(rec)
+        if path.stem != rid:
+            raise error_cls(
+                f"{path}: filename stem {path.stem!r} does not match "
+                f"record id {rid!r}{stem_note}"
+            )
+        records.append(rec)
+    return records
 
 
 class SliderRegistry:
     """All canonical slider records loaded from one folder."""
 
     def __init__(self, records: Iterable[SliderRecord] = ()):
-        self._records: dict[str, SliderRecord] = {}
-        for rec in records:
-            if rec.id in self._records:
-                raise SliderRecordError(f"duplicate slider id {rec.id!r}")
-            self._records[rec.id] = rec
+        self._records: dict[str, SliderRecord] = _index_records(records, "slider", SliderRecordError)
 
     @classmethod
-    def from_folder(cls, folder: str | Path) -> "SliderRegistry":
-        folder = Path(folder)
-        if not folder.is_dir():
-            raise SliderRecordError(f"slider folder not found: {folder}")
-        records: list[SliderRecord] = []
-        seen: dict[str, Path] = {}
-        for path in sorted(folder.glob("*.json")):
-            try:
-                data = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError) as exc:
-                raise SliderRecordError(f"{path}: unreadable JSON ({exc})") from exc
-            rec = SliderRecord.from_dict(data, source=str(path))
-            if path.stem != rec.id:
-                raise SliderRecordError(
-                    f"{path}: filename stem {path.stem!r} does not match "
-                    f"record id {rec.id!r} (blueprint §3.6 names records <id>.json)"
-                )
-            if rec.id in seen:
-                raise SliderRecordError(
-                    f"{path}: duplicate slider id {rec.id!r} (first seen in {seen[rec.id]})"
-                )
-            seen[rec.id] = path
-            records.append(rec)
-        return cls(records)
+    def from_folder(cls, folder: str | Path) -> SliderRegistry:
+        return cls(_load_json_folder(
+            folder, "slider", SliderRecordError,
+            lambda data, path: SliderRecord.from_dict(data, source=str(path)),
+            stem_note=" (blueprint §3.6 names records <id>.json)",
+        ))
 
     # -- lookup -----------------------------------------------------------
 
@@ -213,7 +457,7 @@ class SliderRegistry:
     def ids(self) -> list[str]:
         return sorted(self._records)
 
-    def find(self, slider_id: str) -> Optional[SliderRecord]:
+    def find(self, slider_id: str) -> SliderRecord | None:
         return self._records.get(slider_id)
 
     def get(self, slider_id: str) -> SliderRecord:
@@ -248,8 +492,6 @@ class SliderRegistry:
 # ride along on the result for the geometry layer.
 # ---------------------------------------------------------------------------
 
-from .errors import CouplingRecordError  # noqa: E402  (section import)
-
 PIPELINE_STAGES = ("authoring", "distribution", "muscle", "tissue")
 
 _COUPLING_KINDS = frozenset({
@@ -273,7 +515,7 @@ def _interp(anchors: list, x: float) -> float:
         return pts[0][1]
     if x >= pts[-1][0]:
         return pts[-1][1]
-    for (x0, y0), (x1, y1) in zip(pts, pts[1:]):
+    for (x0, y0), (x1, y1) in pairwise(pts):
         if x0 <= x <= x1:
             if x1 == x0:
                 return y1
@@ -295,7 +537,7 @@ class CouplingRecord:
     raw: dict = field(default_factory=dict, repr=False)
 
     @classmethod
-    def from_dict(cls, data: Any, *, source: str = "<record>") -> "CouplingRecord":
+    def from_dict(cls, data: Any, *, source: str = "<record>") -> CouplingRecord:
         def fail(msg: str) -> CouplingRecordError:
             return CouplingRecordError(f"{source}: {msg}")
 
@@ -326,31 +568,14 @@ class CouplingRegistry:
     """All coupling records loaded from one folder (library/couplings/)."""
 
     def __init__(self, records: Iterable[CouplingRecord] = ()):
-        self._records: dict[str, CouplingRecord] = {}
-        for rec in records:
-            if rec.id in self._records:
-                raise CouplingRecordError(f"duplicate coupling id {rec.id!r}")
-            self._records[rec.id] = rec
+        self._records: dict[str, CouplingRecord] = _index_records(records, "coupling", CouplingRecordError)
 
     @classmethod
-    def from_folder(cls, folder: str | Path) -> "CouplingRegistry":
-        folder = Path(folder)
-        if not folder.is_dir():
-            raise CouplingRecordError(f"coupling folder not found: {folder}")
-        records: list[CouplingRecord] = []
-        for path in sorted(folder.glob("*.json")):
-            try:
-                data = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError) as exc:
-                raise CouplingRecordError(f"{path}: unreadable JSON ({exc})") from exc
-            rec = CouplingRecord.from_dict(data, source=str(path))
-            if path.stem != rec.id:
-                raise CouplingRecordError(
-                    f"{path}: filename stem {path.stem!r} does not match "
-                    f"record id {rec.id!r}"
-                )
-            records.append(rec)
-        return cls(records)
+    def from_folder(cls, folder: str | Path) -> CouplingRegistry:
+        return cls(_load_json_folder(
+            folder, "coupling", CouplingRecordError,
+            lambda data, path: CouplingRecord.from_dict(data, source=str(path)),
+        ))
 
     def __len__(self) -> int:
         return len(self._records)
@@ -361,7 +586,7 @@ class CouplingRegistry:
     def by_stage(self, stage: str) -> list[CouplingRecord]:
         return [r for r in self._records.values() if r.stage == stage]
 
-    def find_kind(self, kind: str) -> Optional[CouplingRecord]:
+    def find_kind(self, kind: str) -> CouplingRecord | None:
         for rec in self._records.values():
             if rec.kind == kind:
                 return rec
@@ -391,7 +616,6 @@ class _Eval:
         self.dist_muscle: dict[str, float] = {}
         self.region_to_macro: dict[str, str] = {}
         self.tissue: dict[str, float] = {}
-        self.tissue_level: float = 0.0
 
     def value(self, slider_id: str) -> float:
         """Current working value, falling back to the record default."""
@@ -442,7 +666,6 @@ def _apply_regional_tissue(ctx: _Eval, rec: CouplingRecord) -> None:
                 num += float(w) * ctx.sliders[sid]
                 den += float(w)
         level = num / den if den else 0.0
-    ctx.tissue_level = level
     ctx.derived["tissue.level"] = level
     profile = p["profiles"][p.get("default_profile", "lifter")]
     for region, weight in profile.items():
@@ -486,7 +709,7 @@ def _apply_power_belly(ctx: _Eval, rec: CouplingRecord) -> None:
         return
     composite = num / den
     muscle = ctx.value(p["muscle_slider"])
-    core_share = muscle * composite
+    core_share = min(1.0, max(0.0, muscle * composite))
     ctx.derived["power_belly.composite"] = composite
     ctx.derived["power_belly.core_share"] = core_share
     ctx.derived["power_belly.drape_share"] = 1.0 - core_share

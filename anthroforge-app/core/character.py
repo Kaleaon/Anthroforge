@@ -18,19 +18,24 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import secrets
+import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
-from .errors import SchemaError, ValidationError
+from .anatomy import AnatomyLibrary, validate_character_anatomy
+from .errors import SLIDER_RANGE, SchemaError, ValidationError
 from .sliders import (
     ClampWarning,
     CouplingRegistry,
     EffectiveVector,
+    ProvenanceSummary,
     SliderRegistry,
     evaluate_effective_vector,
+    resolve_slider_provenance,
 )
 
 FORMAT = "anthroforge.character"
@@ -64,6 +69,8 @@ class ValidationReport:
 
     errors: list[str] = field(default_factory=list)
     warnings: list[ClampWarning] = field(default_factory=list)
+    identity: dict[str, Any] = field(default_factory=dict)
+    provenance_summary: ProvenanceSummary | None = None
 
     @property
     def ok(self) -> bool:
@@ -71,7 +78,11 @@ class ValidationReport:
 
     def raise_if_errors(self) -> None:
         if self.errors:
-            raise ValidationError(self)
+            raise ValidationError(
+                self,
+                code=SLIDER_RANGE,
+                recovery="Fix unknown or conflicting sliders in the character record before exporting.",
+            )
 
 
 @dataclass
@@ -82,7 +93,7 @@ class Character:
     name: str = "Unnamed"
     base: dict = field(default_factory=lambda: dict(_DEFAULT_BASE))
     sliders: dict[str, float] = field(default_factory=dict)
-    species_preset: Optional[dict] = None
+    species_preset: dict | None = None
     parts: list[dict] = field(default_factory=list)
     fur: dict = field(default_factory=dict)
     materials: dict = field(default_factory=dict)
@@ -114,7 +125,7 @@ class Character:
         return d
 
     @classmethod
-    def from_dict(cls, data: Any) -> "Character":
+    def from_dict(cls, data: Any) -> Character:
         """Build from a parsed dict, structurally validating every
         section. Raises :class:`SchemaError` naming the bad field."""
         if not isinstance(data, dict):
@@ -203,17 +214,41 @@ class Character:
     # -- file I/O -----------------------------------------------------------
 
     def save(self, path: str | Path) -> Path:
-        """Write the record as `.afchar.json` (indent 2, §3.1 order)."""
+        """Write the record as `.afchar.json` atomically (indent 2, §3.1 order).
+
+        Writes to a temporary sibling file in the same directory, flushes and
+        fsyncs it, then swaps it into place with :func:`os.replace` so an
+        interrupted write never corrupts an existing `.afchar.json` file.
+        """
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(
-            json.dumps(self.to_dict(), indent=2, ensure_ascii=False) + "\n",
-            encoding="utf-8",
-        )
+        payload = json.dumps(self.to_dict(), indent=2, ensure_ascii=False) + "\n"
+        tmp_path: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=path.parent,
+                prefix=f".{path.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as tmp:
+                tmp_path = Path(tmp.name)
+                tmp.write(payload)
+                tmp.flush()
+                os.fsync(tmp.fileno())
+            os.replace(tmp_path, path)
+            tmp_path = None
+        finally:
+            if tmp_path is not None:
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
         return path
 
     @classmethod
-    def load(cls, path: str | Path) -> "Character":
+    def load(cls, path: str | Path) -> Character:
         path = Path(path)
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
@@ -227,33 +262,88 @@ class Character:
 
     def validate(
         self,
-        registry: Optional[SliderRegistry] = None,
+        registry: SliderRegistry | None = None,
         *,
         apply_clamps: bool = True,
+        anatomy_library: AnatomyLibrary | None = None,
+        body_plan: str | None = None,
+        adult_content_enabled: bool | None = None,
+        strict_parts: bool = True,
+        materials: Any | None = None,
+        fur: Any | None = None,
     ) -> ValidationReport:
-        """Validate the slider vector against a registry.
+        """Validate the character against slider, anatomy, material, and fur registries.
 
-        Unknown slider ids become named errors on the report (the ids
-        are kept in the record — rejection means the report fails, not
-        that data vanishes). Known-but-out-of-range values produce
-        clamp warnings; the stored record is never rewritten —
-        validation is a read, not an edit. ``apply_clamps`` is kept
-        for signature compatibility and no longer writes anything
-        back; callers that need clamped values clamp a copy
-        (see :meth:`effective_sliders`).
+        Unknown slider ids, unknown material ids, malformed pattern layers,
+        and unknown fur profiles become named errors on the report (the data
+        is kept in the record — rejection means the report fails, not that
+        data vanishes). Known-but-out-of-range slider values produce clamp
+        warnings; the stored record is never rewritten — validation is a
+        read, not an edit. ``apply_clamps`` is kept for signature
+        compatibility and no longer writes anything back; callers that need
+        clamped values clamp a copy (see :meth:`effective_sliders`).
+
+        Equipped ``parts`` are validated against ``anatomy_library``
+        (defaulting to an empty :class:`AnatomyLibrary` when omitted)
+        via :func:`validate_character_anatomy` so missing manifests or
+        incompatible body plans are never silently dropped.
         """
         report = ValidationReport()
-        if registry is None:
-            return report
-        for sid, value in self.sliders.items():
-            rec = registry.find(sid)
-            if rec is None:
-                report.errors.append(
-                    f"unknown slider id: {sid!r} (not in the slider registry)"
+        if registry is not None:
+            for sid, value in self.sliders.items():
+                rec = registry.find(sid)
+                if rec is None:
+                    report.errors.append(
+                        f"[{SLIDER_RANGE}] unknown slider id: {sid!r} (not in the slider registry)"
+                    )
+                    continue
+                _, warnings = rec.clamp(value)
+                report.warnings.extend(warnings)
+                if rec.components and abs(float(value) - rec.default) >= 1e-12:
+                    active_components = []
+                    for comp_id in rec.components:
+                        if comp_id not in self.sliders:
+                            continue
+                        comp_rec = registry.find(comp_id)
+                        comp_default = comp_rec.default if comp_rec is not None else 0.0
+                        if abs(float(self.sliders[comp_id]) - comp_default) >= 1e-12:
+                            active_components.append(comp_id)
+                    if active_components:
+                        joined = ", ".join(active_components)
+                        report.errors.append(
+                            f"[{SLIDER_RANGE}] composite slider {sid!r} cannot be stacked "
+                            f"with its component slider(s): {joined} — remove either the "
+                            f"composite slider or its component(s) to prevent double-stacking folds"
+                        )
+            report.provenance_summary = resolve_slider_provenance(self.sliders, registry)
+        if self.parts or anatomy_library is not None:
+            lib = anatomy_library if anatomy_library is not None else AnatomyLibrary()
+            plan = (
+                body_plan
+                if body_plan is not None
+                else self.identity.get("body_plan", "plan.biped")
+            )
+            if adult_content_enabled is not None:
+                adult = adult_content_enabled
+            else:
+                raw_adult = self.identity.get("adult_content_enabled", False)
+                adult = raw_adult if isinstance(raw_adult, bool) else False
+            anatomy_report = validate_character_anatomy(
+                self.parts,
+                lib,
+                body_plan=plan,
+                adult_content_enabled=adult,
+                strict_unknown=strict_parts,
+            )
+            report.errors.extend(anatomy_report.errors)
+            for warning in anatomy_report.warnings:
+                report.warnings.append(
+                    ClampWarning("anatomy_part", 0.0, 0.0, "anatomy", warning)
                 )
-                continue
-            _, warnings = rec.clamp(value)
-            report.warnings.extend(warnings)
+        if materials is not None:
+            report.errors.extend(materials.validate_character_materials(self.materials))
+        if fur is not None:
+            report.errors.extend(fur.validate_character_fur(self.fur))
         return report
 
     def effective_sliders(

@@ -12,18 +12,31 @@ Run: HOME=/tmp/af_home xvfb-run blender -b --python test_belly_v51.py
 """
 import json
 import math
+import sys
 from pathlib import Path
 
 import bpy
 import numpy as np
 
 HERE = Path(__file__).resolve().parent.parent
+V2 = HERE.parent
+APP = V2.parent / "anthroforge-app"
+for _p in (str(V2), str(APP)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+from body_machinery import BODY_END  # noqa: E402
+from core.geometry import face_normals as fn  # noqa: E402
+from v2_common.blender_scene import (  # noqa: E402
+    evaluated as _evaluated,
+    point_camera,
+)
+
 WORK = HERE / "work"
 RENDERS = HERE / "renders"
 MPFB_ZIP = Path("/home/hatch/workspace/stick-figure-avatar/photoreal/tools/mpfb2.zip")
 V5_TARGET = HERE / "body.belly.protrusion_v5.target"
 TERM_TARGET = HERE / "body.belly.protrusion_terminal_v51.target"
-BODY_END = 13380
 
 bpy.ops.wm.read_factory_settings(use_empty=True)
 try:
@@ -44,26 +57,15 @@ k_tm = TargetService.load_target(human, str(TERM_TARGET))
 blocks = human.data.shape_keys.key_blocks
 M = np.array(human.matrix_world)
 
-def evaluated():
-    bpy.context.view_layer.update()
-    dg = bpy.context.evaluated_depsgraph_get()
-    ev = human.evaluated_get(dg)
-    co = np.empty(len(ev.data.vertices) * 3)
-    ev.data.vertices.foreach_get("co", co)
-    return co.reshape(-1, 3) @ M[:3, :3].T + M[:3, 3]
-
 def set_state(v5=0.0, tm=0.0):
     blocks[k_v5.name].value = float(v5)
     blocks[k_tm.name].value = float(tm)
 
 set_state()
-base = evaluated()
+base = _evaluated(human, M)
 set_state(1.0, 1.0)
-pos1 = evaluated()
+pos1 = _evaluated(human, M)
 tris = np.array([list(p.vertices) for p in human.data.polygons])
-def fn(P, F):
-    nn = np.cross(P[F[:, 1]] - P[F[:, 0]], P[F[:, 2]] - P[F[:, 0]])
-    return nn / np.maximum(np.linalg.norm(nn, axis=1, keepdims=True), 1e-14)
 body_sel = np.array([np.all(f < BODY_END) for f in tris])
 fbb = tris[body_sel]
 dots_b = np.einsum("ij,ij->i", fn(base, fbb), fn(pos1, fbb))
@@ -107,7 +109,6 @@ scene.display.shading.curvature_ridge_factor = 1.2
 scene.display.shading.curvature_valley_factor = 0.8
 world = bpy.data.worlds.new("W") if not bpy.data.worlds else bpy.data.worlds[0]
 scene.world = world
-world.use_nodes = True
 bg = world.node_tree.nodes["Background"]
 bg.inputs[0].default_value = (0.12, 0.12, 0.13, 1)
 bg.inputs[1].default_value = 1.0
@@ -120,16 +121,10 @@ cam = bpy.data.objects.new("Cam", cam_data)
 scene.collection.objects.link(cam)
 scene.camera = cam
 
-def point_cam(loc, target):
-    cam.location = tuple(loc)
-    d = np.array(target) - np.array(loc)
-    cam.rotation_euler = (math.atan2(d[2], math.hypot(d[0], d[1])) + math.pi / 2,
-                          0, math.atan2(d[1], d[0]) - math.pi / 2)
-
 def render(tag, loc, target, res=560):
     scene.render.resolution_x = res
     scene.render.resolution_y = res
-    point_cam(loc, target)
+    point_camera(cam, loc, target)
     scene.render.filepath = str(RENDERS / f"belly_v51_{tag}.png")
     bpy.ops.render.render(write_still=True)
     print("rendered", tag)

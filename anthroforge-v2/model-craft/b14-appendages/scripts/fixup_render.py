@@ -2,8 +2,23 @@
 """B14 fixup renders: head stage with the skirted ear build, wolf tail
 stage (Hips-bone anchor -- the CVRxEarth rig has no tail bones), lineup,
 and the combined assembly.blend. Replaces assemble_render.py output."""
-import bpy, math, os, json
+import bpy, math, os, json, sys
+from functools import partial
+from pathlib import Path
 from mathutils import Vector, Matrix
+
+_V2 = str(Path(__file__).resolve().parents[3])
+if _V2 not in sys.path:
+    sys.path.insert(0, _V2)
+from v2_common.blender_scene import (  # noqa: E402
+    add_camera,
+    add_light,
+    aim_camera,
+    bbox_of,
+    import_part as _import_part,
+    render_view,
+    world_stl,
+)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.join(HERE, "..")
@@ -27,66 +42,10 @@ scene.view_settings.view_transform = 'Filmic'
 scene.view_settings.look = 'Medium Contrast'
 world = bpy.data.worlds.new("W")
 scene.world = world
-world.use_nodes = True
 world.node_tree.nodes["Background"].inputs[0].default_value = (0.16, 0.16, 0.17, 1)
 world.node_tree.nodes["Background"].inputs[1].default_value = 0.45
 
-def add_light(name, loc, energy, size=2.0):
-    ld = bpy.data.lights.new(name, 'AREA')
-    ld.energy = energy; ld.shape = 'DISK'; ld.size = size
-    lo = bpy.data.objects.new(name, ld)
-    bpy.context.collection.objects.link(lo)
-    lo.location = loc
-    return lo
-
-def aim(obj, target):
-    obj.rotation_euler = (Vector(target) - obj.location).to_track_quat('-Z', 'Y').to_euler()
-
-def add_camera(name, loc, target, lens=55):
-    cd = bpy.data.cameras.new(name)
-    co = bpy.data.objects.new(name, cd)
-    bpy.context.collection.objects.link(co)
-    co.location = loc
-    aim(co, target)
-    cd.lens = lens
-    return co
-
-def render(cam, path):
-    scene.camera = cam
-    scene.render.filepath = path
-    bpy.ops.render.render(write_still=True)
-    print("RENDERED", path, flush=True)
-
-def world_stl(obj, path):
-    dg = bpy.context.evaluated_depsgraph_get()
-    ev = obj.evaluated_get(dg)
-    me = bpy.data.meshes.new_from_object(ev)
-    me.transform(obj.matrix_world)
-    tmp = bpy.data.objects.new("tmp_stl", me)
-    bpy.context.collection.objects.link(tmp)
-    bpy.ops.object.select_all(action='DESELECT')
-    tmp.select_set(True)
-    bpy.context.view_layer.objects.active = tmp
-    bpy.ops.wm.stl_export(filepath=path, export_selected_objects=True)
-    bpy.data.objects.remove(tmp, do_unlink=True)
-    bpy.data.meshes.remove(me)
-
-def bbox_of(objs):
-    mn = Vector((1e9,) * 3); mx = Vector((-1e9,) * 3)
-    for o in objs:
-        if o.type != 'MESH':
-            continue
-        for c in o.bound_box:
-            w = o.matrix_world @ Vector(c)
-            mn = Vector(map(min, mn, w)); mx = Vector(map(max, mx, w))
-    return mn, mx
-
-def import_part(fname):
-    before = set(bpy.context.scene.objects)
-    bpy.ops.import_scene.gltf(filepath=os.path.join(PARTS, fname))
-    new = [o for o in bpy.context.scene.objects if o not in before]
-    roots = [o for o in new if o.parent is None]
-    return new, roots
+import_part = partial(_import_part, PARTS)
 
 # ================================================================ head stage
 bpy.ops.import_scene.gltf(filepath=HEAD_GLB)
@@ -118,7 +77,7 @@ for r in horn_roots:
 for nm, off, en in (("hkey", (-0.45, 0, 0.35), 240), ("hfill", (0.5, 0, 0.1), 80),
                     ("hrim", (0.1, 0, 0.55), 200)):
     L = add_light(nm, HC + Vector((off[0], facing * (abs(off[0]) * 0.4 - 0.55), off[2])), en, 1.2)
-    aim(L, HC)
+    aim_camera(L, HC)
 placements = {}
 for tag, roots, side in (("R", earR_roots, 1), ("L", earL_roots, -1)):
     pos = Vector((HC.x + side * HS.x * 0.335, HC.y - facing * HS.y * 0.06,
@@ -141,11 +100,11 @@ for tag, objs, key in (("ear_pair", earR_objs + earL_objs, "ear"), ("horns", hor
             world_stl(o, os.path.join(FIT, f"{tag}_{o.name}.stl"))
 
 ctr = HC + Vector((0, facing * 0.001, 0.01))
-render(add_camera("cam_front", HC + Vector((0, facing * HS.y * 2.6, HS.z * 0.25)), ctr),
+render_view(scene, add_camera("cam_front", HC + Vector((0, facing * HS.y * 2.6, HS.z * 0.25)), ctr),
        os.path.join(REND, "head_front.png"))
-render(add_camera("cam_34", HC + Vector((HS.x * 1.7, facing * HS.y * 2.0, HS.z * 0.55)), ctr),
+render_view(scene, add_camera("cam_34", HC + Vector((HS.x * 1.7, facing * HS.y * 2.0, HS.z * 0.55)), ctr),
        os.path.join(REND, "head_threequarter.png"))
-render(add_camera("cam_ear", Vector((HC.x + HS.x * 0.75, HC.y + facing * HS.y * 0.85,
+render_view(scene, add_camera("cam_ear", Vector((HC.x + HS.x * 0.75, HC.y + facing * HS.y * 0.85,
                                      HC.z + HS.z * 0.62)),
                   Vector((HC.x + HS.x * 0.33, HC.y, HC.z + HS.z * 0.36))),
        os.path.join(REND, "ear_closeup.png"))
@@ -191,7 +150,6 @@ crop.update()
 rump = bpy.data.objects.new("rump_crop", crop)
 bpy.context.collection.objects.link(rump)
 grey = bpy.data.materials.new("rump_grey")
-grey.use_nodes = True
 grey.node_tree.nodes["Principled BSDF"].inputs["Base Color"].default_value = (0.42, 0.40, 0.38, 1)
 grey.node_tree.nodes["Principled BSDF"].inputs["Roughness"].default_value = 0.95
 rump.data.materials.append(grey)
@@ -231,7 +189,7 @@ rump.hide_render = False
 for o in tail_objs:
     o.hide_render = ('core' in o.name)
 ttarget = tpos + tdir * 0.22 + Vector((0, 0, 0.05))
-render(add_camera("cam_tail", tpos + side_v * 0.55 + up * 0.18 + tdir * 0.30, ttarget),
+render_view(scene, add_camera("cam_tail", tpos + side_v * 0.55 + up * 0.18 + tdir * 0.30, ttarget),
        os.path.join(REND, "tail_on_wolf_rump.png"))
 
 # ================================================================ lineup
@@ -256,15 +214,14 @@ plane.from_pydata([(-1.2, -0.7, 0), (1.2, -0.7, 0), (1.2, 0.7, 0), (-1.2, 0.7, 0
 po = bpy.data.objects.new("ground", plane)
 bpy.context.collection.objects.link(po)
 gm = bpy.data.materials.new("ground_mat")
-gm.use_nodes = True
 gm.node_tree.nodes["Principled BSDF"].inputs["Base Color"].default_value = (0.23, 0.23, 0.24, 1)
 po.data.materials.append(gm)
 for nm, loc, en in (("key2", (-0.8, -1.2, 1.6), 500), ("fill2", (1.2, -0.6, 0.8), 200),
                     ("rim2", (0.3, 1.2, 1.0), 300)):
     L = add_light(nm, loc, en, 1.5)
-    aim(L, (0, 0, 0.15))
+    aim_camera(L, (0, 0, 0.15))
 scene.render.resolution_x = 960
 scene.render.resolution_y = 640
-render(add_camera("cam_lineup", (0, -1.35, 0.42), (0.02, 0, 0.16)),
+render_view(scene, add_camera("cam_lineup", (0, -1.35, 0.42), (0.02, 0, 0.16)),
        os.path.join(REND, "parts_lineup.png"))
 print("B14 FIXUP DONE", flush=True)

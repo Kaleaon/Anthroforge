@@ -78,7 +78,7 @@ def load_stl(path):
 
 def load_obj(path):
     verts, faces = [], []
-    with open(path, "r", errors="ignore") as fh:
+    with open(path, errors="ignore") as fh:
         for line in fh:
             if line.startswith("v "):
                 verts.append([float(x) for x in line.split()[1:4]])

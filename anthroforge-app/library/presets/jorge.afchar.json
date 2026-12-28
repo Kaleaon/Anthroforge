@@ -99,7 +99,76 @@
   "fur": {
     "profile": "species.saint_bernard.coat"
   },
-  "materials": {},
+  "materials": {
+    "skin": {
+      "material": "skin_furred_base",
+      "palette": "saint_bernard.mahogany_white",
+      "base": "#8A5A33",
+      "sheen_tint": "#F5EFE0"
+    },
+    "slots": {
+      "nose": {
+        "material": "nose_leather",
+        "base": "#211B19",
+        "coat_weight": 0.75
+      },
+      "eyes": {
+        "material": "eye",
+        "iris_base": "#5C3A21",
+        "pupil": "round"
+      },
+      "teeth": {
+        "material": "teeth_enamel"
+      },
+      "mouth": {
+        "material": "tongue_mouth",
+        "coat_weight": 0.9
+      },
+      "claws": {
+        "material": "claw_keratin",
+        "base": "#3A3028"
+      },
+      "fur_card": {
+        "material": "fur_card",
+        "base": "#8A5A33",
+        "sheen_tint": "#F5EFE0"
+      }
+    },
+    "layers": [
+      {
+        "id": "stb_white_collar_chest_limbs",
+        "stack": "markings",
+        "kind": "preset",
+        "preset": "marking.saint_bernard.mantle_white",
+        "regions": [
+          "ruff",
+          "torso.front",
+          "arms",
+          "legs",
+          "hands",
+          "feet",
+          "tail"
+        ],
+        "colour": "#F5EFE0",
+        "opacity": 0.95,
+        "mirror": true
+      },
+      {
+        "id": "stb_face_blaze_and_mask",
+        "stack": "markings",
+        "kind": "preset",
+        "preset": "marking.saint_bernard.face_mask",
+        "regions": [
+          "head.face",
+          "muzzle",
+          "ears.back"
+        ],
+        "colour": "#3B2416",
+        "opacity": 0.85,
+        "mirror": true
+      }
+    ]
+  },
   "identity": {},
   "provenance": {
     "source": "anthroforge-v2/presets-titan-batch1.md"

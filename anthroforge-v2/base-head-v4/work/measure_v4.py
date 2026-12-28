@@ -1,122 +1,18 @@
 """Final measurement of the v4 deliverable with v3 stageF's rulers, verbatim,
 plus facet/seam/teeth metrics computed identically on the delivered v3 and v4 blends."""
-import bpy, json, math
+import bpy, json, math, sys
+from pathlib import Path
 import numpy as np
 from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 
+_V2 = Path(__file__).resolve().parents[2]
+if str(_V2) not in sys.path:
+    sys.path.insert(0, str(_V2))
+from v2_common.head_measure import measure, surface_metrics  # noqa: E402
+
 V3D = "/home/hatch/workspace/anthroforge-v2/base-head-v3"
 V4D = "/home/hatch/workspace/anthroforge-v2/base-head-v4"
-
-def cent(vs):
-    c = Vector((0, 0, 0))
-    for v in vs: c += v
-    return c / len(vs)
-
-def measure(tissue, ears, eye_objs, pal_obj, jaw_obj=None, ear_excl=None):
-    tv = [tissue.matrix_world @ v.co for v in tissue.data.vertices]
-    tvx = [v for i, v in enumerate(tv) if not ear_excl or i not in ear_excl]
-    nose = max(v.y for v in tv); occ = min(v.y for v in tv); L = nose - occ
-    top = max(v.z for v in tv)
-    pal = max(v.z for v in [pal_obj.matrix_world @ v.co for v in pal_obj.data.vertices] if v.y > 0.18)
-    evs = []
-    for eo in eye_objs: evs += [eo.matrix_world @ v.co for v in eo.data.vertices]
-    el = [v for v in evs if v.x < 0]; er = [v for v in evs if v.x >= 0]
-    cl, cr = cent(el), cent(er); ec = (cl + cr) / 2
-    ball = max(max(v.x for v in el) - min(v.x for v in el), max(v.y for v in el) - min(v.y for v in el), max(v.z for v in el) - min(v.z for v in el))
-    ycan = ec.y + 0.5 * (nose - ec.y)
-    sec = [v for v in tv if abs(v.y - ycan) < 0.02]
-    cran = [v for v in tvx if ec.y - 0.42 <= v.y <= ec.y - 0.06 and v.z >= top - 0.11]
-    estats = []
-    for eo in ears:
-        vs = [eo.matrix_world @ v.co for v in eo.data.vertices]
-        low = sorted(vs, key=lambda v: v.z)[:max(8, len(vs) // 7)]
-        b = cent(low); tip = max(vs, key=lambda v: (v - b).length)
-        estats.append((b, tip, (tip - b).length))
-    eb = (estats[0][0] + estats[1][0]) / 2 if estats else Vector((0, 0, pal + 0.25))
-    r = {"L": round(L, 4),
-         "ZB": round(max(v.x for v in tvx) - min(v.x for v in tvx), 4),
-         "CraniumWidth_domeShell": round(max(v.x for v in cran) - min(v.x for v in cran), 4) if cran else None,
-         "MuzzleWidth": round(max(v.x for v in sec) - min(v.x for v in sec), 4) if sec else None,
-         "MuzzleDepth": round((max(v.z for v in sec) - pal), 4) if sec else None,
-         "SkullHeight_domeRise": round(top - ec.z, 4),
-         "MuzzleFrac_antOrbit": round((nose - (ec.y + ball / 2)) / L, 4),
-         "OrbitDiameter": round(ball, 4),
-         "Interorbital": round(abs(cl.x - cr.x) - ball, 4),
-         "OrbitHeight": round(ec.z - pal, 4),
-         "OrbitRise": round((max((v.z for v in tv if abs(v.y - ec.y) < 0.03), default=ec.z) - ec.z), 4),
-         "EarLength": round((estats[0][2] + estats[1][2]) / 2, 4) if estats else None,
-         "EarBaseHeight_abovePalate": round(eb.z - pal, 4) if estats else None,
-         "EarBase_belowSkullTop": round(top - eb.z, 4) if estats else None,
-         "EarTip_aboveSkullTop": round(max(estats[0][1].z, estats[1][1].z) - top, 4) if estats else None,
-         "eye_centre": [round(v, 4) for v in ec], "pal_z": round(pal, 4)}
-    hinge_y = eb.y - 0.02; hinge_z = pal + 0.055
-    r["EarTipHeight_abovePalate"] = round((max(estats[0][1].z, estats[1][1].z) - pal), 4) if estats else None
-    if jaw_obj is not None:
-        jw = [jaw_obj.matrix_world @ v.co for v in jaw_obj.data.vertices]
-        band = [v for v in jw if hinge_y - 0.03 <= v.y <= hinge_y + 0.05]
-        r["JawLength"] = round(max(v.y for v in jw) - hinge_y, 4)
-        r["JawWidth"] = round(max(v.x for v in band) - min(v.x for v in band), 4) if band else None
-        r["RamusDepth"] = round(max(v.z for v in band) - min(v.z for v in band), 4) if band else None
-        r["FullHeadHeight"] = round(top - min(v.z for v in jw), 4)
-    return r
-
-def key5(c):
-    return (round(float(c[0]), 5), round(float(c[1]), 5), round(float(c[2]), 5))
-
-def loop_roughness(pts):
-    pts = [np.array(p) for p in pts]
-    if len(pts) < 8: return None
-    unused = pts[1:]; order = [pts[0]]
-    while unused:
-        d = [np.linalg.norm(p - order[-1]) for p in unused]
-        order.append(unused.pop(int(np.argmin(d))))
-    arr = np.array(order); sm = np.zeros_like(arr)
-    for k in (-2, -1, 0, 1, 2): sm += np.roll(arr, k, axis=0)
-    sm /= 5.0
-    return float(np.linalg.norm(arr - sm, axis=1).mean())
-
-def surface_metrics():
-    """facet dihedral + vertex-normal step + seam roughness on TissueHead+Jaw."""
-    T = bpy.data.objects["TissueHead"]; J = bpy.data.objects["Jaw"]
-    H = np.array(tuple(J.location))
-    Pv = [tuple(v.co) for v in T.data.vertices] + [tuple(np.array(tuple(v.co)) + H) for v in J.data.vertices]
-    off = len(T.data.vertices)
-    Pf = [tuple(p.vertices) for p in T.data.polygons] + [tuple(i + off for i in p.vertices) for p in J.data.polygons]
-    P = np.array(Pv)
-    # face normals (on triangles/fan)
-    tris = []
-    for f in Pf:
-        for t in range(1, len(f) - 1): tris.append((f[0], f[t], f[t + 1]))
-    tris = np.array(tris)
-    fn = np.cross(P[tris[:, 1]] - P[tris[:, 0]], P[tris[:, 2]] - P[tris[:, 0]])
-    fn /= np.maximum(np.linalg.norm(fn, axis=1, keepdims=True), 1e-12)
-    cent = P[tris].mean(axis=1)
-    # edge -> faces
-    from collections import defaultdict
-    ef = defaultdict(list)
-    for fi, t in enumerate(tris):
-        for a, b in ((t[0], t[1]), (t[1], t[2]), (t[2], t[0])):
-            ef[(min(a, b), max(a, b))].append(fi)
-    eye_z = -0.00787
-    dih, nstep = [], []
-    vn = np.zeros_like(P)
-    for fi, t in enumerate(tris):
-        for vi in t: vn[vi] += fn[fi]
-    vn /= np.maximum(np.linalg.norm(vn, axis=1, keepdims=True), 1e-12)
-    for (a, b), fs in ef.items():
-        if len(fs) != 2: continue
-        c = cent[fs[0]]
-        if abs(c[1] + 0.02) < 0.17 and c[2] < eye_z + 0.05:
-            dih.append(math.degrees(math.acos(max(-1, min(1, float(fn[fs[0]] @ fn[fs[1]]))))))
-            nstep.append(math.degrees(math.acos(max(-1, min(1, float(vn[a] @ vn[b]))))))
-    # seam roughness
-    A = {key5(tuple(v.co)) for v in T.data.vertices}
-    Bv = [np.array(tuple(v.co)) + H for v in J.data.vertices]
-    pts = [p for p in Bv if key5(p) in A]
-    return {"cheek_facet_deg": round(float(np.mean(dih)), 2),
-            "cheek_vnormal_step_deg": round(float(np.mean(nstep)), 2),
-            "seam_rough": round(loop_roughness(pts), 5), "seam_pts": len(pts)}
 
 def teeth_verify(upper_name, lower_names):
     """lower_names: list of objects that rotate with the jaw (split parts)."""

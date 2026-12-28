@@ -14,7 +14,6 @@ Outputs (../parts, ../work): .blend, two .glb, STLs for fit scoring.
 import json
 import math
 import os
-import sys
 
 import bpy
 from mathutils import Matrix, Vector
@@ -26,7 +25,7 @@ PARTS = os.path.join(OUT, "parts")
 # ---------------------------------------------------------------- materials
 def make_mat(name, rgb, rough=0.85):
     m = bpy.data.materials.new(name)
-    m.use_nodes = True
+    m.use_backface_culling = True
     bsdf = m.node_tree.nodes["Principled BSDF"]
     bsdf.inputs["Base Color"].default_value = (*rgb, 1.0)
     bsdf.inputs["Roughness"].default_value = rough
@@ -67,7 +66,7 @@ def loft(rings, n=12, cap_start=True, cap_end=True):
             k2 = (k + 1) % n
             a, b = ri * n + k, ri * n + k2
             c, d = (ri + 1) * n + k, (ri + 1) * n + k2
-            faces.append((a, c, d, b))
+            faces.append((a, b, d, c))
     if cap_start:
         c = tuple(rings[0]["c"])
         ci = len(verts); verts.append(c); ring_of.append(0)
@@ -100,8 +99,8 @@ def ellipsoid(center, radii, seg=12, rings_n=8):
     verts.append((cx, cy, cz - rz))  # -Z pole
     def ring_start(i):  # i in 1..rings_n-1
         return 1 + (i - 1) * seg
-    for k in range(seg):  # top fan
-        faces.append((0, ring_start(1) + (k + 1) % seg, ring_start(1) + k))
+    for k in range(seg):  # top fan (+Z outward)
+        faces.append((0, ring_start(1) + k, ring_start(1) + (k + 1) % seg))
     for i in range(1, rings_n - 1):
         for k in range(seg):
             k2 = (k + 1) % seg
@@ -109,8 +108,8 @@ def ellipsoid(center, radii, seg=12, rings_n=8):
             c, d = ring_start(i + 1) + k, ring_start(i + 1) + k2
             faces.append((a, c, d, b))
     last = ring_start(rings_n - 1)
-    for k in range(seg):  # bottom fan
-        faces.append((bot, last + k, last + (k + 1) % seg))
+    for k in range(seg):  # bottom fan (-Z outward)
+        faces.append((bot, last + (k + 1) % seg, last + k))
     return verts, faces
 
 def cone(center, direction, length, r0, n=8):
@@ -129,10 +128,10 @@ def cone(center, direction, length, r0, n=8):
             verts.append(tuple(p))
     for k in range(n):
         k2 = (k + 1) % n
-        faces.append((k, n + k, n + k2, k2))
+        faces.append((k, k2, n + k2, n + k))
     ti = len(verts); verts.append(tuple(tip))
     for k in range(n):
-        faces.append((n + k, ti, n + (k + 1) % n))
+        faces.append((ti, n + k, n + (k + 1) % n))
     ci = len(verts); verts.append(tuple(center))
     for k in range(n):
         faces.append((ci, (k + 1) % n, k))

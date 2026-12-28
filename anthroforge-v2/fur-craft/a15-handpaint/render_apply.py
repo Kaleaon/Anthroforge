@@ -5,7 +5,14 @@ centre, coat spilling to both flanks), textured with the A15 diffuse +
 roughness pair, and rendered in Cycles from two distances."""
 import bpy
 import math
+import sys
+from pathlib import Path
 from mathutils import Vector
+
+_V2 = str(Path(__file__).resolve().parents[2])
+if _V2 not in sys.path:
+    sys.path.insert(0, _V2)
+from v2_common.blender_scene import aim_camera  # noqa: E402
 
 DIR = "/home/hatch/workspace/anthroforge-v2/fur-craft/a15-handpaint"
 
@@ -54,7 +61,6 @@ for poly in mesh.polygons:
 
 # ---- material: painted diffuse + painted roughness + bump from diffuse ---
 mat = bpy.data.materials.new("CanineBackPelt")
-mat.use_nodes = True
 nt = mat.node_tree
 bsdf = nt.nodes["Principled BSDF"]
 tex_d = nt.nodes.new("ShaderNodeTexImage")
@@ -88,7 +94,6 @@ obj.data.materials.append(mat)
 bpy.ops.mesh.primitive_plane_add(size=30, location=(0, 0, -0.42))
 ground = bpy.context.active_object
 gmat = bpy.data.materials.new("Ground")
-gmat.use_nodes = True
 gmat.node_tree.nodes["Principled BSDF"].inputs["Base Color"].default_value = (0.16, 0.15, 0.14, 1)
 gmat.node_tree.nodes["Principled BSDF"].inputs["Roughness"].default_value = 1.0
 ground.data.materials.append(gmat)
@@ -109,7 +114,6 @@ area("Key", (-1.6, -1.2, 2.4), (math.radians(38), math.radians(-18), math.radian
 area("Fill", (2.0, -0.4, 1.0), (math.radians(62), math.radians(20), math.radians(55)), 3.2, 85, (0.82, 0.88, 1.0))
 world = bpy.data.worlds.new("W")
 scene.world = world
-world.use_nodes = True
 world.node_tree.nodes["Background"].inputs[0].default_value = (0.03, 0.03, 0.035, 1)
 world.node_tree.nodes["Background"].inputs[1].default_value = 1.0
 
@@ -119,17 +123,12 @@ cam = bpy.data.objects.new("Cam", cam_data)
 bpy.context.collection.objects.link(cam)
 scene.camera = cam
 
-def aim(cam_obj, loc, target):
-    cam_obj.location = loc
-    d = Vector(target) - Vector(loc)
-    cam_obj.rotation_euler = d.to_track_quat("-Z", "Y").to_euler()
-
-aim(cam, (1.45, -1.85, 1.30), (0, 0.05, 0.10))
+aim_camera(cam, (0, 0.05, 0.10), (1.45, -1.85, 1.30))
 cam_data.lens = 42
 scene.render.filepath = f"{DIR}/render_back_region.png"
 bpy.ops.render.render(write_still=True)
 
-aim(cam, (0.62, -0.95, 0.72), (0.05, 0.10, 0.26))
+aim_camera(cam, (0.05, 0.10, 0.26), (0.62, -0.95, 0.72))
 cam_data.lens = 55
 scene.render.filepath = f"{DIR}/render_back_closeup.png"
 bpy.ops.render.render(write_still=True)

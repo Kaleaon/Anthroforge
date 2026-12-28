@@ -12,12 +12,26 @@ Run: HOME=/tmp/af_home xvfb-run blender -b --python test_belly_v4.py
 """
 import json
 import math
+import sys
 from pathlib import Path
 
 import bpy
 import numpy as np
 
 HERE = Path(__file__).resolve().parent.parent
+V2 = HERE.parent
+APP = V2.parent / "anthroforge-app"
+for _p in (str(V2), str(APP)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+from body_machinery import axis_at_3d  # noqa: E402
+from core.geometry import face_normals as fn, write_target  # noqa: E402
+from v2_common.blender_scene import (  # noqa: E402
+    evaluated as _evaluated,
+    point_camera,
+)
+
 WORK = HERE / "work"
 RENDERS = HERE / "renders"
 MPFB_ZIP = Path("/home/hatch/workspace/stick-figure-avatar/photoreal/tools/mpfb2.zip")
@@ -28,20 +42,12 @@ COUPLED4 = WORK / "target_coupled_v4_w0.5.target"
 # --- write the coupled +0.5 fixture target from the shipped components
 _v4 = np.load(WORK / "belly_v4.npz")
 D05 = 0.5 * _v4["lin_v4_canonical_m"] + 0.25 * _v4["sag_v4_canonical_m"]
-def fmt(v):
-    s = f"{abs(v):.3f}".rstrip("0")
-    if s.endswith("."): s += "0"
-    if s in ("", "0."): s = "0"
-    return ("-" + s) if v < 0 else s
-d_obj = np.stack([D05[:, 0], D05[:, 2], D05[:, 1]], axis=1) / 0.1
-moved = np.where(np.abs(d_obj).max(axis=1) > 0.001)[0]
-with open(COUPLED4, "w") as fh:
-    fh.write("# This is a target file for MakeHuman\n#\n# basemesh hm08\n"
-             "# QA harness artefact: coupled v4 shape at w=+0.5 "
-             "(0.5*LIN + 0.25*SAG).\n")
-    for i in moved:
-        fh.write(f"{i} {fmt(d_obj[i,0])} {fmt(d_obj[i,1])} {fmt(d_obj[i,2])}\n")
-print(f"coupled +0.5 fixture: {len(moved)} moved verts")
+n_moved = write_target(
+    COUPLED4,
+    D05,
+    "QA harness artefact: coupled v4 shape at w=+0.5 (0.5*LIN + 0.25*SAG).",
+)
+print(f"coupled +0.5 fixture: {n_moved} moved verts")
 
 qa1 = json.loads((WORK / "qa_numbers.json").read_text())
 ANCHOR_CM = float(qa1["anchor_m"]) * 100
@@ -68,14 +74,6 @@ print("shape keys:", k_v4.name, "|", k_cp.name)
 blocks = human.data.shape_keys.key_blocks
 M = np.array(human.matrix_world)
 
-def evaluated():
-    bpy.context.view_layer.update()
-    dg = bpy.context.evaluated_depsgraph_get()
-    ev = human.evaluated_get(dg)
-    co = np.empty(len(ev.data.vertices) * 3)
-    ev.data.vertices.foreach_get("co", co)
-    return co.reshape(-1, 3) @ M[:3, :3].T + M[:3, 3]
-
 def set_state(which, value=0.0):
     blocks[k_v4.name].value = 0.0
     blocks[k_cp.name].value = 0.0
@@ -85,7 +83,7 @@ def set_state(which, value=0.0):
         blocks[k_cp.name].value = 1.0
 
 set_state("v4", 0.0)
-base = evaluated()
+base = _evaluated(human, M)
 nz = base[NAVEL][2]
 print(f"navel base pos {np.round(base[NAVEL], 3)} (z={nz:.3f})")
 slices = []
@@ -97,8 +95,7 @@ for z in np.arange(nz - 0.06, nz + 0.061, 0.005):
 slices = np.array(slices)
 zg = slices[:, 2]
 def axis_at(z):
-    return np.array([np.interp(z, zg, slices[:, 0]),
-                     np.interp(z, zg, slices[:, 1]), z])
+    return axis_at_3d(zg, slices, z)
 fdir = base[NAVEL] - axis_at(nz)
 fdir[2] = 0.0
 fdir = fdir / np.linalg.norm(fdir)
@@ -106,7 +103,7 @@ print("forward dir (Blender world):", np.round(fdir, 3))
 
 def measure(which, value=0.0):
     set_state(which, value)
-    pos = evaluated()
+    pos = _evaluated(human, M)
     d = pos[NAVEL] - base[NAVEL]
     return {"forward_cm": float(d @ fdir * 100), "down_cm": float(-d[2] * 100),
             "delta_cm": [float(x * 100) for x in d]}
@@ -117,15 +114,12 @@ for tag, (w, v) in [("w+0.5", ("coupled", 0.0)), ("w+1.0", ("v4", 1.0))]:
     print(f"R {tag}: navel forward {r['forward_cm']:.2f} cm, down {r['down_cm']:.2f} cm")
 
 set_state("v4", 1.0)
-pos1 = evaluated()
+pos1 = _evaluated(human, M)
 tris = np.array([list(p.vertices) for p in human.data.polygons])
 cen = base[tris].mean(axis=1)
 front = (cen - np.array([axis_at(z) for z in cen[:, 2]])) @ fdir
 belly_sel = (np.abs(cen[:, 2] - nz) < 0.20) & (front > 0.03) & (np.abs(cen[:, 0]) < 0.17)
 fb = tris[belly_sel]
-def fn(P, F):
-    nn = np.cross(P[F[:, 1]] - P[F[:, 0]], P[F[:, 2]] - P[F[:, 0]])
-    return nn / np.maximum(np.linalg.norm(nn, axis=1, keepdims=True), 1e-14)
 dots = np.einsum("ij,ij->i", fn(base, fb), fn(pos1, fb))
 res["eval_belly_region"] = {"faces": int(belly_sel.sum()),
                             "flips": int((dots < 0).sum()),
@@ -150,7 +144,6 @@ scene.render.resolution_x = 640
 scene.render.resolution_y = 800
 world = bpy.data.worlds.new("W") if not bpy.data.worlds else bpy.data.worlds[0]
 scene.world = world
-world.use_nodes = True
 bg = world.node_tree.nodes["Background"]
 bg.inputs[0].default_value = (0.12, 0.12, 0.13, 1)
 bg.inputs[1].default_value = 1.0
@@ -162,12 +155,6 @@ cam_data = bpy.data.cameras.new("Cam")
 cam = bpy.data.objects.new("Cam", cam_data)
 scene.collection.objects.link(cam)
 scene.camera = cam
-
-def point_cam(loc, target=(0, 0, 0.95)):
-    cam.location = loc
-    d = np.array(target) - np.array(loc)
-    cam.rotation_euler = (math.atan2(d[2], math.hypot(d[0], d[1])) + math.pi / 2,
-                          0, math.atan2(d[1], d[0]) - math.pi / 2)
 
 centre = axis_at(0.95)
 side = np.array([-fdir[1], fdir[0], 0.0])
@@ -183,7 +170,7 @@ target = tuple(centre)
 def render(which, value, loc, tag, tgt=(0, 0, 0.95)):
     set_state(which, value)
     bpy.context.view_layer.update()
-    point_cam(loc, tgt)
+    point_camera(cam, loc, tgt)
     scene.render.filepath = str(RENDERS / f"belly_v4_{tag}.png")
     bpy.ops.render.render(write_still=True)
     print("rendered", tag)

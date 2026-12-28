@@ -1,0 +1,58 @@
+{
+  "format": "anthroforge.part",
+  "version": 1,
+  "id": "intake.skull.orc_skull",
+  "kind": "anatomy",
+  "label": "orc_skull (intake proxy)",
+  "sockets": [
+    "head.skull_reference"
+  ],
+  "meshes": {
+    "lod0": "lod0.glb"
+  },
+  "skin": {
+    "mode": "rigid",
+    "bones": [
+      "Head"
+    ]
+  },
+  "plan_fit": {
+    "plans": [
+      "plan.biped"
+    ],
+    "socket_by_plan": {
+      "plan.biped": "head.skull_reference"
+    }
+  },
+  "provenance": {
+    "source_repo": "Kaleaon/anthroforge-models",
+    "source_pack": "orc_skull",
+    "source_mesh": "scene.gltf",
+    "source_mesh_sha256": "56b66b1b5ba1fa3a409cb15296615ae5e50cbaf05c2d4a73c12703e27376cec0",
+    "lod0_sha256": "fdfb055548e464364c510cee4bb98dc87a6abdac320a9ee5c30b2df0fcb95cff",
+    "license": {
+      "tier": "build",
+      "license_type": "CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)",
+      "redistribution_allowed": true,
+      "source_files": [
+        "license.txt"
+      ],
+      "title": "Orc Skull",
+      "source_url": "https://sketchfab.com/3d-models/orc-skull-f573ca3eb84246d1aa2f5caf763a4dff",
+      "author": "DynoRyno (https://sketchfab.com/DynoRyno)",
+      "requirements": "Author must be credited. Commercial use is allowed."
+    },
+    "unit_normalization": {
+      "detected_units": "decimetres",
+      "scale_applied": 0.026346,
+      "axis_convention": "glTF Y-up metres (+Y up, grounded y=0, centered XZ)",
+      "source_max_extent": 10.6278,
+      "normalized_bbox_m": [
+        0.2291,
+        0.2697,
+        0.28
+      ]
+    },
+    "role": "cranial_reference"
+  }
+}

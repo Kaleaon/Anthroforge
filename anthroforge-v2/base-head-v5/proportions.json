@@ -18,13 +18,13 @@
    "source": 0.4761
   },
   "MuzzleWidth": {
-   "measured": 0.2412,
+   "measured": 0.2409,
    "target": 0.17,
-   "dev_pct": 41.9,
+   "dev_pct": 41.7,
    "source": 0.315,
    "measure": "surface-true merged-surface section at ycan (governing; vertex-slab superseded)",
    "slab_tissue_value": 0.2342,
-   "section_chord_len": 1.6509,
+   "section_chord_len": 1.4968,
    "ycan": 0.29077
   },
   "MuzzleDepth": {
@@ -139,9 +139,9 @@
   },
   "MuzzleWidth": {
    "v4_measured": 0.2412,
-   "v5_measured": 0.2412,
+   "v5_measured": 0.2409,
    "v4_dev_pct": 41.9,
-   "v5_dev_pct": 41.9,
+   "v5_dev_pct": 41.7,
    "within_v4_dev": true
   },
   "MuzzleDepth": {
@@ -231,9 +231,9 @@
    "seam_pts": 119
   },
   "v5": {
-   "cheek_facet_deg": 11.58,
-   "cheek_vnormal_step_deg": 14.57,
-   "seam_rough": 0.016,
+   "cheek_facet_deg": 11.23,
+   "cheek_vnormal_step_deg": 13.77,
+   "seam_rough": 0.01598,
    "seam_pts": 150
   }
  },
@@ -254,13 +254,13 @@
   "v5": {
    "ycan": 0.29077,
    "merged": {
-    "width": 0.2412,
-    "chord_len": 1.6509,
+    "width": 0.2409,
+    "chord_len": 1.4968,
     "n_pts": 316
    },
    "tissue_only": {
     "width": 0.2307,
-    "chord_len": 0.6517,
+    "chord_len": 0.6148,
     "n_pts": 92
    }
   }

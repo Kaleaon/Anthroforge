@@ -12,6 +12,12 @@
 import bpy
 import numpy as np
 import math, os, sys, time
+from pathlib import Path
+
+_V2 = str(Path(__file__).resolve().parents[2])
+if _V2 not in sys.path:
+    sys.path.insert(0, _V2)
+from v2_common.blender_scene import aim_camera  # noqa: E402
 
 rng = np.random.default_rng(1616)
 
@@ -51,7 +57,6 @@ def build_patch_mesh(name, skin_rgb):
     ob = bpy.data.objects.new(name, me)
     bpy.context.collection.objects.link(ob)
     m = bpy.data.materials.new(name + "_skin")
-    m.use_nodes = True
     bsdf = m.node_tree.nodes["Principled BSDF"]
     bsdf.inputs["Base Color"].default_value = tuple(skin_rgb) + (1.0,)  # linear values
     bsdf.inputs["Roughness"].default_value = 0.8
@@ -163,7 +168,6 @@ def hair_material(name, stops, tint_rgb, roughness):
     blows out to white at density). stops = [(pos, srgb_colour)] root->tip,
     carried as melanin amounts on a ramp; Tint colours the whole strand."""
     m = bpy.data.materials.new(name)
-    m.use_nodes = True
     nt = m.node_tree
     nt.nodes.remove(nt.nodes["Principled BSDF"])
     bsdf = nt.nodes.new("ShaderNodeBsdfHairPrincipled")
@@ -209,7 +213,6 @@ sc.render.threads_mode = "FIXED"
 sc.render.threads = 2
 w = bpy.data.worlds.new("Studio")
 sc.world = w
-w.use_nodes = True
 w.node_tree.nodes["Background"].inputs[0].default_value = (0.13, 0.13, 0.145, 1.0)
 w.node_tree.nodes["Background"].inputs[1].default_value = 1.0
 
@@ -235,9 +238,6 @@ cam = bpy.data.objects.new("Cam", cam_data)
 bpy.context.collection.objects.link(cam)
 sc.camera = cam
 from mathutils import Vector
-def aim(obj, target):
-    d = Vector(target) - obj.location
-    obj.rotation_euler = d.to_track_quat("-Z", "Y").to_euler()
 
 # ---------------------------------------------------------------- build fur
 t0 = time.time()
@@ -298,7 +298,7 @@ for label, objs in SETS.items():
             continue
         cam.location = pos
         cam_data.lens = lens
-        aim(cam, tgt)
+        aim_camera(cam, tgt)
         sc.render.filepath = os.path.join(RENDERS, f"{label}_{view}.png")
         t1 = time.time()
         bpy.ops.render.render(write_still=True)

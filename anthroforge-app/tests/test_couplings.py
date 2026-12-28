@@ -13,6 +13,7 @@ from core.sliders import (
     PIPELINE_STAGES,
     CouplingRegistry,
     SliderRegistry,
+    _interp,
     evaluate_effective_vector,
 )
 
@@ -57,7 +58,7 @@ def test_composition_record_agrees_with_code_pipeline(couplings):
     comp = couplings.find_kind("composition_order")
     assert comp.params["evaluation_stages"] == list(PIPELINE_STAGES)
     assert comp.params["field_order"] == [
-        "base", "muscle_field", "tissue_field", "gravity_drape",
+        "bone_cage", "base", "muscle_field", "tissue_field", "gravity_drape",
     ]
 
 
@@ -183,6 +184,33 @@ def test_muscle_gate_floors_definition_without_muscle(registry, couplings):
     assert out.sliders["body.definition.vline"] == pytest.approx(0.5)
 
 
+# -- piecewise-linear interpolation (_interp) ------------------------------------
+
+
+def test_interp_clamped_bounds_and_interior_segments():
+    # Unsorted anchors are sorted before interpolation; queries outside
+    # the anchor span clamp flat to the outer endpoints.
+    anchors = [[1.0, 0.9], [0.0, 0.1], [0.5, 0.3]]
+    assert _interp(anchors, -0.5) == pytest.approx(0.1)
+    assert _interp(anchors, 0.0) == pytest.approx(0.1)
+    assert _interp(anchors, 0.25) == pytest.approx(0.2)
+    assert _interp(anchors, 0.5) == pytest.approx(0.3)
+    assert _interp(anchors, 0.75) == pytest.approx(0.6)
+    assert _interp(anchors, 1.0) == pytest.approx(0.9)
+    assert _interp(anchors, 1.5) == pytest.approx(0.9)
+
+
+def test_interp_equal_x_anchor_pairs():
+    anchors = [[0.0, 0.2], [0.5, 0.4], [0.5, 0.8], [1.0, 1.0]]
+    assert _interp(anchors, 0.25) == pytest.approx(0.3)
+    assert _interp(anchors, 0.5) == pytest.approx(0.4)
+    assert _interp(anchors, 0.75) == pytest.approx(0.9)
+    same_x = [[0.5, 0.4], [0.5, 0.8]]
+    assert _interp(same_x, 0.0) == pytest.approx(0.4)
+    assert _interp(same_x, 0.5) == pytest.approx(0.4)
+    assert _interp(same_x, 1.0) == pytest.approx(0.8)
+
+
 # -- TissueDefinition dial -------------------------------------------------------
 
 
@@ -227,6 +255,22 @@ def test_power_belly_bare_belly_advisory(registry, couplings):
     out = ev(registry, couplings, {"body.muscle": 0.1, "body.belly.pot": 0.9})
     assert any(w.kind == "coupling" and "tissue-only" in w.message
                for w in out.warnings)
+
+
+def test_power_belly_clamps_core_share_for_hyper_and_negative_inputs(registry, couplings):
+    hyper = ev(registry, couplings, {
+        "body.muscle": 0.8, "body.belly.protrusion": 2.0,
+    })
+    assert hyper.derived["power_belly.core_share"] == pytest.approx(1.0)
+    assert hyper.derived["power_belly.drape_share"] == pytest.approx(0.0)
+    neg = ev(registry, couplings, {
+        "body.muscle": 0.8, "body.belly.protrusion": -0.5,
+    })
+    assert neg.derived["power_belly.core_share"] == pytest.approx(0.0)
+    assert neg.derived["power_belly.drape_share"] == pytest.approx(1.0)
+    assert neg.sliders["body.belly.protrusion"] == 0.0
+    assert any(w.slider_id == "body.belly.protrusion" and w.kind == "range"
+               for w in neg.warnings)
 
 
 # -- mass distribution axis ---------------------------------------------------------

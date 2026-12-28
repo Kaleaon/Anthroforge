@@ -14,15 +14,30 @@ Run: HOME=/tmp/af_home xvfb-run blender -b --python render_definition.py
 """
 import json
 import math
+import sys
 from pathlib import Path
 
 import bpy
 import numpy as np
 
 HERE = Path(__file__).resolve().parent.parent
+V2 = HERE.parent
+APP = V2.parent / "anthroforge-app"
+for _p in (str(V2), str(APP)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+from body_machinery.axes import axis_at_3d  # noqa: E402
+from body_machinery.osd import BODY_END  # noqa: E402
+from core.geometry import face_normals  # noqa: E402
+from v2_common.blender_scene import (  # noqa: E402
+    evaluated as _evaluated,
+    point_camera,
+)
+
 WORK = HERE / "work"
 RENDERS = HERE / "renders"
-FP_WORK = HERE.parent / "first-proof" / "work"
+FP_WORK = V2 / "first-proof" / "work"
 MPFB_ZIP = Path("/home/hatch/workspace/stick-figure-avatar/photoreal/"
                 "tools/mpfb2.zip")
 NUM = json.loads((WORK / "definition_numbers.json").read_text())
@@ -44,7 +59,6 @@ DEFKEY = {"body.definition.flat_abs": "flat_abs",
           "body.definition.traps_valleys": "valleys",
           "body.definition.pecs_crease": "crease",
           "body.definition.back": "back"}
-BODY_END = 13380
 
 corr = np.load(FP_WORK / "correspondence.npz")
 NAVEL = int(corr["navel_mh"])
@@ -69,15 +83,6 @@ blocks = human.data.shape_keys.key_blocks
 M = np.array(human.matrix_world)
 
 
-def evaluated():
-    bpy.context.view_layer.update()
-    dg = bpy.context.evaluated_depsgraph_get()
-    ev = human.evaluated_get(dg)
-    co = np.empty(len(ev.data.vertices) * 3)
-    ev.data.vertices.foreach_get("co", co)
-    return co.reshape(-1, 3) @ M[:3, :3].T + M[:3, 3]
-
-
 def set_state(core=0.0, width=0.0, tissue=0.0, gachi=0.0, defs=None):
     blocks[keys["core"].name].value = core
     blocks[keys["width"].name].value = width
@@ -96,7 +101,7 @@ STATES = {
 }
 
 set_state()
-base = evaluated()
+base = _evaluated(human, M)
 dg = bpy.context.evaluated_depsgraph_get()
 ev = human.evaluated_get(dg)
 ev.data.calc_loop_triangles()
@@ -105,17 +110,11 @@ tris = np.array([[v for v in t.vertices]
 tris = tris[np.all(tris < BODY_END, axis=1)]
 
 
-def fn(P, F):
-    nn = np.cross(P[F[:, 1]] - P[F[:, 0]], P[F[:, 2]] - P[F[:, 0]])
-    return nn / np.maximum(np.linalg.norm(nn, axis=1, keepdims=True),
-                           1e-14)
-
-
 res = {"body_triangles": int(len(tris)), "states": {}}
 for tag, st in STATES.items():
     set_state(**st)
-    pos = evaluated()
-    dots = np.einsum("ij,ij->i", fn(base, tris), fn(pos, tris))
+    pos = _evaluated(human, M)
+    dots = np.einsum("ij,ij->i", face_normals(base, tris), face_normals(pos, tris))
     res["states"][tag] = {"flips": int((dots < 0).sum()),
                           "min_dot": float(dots.min())}
     print(f"R evaluated {tag}: flips {(dots < 0).sum()}, "
@@ -134,13 +133,7 @@ for z in np.arange(nz - 0.06, nz + 0.061, 0.005):
 slices = np.array(slices)
 zg = slices[:, 2]
 
-
-def axis_at(z):
-    return np.array([np.interp(z, zg, slices[:, 0]),
-                     np.interp(z, zg, slices[:, 1]), z])
-
-
-fdir = base[NAVEL] - axis_at(nz)
+fdir = base[NAVEL] - axis_at_3d(zg, slices, nz)
 fdir[2] = 0.0
 fdir = fdir / np.linalg.norm(fdir)
 side = np.array([-fdir[1], fdir[0], 0.0])
@@ -160,7 +153,6 @@ scene.render.resolution_x = 700
 scene.render.resolution_y = 760
 world = bpy.data.worlds.new("W") if not bpy.data.worlds else bpy.data.worlds[0]
 scene.world = world
-world.use_nodes = True
 bg = world.node_tree.nodes["Background"]
 bg.inputs[0].default_value = (0.12, 0.12, 0.13, 1)
 bg.inputs[1].default_value = 1.0
@@ -174,15 +166,7 @@ scene.collection.objects.link(cam)
 scene.camera = cam
 
 
-def point_cam(loc, target):
-    cam.location = loc
-    d = np.array(target) - np.array(loc)
-    cam.rotation_euler = (
-        math.atan2(d[2], math.hypot(d[0], d[1])) + math.pi / 2,
-        0, math.atan2(d[1], d[0]) - math.pi / 2)
-
-
-centre = axis_at(1.04)
+centre = axis_at_3d(zg, slices, 1.04)
 front_loc = tuple(centre + fdir * 1.30 + np.array([0, 0, 0.06]))
 back_loc = tuple(centre - fdir * 1.30 + side * 0.22
                  + np.array([0, 0, 0.08]))
@@ -192,7 +176,7 @@ target = tuple(centre)
 def render(state_tag, loc, view):
     set_state(**STATES[state_tag])
     bpy.context.view_layer.update()
-    point_cam(loc, target)
+    point_camera(cam, loc, target)
     scene.render.filepath = str(
         RENDERS / f"def_{state_tag}_{view}.png")
     bpy.ops.render.render(write_still=True)

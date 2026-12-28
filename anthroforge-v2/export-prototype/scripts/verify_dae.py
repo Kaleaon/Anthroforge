@@ -93,7 +93,7 @@ for gid, info in geom_info.items():
         "vgroup_count": len(joint_names) if sk else 0,
         "weighted_verts": sk["weighted_verts"] if sk else 0,
         "max_influences": sk["max_influences"] if sk else 0,
-        "shape_keys": ["morph_weights:%d" % nkeys] if nkeys else [],
+        "shape_keys": [f"morph_weights:{nkeys:d}"] if nkeys else [],
         "materials": info["materials"],
     })
 
@@ -107,7 +107,7 @@ for a in anims:
     for src in a.iter(NS + "source"):
         if src.get("id", "").endswith("-input"):
             samples = int(src.find(NS + "float_array").get("count"))
-out["actions"].append({"name": "library_animations (%d joint clips)" % len(anims),
+out["actions"].append({"name": f"library_animations ({len(anims):d} joint clips)",
                        "fcurves": total_channels, "frame_range": None,
                        "samples_per_channel": samples})
 

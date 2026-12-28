@@ -26,14 +26,23 @@ Run: HOME=/tmp/af_home xvfb-run blender -b --python build_head.py
 """
 import json
 import math
+import sys
 from pathlib import Path
 
+import bmesh
 import bpy
 import numpy as np
 
 HERE = Path(__file__).resolve().parent
 SEN = HERE.parent
-V2 = SEN.parent.parent
+CHARS = SEN.parent
+V2 = CHARS.parent
+for _p in (str(CHARS), str(V2)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+from common.spatial import SpatialIndex  # noqa: E402
+from v2_common.blender_scene import set_world  # noqa: E402
+from v2_common.geom import world_co  # noqa: E402
 SRC = V2 / "base-head-v3/neutral_base_head_v3.glb"
 WORK = SEN / "work"
 
@@ -41,22 +50,19 @@ bpy.ops.wm.read_factory_settings(use_empty=True)
 bpy.ops.import_scene.gltf(filepath=str(SRC))
 
 objs = {o.name: o for o in bpy.data.objects if o.type == "MESH"}
+for _o in objs.values():
+    _bm = bmesh.new()
+    _bm.from_mesh(_o.data)
+    bmesh.ops.remove_doubles(_bm, verts=_bm.verts, dist=1e-5)
+    _bm.to_mesh(_o.data)
+    _bm.free()
+    if _o.data.has_custom_normals:
+        bpy.context.view_layer.objects.active = _o
+        bpy.ops.mesh.customdata_custom_splitnormals_clear()
+    if len(_o.data.polygons):
+        _o.data.polygons.foreach_set("use_smooth", [True] * len(_o.data.polygons))
+    _o.data.update()
 print("head objects:", sorted(objs))
-
-
-def world_co(o):
-    M = np.array(o.matrix_world)
-    co = np.empty(len(o.data.vertices) * 3)
-    o.data.vertices.foreach_get("co", co)
-    co = co.reshape(-1, 3)
-    return co @ M[:3, :3].T + M[:3, 3], M
-
-
-def set_world(o, W, M):
-    Minv = np.linalg.inv(M)
-    local = W @ Minv[:3, :3].T + Minv[:3, 3]
-    o.data.vertices.foreach_set("co", local.ravel())
-    o.data.update()
 
 
 def sstep(x, a, b):
@@ -117,7 +123,7 @@ zyg = np.exp(-((y - (eye_y - 0.02 * L)) / (0.10 * L)) ** 2) \
     * np.exp(-((z - (eye_z - 0.03 * L)) / (0.13 * L)) ** 2)  # zygomatic band
 brow = np.exp(-((y - (eye_y + 0.015 * L)) / (0.055 * L)) ** 2) \
     * np.exp(-((z - (eye_z + 0.085 * L)) / (0.045 * L)) ** 2) \
-    * (np.abs(x) < 0.24 * L)
+    * (1.0 - sstep(np.abs(x), 0.20 * L, 0.28 * L))
 stopb = np.exp(-((y - (eye_y - 0.01 * L)) / (0.045 * L)) ** 2) \
     * sstep(z, eye_z + 0.05 * L, eye_z + 0.14 * L)
 neckr = (1.0 - sstep(z, pal_z + 0.10 * L, pal_z + 0.24 * L)) \
@@ -167,13 +173,12 @@ PATH["CheekWidth"] = "full"
 # StopAngle +40: stop index .30 -> .46: dip the dorsal stop band +
 # pitch the muzzle block down 2.5 deg about the stop point [E map]
 W[:, 2] = W[:, 2] - 0.020 * L * stopb
-ang = math.radians(-2.5) * (V["StopAngle"] / 40.0)
-ca, sa = math.cos(ang), math.sin(ang)
+ang = math.radians(-2.5) * (V["StopAngle"] / 40.0) * muz
+ca, sa = np.cos(ang), np.sin(ang)
 yy = W[:, 1] - eye_y
 zz = W[:, 2] - (eye_z + 0.10 * L)
-rot = muz > 0.5
-W[rot, 1] = eye_y + yy[rot] * ca - zz[rot] * sa
-W[rot, 2] = (eye_z + 0.10 * L) + yy[rot] * sa + zz[rot] * ca
+W[:, 1] = eye_y + yy * ca - zz * sa
+W[:, 2] = (eye_z + 0.10 * L) + yy * sa + zz * ca
 PATH["StopAngle"] = "partial — index slider, dip+pitch field [E map]"
 # Brow vector (band fields on tissue; skull layer does not exist as a
 # separate mesh in the v3 GLB — the layer stack ships in the .blend,
@@ -188,7 +193,7 @@ PATH["BrowContinuity"] = "none — no torus components exist on a non-hominin he
 # BrowShelf +25: sulcus dip just above the brow line
 sulc = np.exp(-((W[:, 2] - (eye_z + 0.135 * L)) / (0.030 * L)) ** 2) \
     * np.exp(-((W[:, 1] - (eye_y + 0.015 * L)) / (0.055 * L)) ** 2) \
-    * (np.abs(W[:, 0]) < 0.24 * L)
+    * (1.0 - sstep(np.abs(W[:, 0]), 0.20 * L, 0.28 * L))
 W[:, 2] = W[:, 2] - 0.008 * L * sulc
 PATH["BrowShelf"] = "partial — sulcus dip field [E map]"
 W[:, 2] = W[:, 2] - 0.0028 * L * brow * (V["BrowPosition"] / -10.0) \
@@ -255,12 +260,12 @@ HW[:, 1] = hinge[1] + (HW[:, 1] - hinge[1]) * (1.0 + (fj - 1.0) * 0.5)
 set_world(th, HW, HMx)
 
 # ------------------------------------------------------------- ears
+tw_index = SpatialIndex(TW)
 for sname in ("L", "R"):
     ear = objs[f"Ear_{sname}"]
     EW2, EM2 = world_co(ear)
-    # base = ear verts nearest the skull surface (min dist to tissue;
-    # brute force — Blender's python has no scipy, meshes are small)
-    d = np.sqrt(((EW2[:, None, :] - TW[None, :, :]) ** 2).sum(-1)).min(axis=1)
+    # base = ear verts nearest the skull surface (min dist to tissue)
+    d, _ = tw_index.query(EW2)
     base = EW2[d < np.percentile(d, 25)].mean(axis=0)
     tip = EW2[np.argmax(np.linalg.norm(EW2 - base, axis=1))]
     axis = tip - base
@@ -382,8 +387,17 @@ print(json.dumps(meas, indent=1))
 print(json.dumps(PATH, indent=1))
 
 # ------------------------------------------------------------- export
+for _o in bpy.data.objects:
+    if _o.type == "MESH":
+        if _o.data.has_custom_normals:
+            bpy.context.view_layer.objects.active = _o
+            bpy.ops.mesh.customdata_custom_splitnormals_clear()
+        if len(_o.data.polygons):
+            _o.data.polygons.foreach_set("use_smooth", [True] * len(_o.data.polygons))
+        _o.data.update()
 bpy.ops.object.select_all(action="SELECT")
 bpy.ops.export_scene.gltf(filepath=str(SEN / "sen_head.glb"),
-                          export_format="GLB", use_selection=True)
+                          export_format="GLB", use_selection=True,
+                          export_normals=True)
 bpy.ops.wm.save_as_mainfile(filepath=str(SEN / "sen_head.blend"))
 print("HEAD BUILD DONE")

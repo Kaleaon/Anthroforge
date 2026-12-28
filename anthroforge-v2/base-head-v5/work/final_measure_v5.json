@@ -75,21 +75,21 @@
   "FullHeadHeight": 0.7586
  },
  "s5": {
-  "cheek_facet_deg": 11.58,
-  "cheek_vnormal_step_deg": 14.57,
-  "seam_rough": 0.016,
+  "cheek_facet_deg": 11.23,
+  "cheek_vnormal_step_deg": 13.77,
+  "seam_rough": 0.01598,
   "seam_pts": 150
  },
  "mw5": {
   "ycan": 0.29077,
   "merged": {
-   "width": 0.2412,
-   "chord_len": 1.6509,
+   "width": 0.2409,
+   "chord_len": 1.4968,
    "n_pts": 316
   },
   "tissue_only": {
    "width": 0.2307,
-   "chord_len": 0.6517,
+   "chord_len": 0.6148,
    "n_pts": 92
   }
  },

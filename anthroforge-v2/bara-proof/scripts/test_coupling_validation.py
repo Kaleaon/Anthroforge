@@ -14,21 +14,35 @@ Run: HOME=<scratch home> xvfb-run blender -b --python \
 """
 import json
 import math
+import sys
 from pathlib import Path
 
 import bpy
 import numpy as np
 
 HERE = Path(__file__).resolve().parent.parent
+V2 = HERE.parent
+APP = V2.parent / "anthroforge-app"
+for _p in (str(V2), str(APP)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+from body_machinery.axes import axis_at_3d  # noqa: E402
+from body_machinery.osd import BODY_END  # noqa: E402
+from core.geometry import face_normals  # noqa: E402
+from v2_common.blender_scene import (  # noqa: E402
+    evaluated as _evaluated,
+    point_camera,
+)
+
 WORK = HERE / "work"
 RENDERS = HERE / "renders"
-FP_WORK = HERE.parent / "first-proof" / "work"
+FP_WORK = V2 / "first-proof" / "work"
 MPFB_ZIP = Path("/home/hatch/workspace/stick-figure-avatar/photoreal/"
                 "tools/mpfb2.zip")
 TARGETS = {"gachidebu": HERE / "body.coupling.gachidebu.target",
            "pear": HERE / "body.coupling.pear.target",
            "bigchest": HERE / "body.coupling.bigchest.target"}
-BODY_END = 13380
 
 corr = np.load(FP_WORK / "correspondence.npz")
 NAVEL = int(corr["navel_mh"])
@@ -53,22 +67,13 @@ blocks = human.data.shape_keys.key_blocks
 M = np.array(human.matrix_world)
 
 
-def evaluated():
-    bpy.context.view_layer.update()
-    dg = bpy.context.evaluated_depsgraph_get()
-    ev = human.evaluated_get(dg)
-    co = np.empty(len(ev.data.vertices) * 3)
-    ev.data.vertices.foreach_get("co", co)
-    return co.reshape(-1, 3) @ M[:3, :3].T + M[:3, 3]
-
-
 def set_state(active=None):
     for tag, key in keys.items():
         blocks[key.name].value = 1.0 if tag == active else 0.0
 
 
 set_state()
-base = evaluated()
+base = _evaluated(human, M)
 
 dg = bpy.context.evaluated_depsgraph_get()
 ev = human.evaluated_get(dg)
@@ -79,19 +84,13 @@ tris = tris[np.all(tris < BODY_END, axis=1)]
 print(f"body triangles for flip check: {len(tris)}")
 
 
-def fn(P, F):
-    nn = np.cross(P[F[:, 1]] - P[F[:, 0]], P[F[:, 2]] - P[F[:, 0]])
-    return nn / np.maximum(np.linalg.norm(nn, axis=1, keepdims=True),
-                           1e-14)
-
-
 res = {"body_triangles": int(len(tris))}
 positions = {}
 for tag in TARGETS:
     set_state(tag)
-    pos = evaluated()
+    pos = _evaluated(human, M)
     positions[tag] = pos
-    dots = np.einsum("ij,ij->i", fn(base, tris), fn(pos, tris))
+    dots = np.einsum("ij,ij->i", face_normals(base, tris), face_normals(pos, tris))
     res[tag] = {"flips": int((dots < 0).sum()),
                 "min_dot": float(dots.min())}
     print(f"R evaluated {tag}: flips {(dots < 0).sum()}, "
@@ -110,13 +109,7 @@ for z in np.arange(nz - 0.06, nz + 0.061, 0.005):
 slices = np.array(slices)
 zg = slices[:, 2]
 
-
-def axis_at(z):
-    return np.array([np.interp(z, zg, slices[:, 0]),
-                     np.interp(z, zg, slices[:, 1]), z])
-
-
-fdir = base[NAVEL] - axis_at(nz)
+fdir = base[NAVEL] - axis_at_3d(zg, slices, nz)
 fdir[2] = 0.0
 fdir = fdir / np.linalg.norm(fdir)
 print("forward dir (Blender world):", np.round(fdir, 3))
@@ -137,7 +130,6 @@ scene.render.resolution_x = 640
 scene.render.resolution_y = 800
 world = bpy.data.worlds.new("W") if not bpy.data.worlds else bpy.data.worlds[0]
 scene.world = world
-world.use_nodes = True
 bg = world.node_tree.nodes["Background"]
 bg.inputs[0].default_value = (0.12, 0.12, 0.13, 1)
 bg.inputs[1].default_value = 1.0
@@ -151,15 +143,7 @@ scene.collection.objects.link(cam)
 scene.camera = cam
 
 
-def point_cam(loc, target=(0, 0, 0.95)):
-    cam.location = loc
-    d = np.array(target) - np.array(loc)
-    cam.rotation_euler = (
-        math.atan2(d[2], math.hypot(d[0], d[1])) + math.pi / 2,
-        0, math.atan2(d[1], d[0]) - math.pi / 2)
-
-
-centre = axis_at(0.95)
+centre = axis_at_3d(zg, slices, 0.95)
 front_loc = centre + fdir * 2.35
 front_loc[2] = 1.02
 target = tuple(centre)
@@ -168,7 +152,7 @@ target = tuple(centre)
 def render(tag, loc, view, tgt=(0, 0, 0.95)):
     set_state(tag)
     bpy.context.view_layer.update()
-    point_cam(loc, tgt)
+    point_camera(cam, loc, tgt)
     scene.render.filepath = str(RENDERS / f"coupling_{tag}_{view}.png")
     bpy.ops.render.render(write_still=True)
     print("rendered", tag, view)
