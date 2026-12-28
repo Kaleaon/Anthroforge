@@ -1,17 +1,26 @@
 {
  "file": "legs_digitigrade_pair.glb",
- "path": "/home/hatch/workspace/anthroforge-v2/model-craft/b13-digitigrade/parts/legs_digitigrade_pair.glb",
- "size_bytes": 103844,
+ "path": "/app/Anthroforge/anthroforge-v2/model-craft/b13-digitigrade/parts/legs_digitigrade_pair.glb",
+ "role": "part",
+ "size_bytes": 95272,
  "parses": true,
  "error": null,
- "generator": "Khronos glTF Blender I/O v5.2.41",
+ "generator": "Khronos glTF Blender I/O v4.0.44",
  "extensions_used": [],
  "meshes": 2,
+ "mesh_instances": 2,
  "primitives": 2,
- "vertices": 1794,
- "triangles": 3232,
- "degenerate_triangles": 208,
+ "vertices": 1614,
+ "triangles": 3088,
+ "degenerate_triangles": 0,
+ "degenerate_triangle_ratio": 0.0,
  "nan_vertices": 0,
+ "components": 24,
+ "closed_components": 22,
+ "negative_volume_components": 0,
+ "signed_volume_m3": 0.000464,
+ "winding_conflicts": 0,
+ "inverted_normal_fraction": 0.0029,
  "morph_targets_total": 0,
  "morph_targets_max_per_primitive": 0,
  "bbox_min": [
@@ -30,13 +39,15 @@
   0.2472
  ],
  "max_extent_m": 0.8976,
+ "up_axis": "Y",
+ "upright_y": true,
  "scale_flag": null,
  "textures": {
   "total": 0,
   "embedded": 0,
   "external": 0
  },
- "materials": 0,
+ "materials": 1,
  "animations": 0,
  "skin": {
   "present": true,
@@ -44,11 +55,11 @@
   "index": 0,
   "joint_count": 5,
   "joint_names": [
-   "Hip_L",
-   "Knee_L",
-   "Ankle_L",
-   "Hock_L",
-   "Foot_L"
+   "Hip_R",
+   "Knee_R",
+   "Ankle_R",
+   "Hock_R",
+   "Foot_R"
   ],
   "has_inverse_bind_matrices": true,
   "contract_matched": 4,
@@ -68,10 +79,10 @@
    "Shoulder_R",
    "Elbow_R",
    "Wrist_R",
-   "Hip_R",
-   "Knee_R",
-   "Ankle_R",
-   "Foot_R",
+   "Hip_L",
+   "Knee_L",
+   "Ankle_L",
+   "Foot_L",
    "Wing_L1",
    "Wing_L2",
    "Wing_R1",
@@ -87,8 +98,9 @@
    "Gen04"
   ],
   "contract_extra": [
-   "Hock_L"
+   "Hock_R"
   ],
+  "part_recognized_joints": 5,
   "contract_full_match": false
  },
  "primitives_with_joints": 2,
@@ -96,10 +108,11 @@
  "status": {
   "parse": "ok",
   "skin": "ok",
-  "contract": "fail",
+  "contract": "ok",
   "morphs": "warn",
   "textures": "ok",
-  "geometry": "fail",
+  "geometry": "ok",
+  "winding": "ok",
   "scale": "ok"
  }
 }

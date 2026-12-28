@@ -23,11 +23,10 @@ scene.render.resolution_x = scene.render.resolution_y = 900
 scene.view_settings.view_transform = "Standard"
 scene.display_settings.display_device = "sRGB"
 world = bpy.data.worlds.new("W"); scene.world = world
-world.use_nodes = True
 world.node_tree.nodes["Background"].inputs[0].default_value = (1, 1, 1, 1)
 world.node_tree.nodes["Background"].inputs[1].default_value = 1.0
 
-mat = bpy.data.materials.new("planmat"); mat.use_nodes = True
+mat = bpy.data.materials.new("planmat")
 nt = mat.node_tree; nt.nodes.clear()
 em = nt.nodes.new("ShaderNodeEmission")
 vc = nt.nodes.new("ShaderNodeVertexColor"); vc.layer_name = "plan"
@@ -76,7 +75,7 @@ def render(mode, view):
     bpy.ops.render.render(write_still=True)
     return loc
 
-def arrows_for(view, loc):
+def arrows_for(loc):
     """Project fur-direction arrows for one view; returns pixel-space list."""
     arr = []
     for name in OBJS:
@@ -101,7 +100,7 @@ for mode, views in (("colour", ["front", "side", "back"]),):
         loc = render(mode, v)
         print("rendered", mode, v)
         if mode == "neutral":
-            arrow_data[v] = arrows_for(v, loc)
+            arrow_data[v] = arrows_for(loc)
 if arrow_data:
     json.dump(arrow_data, open(W + "arrows.json", "w"))
     print("arrows:", {k: len(v) for k, v in arrow_data.items()})

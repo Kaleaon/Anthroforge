@@ -23,7 +23,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).parent))
 from hyper_common import (BP, HYPER, body_edges, face_dots, fold_stats,
                           load_base, load_macro, load_target, quantise,
-                          dequantise, write_target)
+                          dequantise, repair_quantised, write_target)
 
 MARGIN_FLOOR = 0.01      # ship gate after this fix
 MARGIN_BAND = 0.02       # faces below this get attenuated
@@ -62,24 +62,15 @@ for name in ("bigchest", "gachidebu"):
               f"height frac {(c[2]-zlo)/(zhi-zlo):.3f}, dot {dots[fi]:.5f}")
 
     # --- repair in quantised space
-    q = quantise(orig)                      # (NV,3) dm, obj axis order
-    att = np.ones(len(V))
-    rounds = 0
-    for rounds in range(1, MAX_ROUNDS + 1):
-        cur = dequantise(q)
-        d_raw = face_dots(V, Fb, cur)
-        d_mac = face_dots(Vm, Fb, cur)
-        weak = np.where((d_raw < MARGIN_BAND) | (d_mac < MARGIN_BAND))[0]
-        if len(weak) == 0 or (d_raw.min() >= MARGIN_FLOOR
-                              and d_mac.min() >= MARGIN_FLOOR):
-            break
-        badv = np.unique(Fb[weak].ravel())
-        nbr = np.unique(EDGES[np.isin(EDGES[:, 0], badv)
-                              | np.isin(EDGES[:, 1], badv)].ravel())
-        att[badv] *= 0.90
-        att[np.setdiff1d(nbr, badv)] *= 0.97
-        q = np.round(q * att[:, None], 3)
-        att = np.ones(len(V))  # att applied cumulatively via q itself
+    q, rounds, _ok = repair_quantised(
+        quantise(orig),
+        (V, Vm),
+        Fb,
+        EDGES,
+        margin_floor=MARGIN_FLOOR,
+        margin_band=MARGIN_BAND,
+        max_rounds=MAX_ROUNDS,
+    )
     fixed = dequantise(q)
     nf_r, md_r = fold_stats(V, Fb, fixed)
     nf_m, md_m = fold_stats(Vm, Fb, fixed)

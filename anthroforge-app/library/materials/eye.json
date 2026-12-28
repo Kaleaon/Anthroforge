@@ -1,0 +1,81 @@
+{
+  "format": "anthroforge.material",
+  "version": 1,
+  "category": "composite",
+  "display_name": "Eye — Cornea + Iris (composite)",
+  "gltf_export": "Cornea transmission via KHR_materials_transmission in supporting viewers; iris ball is plain PBR + texture. Worst case (plain viewer): bake cornea highlight into the iris texture's coat and accept a flatter eye.",
+  "id": "eye",
+  "intended_parts": [
+    "eyeballs L/R (seated in sockets; iris texture is per-character)"
+  ],
+  "justification": "An eyeball is two materials pretending to be one: a pigmented, slightly scattering ball and a transparent refractive shell with a tear film. Splitting them is what produces the deep, wet highlight stack (environment reflection on cornea, softer light inside iris) that a single glossy sphere never achieves. Iris colours above are the natural mammal pigment range — melanin density from blue (none) through green/amber to dark brown; most wild mammals sit amber-to-brown.",
+  "layers": [
+    {
+      "pbr": {
+        "base_color": {
+          "note": "TEXTURE-DRIVEN: radial iris texture (procedural generator, see textures note). Iris colour ranges by pigment: amber #b07a2a-#d9a441, gold #c9a227, green #5a7a3a-#7fa050, brown #4a2e18-#6e4a26, blue #5a7f9e-#8fb0c9 (rare, mostly domestic-cat/dog lineages). Sclera (visible in primates/broad-face designs): #ddd6c4 with vein tint at edges; most anthro mammals show almost no sclera — texture should be ~85% iris/pupil coverage."
+        },
+        "coat": {
+          "note": "Partial wet coat under the cornea shell; the shell does most of the work.",
+          "roughness": 0.08,
+          "weight": 0.6
+        },
+        "ior": 1.4,
+        "metallic": 0.0,
+        "roughness": {
+          "default": 0.12,
+          "high": 0.2,
+          "low": 0.08
+        },
+        "subsurface": {
+          "radius_rgb": [
+            1.0,
+            0.5,
+            0.35
+          ],
+          "scale_mm": 1.2,
+          "weight": 0.25
+        }
+      },
+      "role": "iris_sclera_ball"
+    },
+    {
+      "note": "Separate slightly-larger sphere shell. Cornea IOR 1.376 and ~0.5-0.6 mm centre thickness are measured human/mammal values. Pupil dilation is a TEXTURE parameter (pupil radius in the iris texture), not geometry — except slit-pupil species (cats, foxes to a degree), where the pupil shape is baked into the iris texture variant: round / vertical slit / horizontal (herbivore) are three texture families.",
+      "pbr": {
+        "base_color": {
+          "srgb_default": "#ffffff"
+        },
+        "coat": {
+          "roughness": 0.1,
+          "weight": 0.0
+        },
+        "ior": 1.376,
+        "metallic": 0.0,
+        "roughness": {
+          "default": 0.04,
+          "high": 0.08,
+          "low": 0.02
+        },
+        "transmission": {
+          "thickness_mm": 0.6,
+          "weight": 1.0
+        }
+      },
+      "role": "cornea_shell"
+    }
+  ],
+  "normal": {
+    "recipe": "iris radial fibre striations are IN the iris colour texture (baked), not a normal map, at avatar scales",
+    "source": "procedural",
+    "strength": 0.0
+  },
+  "textures_on_disk": [
+    "bodies-3d/parts-library/sketchfab/cougar-galileogb/textures/T_MitaEye_Round1.png (reference for iris texture layout)",
+    "bodies-3d/parts-library/sketchfab/cougar-galileogb/textures/T_Eye_SmallNewest_Normal.png (reference)",
+    "anthroforge-v2/materials-lab/textures/iris_amber.png (generated for the swatch render by scripts/gen_iris.py)"
+  ],
+  "provenance": {
+    "source": "anthroforge-v2/materials-lab/materials.json",
+    "generated_by": "anthroforge-app/scripts/build_material_library.py"
+  }
+}

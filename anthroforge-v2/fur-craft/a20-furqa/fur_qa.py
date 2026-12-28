@@ -24,87 +24,23 @@ the product). Every gate reports PASS / WARN / FAIL with the measured value.
 import argparse
 import json
 import math
-import struct
 import sys
 from io import BytesIO
+from pathlib import Path
 
 import numpy as np
 
-# --------------------------------------------------------------------------
-# GLB loading (stdlib struct/json + numpy, same approach as validate_glb.py)
-# --------------------------------------------------------------------------
-COMP = {5120: (np.int8, 1), 5121: (np.uint8, 1), 5122: (np.int16, 2),
-        5123: (np.uint16, 2), 5125: (np.uint32, 4), 5126: (np.float32, 4)}
-NCOMP = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT4": 16}
-
-
-def load_glb(path):
-    data = open(path, "rb").read()
-    assert data[:4] == b"glTF", "not a GLB"
-    jlen = struct.unpack("<I", data[12:16])[0]
-    gltf = json.loads(data[20:20 + jlen])
-    off = 20 + jlen
-    blen = struct.unpack("<I", data[off:off + 4])[0]
-    binbuf = data[off + 8:off + 8 + blen]
-    return gltf, binbuf
-
-
-def read_accessor(gltf, binbuf, idx):
-    acc = gltf["accessors"][idx]
-    bv = gltf["bufferViews"][acc["bufferView"]]
-    dt, _ = COMP[acc["componentType"]]
-    n = NCOMP[acc["type"]]
-    start = bv.get("byteOffset", 0) + acc.get("byteOffset", 0)
-    stride = bv.get("byteStride")
-    count = acc["count"]
-    if stride and stride != np.dtype(dt).itemsize * n:
-        raw = np.lib.stride_tricks.as_strided(
-            np.frombuffer(binbuf, dtype=np.uint8, offset=start),
-            shape=(count, n), strides=(stride, np.dtype(dt).itemsize))
-        return np.array(raw, dtype=dt).astype(np.float64) if dt != np.uint8 else np.array(raw)
-    arr = np.frombuffer(binbuf, dtype=dt, count=count * n, offset=start)
-    return arr.reshape(count, n) if n > 1 else arr
-
-
-def node_world_matrices(gltf):
-    mats = {}
-
-    def local(node):
-        m = np.eye(4)
-        if "matrix" in node:
-            m = np.array(node["matrix"], dtype=np.float64).reshape(4, 4).T
-        else:
-            t = node.get("translation", [0, 0, 0])
-            r = node.get("rotation", [0, 0, 0, 1])
-            s = node.get("scale", [1, 1, 1])
-            x, y, z, w = r
-            R = np.array([
-                [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
-                [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
-                [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]],
-                dtype=np.float64)
-            m[:3, :3] = R @ np.diag(s)
-            m[:3, 3] = t
-        return m
-
-    def walk(nid, parent):
-        node = gltf["nodes"][nid]
-        m = parent @ local(node)
-        mats[nid] = m
-        for c in node.get("children", []):
-            walk(c, m)
-
-    for scene in gltf.get("scenes", [{"nodes": []}]):
-        for nid in scene.get("nodes", []):
-            walk(nid, np.eye(4))
-    return mats
+_QA_DIR = Path(__file__).resolve().parents[2] / "qa-gauntlet"
+if str(_QA_DIR) not in sys.path:
+    sys.path.insert(0, str(_QA_DIR))
+from validate_glb import parse_glb, read_accessor, read_buffer_view, world_matrices  # noqa: E402
 
 
 def load_fur_glb(path):
     """Return dict with world-space verts, tris, uv, per-tri material,
     embedded textures {material_name: PIL.Image or None}."""
-    gltf, binbuf = load_glb(path)
-    mats = node_world_matrices(gltf)
+    gltf, binbuf = parse_glb(path)
+    mats = world_matrices(gltf)
     verts, uvs, tris, tri_mat = [], [], [], []
     voff = 0
     mesh_nodes = {}
@@ -137,9 +73,7 @@ def load_fur_glb(path):
             ti = mat["pbrMetallicRoughness"]["baseColorTexture"]["index"]
             img_idx = gltf["textures"][ti]["source"]
             img = gltf["images"][img_idx]
-            bv = gltf["bufferViews"][img["bufferView"]]
-            start = bv.get("byteOffset", 0)
-            raw = binbuf[start:start + bv["byteLength"]]
+            raw = read_buffer_view(gltf, binbuf, img["bufferView"])
             from PIL import Image
             textures[name] = Image.open(BytesIO(raw)).convert("RGBA")
         except Exception:
@@ -210,12 +144,15 @@ def card_geometry(verts, uv, card_verts):
 # --------------------------------------------------------------------------
 # orthographic rasterisation (unique-pixel coverage + summed area)
 # --------------------------------------------------------------------------
-def project(verts, tris, view):
+def project(verts, view):
     axes = {"+x": (2, 1, 0), "-x": (2, 1, 0), "+z": (0, 1, 2), "-z": (0, 1, 2),
             "+y": (0, 2, 1), "-y": (0, 2, 1)}
     u, v, _ = axes[view]
     s = -1 if view.startswith("-") else 1
     return verts[:, [u, v]] * np.array([s, 1]), verts[:, axes[view][2]]
+
+
+_RASTER_CHUNK_PIXELS = 262_144
 
 
 def rasterize(pts2d, tris, res, extent):
@@ -224,28 +161,98 @@ def rasterize(pts2d, tris, res, extent):
     scale = res / (hi - lo)
     P = (pts2d - lo) * scale
     mask = np.zeros((res, res), dtype=bool)
-    summed_px = 0.0
+    px_m2 = ((hi - lo) / res) ** 2
+    tris = np.asarray(tris, dtype=np.intp)
+    if tris.size == 0:
+        return mask, 0.0, 0.0
     T = P[tris]
     area2 = np.abs((T[:, 1, 0] - T[:, 0, 0]) * (T[:, 2, 1] - T[:, 0, 1])
                    - (T[:, 2, 0] - T[:, 0, 0]) * (T[:, 1, 1] - T[:, 0, 1])) / 2
     summed_px = float(area2.sum())
-    for tri in T:
-        mn = np.maximum(tri.min(axis=0).astype(int), 0)
-        mx = np.minimum(tri.max(axis=0).astype(int) + 1, res)
-        if (mx <= mn).any():
+
+    finite = np.isfinite(T).all(axis=(1, 2))
+    if not finite.any():
+        return mask, summed_px * px_m2, 0.0
+    T_fin = T if finite.all() else T[finite]
+
+    tmin = T_fin.min(axis=1)
+    tmax = T_fin.max(axis=1)
+    mn = np.clip(tmin, 0.0, float(res)).astype(np.int64)
+    mx = np.minimum(np.clip(tmax, -1.0, float(res)).astype(np.int64) + 1, res)
+
+    x0, y0 = T_fin[:, 0, 0], T_fin[:, 0, 1]
+    x1, y1 = T_fin[:, 1, 0], T_fin[:, 1, 1]
+    x2, y2 = T_fin[:, 2, 0], T_fin[:, 2, 1]
+    d = (y1 - y2) * (x0 - x2) + (x2 - x1) * (y0 - y2)
+
+    valid = (mx[:, 0] > mn[:, 0]) & (mx[:, 1] > mn[:, 1]) & (np.abs(d) >= 1e-12) & np.isfinite(d)
+    if not valid.any():
+        return mask, summed_px * px_m2, 0.0
+
+    mn = mn[valid]
+    mx = mx[valid]
+    x0, y0 = x0[valid], y0[valid]
+    x1, y1 = x1[valid], y1[valid]
+    x2, y2 = x2[valid], y2[valid]
+    d = d[valid]
+
+    dy12 = y1 - y2
+    dx21 = x2 - x1
+    dy20 = y2 - y0
+    dx02 = x0 - x2
+
+    w = mx[:, 0] - mn[:, 0]
+    h = mx[:, 1] - mn[:, 1]
+    counts = w * h
+    cum = np.cumsum(counts)
+    n_valid = len(counts)
+    chunk_limit = max(1, int(_RASTER_CHUNK_PIXELS))
+
+    start = 0
+    while start < n_valid:
+        base = int(cum[start - 1]) if start > 0 else 0
+        end = int(np.searchsorted(cum, base + chunk_limit, side="right"))
+        if end <= start:
+            # Single triangle whose bounding box exceeds chunk_limit: process in row strips
+            i = start
+            w_i = int(w[i])
+            strip_h = max(1, chunk_limit // w_i)
+            xs_row = np.arange(mn[i, 0], mx[i, 0], dtype=np.int64)
+            cx_row = xs_row + 0.5
+            dx_row = cx_row - x2[i]
+            for y_lo in range(int(mn[i, 1]), int(mx[i, 1]), strip_h):
+                y_hi = min(y_lo + strip_h, int(mx[i, 1]))
+                ys_strip = np.arange(y_lo, y_hi, dtype=np.int64)[:, None]
+                dy_strip = (ys_strip + 0.5) - y2[i]
+                a = (dy12[i] * dx_row[None, :] + dx21[i] * dy_strip) / d[i]
+                b = (dy20[i] * dx_row[None, :] + dx02[i] * dy_strip) / d[i]
+                c = 1 - a - b
+                inside = (a >= 0) & (b >= 0) & (c >= 0)
+                mask[y_lo:y_hi, mn[i, 0]:mx[i, 0]] |= inside
+            start += 1
             continue
-        ys, xs = np.mgrid[mn[1]:mx[1], mn[0]:mx[0]]
-        cx, cy = xs + 0.5, ys + 0.5
-        (x0, y0), (x1, y1), (x2, y2) = tri
-        d = (y1 - y2) * (x0 - x2) + (x2 - x1) * (y0 - y2)
-        if abs(d) < 1e-12:
-            continue
-        a = ((y1 - y2) * (cx - x2) + (x2 - x1) * (cy - y2)) / d
-        b = ((y2 - y0) * (cx - x2) + (x0 - x2) * (cy - y2)) / d
+
+        c_counts = counts[start:end]
+        total_px = int(cum[end - 1]) - base
+        local_tri = np.repeat(np.arange(end - start, dtype=np.intp), c_counts)
+        tri_idx = local_tri + start
+        offsets = np.cumsum(c_counts) - c_counts
+        local_idx = np.arange(total_px, dtype=np.int64) - offsets[local_tri]
+        dy_px, dx_px = np.divmod(local_idx, w[tri_idx])
+        xs = mn[tri_idx, 0] + dx_px
+        ys = mn[tri_idx, 1] + dy_px
+
+        dx = (xs + 0.5) - x2[tri_idx]
+        dy = (ys + 0.5) - y2[tri_idx]
+        d_px = d[tri_idx]
+        a = (dy12[tri_idx] * dx + dx21[tri_idx] * dy) / d_px
+        b = (dy20[tri_idx] * dx + dx02[tri_idx] * dy) / d_px
         c = 1 - a - b
         inside = (a >= 0) & (b >= 0) & (c >= 0)
-        mask[mn[1]:mx[1], mn[0]:mx[0]] |= inside
-    px_m2 = ((hi - lo) / res) ** 2
+        if inside.any():
+            mask[ys[inside], xs[inside]] = True
+        start = end
+
     return mask, summed_px * px_m2, float(mask.sum()) * px_m2
 
 
@@ -312,7 +319,7 @@ def texture_metrics(img):
 # --------------------------------------------------------------------------
 # gates
 # --------------------------------------------------------------------------
-def gate(name, value, fmt, passed, warned):
+def gate(name, value, passed, warned):
     status = "PASS" if value >= passed else ("WARN" if value >= warned else "FAIL")
     return {"gate": name, "value": round(float(value), 4), "status": status,
             "pass_at": passed, "warn_at": warned}
@@ -349,11 +356,16 @@ def score_lod(fur, res):
         if img is not None:
             tex_stats[name] = texture_metrics(img)
             mat_alpha[name] = tex_stats[name]["strand_fill_alpha"]
-    def alpha_of(tri_idx):
-        m = fur["tri_mat"][tri_idx]
-        if m < 0 or m >= len(fur["material_names"]):
-            return 0.8
-        return mat_alpha.get(fur["material_names"][m], 0.8)
+    mat_lookup = np.array(
+        [mat_alpha.get(name, 0.8) for name in fur["material_names"]],
+        dtype=np.float64,
+    )
+    tri_mat = np.asarray(fur["tri_mat"], dtype=np.int64)[:len(tris)]
+    if len(mat_lookup) > 0:
+        valid_mat = (tri_mat >= 0) & (tri_mat < len(mat_lookup))
+        ta = np.where(valid_mat, mat_lookup[np.where(valid_mat, tri_mat, 0)], 0.8)
+    else:
+        ta = np.full(len(tris), 0.8, dtype=np.float64)
     # views
     views = ["+x", "-x", "+z", "-z", "+y", "-y"]
     diag = []
@@ -361,7 +373,7 @@ def score_lod(fur, res):
     gmin = verts.min(axis=0) - 0.05
     gmax = verts.max(axis=0) + 0.05
     for view in views:
-        pts2d, _ = project(verts, tris, view)
+        pts2d, _ = project(verts, view)
         u, v = {"+x": (2, 1), "-x": (2, 1), "+z": (0, 1), "-z": (0, 1),
                 "+y": (0, 2), "-y": (0, 2)}[view]
         extent = (min(gmin[u], gmin[v]), max(gmax[u], gmax[v]))
@@ -370,7 +382,6 @@ def score_lod(fur, res):
         covs[view] = mask_area / hull if hull > 0 else 0.0
         areas[view] = mask_area
         # alpha-weighted summed area
-        ta = np.array([alpha_of(i) for i in range(len(tris))])
         T = pts2d[tris]
         a2 = np.abs((T[:, 1, 0] - T[:, 0, 0]) * (T[:, 2, 1] - T[:, 0, 1])
                     - (T[:, 2, 0] - T[:, 0, 0]) * (T[:, 1, 1] - T[:, 0, 1])) / 2
@@ -431,20 +442,20 @@ def main():
 
     lod0 = results["lods"][0]
     g = []
-    g.append(gate("density_cards_per_m2", lod0["cards_per_m2"], "", 4000, 1500))
-    g.append(gate("silhouette_coverage", lod0["coverage"], "", 0.55, 0.35))
-    g.append(gate("grazing_retention", lod0["grazing_retention"], "", 0.55, 0.35))
+    g.append(gate("density_cards_per_m2", lod0["cards_per_m2"], 4000, 1500))
+    g.append(gate("silhouette_coverage", lod0["coverage"], 0.55, 0.35))
+    g.append(gate("grazing_retention", lod0["grazing_retention"], 0.55, 0.35))
     over = {"gate": "overdraw", "value": round(lod0["overdraw"], 3),
             "status": "PASS" if lod0["overdraw"] <= 4.0 else
                       ("WARN" if lod0["overdraw"] <= 8.0 else "FAIL"),
             "pass_at": "<=4.0", "warn_at": "<=8.0"}
     g.append(over)
-    g.append(gate("direction_coherence_neighbour", lod0["neighbour_coherence"], "", 0.75, 0.55))
-    g.append(gate("direction_straightness", lod0["straightness"], "", 0.85, 0.70))
+    g.append(gate("direction_coherence_neighbour", lod0["neighbour_coherence"], 0.75, 0.55))
+    g.append(gate("direction_straightness", lod0["straightness"], 0.85, 0.70))
     if lod0["textures"]:
         for name, ts in lod0["textures"].items():
-            g.append(gate(f"texture_alpha_coverage[{name}]", ts["alpha_coverage"], "", 0.25, 0.12))
-            g.append(gate(f"colour_band_gradient[{name}]", ts["band_gradient"], "", 0.25, 0.10))
+            g.append(gate(f"texture_alpha_coverage[{name}]", ts["alpha_coverage"], 0.25, 0.12))
+            g.append(gate(f"colour_band_gradient[{name}]", ts["band_gradient"], 0.25, 0.10))
             g.append({"gate": f"dead_uv_fraction[{name}]", "value": round(ts["dead_uv_fraction"], 4),
                       "status": "PASS" if ts["dead_uv_fraction"] <= 0.05 else
                                 ("WARN" if ts["dead_uv_fraction"] <= 0.20 else "FAIL"),
@@ -470,7 +481,7 @@ def main():
     if args.render_strands and args.render_cards:
         ratio = render_silhouette_ratio(args.render_strands, args.render_cards)
         results["render_silhouette_ratio_cards_vs_strands"] = round(ratio, 4)
-        g.append(gate("render_silhouette_ratio", ratio, "", 0.85, 0.65))
+        g.append(gate("render_silhouette_ratio", ratio, 0.85, 0.65))
     results["gates"] = g
     for row in g:
         print(f"  {row['status']:4s}  {row['gate']:46s} {row['value']}")

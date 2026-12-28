@@ -8,12 +8,16 @@ Canon anchors (measured on the host, sacdrape REPORT.md):
   (Shaft_N_Base/Tip on CC_Base_Pelvis), NO erection morphs.
 """
 import bpy, bmesh, json, math
+from pathlib import Path
 import numpy as np
 from mathutils import Vector
 
-SRC = "/home/hatch/workspace/bodies-3d/kaleaon-sacdrape/kaleaon_sacdrape.blend"
-OUT = "/home/hatch/workspace/anthroforge-v2/parts-lab/kaleaon-anatomy/kaleaon_anatomy_parts.blend"
-NUM = "/home/hatch/workspace/anthroforge-v2/parts-lab/kaleaon-anatomy/work/build_numbers.json"
+HERE = Path(__file__).resolve().parent
+PART_DIR = HERE.parent
+WS = PART_DIR.parent.parent.parent
+SRC = str(WS / "bodies-3d/kaleaon-sacdrape/kaleaon_sacdrape.blend")
+OUT = str(PART_DIR / "kaleaon_anatomy_parts.blend")
+NUM = str(PART_DIR / "work/build_numbers.json")
 
 bpy.ops.wm.open_mainfile(filepath=SRC)
 arm = bpy.data.objects["KaleaonRig"]
@@ -26,6 +30,17 @@ def bone_world(name):
 def vol_of(ob):
     bm = bmesh.new(); bm.from_mesh(ob.data); v = bm.calc_volume(); bm.free()
     return v
+
+def ensure_outward_normals(ob, *, closed=True):
+    """Ensure consistent outward face loop winding without reordering vertices."""
+    bm = bmesh.new()
+    bm.from_mesh(ob.data)
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    if closed and bm.calc_volume(signed=True) < 0.0:
+        bmesh.ops.reverse_faces(bm, faces=bm.faces)
+    bm.to_mesh(ob.data)
+    bm.free()
+    ob.data.update()
 
 report = {"bones_world": {}, "parts": {}}
 
@@ -43,6 +58,7 @@ for n in (1, 2, 3, 4):
         "length_m": round((tip_t - base_h).length, 4)}
     ob = src.copy(); ob.data = src.data.copy(); ob.name = f"Part_Shaft_{n}"
     bpy.context.collection.objects.link(ob)
+    ensure_outward_normals(ob, closed=True)
     # axis in object local space
     mw = ob.matrix_world
     inv = mw.inverted()
@@ -72,6 +88,7 @@ sac_src = bpy.data.objects["Sac"]
 sac = sac_src.copy(); sac.data = sac_src.data.copy(); sac.name = "Part_SacUdder"
 bpy.context.collection.objects.link(sac)
 bpy.data.objects.remove(sac_src, do_unlink=True)
+ensure_outward_normals(sac, closed=True)
 report["parts"]["Part_SacUdder"] = {"verts": len(sac.data.vertices),
                                     "volume_L": round(vol_of(sac) * 1000, 3),
                                     "bones": ["Sac"]}
@@ -136,12 +153,16 @@ def build_teat(i, ts):
         for s in range(SEG):
             a, b = ri * SEG + s, ri * SEG + (s + 1) % SEG
             c2, d2 = (ri + 1) * SEG + (s + 1) % SEG, (ri + 1) * SEG + s
-            faces.append((a, d2, c2, b))
+            faces.append((a, b, c2, d2))
     tip_i = len(verts) - 1
     for s in range(SEG):
         faces.append(((nr - 1) * SEG + s, (nr - 1) * SEG + (s + 1) % SEG, tip_i))
     me = bpy.data.meshes.new(f"Teat_{i}_mesh")
     me.from_pydata(verts, [], faces); me.update()
+    for poly in me.polygons:
+        poly.use_smooth = True
+    if "SacSkin" in bpy.data.materials:
+        me.materials.append(bpy.data.materials["SacSkin"])
     ob = bpy.data.objects.new(f"Part_SacUdder_Teat_{i}", me)
     bpy.context.collection.objects.link(ob)
     ob.matrix_world = Matrix_identity()

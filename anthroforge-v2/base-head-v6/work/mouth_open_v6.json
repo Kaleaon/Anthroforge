@@ -1,0 +1,148 @@
+{
+ "lipcage_verts": {
+  "tissue": 405,
+  "jaw": 405
+ },
+ "lipcage_unfiltered_tris": {
+  "tissue": 640,
+  "jaw": 640
+ },
+ "edge_row_pairs": 81,
+ "edge_row_max_rest_gap": 0.00074,
+ "commissure_centroids_rest": {
+  "tissue_L": [
+   0.1667,
+   0.0861,
+   -0.1753
+  ],
+  "tissue_R": [
+   -0.1667,
+   0.0861,
+   -0.1753
+  ],
+  "jaw_L": [
+   0.1664,
+   0.0884,
+   -0.1834
+  ],
+  "jaw_R": [
+   -0.1664,
+   0.0884,
+   -0.1834
+  ]
+ },
+ "jaw_pose": {
+  "0": {
+   "rim_gap_centre": 0.0004,
+   "rim_gap_front_mean": 0.0004,
+   "rim_gap_max": 0.0007,
+   "rim_gap_commissure_L": 0.0004,
+   "rim_gap_commissure_R": 0.0004,
+   "commissure_sep_L": 0.0085,
+   "commissure_sep_R": 0.0085,
+   "overlap_unfiltered_lipcage_vs_lipcage": 0,
+   "overlap_tissueLipCage_vs_teethLower": 0,
+   "overlap_tissueLipCage_vs_teethUpper": 0,
+   "overlap_jawLipCage_vs_teethUpper": 0,
+   "overlap_jawLipCage_vs_teethLower": 0,
+   "overlap_teethUpper_vs_teethLower": 0,
+   "overlap_tongue_vs_teethUpper": 0,
+   "overlap_tongue_vs_teethLower": 0,
+   "overlap_tongue_vs_tissueLipCage": 0,
+   "overlap_tongue_vs_jawLipCage": 0,
+   "overlap_tongue_vs_tissueHead": 0,
+   "overlap_tongue_vs_jaw": 0,
+   "clear_tissueLipCage_teethLower": 0.0864,
+   "clear_jawLipCage_teethUpper": 0.0083
+  },
+  "-10": {
+   "rim_gap_centre": 0.1268,
+   "rim_gap_front_mean": 0.1206,
+   "rim_gap_max": 0.1268,
+   "rim_gap_commissure_L": 0.0672,
+   "rim_gap_commissure_R": 0.0672,
+   "commissure_sep_L": 0.0615,
+   "commissure_sep_R": 0.0615,
+   "overlap_unfiltered_lipcage_vs_lipcage": 0,
+   "overlap_tissueLipCage_vs_teethLower": 0,
+   "overlap_tissueLipCage_vs_teethUpper": 0,
+   "overlap_jawLipCage_vs_teethUpper": 0,
+   "overlap_jawLipCage_vs_teethLower": 0,
+   "overlap_teethUpper_vs_teethLower": 0,
+   "overlap_tongue_vs_teethUpper": 0,
+   "overlap_tongue_vs_teethLower": 0,
+   "overlap_tongue_vs_tissueLipCage": 0,
+   "overlap_tongue_vs_jawLipCage": 0,
+   "overlap_tongue_vs_tissueHead": 0,
+   "overlap_tongue_vs_jaw": 0,
+   "clear_tissueLipCage_teethLower": 0.1619,
+   "clear_jawLipCage_teethUpper": 0.0095
+  },
+  "-20": {
+   "rim_gap_centre": 0.2523,
+   "rim_gap_front_mean": 0.2399,
+   "rim_gap_max": 0.2523,
+   "rim_gap_commissure_L": 0.1335,
+   "rim_gap_commissure_R": 0.1335,
+   "commissure_sep_L": 0.1148,
+   "commissure_sep_R": 0.1148,
+   "overlap_unfiltered_lipcage_vs_lipcage": 0,
+   "overlap_tissueLipCage_vs_teethLower": 0,
+   "overlap_tissueLipCage_vs_teethUpper": 0,
+   "overlap_jawLipCage_vs_teethUpper": 0,
+   "overlap_jawLipCage_vs_teethLower": 0,
+   "overlap_teethUpper_vs_teethLower": 0,
+   "overlap_tongue_vs_teethUpper": 0,
+   "overlap_tongue_vs_teethLower": 0,
+   "overlap_tongue_vs_tissueLipCage": 0,
+   "overlap_tongue_vs_jawLipCage": 0,
+   "overlap_tongue_vs_tissueHead": 0,
+   "overlap_tongue_vs_jaw": 0,
+   "clear_tissueLipCage_teethLower": 0.2139,
+   "clear_jawLipCage_teethUpper": 0.0293
+  },
+  "-30": {
+   "rim_gap_centre": 0.3758,
+   "rim_gap_front_mean": 0.3573,
+   "rim_gap_max": 0.3758,
+   "rim_gap_commissure_L": 0.1988,
+   "rim_gap_commissure_R": 0.1988,
+   "commissure_sep_L": 0.1672,
+   "commissure_sep_R": 0.1672,
+   "overlap_unfiltered_lipcage_vs_lipcage": 0,
+   "overlap_tissueLipCage_vs_teethLower": 0,
+   "overlap_tissueLipCage_vs_teethUpper": 0,
+   "overlap_jawLipCage_vs_teethUpper": 0,
+   "overlap_jawLipCage_vs_teethLower": 0,
+   "overlap_teethUpper_vs_teethLower": 0,
+   "overlap_tongue_vs_teethUpper": 0,
+   "overlap_tongue_vs_teethLower": 0,
+   "overlap_tongue_vs_tissueLipCage": 0,
+   "overlap_tongue_vs_jawLipCage": 0,
+   "overlap_tongue_vs_tissueHead": 0,
+   "overlap_tongue_vs_jaw": 0,
+   "clear_tissueLipCage_teethLower": 0.2637,
+   "clear_jawLipCage_teethUpper": 0.0575
+  }
+ },
+ "jaw_rigid_pose_check": {
+  "min_area_rest": 1e-06,
+  "max_area_drift": 0.0,
+  "max_normal_drift_deg": 1e-06
+ },
+ "lip_part_field_test": {
+  "centre_parting_achieved": 0.0203,
+  "tissue_strip": {
+   "max_edge_stretch": 1.0885,
+   "min_area_ratio": 0.4928,
+   "flipped": 0,
+   "tris": 640
+  },
+  "jaw_strip": {
+   "max_edge_stretch": 1.0471,
+   "min_area_ratio": 0.5089,
+   "flipped": 0,
+   "tris": 640
+  }
+ }
+}

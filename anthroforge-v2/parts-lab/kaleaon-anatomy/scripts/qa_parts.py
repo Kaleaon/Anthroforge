@@ -6,11 +6,17 @@
   SIGBUS'd under fleet memory pressure)
 - articulation suite. JSON written incrementally.
 """
-import bpy, bmesh, json, math
+import bpy, bmesh, json, math, sys
+from pathlib import Path
 import numpy as np
 from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 from mathutils.kdtree import KDTree
+
+_V2 = str(Path(__file__).resolve().parents[3])
+if _V2 not in sys.path:
+    sys.path.insert(0, _V2)
+from v2_common.geom import tri_tri  # noqa: E402
 
 BLEND = "/home/hatch/workspace/anthroforge-v2/parts-lab/kaleaon-anatomy/kaleaon_anatomy_parts.blend"
 OUTJ = "/home/hatch/workspace/anthroforge-v2/parts-lab/kaleaon-anatomy/work/qa_numbers.json"
@@ -40,27 +46,6 @@ def refresh():
     global dg
     bpy.context.view_layer.update()
     dg = bpy.context.evaluated_depsgraph_get()
-
-def tri_tri(p1, p2, p3, q1, q2, q3):
-    def edge_tri(a, b, t1, t2, t3):
-        d = b - a; e1 = t2 - t1; e2 = t3 - t1
-        n = np.cross(e1, e2); dn = d @ n
-        if abs(dn) < 1e-12: return False
-        t = ((t1 - a) @ n) / dn
-        if t < -1e-9 or t > 1 + 1e-9: return False
-        p = a + t * d; u = p - t1
-        uu, uv, vv = e1 @ e1, e1 @ e2, e2 @ e2
-        wu, wv = u @ e1, u @ e2
-        den = uv * uv - uu * vv
-        if abs(den) < 1e-14: return False
-        s = (uv * wv - vv * wu) / den; tt = (uv * wu - uu * wv) / den
-        return s >= -1e-9 and tt >= -1e-9 and s + tt <= 1 + 1e-9
-    P = [p1, p2, p3]; Q = [q1, q2, q3]
-    for i in range(3):
-        for j in range(3):
-            if edge_tri(P[i], P[(i + 1) % 3], *Q): return True
-            if edge_tri(Q[j], Q[(j + 1) % 3], *P): return True
-    return False
 
 def intersections(ca, cb, exclude_near=None, excl_r=0.0):
     (A, FA), (B, FB) = ca, cb

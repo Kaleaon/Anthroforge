@@ -62,7 +62,7 @@ def piece_stats(field):
 
 def write_instance(slider_id, field):
     nz = np.nonzero(np.linalg.norm(field, axis=1) > 1e-9)[0]
-    rel = "instances/%s__%s.npz" % (slider_id, BASE_ID)
+    rel = f"instances/{slider_id}__{BASE_ID}.npz"
     np.savez_compressed(os.path.join(OUT, rel),
                         indices=nz.astype(np.int32),
                         delta=field[nz].astype(np.float32),
@@ -80,16 +80,14 @@ def record(slider_id, label, parent, mask_rule, field, inst_rel):
         "label": label,
         "group": "body/torso" if "torso" in slider_id else "body",
         "kind": "slider",
-        "semantics": ("Decomposition piece of %s. At +1 applies this "
+        "semantics": (f"Decomposition piece of {parent}. At +1 applies this "
                       "piece's share of the parent delta field; pieces of "
-                      "one partition sum exactly to the parent."
-                      % parent),
+                      "one partition sum exactly to the parent."),
         "region": {"mask_rule": mask_rule},
         "range": {"min": 0.0, "max": 1.0, "default": 0.0, "safe_max": 1.0,
                   "units": "normalised (BodySlide native 0-100 = 0-1)",
-                  "endpoint_anchor": ("max |delta| = %.4f m over %d verts"
-                                      % (st["max_disp_m"],
-                                         st["diff_verts"]))},
+                  "endpoint_anchor": (f"max |delta| = {st['max_disp_m']:.4f} m over "
+                                      f"{st['diff_verts']:d} verts")},
         "symmetry": "bilateral_x" if slider_id.endswith(
             ("lower", "torso", "upper")) or slider_id == parent else "none",
         "couplings": [],
@@ -110,11 +108,11 @@ def main():
     blocks = {b["name"]: b for b in osd["blocks"]}
     cands = [n for n in blocks if want.lower() in n.lower()]
     if not cands:
-        print("no block matching %r; available: %s" % (want, list(blocks)))
+        print(f"no block matching {want!r}; available: {list(blocks)}")
         return
     # Prefer the exact "HIMBO - Body<want>" over longer names that merely
     # contain the substring (BodyChubby vs BodyLegsChubby).
-    exact = "HIMBO - Body%s" % want
+    exact = f"HIMBO - Body{want}"
     cands.sort(key=lambda n: (n != exact, len(n)))
     name = cands[0]
     fit = np.load(FIT, allow_pickle=True)
@@ -122,9 +120,8 @@ def main():
     F = fit["base_triangles"].astype(np.int64)
     parent_field = dense_field(blocks[name], len(V))
     parent_id = "body.chubby"
-    print("parent: %r -> %s  (%d diff verts on %d-vert base)"
-          % (name, parent_id, piece_stats(parent_field)["diff_verts"],
-             len(V)))
+    print(f"parent: {name!r} -> {parent_id}  "
+          f"({piece_stats(parent_field)['diff_verts']:d} diff verts on {len(V):d}-vert base)")
 
     w_neg, w_pos = lr_partition(V[:, 0], centre=0.0, halfwidth=2.0)
     sides = {"left": w_pos, "right": w_neg}   # house rule: +x = left
@@ -140,7 +137,7 @@ def main():
                             "8-unit smooth transitions)")
     for sname, sw in sides.items():
         for bname, bw in zip(band_names, bands):
-            pieces["%s.%s" % (sname, bname)] = (
+            pieces[f"{sname}.{bname}"] = (
                 sw * bw, "cross of side x band partitions")
 
     os.makedirs(os.path.join(OUT, "instances"), exist_ok=True)
@@ -148,37 +145,37 @@ def main():
     cross_sum = np.zeros_like(parent_field)
     for pname, (w, rule) in pieces.items():
         field = parent_field * w[:, None]
-        sid = "%s.%s" % (parent_id, pname)
+        sid = f"{parent_id}.{pname}"
         rel, _ = write_instance(sid, field)
-        records.append(record(sid, "Chubby — %s" % pname.replace(".", " "),
+        records.append(record(sid, f"Chubby — {pname.replace('.', ' ')}",
                               parent_id, rule, field, rel))
         if "." in pname:
             cross_sum += field
         st = piece_stats(field)
-        print("  piece %-18s verts=%5d  mean=%.3f u  max=%.3f u (%.3f m)"
-              % (sid, st["diff_verts"], st["mean_disp_units"],
-                 st["max_disp_units"], st["max_disp_m"]))
+        print(f"  piece {sid:<18} verts={st['diff_verts']:5d}  "
+              f"mean={st['mean_disp_units']:.3f} u  "
+              f"max={st['max_disp_units']:.3f} u ({st['max_disp_m']:.3f} m)")
 
     # Exactness proofs (partition of unity -> lossless decomposition).
     err_cross = float(np.abs(cross_sum - parent_field).max())
     side_sum = sum(parent_field * w[:, None] for w in sides.values())
     band_sum = sum(parent_field * w[:, None] for w in bands)
-    print("exactness: max |sum(6 crosses) - parent| = %.3e" % err_cross)
-    print("exactness: max |L+R - parent|           = %.3e"
-          % float(np.abs(side_sum - parent_field).max()))
-    print("exactness: max |bands - parent|         = %.3e"
-          % float(np.abs(band_sum - parent_field).max()))
+    print(f"exactness: max |sum(6 crosses) - parent| = {err_cross:.3e}")
+    print("exactness: max |L+R - parent|           = "
+          f"{float(np.abs(side_sum - parent_field).max()):.3e}")
+    print("exactness: max |bands - parent|         = "
+          f"{float(np.abs(band_sum - parent_field).max()):.3e}")
 
     ft, fr, _ = fold_count(V, F, V + parent_field)
-    print("parent at +1: folds total=%d in-region=%d" % (ft, fr))
+    print(f"parent at +1: folds total={ft:d} in-region={fr:d}")
 
     with open(os.path.join(OUT, "decompose_chubby_records.json"), "w") as fh:
         json.dump({"parent": parent_id, "source_slider": name,
                    "base": BASE_ID,
                    "exactness_max_err": err_cross,
                    "records": records}, fh, indent=2)
-    print("wrote %d piece records (+ parent concept) -> "
-          "output/decompose_chubby_records.json" % len(records))
+    print(f"wrote {len(records):d} piece records (+ parent concept) -> "
+          "output/decompose_chubby_records.json")
 
 
 if __name__ == "__main__":

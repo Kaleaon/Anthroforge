@@ -8,6 +8,9 @@ a record built the way the web UIs build it translates to a record
 """
 
 import json
+import re
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -19,6 +22,7 @@ from core.vocabulary import (
     CARRIED_PREFIXES,
     HEAD_MAP,
     SLIDER_MAP,
+    WEB_EQUIPPED_SLOTS,
     canonical_to_web_slider,
     translate_record,
 )
@@ -68,12 +72,35 @@ def test_bodyslide_scales_to_canonical():
     assert out["sliders"]["head.brow.projection"] == pytest.approx(30.0)
 
 
-def test_morph_sos_driver_carried_not_mapped():
+def test_morph_driver_carried_and_sos_omitted_by_default():
     out, _ = translate_record(web_record())
     assert out["identity"]["morphs"] == {"height": 0.95, "ears": 1.42}
-    assert out["identity"]["sos"] == {"length": 1.0, "knot": 25}
+    assert "sos" not in out["identity"]
     assert out["identity"]["drivers"] == {"jawOpen": 12}
     assert not any(k.startswith(("morph.", "sos.", "driver.")) for k in out["sliders"])
+
+
+def test_web_equipped_slots_move_to_identity_and_canonical_parts_stay():
+    rec = web_record(parts=[
+        {"slot": "head", "part": "head_fennec"},
+        {"slot": "tail", "part": "tail_fennec"},
+        {"slot": "pelvis.genital", "part": "anatomy.genital.canid.v1"},
+    ])
+    out, warnings = translate_record(rec)
+    assert warnings == []
+    assert out["identity"]["equipped"] == {"head": "head_fennec", "tail": "tail_fennec"}
+    assert out["parts"] == [{"slot": "pelvis.genital", "part": "anatomy.genital.canid.v1"}]
+
+
+def test_sos_carried_only_when_adult_content_enabled():
+    adult_out, warnings = translate_record(web_record(), adult_content_enabled=True)
+    assert adult_out["identity"]["sos"] == {"length": 1.0, "knot": 25}
+    assert warnings == []
+
+    # Pre-existing identity.sos is also stripped when adult_content_enabled=False.
+    sfw_out, sfw_warnings = translate_record(adult_out, adult_content_enabled=False)
+    assert "sos" not in sfw_out["identity"]
+    assert sfw_warnings == []
 
 
 def test_unknown_slider_preserved_and_warned():
@@ -156,5 +183,89 @@ def test_js_twin_matches_python_table():
     assert js["base_body_map"] == BASE_BODY_MAP
     assert js["head_map"] == HEAD_MAP
     assert js["carried_prefixes"] == CARRIED_PREFIXES
+    assert tuple(js["web_equipped_slots"]) == WEB_EQUIPPED_SLOTS
     js_sliders = {k: tuple(v) for k, v in js["slider_map"].items()}
     assert js_sliders == SLIDER_MAP
+
+
+def test_js_canonical_sliders_match_library_registry():
+    js = _load_js_table()
+    expected = sorted(
+        json.loads(p.read_text(encoding="utf-8"))["id"]
+        for p in (ROOT / "library" / "sliders").glob("*.json")
+    )
+    assert js["canonical_sliders"] == expected
+
+
+SHARED_SCRIPTS = (
+    "sharecode.js",
+    "vocabulary.js",
+    "presets.js",
+    "record.js",
+    "sculpt.js",
+    "studio-engine.js",
+)
+
+
+def test_both_web_apps_reference_shared_scripts_and_embed_no_duplicates():
+    miniapp_dir = ROOT / "telegram-miniapp"
+    miniapp_html = (miniapp_dir / "index.html").read_text(encoding="utf-8")
+    v2_path = ROOT.parent / "anthroforge-v2" / "anthroforge_3d_pro_v2.html"
+    v2_html = v2_path.read_text(encoding="utf-8")
+
+    for script_name in SHARED_SCRIPTS:
+        canonical = (miniapp_dir / script_name).resolve()
+        assert canonical.is_file(), f"missing shared script {canonical}"
+
+        v2_rel = f"../anthroforge-app/telegram-miniapp/{script_name}"
+        assert re.search(
+            rf'<script\s+src=["\']{re.escape(v2_rel)}["\']\s*></script>',
+            v2_html,
+        ), f"anthroforge_3d_pro_v2.html must load {v2_rel} as a classic script"
+        assert (v2_path.parent / v2_rel).resolve() == canonical
+
+        assert re.search(
+            rf'<script\s+src=["\']{re.escape(script_name)}["\']\s*></script>',
+            miniapp_html,
+        ), f"telegram-miniapp/index.html must load {script_name} as a classic script"
+
+    for forbidden in (
+        "AF_VOCABULARY",
+        "decodeShareCode",
+        "AF_PRESETS",
+        "buildAfcharRecord",
+        "applyAfcharRecord",
+        "BASE_BODY_PROFILES",
+        "function initBabylon(",
+        "function rebuildAvatarGeometry(",
+        "function createOrganicLoftMesh(",
+    ):
+        assert forbidden not in v2_html, (
+            f"anthroforge_3d_pro_v2.html must not embed inline {forbidden}"
+        )
+
+    for forbidden in (
+        "AF_VOCABULARY",
+        "function decodeShareCode",
+        "BASE_BODY_PROFILES",
+        "function initBabylon(",
+        "function rebuildAvatarGeometry(",
+        "function createOrganicLoftMesh(",
+    ):
+        assert forbidden not in miniapp_html, (
+            f"telegram-miniapp/index.html must not embed inline {forbidden}"
+        )
+
+
+def test_js_sharecode_and_record_suite():
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node runtime not installed")
+    res = subprocess.run(
+        [node, str(ROOT / "tests" / "test_sharecode_js.mjs")],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, f"stdout:\n{res.stdout}\nstderr:\n{res.stderr}"

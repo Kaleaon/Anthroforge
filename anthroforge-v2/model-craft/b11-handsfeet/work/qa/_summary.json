@@ -1,18 +1,27 @@
 [
  {
   "file": "paw_foot_digi_r.glb",
-  "path": "/home/hatch/workspace/anthroforge-v2/model-craft/b11-handsfeet/parts/paw_foot_digi_r.glb",
-  "size_bytes": 67936,
+  "path": "/app/Anthroforge/anthroforge-v2/model-craft/b11-handsfeet/parts/paw_foot_digi_r.glb",
+  "role": "part",
+  "size_bytes": 67880,
   "parses": true,
   "error": null,
-  "generator": "Khronos glTF Blender I/O v5.2.41",
+  "generator": "Khronos glTF Blender I/O v4.0.44",
   "extensions_used": [],
   "meshes": 3,
+  "mesh_instances": 3,
   "primitives": 3,
   "vertices": 1092,
   "triangles": 2108,
   "degenerate_triangles": 0,
+  "degenerate_triangle_ratio": 0.0,
   "nan_vertices": 0,
+  "components": 19,
+  "closed_components": 19,
+  "negative_volume_components": 0,
+  "signed_volume_m3": 0.000322,
+  "winding_conflicts": 0,
+  "inverted_normal_fraction": 0.0237,
   "morph_targets_total": 0,
   "morph_targets_max_per_primitive": 0,
   "bbox_min": [
@@ -31,6 +40,8 @@
    0.1481
   ],
   "max_extent_m": 0.2655,
+  "up_axis": "Y",
+  "upright_y": true,
   "scale_flag": null,
   "textures": {
    "total": 0,
@@ -47,7 +58,6 @@
    "joint_names": [
     "Ankle_R",
     "Metatarsus_R",
-    "Dewclaw_R",
     "Toe2_1_R",
     "Toe2_2_R",
     "Toe3_1_R",
@@ -55,7 +65,8 @@
     "Toe4_1_R",
     "Toe4_2_R",
     "Toe5_1_R",
-    "Toe5_2_R"
+    "Toe5_2_R",
+    "Dewclaw_R"
    ],
    "has_inverse_bind_matrices": true,
    "contract_matched": 1,
@@ -98,7 +109,6 @@
    ],
    "contract_extra": [
     "Metatarsus_R",
-    "Dewclaw_R",
     "Toe2_1_R",
     "Toe2_2_R",
     "Toe3_1_R",
@@ -106,8 +116,10 @@
     "Toe4_1_R",
     "Toe4_2_R",
     "Toe5_1_R",
-    "Toe5_2_R"
+    "Toe5_2_R",
+    "Dewclaw_R"
    ],
+   "part_recognized_joints": 11,
    "contract_full_match": false
   },
   "primitives_with_joints": 3,
@@ -115,27 +127,37 @@
   "status": {
    "parse": "ok",
    "skin": "ok",
-   "contract": "fail",
+   "contract": "ok",
    "morphs": "warn",
    "textures": "ok",
    "geometry": "ok",
+   "winding": "warn",
    "scale": "ok"
   }
  },
  {
   "file": "paw_hand_r.glb",
-  "path": "/home/hatch/workspace/anthroforge-v2/model-craft/b11-handsfeet/parts/paw_hand_r.glb",
-  "size_bytes": 78892,
+  "path": "/app/Anthroforge/anthroforge-v2/model-craft/b11-handsfeet/parts/paw_hand_r.glb",
+  "role": "part",
+  "size_bytes": 78832,
   "parses": true,
   "error": null,
-  "generator": "Khronos glTF Blender I/O v5.2.41",
+  "generator": "Khronos glTF Blender I/O v4.0.44",
   "extensions_used": [],
   "meshes": 3,
+  "mesh_instances": 3,
   "primitives": 3,
   "vertices": 1270,
   "triangles": 2456,
   "degenerate_triangles": 0,
+  "degenerate_triangle_ratio": 0.0,
   "nan_vertices": 0,
+  "components": 21,
+  "closed_components": 21,
+  "negative_volume_components": 0,
+  "signed_volume_m3": 0.000311,
+  "winding_conflicts": 0,
+  "inverted_normal_fraction": 0.0175,
   "morph_targets_total": 0,
   "morph_targets_max_per_primitive": 0,
   "bbox_min": [
@@ -154,6 +176,8 @@
    0.2054
   ],
   "max_extent_m": 0.2054,
+  "up_axis": "Z",
+  "upright_y": false,
   "scale_flag": null,
   "textures": {
    "total": 0,
@@ -175,12 +199,12 @@
     "Middle1_R",
     "Middle2_R",
     "Middle3_R",
-    "Pinky1_R",
-    "Pinky2_R",
-    "Pinky3_R",
     "Ring1_R",
     "Ring2_R",
     "Ring3_R",
+    "Pinky1_R",
+    "Pinky2_R",
+    "Pinky3_R",
     "Thumb1_R",
     "Thumb2_R",
     "Thumb3_R"
@@ -231,16 +255,17 @@
     "Middle1_R",
     "Middle2_R",
     "Middle3_R",
-    "Pinky1_R",
-    "Pinky2_R",
-    "Pinky3_R",
     "Ring1_R",
     "Ring2_R",
     "Ring3_R",
+    "Pinky1_R",
+    "Pinky2_R",
+    "Pinky3_R",
     "Thumb1_R",
     "Thumb2_R",
     "Thumb3_R"
    ],
+   "part_recognized_joints": 16,
    "contract_full_match": false
   },
   "primitives_with_joints": 3,
@@ -248,10 +273,11 @@
   "status": {
    "parse": "ok",
    "skin": "ok",
-   "contract": "fail",
+   "contract": "ok",
    "morphs": "warn",
    "textures": "ok",
    "geometry": "ok",
+   "winding": "warn",
    "scale": "ok"
   }
  }

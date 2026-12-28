@@ -6,11 +6,18 @@ process: the single-process run was OOM-killed during stage D on this
 6 GB VM, so the pipeline is split. Landmarks ride in scene custom
 properties written by stage 1.
 """
-import json, math, random
+import json, math, random, sys
 from pathlib import Path
 import numpy as np
 import bpy
-from mathutils import Vector
+
+_HERE = str(Path(__file__).resolve().parent)
+_V2 = str(Path(__file__).resolve().parents[3])
+for _p in (_HERE, _V2):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+from sen_cards_common import build_cards  # noqa: E402
+from v2_common.blender_scene import point_camera  # noqa: E402
 
 SEN = Path.home() / "workspace/anthroforge-v2/characters/sen"
 bpy.ops.wm.open_mainfile(filepath=str(SEN / "sen_build.blend"))
@@ -36,7 +43,6 @@ bm2.free()
 vg = cur.vertex_groups.new(name="all")
 vg.add(list(range(len(cur.data.vertices))), 1.0, "REPLACE")
 mat_clear = bpy.data.materials.new("Clear")
-mat_clear.use_nodes = True
 mat_clear.node_tree.nodes.remove(
     mat_clear.node_tree.nodes["Principled BSDF"])
 tr = mat_clear.node_tree.nodes.new("ShaderNodeBsdfTransparent")
@@ -116,80 +122,19 @@ TINTS = {"ruff": (0.30, 0.19, 0.10), "back": (0.36, 0.23, 0.12),
          "crescent": (0.92, 0.85, 0.68)}
 
 
-def build_cards(chosen, path):
-    verts, cols, uvs, faces, idx = [], [], [], [], [0]
-
-    def add_card(pts, region):
-        # resample to 5 points along the curve
-        seg = np.linalg.norm(np.diff(pts, axis=0), axis=1)
-        s = np.concatenate([[0], np.cumsum(seg)])
-        if s[-1] < 1e-6:
-            return
-        q = np.array([np.interp(u, s, pts[:, k]) for k in range(3)]).T \
-            if False else np.stack(
-                [np.interp(np.linspace(0, s[-1], 5), s, pts[:, k])
-                 for k in range(3)], axis=1)
-        w0 = WIDTHS[region]
-        side = np.array([1.0, 0.0, 0.0])
-        tw = rng.uniform(-0.6, 0.6)
-        base = idx[0]
-        for i, p in enumerate(q):
-            t = i / 4.0
-            wdt = w0 * (1.0 - 0.85 * t)
-            off = side * (wdt / 2) * math.cos(tw * t)
-            offz = side * (wdt / 2) * math.sin(tw * t)
-            for sgn in (-1, 1):
-                verts.append(tuple(p + sgn * off +
-                                   np.array([0, 0, sgn * offz[0]])))
-                cols.append(TINTS[region])
-                uvs.append((0.0 if sgn < 0 else 1.0, 1.0 - t))
-            if i:
-                a = base + 2 * (i - 1)
-                faces.append((a, a + 1, a + 3, a + 2))
-        idx[0] += 10
-
-    for pts, region in chosen:
-        add_card(pts, region)
-    me = bpy.data.meshes.new("Cards")
-    me.from_pydata(verts, [], [tuple(f) for f in faces])
-    me.update()
-    colattr = me.color_attributes.new(name="tint", type="FLOAT_COLOR",
-                                      domain="POINT")
-    for i, c in enumerate(cols):
-        colattr.data[i].color = (*c, 1.0)
-    uv = me.uv_layers.new(name="UVMap")
-    for loop in me.loops:
-        uv.data[loop.index].uv = uvs[loop.vertex_index]
-    ob = bpy.data.objects.new("FurCards", me)
-    bpy.context.scene.collection.objects.link(ob)
-    m = bpy.data.materials.new("CardMat")
-    m.use_nodes = True
-    nt = m.node_tree
-    bsdf = nt.nodes["Principled BSDF"]
-    tex = nt.nodes.new("ShaderNodeTexImage")
-    tex.image = bpy.data.images.load(str(SEN / "fur_card_texture_sen.png"))
-    vc = nt.nodes.new("ShaderNodeVertexColor")
-    vc.layer_name = "tint"
-    nt.links.new(vc.outputs["Color"], bsdf.inputs["Base Color"])
-    nt.links.new(tex.outputs["Alpha"], bsdf.inputs["Alpha"])
-    bsdf.inputs["Roughness"].default_value = 0.9
-    m.surface_render_method = "DITHERED"
-    me.materials.append(m)
-    bpy.ops.object.select_all(action="DESELECT")
-    ob.select_set(True)
-    bpy.ops.export_scene.gltf(filepath=str(path), export_format="GLB",
-                              use_selection=True)
-    bpy.data.objects.remove(ob, do_unlink=True)
-    return len(chosen)
-
-
 order = rng.permutation(len(strands))
 pool = [strands[i] for i in order]
 card_counts = {}
 for lod, total in ((0, 1700), (1, 680), (2, 255)):
     chosen = pool[:total]
     card_counts[f"lod{lod}"] = build_cards(
-        chosen, SEN / f"fur_cards_sen_lod{lod}.glb")
+        chosen,
+        SEN / f"fur_cards_sen_lod{lod}.glb",
+        widths=WIDTHS,
+        tints=TINTS,
+        texture_path=SEN / "fur_card_texture_sen.png",
+        rng=rng,
+    )
     print(f"LOD{lod}: {card_counts[f'lod{lod}']} cards")
 (WORK / "card_counts.json").write_text(json.dumps(card_counts, indent=1))
 
@@ -202,7 +147,6 @@ scene.render.film_transparent = False
 world = bpy.data.worlds.new("W") if not bpy.data.worlds \
     else bpy.data.worlds[0]
 scene.world = world
-world.use_nodes = True
 world.node_tree.nodes["Background"].inputs[0].default_value = \
     (0.12, 0.12, 0.13, 1)
 cam_d2 = bpy.data.cameras.new("Cam")
@@ -210,14 +154,6 @@ cam = bpy.data.objects.new("Cam", cam_d2)
 scene.collection.objects.link(cam)
 scene.camera = cam
 centre = np.array([neck_axis[0], neck_axis[1], 0.0])
-
-
-def point_cam(loc, target):
-    cam.location = loc
-    d = np.array(target) - np.array(loc)
-    cam.rotation_euler = (
-        math.atan2(d[2], math.hypot(d[0], d[1])) + math.pi / 2,
-        0, math.atan2(d[1], d[0]) - math.pi / 2)
 
 
 side = np.array([-fdir[1], fdir[0], 0.0])
@@ -229,14 +165,14 @@ views = {
                           + np.array([0, 0, 1.06])),
 }
 for tag, loc in views.items():
-    point_cam(loc, tgt)
+    point_camera(cam, loc, tgt)
     scene.render.filepath = str(REND / f"sen_{tag}.png")
     bpy.ops.render.render(write_still=True)
     print("rendered", tag)
 # head close-up
 head_c = (np.array([neck_axis[0], neck_axis[1], cut_z]) +
           fdir * 0.10 + np.array([0, 0, 0.13]))
-point_cam(tuple(head_c + fdir * 0.62 + side * 0.18 +
+point_camera(cam, tuple(head_c + fdir * 0.62 + side * 0.18 +
                 np.array([0, 0, 0.10])), tuple(head_c))
 scene.render.filepath = str(REND / "sen_head_closeup.png")
 bpy.ops.render.render(write_still=True)

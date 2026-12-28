@@ -14,9 +14,15 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).parent))
 from kaleaon_io import world_co
 
-CHAR = Path("/home/hatch/workspace/anthroforge-v2/characters/kaleaon-head")
+CHAR = Path(__file__).resolve().parent.parent
 bpy.ops.wm.open_mainfile(filepath=str(CHAR / "work" / "stage7.blend"))
+for _o in bpy.data.objects:
+    if _o.type == "MESH":
+        _o.rotation_mode = "XYZ"
 objs = {o.name: o for o in bpy.data.objects if o.type == "MESH"}
+for _vg in list(objs["Tongue"].vertex_groups):
+    if not _vg.name.startswith("Tongue"):
+        objs["Tongue"].vertex_groups.remove(_vg)
 HINGE = np.array([0.0, -0.2167, -0.1249])
 
 rep = {}
@@ -27,7 +33,6 @@ for name in ("Tongue", "SkullMandible"):
     W0, _ = world_co(o)
     sum0 = W0.sum(axis=0)
     bb0 = (W0.min(axis=0), W0.max(axis=0))
-    o.matrix_world = bpy.context.scene.cursor.matrix if False else o.matrix_world
     import mathutils
     o.matrix_world = mathutils.Matrix.Translation(
         mathutils.Vector(HINGE)) @ mathutils.Matrix.Identity(4)
@@ -80,13 +85,21 @@ rep["object_counts"] = {n: (len(o.data.vertices), len(o.data.polygons))
 # --- export ---------------------------------------------------------
 REF = ["Skull", "SkullMandible", "Muscles"]
 final = [o for n, o in objs.items() if n not in REF]
+for _o in objs.values():
+    if _o.data.has_custom_normals:
+        bpy.context.view_layer.objects.active = _o
+        bpy.ops.mesh.customdata_custom_splitnormals_clear()
+    if len(_o.data.polygons):
+        _o.data.polygons.foreach_set("use_smooth", [True] * len(_o.data.polygons))
+    _o.data.update()
 bpy.ops.object.select_all(action="DESELECT")
 for o in final:
     o.select_set(True)
 bpy.context.view_layer.objects.active = final[0]
 bpy.ops.export_scene.gltf(
     filepath=str(CHAR / "kaleaon_head.glb"), export_format="GLB",
-    use_selection=True, export_apply=True, export_yup=True)
+    use_selection=True, export_apply=True, export_yup=True,
+    export_normals=True)
 for o in final:
     o.select_set(False)
 bpy.ops.wm.save_as_mainfile(filepath=str(CHAR / "kaleaon_head.blend"))

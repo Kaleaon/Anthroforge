@@ -71,3 +71,84 @@ def test_part_entry_missing_slot_rejected():
     with pytest.raises(SchemaError, match=r"parts\[0\]\.slot"):
         Character.from_dict({"format": "anthroforge.character", "version": 1,
                              "parts": [{"part": "teeth_arcade_universal"}]})
+
+
+def test_character_validate_checks_anatomy_parts_on_all_sockets(tmp_path):
+    from pathlib import Path
+    from core.anatomy import AnatomyLibrary
+    from core.build import Library, build_character, evaluate_character
+    from core.errors import ValidationError
+
+    app_root = Path(__file__).resolve().parent.parent
+    lib = Library.load(app_root / "library")
+
+    # Unknown non-genital part fails Character.validate, evaluate_character, and build_character
+    char = sample_character()
+    report = char.validate(lib.sliders, anatomy_library=lib.anatomy)
+    assert report.ok is False
+    assert any("teeth_arcade_universal" in err for err in report.errors)
+
+    eval_report, _ = evaluate_character(char, lib)
+    assert eval_report.ok is False
+    assert any("teeth_arcade_universal" in err for err in eval_report.errors)
+
+    with pytest.raises(ValidationError, match="teeth_arcade_universal"):
+        build_character(char, lib, out_path=tmp_path / "blocked.glb", run_qa=False)
+
+    # Providing a valid manifest for the non-genital socket makes validation pass
+    valid_manifest = {
+        "format": "anthroforge.part",
+        "version": 1,
+        "id": "teeth_arcade_universal",
+        "kind": "anatomy",
+        "sockets": ["teeth.arcade"],
+        "meshes": {"lod0": "teeth.glb"},
+        "skin": {"mode": "rigid", "bones": ["Head"]},
+        "plan_fit": {
+            "plans": ["plan.biped"],
+            "socket_by_plan": {"plan.biped": "teeth.arcade"},
+        },
+    }
+    anatomy_lib = AnatomyLibrary({"teeth_arcade_universal": valid_manifest})
+    ok_report = char.validate(lib.sliders, anatomy_library=anatomy_lib)
+    assert ok_report.ok is True
+    assert ok_report.errors == []
+
+
+def test_all_15_canonical_presets_pass_evaluate_character():
+    from pathlib import Path
+    from core.build import Library, evaluate_character
+
+    app_root = Path(__file__).resolve().parent.parent
+    lib = Library.load(app_root / "library")
+    presets = sorted((app_root / "library" / "presets").glob("*.afchar.json"))
+    assert len(presets) == 15
+    for path in presets:
+        char = Character.load(path)
+        report, _ = evaluate_character(char, lib)
+        assert report.ok is True, f"{path.name}: {report.errors}"
+
+
+def test_save_is_atomic_and_preserves_prior_file_on_interrupted_write(tmp_path, monkeypatch):
+    import os
+
+    target = tmp_path / "hero.afchar.json"
+    original = sample_character()
+    original.save(target)
+    original_bytes = target.read_bytes()
+
+    updated = sample_character()
+    updated.name = "Modified Orc"
+    updated.sliders["body.belly.protrusion"] = 0.95
+
+    def fail_replace(src, dst):
+        raise OSError("simulated power loss during os.replace")
+
+    monkeypatch.setattr(os, "replace", fail_replace)
+    with pytest.raises(OSError, match="simulated power loss"):
+        updated.save(target)
+
+    # Prior file is byte-for-byte intact and no leftover .tmp files remain.
+    assert target.read_bytes() == original_bytes
+    assert Character.load(target).name == "Test Orc"
+    assert list(tmp_path.glob("*.tmp")) == []

@@ -1,30 +1,20 @@
-import json, struct
+import sys as _sys
+from pathlib import Path as _Path
 import numpy as np
 
+_QA_DIR = _Path(__file__).resolve().parents[3] / "qa-gauntlet"
+if str(_QA_DIR) not in _sys.path:
+    _sys.path.insert(0, str(_QA_DIR))
+from validate_glb import parse_glb as _parse_glb, read_accessor as _read_accessor  # noqa: E402
+
+
 def load_glb(path):
-    data = open(path, "rb").read()
-    assert data[:4] == b"glTF"
-    jlen = struct.unpack("<I", data[12:16])[0]
-    gltf = json.loads(data[20:20+jlen])
-    c1 = 20 + jlen
-    blen = struct.unpack("<I", data[c1:c1+4])[0]
-    bin_chunk = data[c1+8:c1+8+blen]
-    return gltf, bin_chunk
+    return _parse_glb(path)
+
 
 def acc_data(gltf, bin_chunk, i):
-    a = gltf["accessors"][i]; bv = gltf["bufferViews"][a["bufferView"]]
-    ncomp = {"SCALAR":1,"VEC2":2,"VEC3":3,"VEC4":4}[a["type"]]
-    dt = {5126: np.float32, 5123: np.uint16, 5125: np.uint32}[a["componentType"]]
-    stride = bv.get("byteStride")
-    start = bv.get("byteOffset", 0) + a.get("byteOffset", 0)
-    if stride and stride != ncomp * np.dtype(dt).itemsize:
-        raw = np.frombuffer(bin_chunk, dtype=np.uint8, count=stride*a["count"], offset=start)
-        raw = raw.reshape(a["count"], stride)[:, :ncomp*np.dtype(dt).itemsize]
-        arr = raw.copy().view(dt).reshape(a["count"], ncomp)
-    else:
-        arr = np.frombuffer(bin_chunk, dtype=dt, count=a["count"]*ncomp, offset=start)
-        arr = arr.reshape(a["count"], ncomp) if ncomp > 1 else arr
-    return arr.reshape(-1) if ncomp == 1 else arr
+    arr = _read_accessor(gltf, bin_chunk, i)
+    return arr.reshape(-1) if gltf["accessors"][i]["type"] == "SCALAR" else arr
 
 def meshes(gltf, bin_chunk):
     out = {}

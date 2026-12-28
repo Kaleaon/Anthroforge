@@ -56,11 +56,14 @@ line with a real loop cage, per FACE_CRAFT.md §1.4/§6.4 (F-M7):
   `CommissureR` (11 tissue / 12 jaw each).
 
 Resulting meshes: TissueHead 4,099 v / 4,152 f; Jaw 2,348 v / 2,274 f.
-**Both objects: 0 nonmanifold edges, 0 inconsistent windings.** Boundary
-chains — tissue [170, 32, 32] (main + two ear holes, as v4's [130, 32, 32] plus
-the cage rim), jaw [192, 92] (main + inner loop, v4 [154, 92]); every boundary
-vertex degree 2. GLB gauntlet: 21 meshes, 44,161 v / 22,050 t, 0 degenerate,
-0 NaN, extent 1.0977 m (v4: 41,389 v / 20,792 t, same extent).
+**Both objects: 0 nonmanifold edges, 0 inconsistent windings, 0 welded exterior
+folds (< 0.01 dot) across 10,876 TissueHead edges (min dot 0.1406) and 5,520
+Jaw edges (min dot 0.1617).** Boundary chains — tissue [170, 32, 32] (main +
+two ear holes, as v4's [130, 32, 32] plus the cage rim), jaw [192, 92] (main +
+inner loop, v4 [154, 92]); every boundary vertex degree 2. GLB gauntlet: 21
+meshes, 12,227 v (11,575 welded, 1.06x bloat) / 22,050 t, 0 degenerate, 0 NaN,
+0 welded exterior folds, extent 1.0977 m (v4: 41,389 flat-split v / 20,792 t,
+same extent).
 
 ### Commissure placement — flagged deviation from F-M8
 
@@ -86,7 +89,7 @@ Interorbital held at 0.1122 by design (Joe's ruling still open — not changed).
 |---|---|---|---|---|---|---|
 | ZB | 0.58 | 0.5466 | −5.8% | 0.5466 | −5.8% | ✓ |
 | CraniumWidth | 0.36 | 0.478 | +32.8% | 0.478 | +32.8% | ✓ |
-| MuzzleWidth (surface-true) | 0.17 | 0.2412 | +41.9% | 0.2412 | +41.9% | ✓ |
+| MuzzleWidth (surface-true) | 0.17 | 0.2412 | +41.9% | 0.2409 | +41.7% | ✓ |
 | MuzzleDepth | 0.20 | 0.231 | +15.5% | 0.231 | +15.5% | ✓ |
 | SkullHeight | 0.31 | 0.3168 | +2.2% | 0.3168 | +2.2% | ✓ |
 | MuzzleFrac | 0.33 | 0.3435 | +4.1% | 0.3435 | +4.1% | ✓ |
@@ -105,8 +108,8 @@ sat inside the deleted band; the cage's walked surface there sits a hair
 inside the old extreme). It remains inside the ±6% band. Not chased — moving
 geometry to satisfy a ruler artefact is how v4 got its MuzzleWidth scare.
 
-Surface metrics (measure_v4's method): cheek facet 9.08° → 11.58°, vertex-
-normal step 11.33° → 14.57° — the metric's cheek window now includes the cage
+Surface metrics (measure_v4's method): cheek facet 9.08° → 11.23°, vertex-
+normal step 11.33° → 13.77° — the metric's cheek window now includes the cage
 band and bridge (denser, folded margin rows), so the rise is the cage being
 measured, not the cheek getting worse. Seam roughness **improved**
 0.0259 → 0.0160 (the shared boundary now runs along the resampled rim;
@@ -180,6 +183,6 @@ hitting TissueHead identically on v4 and v5.
    carries 4 faces (interior to both objects' patches by construction). Each
    delivered object is individually manifold — this only matters if a future
    tool re-merges the shells naively.
-7. Cheek facet / normal-step metrics rose (11.58° / 14.57°) because the
+7. Cheek facet / normal-step metrics rose (11.23° / 13.77°) because the
    metric window now contains the cage — if a future gate wants a pure-cheek
    number, the window needs a cage exclusion.

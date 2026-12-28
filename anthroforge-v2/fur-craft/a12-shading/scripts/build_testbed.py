@@ -148,12 +148,13 @@ def tex_nodes(nt, principled):
     tex.image.colorspace_settings.name = "sRGB"
     vc = nt.nodes.new("ShaderNodeVertexColor")
     vc.layer_name = "Col"
-    mix = nt.nodes.new("ShaderNodeMixRGB")
+    mix = nt.nodes.new("ShaderNodeMix")
+    mix.data_type = "RGBA"
     mix.blend_type = "MULTIPLY"
-    mix.inputs[0].default_value = 1.0
-    nt.links.new(tex.outputs["Color"], mix.inputs[1])
-    nt.links.new(vc.outputs["Color"], mix.inputs[2])
-    nt.links.new(mix.outputs["Color"], principled.inputs["Base Color"])
+    mix.inputs["Factor"].default_value = 1.0
+    nt.links.new(tex.outputs["Color"], mix.inputs[6])
+    nt.links.new(vc.outputs["Color"], mix.inputs[7])
+    nt.links.new(mix.outputs[2], principled.inputs["Base Color"])
     nt.links.new(tex.outputs["Alpha"], principled.inputs["Alpha"])
     return tex
 
@@ -167,7 +168,6 @@ def base_principled(nt):
 
 def new_mat(name):
     m = bpy.data.materials.new(name)
-    m.use_nodes = True
     m.surface_render_method = "DITHERED"   # Eevee hashed-alpha equivalent
     return m
 
@@ -213,17 +213,18 @@ def mat_aniso_rim():
     # underlying shading and only adds halo energy.
     tintn = nt.nodes.new("ShaderNodeRGB")
     tintn.outputs[0].default_value = GUARD_TINT
-    scal = nt.nodes.new("ShaderNodeMixRGB")
+    scal = nt.nodes.new("ShaderNodeMix")
+    scal.data_type = "RGBA"
     scal.blend_type = "MULTIPLY"
-    scal.inputs[0].default_value = 1.0
+    scal.inputs["Factor"].default_value = 1.0
     em = nt.nodes.new("ShaderNodeEmission")
     em.inputs["Strength"].default_value = 0.35
     add = nt.nodes.new("ShaderNodeAddShader")
     out = nt.nodes["Material Output"]
     nt.links.new(fres.outputs["Fac"], ramp.inputs["Fac"])
-    nt.links.new(ramp.outputs["Color"], scal.inputs[1])
-    nt.links.new(tintn.outputs["Color"], scal.inputs[2])
-    nt.links.new(scal.outputs["Color"], em.inputs["Color"])
+    nt.links.new(ramp.outputs["Color"], scal.inputs[6])
+    nt.links.new(tintn.outputs["Color"], scal.inputs[7])
+    nt.links.new(scal.outputs[2], em.inputs["Color"])
     nt.links.new(bsdf.outputs["BSDF"], add.inputs[0])
     nt.links.new(em.outputs["Emission"], add.inputs[1])
     nt.links.new(add.outputs["Shader"], out.inputs["Surface"])
@@ -251,7 +252,6 @@ def setup_world_lights():
     sc.cycles.adaptive_threshold = 0.02
     w = bpy.data.worlds.new("Studio")
     sc.world = w
-    w.use_nodes = True
     bg = w.node_tree.nodes["Background"]
     bg.inputs[0].default_value = (0.03, 0.03, 0.04, 1)
     bg.inputs[1].default_value = 0.25

@@ -1,0 +1,534 @@
+{
+  "format": "anthroforge.materials",
+  "version": 1,
+  "format_version": 1,
+  "created": "2026-11-12",
+  "provenance": {
+    "sources": [
+      "anthroforge-v2/materials-lab/MATERIALS.md",
+      "anthroforge-v2/materials-lab/materials.json",
+      "anthroforge-v2/fur-craft/a12-shading/FUR_SHADING.md section 6",
+      "anthroforge-v2/fur-craft/a14-shortfur/SHORT_FUR.md"
+    ],
+    "note": "Promoted canonical starter PBR material library (8 calibrated organic starter slots plus fur_card and skin_furred_base glTF anisotropy/sheen amendments)."
+  },
+  "conventions": {
+    "base_color": "sRGB hex, authoring space. Ranges are low/high across individuals & species; 'default' is the swatch-render value. Engines convert to linear on import.",
+    "coat": "Clearcoat-equivalent (Principled Coat Weight / KHR_materials_clearcoat). Represents a literal surface film: saliva, tear film, moisture.",
+    "gltf_export": "Core PBR (base/rough) always; sheen -> KHR_materials_sheen; coat -> KHR_materials_clearcoat; anisotropy -> KHR_materials_anisotropy (requires vertex TANGENT or normal map); transmission -> KHR_materials_transmission; ior -> KHR_materials_ior.",
+    "ior": "Physical index of refraction where one is established; else 1.45 (generic organic solid).",
+    "layers": "A material may be composite: 'layers' lists sub-records rendered as separate shells/meshes (eye is the composite record in v1).",
+    "metallic": "0 for every organic material in this set. No living tissue is metallic; do not raise it for wet looks — use coat/specular instead.",
+    "normal": "Either {source: 'texture', path} (OpenGL convention, *_nor_gl) or {source: 'procedural', recipe} — procedural entries name the offline generator implemented by the Studio PBR runtime.",
+    "roughness": "0..1 scalar, glTF metallic-roughness convention.",
+    "sheen": "weight 0..1 + roughness; Charlie retroreflective fuzz term (KHR_materials_sheen).",
+    "subsurface": "weight 0..1, radius_rgb = relative chromatic scattering profile, scale_mm = mean-free-path scale in millimetres."
+  },
+  "starter_avatar_slots": [
+    "skin_smooth",
+    "skin_furred_base",
+    "nose_leather",
+    "teeth_enamel",
+    "claw_keratin",
+    "eye",
+    "tongue_mouth",
+    "scar_tissue"
+  ],
+  "materials": [
+    {
+      "id": "skin_smooth",
+      "display_name": "Skin — Smooth (bare)",
+      "category": "skin",
+      "intended_parts": [
+        "muzzle skin",
+        "inner ear",
+        "paw pads surround",
+        "nose bridge (short-fur species)",
+        "eyelids",
+        "any bare-skin region"
+      ],
+      "pbr": {
+        "base_color": {
+          "srgb_default": "#a9745a",
+          "srgb_low": "#6e4630",
+          "srgb_high": "#dfae8d"
+        },
+        "metallic": 0.0,
+        "roughness": {
+          "default": 0.55,
+          "low": 0.45,
+          "high": 0.65
+        },
+        "ior": 1.4,
+        "specular_level": 0.5,
+        "subsurface": {
+          "weight": 0.35,
+          "scale_mm": 3.0,
+          "radius_rgb": [1.0, 0.42, 0.26]
+        },
+        "coat": {
+          "weight": 0.0,
+          "roughness": 0.4
+        },
+        "sheen": {
+          "weight": 0.0,
+          "roughness": 0.5
+        }
+      },
+      "normal": {
+        "source": "procedural",
+        "recipe": "fine pore stipple: voronoi/noise bump, feature size 0.1-0.3 mm, strength 0.15",
+        "strength": 0.15
+      },
+      "gltf_export": "Base/rough survive. SSS lost in plain viewers (acceptable: bare-skin areas are small); Blender/MPFB renders keep it.",
+      "textures_on_disk": []
+    },
+    {
+      "id": "skin_furred_base",
+      "display_name": "Skin — Furred Base (undercoat surface)",
+      "category": "skin",
+      "intended_parts": [
+        "all furred body regions — this is the surface the fur cards/shells sit on, and what shows between them"
+      ],
+      "pbr": {
+        "base_color": {
+          "srgb_default": "#6b4c33",
+          "srgb_low": "#3d2c20",
+          "srgb_high": "#a3805c"
+        },
+        "metallic": 0.0,
+        "roughness": {
+          "default": 0.88,
+          "low": 0.8,
+          "high": 0.95
+        },
+        "short_fur_pelt_roughness": {
+          "default": 0.58,
+          "low": 0.5,
+          "high": 0.65,
+          "note": "SHORT_FUR.md T3 directional pelt map band when rendering short coat without shell/card overstory."
+        },
+        "ior": 1.45,
+        "specular_level": 0.35,
+        "anisotropy": 0.3,
+        "anisotropy_rotation_rad": 1.5708,
+        "subsurface": {
+          "weight": 0.1,
+          "scale_mm": 2.0,
+          "radius_rgb": [1.0, 0.45, 0.3]
+        },
+        "coat": {
+          "weight": 0.0,
+          "roughness": 0.4
+        },
+        "sheen": {
+          "weight": 0.6,
+          "roughness": 0.55,
+          "color_factor_linear": [0.18, 0.14, 0.1],
+          "note": "Sheen colour is tinted toward the coat's guard-hair highlight colour, never pure white."
+        }
+      },
+      "normal": {
+        "source": "procedural",
+        "recipe": "directional short-fur pelt hair-stroke normal along local fur-flow V axis (SHORT_FUR.md T3, strength 0.40; undercoat floor 0.20)",
+        "strength": 0.4
+      },
+      "gltf": {
+        "KHR_materials_anisotropy": {
+          "anisotropyStrength": 0.3,
+          "anisotropyRotation": 1.5708,
+          "note": "Requires vertex tangents along fur flow direction (FUR_SHADING.md section 6.2)."
+        },
+        "KHR_materials_sheen": {
+          "sheenColorFactor": [0.18, 0.14, 0.1],
+          "sheenRoughnessFactor": 0.55
+        }
+      },
+      "gltf_export": "Base/rough/sheen/anisotropy survive via KHR_materials_sheen and KHR_materials_anisotropy with explicit flow tangents.",
+      "textures_on_disk": []
+    },
+    {
+      "id": "nose_leather",
+      "display_name": "Nose Leather",
+      "category": "keratin_surface",
+      "intended_parts": [
+        "nose leather / rhinarium",
+        "lip line (scaled-down variant)"
+      ],
+      "pbr": {
+        "base_color": {
+          "srgb_default": "#3a2a26",
+          "srgb_low": "#241c1a",
+          "srgb_high": "#6b4443"
+        },
+        "metallic": 0.0,
+        "roughness": {
+          "default": 0.32,
+          "low": 0.25,
+          "high": 0.42
+        },
+        "ior": 1.42,
+        "specular_level": 0.6,
+        "subsurface": {
+          "weight": 0.15,
+          "scale_mm": 1.5,
+          "radius_rgb": [1.0, 0.38, 0.3]
+        },
+        "coat": {
+          "weight": 0.25,
+          "roughness": 0.25,
+          "note": "The wet-nose film. Set coat weight 0 for a dry/asleep nose; 0.25 is the healthy awake default."
+        },
+        "sheen": {
+          "weight": 0.0,
+          "roughness": 0.5
+        }
+      },
+      "normal": {
+        "source": "procedural",
+        "recipe": "polygonal rhinarium crackle cell normal + roughness band 0.25-0.42, strength 0.60",
+        "strength": 0.6
+      },
+      "gltf_export": "Base/rough/normal survive fully; coat via KHR_materials_clearcoat.",
+      "textures_on_disk": []
+    },
+    {
+      "id": "teeth_enamel",
+      "display_name": "Teeth — Enamel & Crown",
+      "category": "hard_tissue",
+      "intended_parts": [
+        "all teeth in the universal arcade (uppers + lowers, canines/fangs, incisors, molars)"
+      ],
+      "pbr": {
+        "base_color": {
+          "srgb_default": "#e9e1cd",
+          "srgb_low": "#cdbb96",
+          "srgb_high": "#f6f1e2"
+        },
+        "metallic": 0.0,
+        "roughness": {
+          "default": 0.22,
+          "low": 0.15,
+          "high": 0.32
+        },
+        "ior": 1.63,
+        "specular_level": 0.5,
+        "subsurface": {
+          "weight": 0.5,
+          "scale_mm": 2.5,
+          "radius_rgb": [1.0, 0.72, 0.45]
+        },
+        "coat": {
+          "weight": 0.15,
+          "roughness": 0.15,
+          "note": "Saliva film in the mouth; set 0 for a dry skull/study render."
+        },
+        "sheen": {
+          "weight": 0.0,
+          "roughness": 0.5
+        }
+      },
+      "normal": {
+        "source": "procedural",
+        "recipe": "very fine vertical perikymata ripples on crowns only, strength 0.05",
+        "strength": 0.05
+      },
+      "gltf_export": "Base/rough/coat/ior survive via KHR_materials_clearcoat and KHR_materials_ior.",
+      "textures_on_disk": []
+    },
+    {
+      "id": "claw_keratin",
+      "display_name": "Claw / Keratin",
+      "category": "keratin_surface",
+      "intended_parts": [
+        "claws",
+        "horns",
+        "hoof walls",
+        "beak"
+      ],
+      "pbr": {
+        "base_color": {
+          "srgb_default": "#4a3f33",
+          "srgb_low": "#2e2920",
+          "srgb_high": "#c9b894"
+        },
+        "metallic": 0.0,
+        "roughness": {
+          "default": 0.45,
+          "low": 0.35,
+          "high": 0.55
+        },
+        "ior": 1.55,
+        "specular_level": 0.5,
+        "anisotropy": 0.45,
+        "anisotropy_rotation_rad": 1.5708,
+        "subsurface": {
+          "weight": 0.2,
+          "scale_mm": 1.8,
+          "radius_rgb": [1.0, 0.6, 0.38]
+        },
+        "coat": {
+          "weight": 0.0,
+          "roughness": 0.4
+        },
+        "sheen": {
+          "weight": 0.0,
+          "roughness": 0.5
+        }
+      },
+      "normal": {
+        "source": "procedural",
+        "recipe": "fine longitudinal growth streaks along the claw axis, strength 0.25",
+        "strength": 0.25
+      },
+      "gltf_export": "Base/rough survive; anisotropy via KHR_materials_anisotropy.",
+      "textures_on_disk": []
+    },
+    {
+      "id": "eye",
+      "display_name": "Eye — Cornea + Iris (composite)",
+      "category": "composite",
+      "intended_parts": [
+        "eyeballs L/R (iris_sclera_ball + outer cornea_shell)"
+      ],
+      "layers": [
+        {
+          "role": "iris_sclera_ball",
+          "pbr": {
+            "base_color": {
+              "srgb_default": "#d9a441",
+              "note": "TEXTURE-DRIVEN: equirectangular radial fibre iris + collarette + limbal ring + sclera (#ddd6c4)."
+            },
+            "metallic": 0.0,
+            "roughness": {
+              "default": 0.12,
+              "low": 0.08,
+              "high": 0.2
+            },
+            "ior": 1.4,
+            "subsurface": {
+              "weight": 0.25,
+              "scale_mm": 1.2,
+              "radius_rgb": [1.0, 0.5, 0.35]
+            },
+            "coat": {
+              "weight": 0.6,
+              "roughness": 0.08
+            }
+          }
+        },
+        {
+          "role": "cornea_shell",
+          "radius_multiplier": 1.045,
+          "pbr": {
+            "base_color": {
+              "srgb_default": "#ffffff"
+            },
+            "metallic": 0.0,
+            "roughness": {
+              "default": 0.04,
+              "low": 0.02,
+              "high": 0.08
+            },
+            "ior": 1.376,
+            "transmission": {
+              "weight": 1.0,
+              "thickness_mm": 0.6
+            },
+            "coat": {
+              "weight": 0.0,
+              "roughness": 0.1
+            }
+          }
+        }
+      ],
+      "normal": {
+        "source": "procedural",
+        "recipe": "iris radial fibre striations baked in equirectangular iris colour texture",
+        "strength": 0.0
+      },
+      "gltf_export": "Cornea transmission and IOR 1.376 via KHR_materials_transmission + KHR_materials_ior; iris ball exports radial iris texture.",
+      "textures_on_disk": []
+    },
+    {
+      "id": "tongue_mouth",
+      "display_name": "Tongue & Mouth Interior",
+      "category": "mucosa",
+      "intended_parts": [
+        "tongue",
+        "gums",
+        "mouth interior tunnel",
+        "inner lips"
+      ],
+      "pbr": {
+        "base_color": {
+          "srgb_default": "#b85c68",
+          "srgb_low": "#8e4250",
+          "srgb_high": "#dd939b"
+        },
+        "metallic": 0.0,
+        "roughness": {
+          "default": 0.2,
+          "low": 0.15,
+          "high": 0.28
+        },
+        "ior": 1.38,
+        "specular_level": 0.55,
+        "subsurface": {
+          "weight": 0.6,
+          "scale_mm": 3.5,
+          "radius_rgb": [1.0, 0.32, 0.24]
+        },
+        "coat": {
+          "weight": 0.45,
+          "roughness": 0.12,
+          "note": "Saliva film — never ship mouth interiors with coat 0."
+        },
+        "sheen": {
+          "weight": 0.0,
+          "roughness": 0.5
+        }
+      },
+      "normal": {
+        "source": "procedural",
+        "recipe": "papillae stipple: dense small bumps (filiform papillae), strength 0.3",
+        "strength": 0.3
+      },
+      "gltf_export": "Base/rough/coat survive via KHR_materials_clearcoat.",
+      "textures_on_disk": []
+    },
+    {
+      "id": "scar_tissue",
+      "display_name": "Scar Tissue",
+      "category": "skin_variant",
+      "intended_parts": [
+        "scar decals/patches over skin_smooth or skin_furred_base regions",
+        "old wound sites",
+        "brand/mark variants"
+      ],
+      "pbr": {
+        "base_color": {
+          "srgb_default": "#c39a83",
+          "rule": "DERIVED, not absolute: take host skin colour, raise lightness ~15%, cut saturation ~35%."
+        },
+        "metallic": 0.0,
+        "roughness": {
+          "default": 0.38,
+          "low": 0.3,
+          "high": 0.48
+        },
+        "ior": 1.42,
+        "specular_level": 0.5,
+        "subsurface": {
+          "weight": 0.15,
+          "scale_mm": 1.8,
+          "radius_rgb": [1.0, 0.45, 0.32]
+        },
+        "coat": {
+          "weight": 0.0,
+          "roughness": 0.4
+        },
+        "sheen": {
+          "weight": 0.15,
+          "roughness": 0.6
+        },
+        "displacement_mm": {
+          "default": 1.0,
+          "low": 0.5,
+          "high": 1.5
+        }
+      },
+      "normal": {
+        "source": "procedural",
+        "recipe": "aligned collagen fibre streaks along scar long axis, strength 0.35; no pores",
+        "strength": 0.35
+      },
+      "gltf_export": "Exports as calibrated PBR with KHR_materials_sheen.",
+      "textures_on_disk": []
+    },
+    {
+      "id": "fur_card",
+      "display_name": "Fur Card / Shell Coat (alpha-masked strand layer)",
+      "category": "fur",
+      "intended_parts": [
+        "hair cards across all furred zones",
+        "budgeted desktop cutout fur shells on ruff and tail"
+      ],
+      "pbr": {
+        "base_color": {
+          "srgb_default": "#7a5838",
+          "source": "texture_and_vertex_color",
+          "note": "albedo texture × linearized root-to-tip COLOR_0 gradient; melanin drives redness alongside lightness."
+        },
+        "metallic": 0.0,
+        "roughness": {
+          "default": 0.46,
+          "low": 0.32,
+          "high": 0.62,
+          "note": "Longitudinal roughness along the shaft."
+        },
+        "ior": 1.55,
+        "specular_level": 0.46,
+        "anisotropy": {
+          "default": 0.72,
+          "low": 0.55,
+          "high": 0.85,
+          "rotation_rad": 1.5708,
+          "note": "Strands run along +V, so rotation = pi/2 aligns anisotropic tangent with the hair shaft."
+        },
+        "coat": {
+          "weight": 0.0,
+          "roughness": 0.3,
+          "wet_override_weight": 0.35
+        },
+        "sheen": {
+          "weight": 0.35,
+          "roughness": 0.55,
+          "color_factor_linear": [0.18, 0.14, 0.1],
+          "color_rule": "DERIVED from tip colour: desaturate ~25%, scale to ~0.35 luminance. Never pure white."
+        },
+        "subsurface": {
+          "weight": 0.0,
+          "scale_mm": 0.0,
+          "radius_rgb": [1.0, 0.5, 0.3]
+        },
+        "alpha": {
+          "mode": "MASK",
+          "cutoff": 0.45,
+          "lod_dither": true,
+          "blend_tip_shells_desktop_only": false
+        },
+        "double_sided": false
+      },
+      "normal": {
+        "source": "procedural",
+        "recipe": "per-strand cylinder-arc tangent normal baked in fur cutout atlas, strength 0.85",
+        "strength": 0.85
+      },
+      "rim_accent": {
+        "default_enabled": false,
+        "mode": "additive_only",
+        "power": 3.5,
+        "strength_max": 0.25
+      },
+      "gltf": {
+        "alphaMode": "MASK",
+        "alphaCutoff": 0.45,
+        "doubleSided": false,
+        "KHR_materials_anisotropy": {
+          "anisotropyStrength": 0.72,
+          "anisotropyRotation": 1.5708
+        },
+        "KHR_materials_sheen": {
+          "sheenColorFactor": [0.18, 0.14, 0.1],
+          "sheenRoughnessFactor": 0.55
+        },
+        "KHR_materials_ior": {
+          "ior": 1.55
+        }
+      },
+      "gltf_export": "Exports alphaMode MASK (cutoff 0.45) + KHR_materials_anisotropy + KHR_materials_sheen + KHR_materials_ior with explicit vertex tangents.",
+      "textures_on_disk": []
+    }
+  ]
+}

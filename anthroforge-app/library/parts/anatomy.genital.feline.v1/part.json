@@ -1,0 +1,85 @@
+{
+  "format": "anthroforge.part",
+  "version": 1,
+  "id": "anatomy.genital.feline.v1",
+  "label": "Feline modular set",
+  "kind": "anatomy",
+  "adult_only": true,
+  "sockets": [
+    "pelvis.genital"
+  ],
+  "meshes": {
+    "lod0": "mesh.glb"
+  },
+  "skin": {
+    "mode": "own-weights",
+    "bones": [
+      "Pelvis",
+      "GenBase",
+      "GenScrot",
+      "Gen01",
+      "Gen02",
+      "Gen03",
+      "Gen04"
+    ]
+  },
+  "plan_fit": {
+    "plans": [
+      "plan.biped",
+      "plan.quadruped_feral",
+      "plan.quadruped_taur"
+    ],
+    "socket_by_plan": {
+      "plan.biped": "pelvis.genital",
+      "plan.quadruped_feral": "pelvis.genital",
+      "plan.quadruped_taur": "pelvis.genital"
+    },
+    "excluded_plans": []
+  },
+  "function": {
+    "genital": {
+      "morph_channels": [
+        "base_volume",
+        "curve",
+        "girth",
+        "length",
+        "lift",
+        "scrotal_volume"
+      ],
+      "motion": {
+        "chain": [
+          "GenBase",
+          "Gen01",
+          "Gen02",
+          "Gen03",
+          "Gen04"
+        ],
+        "collision_profile": "pelvis.genital.clearance.v1"
+      }
+    }
+  },
+  "provenance": {
+    "source_system": "species-mesh-lab",
+    "source_profile_id": "adult_feline_modular",
+    "source_axes": {
+      "x": "character right",
+      "y": "front",
+      "z": "up"
+    },
+    "canonical_axes": {
+      "x": "character left",
+      "y": "up",
+      "z": "front"
+    },
+    "bone_mapping": {
+      "Pelvis": "Pelvis",
+      "GenBase": "GenBase",
+      "GenSac": "GenScrot",
+      "Gen01_01": "Gen01",
+      "Gen01_02": "Gen02",
+      "Gen01_03": "Gen03",
+      "Gen01_04": "Gen04",
+      "Gen01_05": "Gen04"
+    }
+  }
+}

@@ -93,6 +93,22 @@ CARRIED_PREFIXES: dict[str, str] = {
     "driver.": "drivers",
 }
 
+# Procedural web UI equipment slots carried under identity.equipped
+# rather than canonical anatomy parts[].
+WEB_EQUIPPED_SLOTS: tuple[str, ...] = (
+    "head",
+    "ears",
+    "torso",
+    "armL",
+    "armR",
+    "legL",
+    "legR",
+    "wings",
+    "tail",
+    "pelvis",
+)
+_WEB_EQUIPPED_SLOT_SET = frozenset(WEB_EQUIPPED_SLOTS)
+
 _CANONICAL_TO_WEB: dict[str, tuple[str, float]] = {
     canonical: (web, 1.0 / scale)
     for web, (canonical, scale) in SLIDER_MAP.items()
@@ -109,13 +125,21 @@ def canonical_to_web_slider(canonical_id: str) -> tuple[str, float] | None:
     return _CANONICAL_TO_WEB.get(canonical_id)
 
 
-def translate_record(record: dict) -> tuple[dict, list[str]]:
+def translate_record(
+    record: dict,
+    *,
+    adult_content_enabled: bool = False,
+) -> tuple[dict, list[str]]:
     """Translate a web-vocabulary character record to canonical Core form.
 
     Takes the record as the web UIs build it (web slider ids, web base
     ids) and returns ``(canonical_record, warnings)``. The input is
     never mutated. A record that is already canonical passes through
     unchanged (and un-warned).
+
+    Adult ``sos.*`` sliders and ``identity.sos`` entries are omitted
+    unless ``adult_content_enabled=True`` so SFW records and share codes
+    never leak adult anatomy data.
     """
     warnings: list[str] = []
     out: dict[str, Any] = dict(record)
@@ -143,7 +167,10 @@ def translate_record(record: dict) -> tuple[dict, list[str]]:
         if sid in SLIDER_MAP:
             canonical_id, scale = SLIDER_MAP[sid]
             sliders_out[canonical_id] = float(value) * scale
-        elif sid.startswith(("morph.", "bodyslide.", "sos.", "driver.")):
+        elif sid.startswith("sos."):
+            if adult_content_enabled:
+                carried.setdefault("sos", {})[sid[len("sos."):]] = value
+        elif sid.startswith(("morph.", "bodyslide.", "driver.")):
             # Web-prefixed id the table does not map.
             placed = False
             for prefix, section in CARRIED_PREFIXES.items():
@@ -162,12 +189,36 @@ def translate_record(record: dict) -> tuple[dict, list[str]]:
             sliders_out[sid] = value
     out["sliders"] = sliders_out
 
+    # -- parts: move procedural web slots into identity.equipped ----------
+    raw_parts = record.get("parts")
+    carried_equipped: dict[str, str] = {}
+    if isinstance(raw_parts, list):
+        parts_out: list[Any] = []
+        for entry in raw_parts:
+            if (
+                isinstance(entry, dict)
+                and isinstance(entry.get("slot"), str)
+                and entry["slot"] in _WEB_EQUIPPED_SLOT_SET
+                and isinstance(entry.get("part"), str)
+                and entry["part"]
+            ):
+                carried_equipped[entry["slot"]] = entry["part"]
+            else:
+                parts_out.append(entry)
+        out["parts"] = parts_out
+
     # -- carried values live under identity (free-form, preserved) --------
     identity_out: dict = dict(identity_in)
+    if not adult_content_enabled:
+        identity_out.pop("sos", None)
     for section, values in carried.items():
         merged = dict(identity_out.get(section) or {})
         merged.update(values)
         identity_out[section] = merged
+    if carried_equipped:
+        merged_equipped = dict(identity_out.get("equipped") or {})
+        merged_equipped.update(carried_equipped)
+        identity_out["equipped"] = merged_equipped
     if unmapped:
         merged_unmapped = dict(identity_out.get("unmapped_sliders") or {})
         merged_unmapped.update(unmapped)

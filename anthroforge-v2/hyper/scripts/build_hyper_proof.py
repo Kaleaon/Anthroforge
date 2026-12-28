@@ -28,10 +28,10 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).parent))
-from hyper_common import (FP, HYPER, body_edges, crossings, face_dots,
+from hyper_common import (FP, HYPER, body_edges, crossings,
                           fold_stats, load_base, load_macro, load_target,
                           min_thigh_gap, quantise, dequantise,
-                          thigh_band, write_target)
+                          repair_quantised, thigh_band, write_target)
 
 GAP = 0.004            # 4 mm minimum surface gap across the midline
 MARGIN_FLOOR = 0.01
@@ -49,7 +49,7 @@ D1 = load_target(FP / "body.belly.protrusion_v5.1.target")
 D2n = 2.0 * D1
 print(f"naive 2x: raw folds {fold_stats(V, Fb, D2n)}, "
       f"macro folds {fold_stats(Vm, Fb, D2n)}, "
-      f"crossings {crossings(V, Fb, D2n)}, "
+      f"crossings {crossings(V, D2n)}, "
       f"min gap {min_thigh_gap(V, D2n)*1000:.2f} mm")
 
 
@@ -84,34 +84,22 @@ def contact_cap(delta, gap, margin_extra=0.0):
     return out, int(capped.sum())
 
 
-def fold_repair_q(q):
-    att = np.ones(len(V))
-    for rnd in range(1, 601):
-        cur = dequantise(q)
-        d_raw = face_dots(V, Fb, cur)
-        d_mac = face_dots(Vm, Fb, cur)
-        if d_raw.min() >= MARGIN_FLOOR and d_mac.min() >= MARGIN_FLOOR:
-            return q, rnd - 1, True
-        weak = np.where((d_raw < MARGIN_BAND) | (d_mac < MARGIN_BAND))[0]
-        badv = np.unique(Fb[weak].ravel())
-        nbr = np.unique(EDGES[np.isin(EDGES[:, 0], badv)
-                              | np.isin(EDGES[:, 1], badv)].ravel())
-        att[badv] *= 0.90
-        att[np.setdiff1d(nbr, badv)] *= 0.97
-        q = np.round(q * att[:, None], 3)
-        att = np.ones(len(V))
-    return q, 600, False
-
-
 q = quantise(D2n)
 solved = None
 for attempt in range(1, 9):
     cur = dequantise(q)
     cur, ncapped = contact_cap(cur, GAP, margin_extra=0.001 * attempt)
     q = quantise(cur)
-    q, rounds, ok = fold_repair_q(q)
+    q, rounds, ok = repair_quantised(
+        q,
+        (V, Vm),
+        Fb,
+        EDGES,
+        margin_floor=MARGIN_FLOOR,
+        margin_band=MARGIN_BAND,
+    )
     cur = dequantise(q)
-    cr = crossings(V, Fb, cur)
+    cr = crossings(V, cur)
     gap_mm = min_thigh_gap(V, cur) * 1000
     fr = fold_stats(V, Fb, cur)
     fm = fold_stats(Vm, Fb, cur)
@@ -152,7 +140,7 @@ for nm, d in states.items():
     qa[nm] = {
         "folds_raw": fold_stats(V, Fb, d),
         "folds_macro": fold_stats(Vm, Fb, d),
-        "crossings": crossings(V, Fb, d),
+        "crossings": crossings(V, d),
         "min_thigh_gap_mm": float(min_thigh_gap(V, d) * 1000)}
     print(f"state {nm}: {qa[nm]}")
 qa["full_file_matches_composition_max_mm"] = float(

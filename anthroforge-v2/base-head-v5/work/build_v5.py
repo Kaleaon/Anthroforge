@@ -20,13 +20,17 @@ Method:
 Run: blender -b --threads 2 --python build_v5.py
 """
 import bpy, json, math, os
+from pathlib import Path
 import numpy as np
 from mathutils import Vector
 from mathutils.bvhtree import BVHTree
+from mathutils.kdtree import KDTree
 
-V4 = "/home/hatch/workspace/anthroforge-v2/base-head-v4/neutral_base_head_v4.blend"
-OUT = "/home/hatch/workspace/anthroforge-v2/base-head-v5"
-WORK = OUT + "/work"
+_HERE = Path(__file__).resolve().parent
+_V2 = _HERE.parent.parent
+V4 = str(_V2 / "base-head-v4/neutral_base_head_v4.blend")
+OUT = str(_HERE.parent)
+WORK = str(_HERE)
 os.makedirs(WORK, exist_ok=True)
 os.makedirs(OUT + "/renders", exist_ok=True)
 LOG = {}
@@ -408,7 +412,7 @@ for s0 in sorted(hole_adj):
 def loop_lip_dist(lp):
     P = V[lp]
     return float(np.mean([np.min(np.linalg.norm(lip - p, axis=1)) for p in P]))
-loop_info = sorted(((loop_lip_dist(lp), len(lp)) for lp in loops))
+loop_info = sorted((loop_lip_dist(lp), len(lp)) for lp in loops)
 LOG["kept_mesh_boundary_loops"] = [(round(d, 4), n) for d, n in loop_info]
 hole_loop = min(loops, key=loop_lip_dist)
 LOG["hole_loop_len"] = len(hole_loop)
@@ -603,6 +607,201 @@ for f, _ in new_faces:
     if a < 1e-9: deg += 1
 LOG["new_faces_degenerate_area"] = deg
 
+# ---------------------------------------------------------------- unfold exterior creases on Vall
+# Symmetrically relax bridge staircase folds, eye-socket quad creases, and oral-floor
+# pocket creases on Vall BEFORE splitting so shared TissueHead/Jaw vertices remain
+# byte-identical and exact mesh/group topology (10,876 T / 5,520 J exterior edges) holds.
+_tis_cage_m = set().union(*[set(grid[nm]) for nm in ("tis_support", "tis_body", "edge", "tis_margin1", "tis_margin2")])
+_jaw_cage_m = set().union(*[set(grid[nm]) for nm in ("jaw_support", "jaw_body", "edge", "jaw_margin1", "jaw_margin2")])
+_edge_m = set(grid["edge"])
+_margin_m = set().union(*[set(grid[nm]) for nm in ("tis_margin1", "tis_margin2", "jaw_margin1", "jaw_margin2")])
+_cage_outer = (_tis_cage_m | _jaw_cage_m) - _edge_m - _margin_m
+
+_ext_edges = []
+_v_to_ext = defaultdict(set)
+_non_margin_adj = defaultdict(set)
+_bnd_protected = set()
+_used_by_owner = {"T": set(), "J": set()}
+for _owner_tag, _cset in (("T", _tis_cage_m), ("J", _jaw_cage_m)):
+    _obj_tris, _cf = [], []
+    _ef_poly = Counter()
+    for _f, _o in zip(all_faces, all_owner):
+        if _o != _owner_tag:
+            continue
+        _used_by_owner[_owner_tag].update(_f)
+        for _i in range(len(_f)):
+            _a, _b = _f[_i], _f[(_i + 1) % len(_f)]
+            _ef_poly[(min(_a, _b), max(_a, _b))] += 1
+            if _a not in _margin_m and _b not in _margin_m:
+                _non_margin_adj[_a].add(_b); _non_margin_adj[_b].add(_a)
+        for _k in range(1, len(_f) - 1):
+            _t = (_f[0], _f[_k], _f[_k + 1])
+            _obj_tris.append(_t)
+            _cf.append(all(_v in _cset for _v in _t))
+    for (_a, _b), _c in _ef_poly.items():
+        if _c != 2:
+            for _v in (_a, _b):
+                _p = Vall[_v]
+                if _p[2] > 0.02 or _p[1] < 0.06:
+                    _bnd_protected.add(_v)
+    _ef = defaultdict(list)
+    for _fi, _t in enumerate(_obj_tris):
+        for _a, _b in ((_t[0], _t[1]), (_t[1], _t[2]), (_t[2], _t[0])):
+            _ef[(min(_a, _b), max(_a, _b))].append(_fi)
+    for (_a, _b), _fs in _ef.items():
+        if len(_fs) == 2 and not (_cf[_fs[0]] or _cf[_fs[1]]):
+            _t0, _t1 = _obj_tris[_fs[0]], _obj_tris[_fs[1]]
+            _ei = len(_ext_edges)
+            _ext_edges.append((_owner_tag, _t0, _t1))
+            for _v in set(_t0) | set(_t1):
+                _v_to_ext[int(_v)].add(_ei)
+
+_pins = set(_edge_m) | set(_margin_m) | _bnd_protected
+for _utag in ("T", "J"):
+    _ulist = sorted(_used_by_owner[_utag])
+    _upts = Vall[_ulist]
+    for _ax in range(3):
+        _pins.add(_ulist[int(np.argmax(_upts[:, _ax]))])
+        _pins.add(_ulist[int(np.argmin(_upts[:, _ax]))])
+
+_all_used = sorted(_used_by_owner["T"] | _used_by_owner["J"])
+_kd = KDTree(len(_all_used))
+for _v in _all_used:
+    _kd.insert(Vall[_v], _v)
+_kd.balance()
+_mirror = {}
+for _v in _all_used:
+    _p = Vall[_v]
+    _loc, _mv, _d = _kd.find(Vector((-_p[0], _p[1], _p[2])))
+    if _d < 3e-3:
+        _mirror[_v] = _mv
+
+_target_dot = 0.14
+for _it in range(100):
+    _bad_v = set()
+    _worst = 1.0
+    for _, _t0, _t1 in _ext_edges:
+        _n0 = np.cross(Vall[_t0[1]] - Vall[_t0[0]], Vall[_t0[2]] - Vall[_t0[0]])
+        _n1 = np.cross(Vall[_t1[1]] - Vall[_t1[0]], Vall[_t1[2]] - Vall[_t1[0]])
+        _l0 = float(np.linalg.norm(_n0)); _l1 = float(np.linalg.norm(_n1))
+        _d = -1.0 if (_l0 <= 1e-11 or _l1 <= 1e-11) else float((_n0 @ _n1) / (_l0 * _l1))
+        if _d < _worst:
+            _worst = _d
+        if _d < _target_dot:
+            _bad_v.update(_t0); _bad_v.update(_t1)
+    if _worst >= _target_dot:
+        break
+    _act = set(_bad_v)
+    for _v in list(_bad_v):
+        _act.update(_non_margin_adj[_v])
+    _act -= _pins
+    for _v in list(_act):
+        if _v in _mirror and _mirror[_v] not in _pins:
+            _act.add(_mirror[_v])
+    _nxt = Vall.copy()
+    for _v in _act:
+        _ns = list(_non_margin_adj[_v])
+        if not _ns:
+            continue
+        _alpha = 0.45 if _v in _bad_v else 0.20
+        _cand = (1.0 - _alpha) * Vall[_v] + _alpha * Vall[_ns].mean(axis=0)
+        if _v in _cage_outer:
+            _sp, _, _sd = surf_project(_cand)
+            if _sd > 0.0025:
+                _cand = _sp + (_cand - _sp) * (0.0025 / _sd)
+        _nxt[_v] = _cand
+    _done = set()
+    for _v in _act:
+        if _v in _done:
+            continue
+        _mv = _mirror.get(_v, _v)
+        if _mv == _v:
+            if abs(Vall[_v][0]) < 1e-5:
+                _nxt[_v][0] = 0.0
+            _done.add(_v)
+        elif _mv in _act:
+            _m = 0.5 * (_nxt[_v] + np.array([-_nxt[_mv][0], _nxt[_mv][1], _nxt[_mv][2]]))
+            _nxt[_v] = _m; _nxt[_mv] = np.array([-_m[0], _m[1], _m[2]])
+            _done.add(_v); _done.add(_mv)
+    Vall = _nxt
+
+_margin_t = _target_dot + 0.08
+_eps = 1e-5
+for _it in range(200):
+    _bad_v = set()
+    _worst = 1.0
+    for _, _t0, _t1 in _ext_edges:
+        _n0 = np.cross(Vall[_t0[1]] - Vall[_t0[0]], Vall[_t0[2]] - Vall[_t0[0]])
+        _n1 = np.cross(Vall[_t1[1]] - Vall[_t1[0]], Vall[_t1[2]] - Vall[_t1[0]])
+        _l0 = float(np.linalg.norm(_n0)); _l1 = float(np.linalg.norm(_n1))
+        _d = -1.0 if (_l0 <= 1e-11 or _l1 <= 1e-11) else float((_n0 @ _n1) / (_l0 * _l1))
+        if _d < _worst:
+            _worst = _d
+        if _d < _target_dot:
+            _bad_v.update(_t0); _bad_v.update(_t1)
+    if _worst >= _target_dot:
+        break
+    _cand_v = (_bad_v - _pins)
+    for _v in list(_cand_v):
+        if _v in _mirror and _mirror[_v] not in _pins:
+            _cand_v.add(_mirror[_v])
+    def _v_loss(vi, pos):
+        old = Vall[vi].copy(); Vall[vi] = pos
+        loss = 0.0
+        for ei in _v_to_ext[vi]:
+            _, t0, t1 = _ext_edges[ei]
+            n0 = np.cross(Vall[t0[1]] - Vall[t0[0]], Vall[t0[2]] - Vall[t0[0]])
+            n1 = np.cross(Vall[t1[1]] - Vall[t1[0]], Vall[t1[2]] - Vall[t1[0]])
+            l0 = float(np.linalg.norm(n0)); l1 = float(np.linalg.norm(n1))
+            if l0 <= 1e-11 or l1 <= 1e-11:
+                loss += 10.0
+            else:
+                d = float((n0 @ n1) / (l0 * l1))
+                if d < _margin_t:
+                    loss += (_margin_t - d) ** 2
+        Vall[vi] = old
+        return loss
+    _grad = {}
+    for _v in _cand_v:
+        _gv = np.zeros(3)
+        for _ax in range(3):
+            _st = np.zeros(3); _st[_ax] = _eps
+            _gv[_ax] = (_v_loss(_v, Vall[_v] + _st) - _v_loss(_v, Vall[_v] - _st)) / (2 * _eps)
+        _gn = float(np.linalg.norm(_gv))
+        if _gn > 1e-9:
+            _grad[_v] = _gv / _gn * min(0.0008, 0.0003 * _gn)
+    for _v, _dv in _grad.items():
+        _cand = Vall[_v] - _dv
+        if _v in _cage_outer:
+            _sp, _, _sd = surf_project(_cand)
+            if _sd > 0.0028:
+                _cand = _sp + (_cand - _sp) * (0.0028 / _sd)
+        Vall[_v] = _cand
+    _done = set()
+    for _v in list(_grad):
+        if _v in _done:
+            continue
+        _mv = _mirror.get(_v, _v)
+        if _mv == _v:
+            if abs(Vall[_v][0]) < 1e-5:
+                Vall[_v][0] = 0.0
+            _done.add(_v)
+        elif _mv not in _pins:
+            _m = 0.5 * (Vall[_v] + np.array([-Vall[_mv][0], Vall[_mv][1], Vall[_mv][2]])) if _mv in _grad else Vall[_v]
+            Vall[_v] = _m; Vall[_mv] = np.array([-_m[0], _m[1], _m[2]])
+            _done.add(_v); _done.add(_mv)
+
+_ext_stats = {"T": [], "J": []}
+for _otag, _t0, _t1 in _ext_edges:
+    _n0 = np.cross(Vall[_t0[1]] - Vall[_t0[0]], Vall[_t0[2]] - Vall[_t0[0]])
+    _n1 = np.cross(Vall[_t1[1]] - Vall[_t1[0]], Vall[_t1[2]] - Vall[_t1[0]])
+    _l0 = float(np.linalg.norm(_n0)); _l1 = float(np.linalg.norm(_n1))
+    _ext_stats[_otag].append(-1.0 if (_l0 <= 1e-11 or _l1 <= 1e-11) else float((_n0 @ _n1) / (_l0 * _l1)))
+LOG["exterior_fold_stats"] = {
+    k: {"exterior_pairs": len(v), "exterior_min_dot": round(min(v), 4), "exterior_below_0.01": int(sum(1 for d in v if d < 0.01))}
+    for k, v in _ext_stats.items()
+}
+
 # ---------------------------------------------------------------- split back into objects
 def build_object(owner_tag, shift):
     pool = {}; nv = []; nf = []
@@ -621,8 +820,16 @@ LOG["tissue"] = {"verts": len(tis_nv), "faces": len(tis_nf)}
 LOG["jaw"] = {"verts": len(jaw_nv), "faces": len(jaw_nf)}
 def swap_mesh(obj, nv, nf):
     old = obj.data
+    old_mats = list(old.materials)
     m2 = bpy.data.meshes.new(obj.name + "_v5")
-    m2.from_pydata(nv, [], nf); m2.update()
+    m2.from_pydata(nv, [], nf)
+    if len(m2.polygons):
+        m2.polygons.foreach_set("use_smooth", [True] * len(m2.polygons))
+    m2.update()
+    for mat in old_mats:
+        m2.materials.append(mat)
+    if not m2.materials and "TissueClay" in bpy.data.materials:
+        m2.materials.append(bpy.data.materials["TissueClay"])
     obj.data = m2
     bpy.data.meshes.remove(old)
 swap_mesh(TIS, tis_nv, tis_nf)
@@ -658,33 +865,79 @@ def muscle_test(c):
     return tempo or mass
 mus_mask = np.array([muscle_test(c) for c in tcent])
 def part_from(pos, faces, mask, name, push=0.0, nors=None):
-    used = {}; nv = []; nf = []
+    used = {}; nv = []; nf = []; src_ids = []
     for f, m in zip(faces, mask):
         if not m: continue
         row = []
         for i in f:
             if i not in used:
                 p = pos[i] + (nors[i] * push if push else 0.0)
-                used[i] = len(nv); nv.append(tuple(p))
+                used[i] = len(nv); nv.append(tuple(p)); src_ids.append(int(i))
             row.append(used[i])
         nf.append(row)
     ob = bpy.data.objects[name]
     old = ob.data
-    m2 = bpy.data.meshes.new(name + "_v5"); m2.from_pydata(nv, [], nf); m2.update()
+    m2 = bpy.data.meshes.new(name + "_v5")
+    m2.from_pydata(nv, [], nf)
+    if len(m2.polygons):
+        m2.polygons.foreach_set("use_smooth", [True] * len(m2.polygons))
+    m2.update()
     ob.data = m2; bpy.data.meshes.remove(old)
-    return ob
-SK = part_from(skull_pos, tfaces, ~mus_mask, "Skull")
+    return ob, np.asarray(src_ids, dtype=np.int32), np.asarray(nv, dtype=np.float64)
+SK, sk_src_ids, sk_verts = part_from(skull_pos, tfaces, ~mus_mask, "Skull")
 tmp = bpy.data.meshes.new("tmp"); tmp.from_pydata([tuple(p) for p in skull_pos], [], tfaces); tmp.update()
 sk_nor = np.array([tuple(v.normal) for v in tmp.vertices])
 bpy.data.meshes.remove(tmp)
-MU = part_from(skull_pos, tfaces, mus_mask, "Muscles", push=0.0045, nors=sk_nor)
+MU, mu_src_ids, mu_verts = part_from(skull_pos, tfaces, mus_mask, "Muscles", push=0.0045, nors=sk_nor)
 J4.data.update()
-jpos = np.array([tuple(v.co) for v in J4.data.vertices])
-jnor = np.array([tuple(v.normal) for v in J4.data.vertices])
+jpos = np.array([tuple(v.co) for v in J4.data.vertices], dtype=np.float64)
+jnor = np.array([tuple(v.normal) for v in J4.data.vertices], dtype=np.float64)
 skm_pos = jpos - jnor * 0.008
 jfaces = [tuple(p.vertices) for p in J4.data.polygons]
-SKM = part_from(skm_pos, jfaces, np.ones(len(jfaces), bool), "SkullMandible")
-LOG["layers"] = {"skull": len(SK.data.vertices), "muscles": len(MU.data.vertices), "skullmandible": len(SKM.data.vertices)}
+SKM, skm_src_ids, skm_verts = part_from(skm_pos, jfaces, np.ones(len(jfaces), bool), "SkullMandible")
+SKM.location = J4.location.copy()
+# Forward layer calibration: record exact outward thickness vectors so
+# Skull -> Muscles -> TissueHead and SkullMandible -> Jaw reconstruct
+# the rest exterior surface without reverse-offset loss.
+sk_to_tissue_offset = tpos[sk_src_ids] - sk_verts
+mu_skull_base = skull_pos[mu_src_ids]
+skull_to_mu_offset = mu_verts - mu_skull_base
+mu_to_tissue_offset = tpos[mu_src_ids] - mu_verts
+skm_to_jaw_offset = jpos[skm_src_ids] - skm_verts
+layer_calibration = {
+    "format": "anthroforge.head_layers",
+    "version": 1,
+    "hinge_m": [float(J4.location.x), float(J4.location.y), float(J4.location.z)],
+    "skull_to_tissue": {
+        "source": "Skull",
+        "target": "TissueHead",
+        "target_vertex_indices": sk_src_ids.tolist(),
+        "forward_offset_m": np.round(sk_to_tissue_offset, 7).tolist(),
+    },
+    "muscles_to_tissue": {
+        "source": "Muscles",
+        "target": "TissueHead",
+        "target_vertex_indices": mu_src_ids.tolist(),
+        "skull_to_muscle_offset_m": np.round(skull_to_mu_offset, 7).tolist(),
+        "muscle_to_tissue_offset_m": np.round(mu_to_tissue_offset, 7).tolist(),
+    },
+    "mandible_to_jaw": {
+        "source": "SkullMandible",
+        "target": "Jaw",
+        "target_vertex_indices": skm_src_ids.tolist(),
+        "forward_offset_m": np.round(skm_to_jaw_offset, 7).tolist(),
+    },
+}
+with open(OUT + "/neutral_base_head_v5.layers.json", "w") as f:
+    json.dump(layer_calibration, f)
+LOG["layers"] = {
+    "skull": len(SK.data.vertices),
+    "muscles": len(MU.data.vertices),
+    "skullmandible": len(SKM.data.vertices),
+    "skull_to_tissue_mean_mm": round(float(np.linalg.norm(sk_to_tissue_offset, axis=1).mean() * 1000.0), 3),
+    "muscles_to_tissue_mean_mm": round(float(np.linalg.norm(mu_to_tissue_offset, axis=1).mean() * 1000.0), 3),
+    "mandible_to_jaw_mean_mm": round(float(np.linalg.norm(skm_to_jaw_offset, axis=1).mean() * 1000.0), 3),
+}
 
 # ---------------------------------------------------------------- groups (build_v4b rules + new)
 for ob in (T4, J4):
@@ -747,15 +1000,75 @@ LOG["cage_counts"] = {"tissue": len(lipcage_t), "jaw": len(lipcage_j),
                       "commissureL": [len(comL_t), len(comL_j)], "commissureR": [len(comR_t), len(comR_j)],
                       "philtrum": len(ph)}
 
+# ---------------------------------------------------------------- UVs + materials + tangents (UV.md U1/U2/U3/U8/U9/U10)
+def _ensure_blender_symmetric_uvs(ob, box, occlusal_tilt=0.0, is_ear=False):
+    me = ob.data
+    if not me.materials:
+        mat_name = "MouthInterior" if "Teeth" in ob.name else "TissueClay"
+        if mat_name in bpy.data.materials:
+            me.materials.append(bpy.data.materials[mat_name])
+    uv_layer = me.uv_layers.active or me.uv_layers.new(name="UVMap")
+    P = np.array([tuple(v.co) for v in me.vertices], dtype=np.float64)
+    # Blender head axes: X = left/right, Y = forward (+Y nose), Z = up (+Z crown)
+    ax = np.abs(P[:, 0])
+    fwd = P[:, 1]
+    up = P[:, 2]
+    if is_ear:
+        u_raw = (ax - ax.min()) / max(float(ax.max() - ax.min()), 1e-8)
+        v_raw = (up - up.min()) / max(float(up.max() - up.min()), 1e-8)
+        ui0, ui1, vi0, vi1 = (0.58, 0.77, 0.52, 0.98)
+        ub0, ub1, vb0, vb1 = (0.79, 0.98, 0.52, 0.98)
+        for poly in me.polygons:
+            is_inner = poly.normal.y >= 0.0
+            for li in poly.loop_indices:
+                vi = me.loops[li].vertex_index
+                u = (ui0 + u_raw[vi] * (ui1 - ui0)) if is_inner else (ub0 + u_raw[vi] * (ub1 - ub0))
+                v = (vi0 + v_raw[vi] * (vi1 - vi0)) if is_inner else (vb0 + v_raw[vi] * (vb1 - vb0))
+                uv_layer.data[li].uv = (float(np.clip(u, 0.0, 1.0)), float(np.clip(v, 0.0, 1.0)))
+    else:
+        c_fwd = 0.5 * (fwd.min() + fwd.max())
+        theta = np.arctan2(ax, fwd - c_fwd) / np.pi
+        up_adj = up + occlusal_tilt * np.hypot(ax, fwd - c_fwd) if occlusal_tilt else up
+        v_norm = (up_adj - up_adj.min()) / max(float(up_adj.max() - up_adj.min()), 1e-8)
+        u0, u1, v0, v1 = box
+        u_arr = np.clip(u0 + theta * (u1 - u0), 0.0, 1.0)
+        v_arr = np.clip(v0 + v_norm * (v1 - v0), 0.0, 1.0)
+        for lp in me.loops:
+            vi = lp.vertex_index
+            uv_layer.data[lp.index].uv = (float(u_arr[vi]), float(v_arr[vi]))
+
+_ensure_blender_symmetric_uvs(T4, (0.02, 0.56, 0.36, 0.98))
+_ensure_blender_symmetric_uvs(J4, (0.02, 0.56, 0.02, 0.34))
+_ensure_blender_symmetric_uvs(O["Ear_L"], (0.58, 0.98, 0.52, 0.98), is_ear=True)
+_ensure_blender_symmetric_uvs(O["Ear_R"], (0.58, 0.98, 0.52, 0.98), is_ear=True)
+_ensure_blender_symmetric_uvs(O["TeethUpper"], (0.58, 0.98, 0.27, 0.49), occlusal_tilt=0.18)
+_ensure_blender_symmetric_uvs(O["TeethLower"], (0.58, 0.98, 0.02, 0.24), occlusal_tilt=0.18)
+
 # ---------------------------------------------------------------- save + export
 FINAL = ["TissueHead", "Jaw", "Ear_L", "Ear_R", "Eyeball_L", "Eyeball_R", "Iris_L", "Iris_R", "Pupil_L", "Pupil_R",
          "Eyelid_L", "Eyelid_R", "LidMargin_L", "LidMargin_R", "NoseLeather", "TeethUpper", "TeethLower", "Tongue", "Throat",
-         "NeckSocket", "NeckSocketDisc"]
+         "NeckSocket", "NeckSocketDisc", "Skull", "Muscles", "SkullMandible"]
+for _ob in bpy.data.objects:
+    if _ob.type == "MESH":
+        if _ob.data.has_custom_normals:
+            bpy.context.view_layer.objects.active = _ob
+            bpy.ops.mesh.customdata_custom_splitnormals_clear()
+        if len(_ob.data.polygons):
+            _ob.data.polygons.foreach_set("use_smooth", [True] * len(_ob.data.polygons))
+        _ob.data.update()
 bpy.ops.wm.save_as_mainfile(filepath=OUT + "/neutral_base_head_v5.blend")
 bpy.ops.object.select_all(action='DESELECT')
 for nm in FINAL: bpy.data.objects[nm].select_set(True)
 bpy.context.view_layer.objects.active = T4
-bpy.ops.export_scene.gltf(filepath=OUT + "/neutral_base_head_v5.glb", export_format='GLB', use_selection=True)
+bpy.ops.export_scene.gltf(
+    filepath=OUT + "/neutral_base_head_v5.glb",
+    export_format='GLB',
+    use_selection=True,
+    export_texcoords=True,
+    export_normals=True,
+    export_tangents=True,
+    export_materials='EXPORT',
+)
 bpy.ops.object.select_all(action='DESELECT')
 LOG["objects_total"] = len(bpy.data.objects)
 json.dump(LOG, open(WORK + "/build_log_v5.json", "w"), indent=1)

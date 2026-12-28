@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Kaleaon head Phase 2 - shared field machinery.
 
-Ports characters/pyn/scripts/build_head.py (the corrected sona builder:
+Ports characters/common/build_head.py (the corrected sona builder:
 proportional-from-neutral convention, side from part position, metric
 teeth follow, ear seat by material-point delta) into per-object field
 functions so the staged Kaleaon build can apply layer-appropriate
@@ -21,13 +21,16 @@ muzzle retracts ~0.05 L under it, so the nose is carried by the same
 material-point seat delta the builder already uses for ears).
 """
 import math
+import sys
+from pathlib import Path
 
 import numpy as np
 
+V2 = Path(__file__).resolve().parents[3]
+if str(V2) not in sys.path:
+    sys.path.insert(0, str(V2))
 
-def sstep(x, a, b):
-    t = np.clip((np.asarray(x, float) - a) / (b - a), 0.0, 1.0)
-    return t * t * (3.0 - 2.0 * t)
+from body_machinery.axes import sstep
 
 
 def ratio_factor(neutral, span, val):
@@ -63,7 +66,7 @@ def masks(W, LM):
         * np.exp(-((z - (eye_z - 0.03 * L)) / (0.13 * L)) ** 2)
     brow = np.exp(-((y - (eye_y + 0.015 * L)) / (0.055 * L)) ** 2) \
         * np.exp(-((z - (eye_z + 0.085 * L)) / (0.045 * L)) ** 2) \
-        * (np.abs(x) < 0.24 * L)
+        * (1.0 - sstep(np.abs(x), 0.20 * L, 0.28 * L))
     stopb = np.exp(-((y - (eye_y - 0.01 * L)) / (0.045 * L)) ** 2) \
         * sstep(z, eye_z + 0.05 * L, eye_z + 0.14 * L)
     neckr = (1.0 - sstep(z, pal_z + 0.10 * L, pal_z + 0.24 * L)) \
@@ -98,7 +101,7 @@ def brow_fields(W, V, LM, M):
                                            * V["BrowThickness"] * brow)
     sulc = np.exp(-((W[:, 2] - (eye_z + 0.135 * L)) / (0.030 * L)) ** 2) \
         * np.exp(-((W[:, 1] - (eye_y + 0.015 * L)) / (0.055 * L)) ** 2) \
-        * (np.abs(W[:, 0]) < 0.24 * L)
+        * (1.0 - sstep(np.abs(W[:, 0]), 0.20 * L, 0.28 * L))
     W[:, 2] = W[:, 2] - 0.00032 * V["BrowShelf"] * L * sulc
     W[:, 2] = W[:, 2] + 0.00028 * V["BrowPosition"] * L * brow
     W[:, 2] = W[:, 2] + 0.00016 * V["BrowPadding"] * L * brow
@@ -159,7 +162,7 @@ def tissue_fields(W, V, LM):
     eye_y, eye_z, pal_z = LM["eye_y"], LM["eye_z"], LM["pal_z"]
     nose_y = LM["nose_y"]
     y, z, x = W[:, 1].copy(), W[:, 2].copy(), W[:, 0].copy()
-    muz, cran = M["muz"], M["cran"]
+    muz = M["muz"]
     zyg, stopb, neckr = M["zyg"], M["stopb"], M["neckr"]
     # MuzzleLength
     f_ml = ratio_factor(0.33, 0.20, V["MuzzleLength"])
@@ -185,15 +188,14 @@ def tissue_fields(W, V, LM):
     # CheekWidth
     f = ratio_factor(0.58, 0.20, V["CheekWidth"])
     W[:, 0] = W[:, 0] * (1.0 + (f - 1.0) * zyg)
-    # StopAngle: dip + muzzle-block pitch (pitch reads current W)
+    # StopAngle: dip + smooth muz-weighted muzzle-block pitch
     W[:, 2] = W[:, 2] - 0.0005 * V["StopAngle"] * L * stopb
-    ang = math.radians(-0.0625 * V["StopAngle"])
-    ca, sa = math.cos(ang), math.sin(ang)
+    ang = math.radians(-0.0625 * V["StopAngle"]) * muz
+    ca, sa = np.cos(ang), np.sin(ang)
     yy = W[:, 1] - eye_y
     zz = W[:, 2] - (eye_z + 0.10 * L)
-    rot = muz > 0.5
-    W[rot, 1] = eye_y + yy[rot] * ca - zz[rot] * sa
-    W[rot, 2] = (eye_z + 0.10 * L) + yy[rot] * sa + zz[rot] * ca
+    W[:, 1] = eye_y + yy * ca - zz * sa
+    W[:, 2] = (eye_z + 0.10 * L) + yy * sa + zz * ca
     # Brow stack
     W = brow_fields(W, V, LM, M)
     # RuffVolume
