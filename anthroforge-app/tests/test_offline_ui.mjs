@@ -66,8 +66,12 @@ const miniExternal = miniUrls.filter((u) => /^https?:\/\//i.test(u.url));
 assert.equal(miniExternal.length, 1, `Mini App HTML must only reference telegram-web-app.js externally, found: ${JSON.stringify(miniExternal)}`);
 assert.equal(miniExternal[0].url, 'https://telegram.org/js/telegram-web-app.js');
 assert.equal(miniExternal[0].defer, true, 'telegram-web-app.js must have defer attribute');
-for (const required of ['lib/babylon.js', 'lib/babylonjs.loaders.min.js', 'lib/babylonjs.serializers.min.js']) {
-  assert.ok(miniUrls.some((u) => u.url === required), `Mini App HTML must load vendored ${required}`);
+assert.ok(miniUrls.some((u) => u.url === 'lib/babylon.js' && u.defer), 'Mini App HTML must load deferred vendored lib/babylon.js');
+for (const lazyLocal of ['lib/babylonjs.loaders.min.js', 'lib/babylonjs.serializers.min.js', 'print_stl.js']) {
+  assert.ok(!miniUrls.some((u) => u.url === lazyLocal), `Mini App HTML must not statically load ${lazyLocal} at startup`);
+  assert.ok(miniHtml.includes(`'${lazyLocal}'`), `Mini App HTML must reference local on-demand script ${lazyLocal}`);
+  const resolved = path.resolve(path.dirname(MINI_HTML_PATH), lazyLocal);
+  assert.ok(existsSync(resolved), `Mini App HTML local on-demand script missing on disk: ${lazyLocal} -> ${resolved}`);
 }
 for (const entry of miniUrls.filter((u) => !/^https?:\/\//i.test(u.url))) {
   const resolved = path.resolve(path.dirname(MINI_HTML_PATH), entry.url);
@@ -129,6 +133,7 @@ function runNoBabylonSmoke(htmlPath, html, { withDeferredTelegram = false } = {}
   getEl('af-char-name').value = 'Offline Fox';
 
   const errors = [];
+  const headScripts = [];
   const context = {
     AFShareCode, AFVocabulary, AFPresets, AFRecord, AFSculpt, AFPBRStudio, AFAvatarPipeline,
     console: { log() {}, warn() {}, error: (...args) => errors.push(args.join(' ')) },
@@ -145,7 +150,7 @@ function runNoBabylonSmoke(htmlPath, html, { withDeferredTelegram = false } = {}
       createElement: (tag) => makeEl(tag),
       addEventListener: (ev, fn) => { if (ev === 'DOMContentLoaded') domListeners.push(fn); },
       documentElement: { style: { setProperty() {} } },
-      head: { appendChild() {} },
+      head: { appendChild(el) { headScripts.push(el); return el; } },
       body: { classList: makeClassList(), appendChild() {} },
       execCommand: () => true,
     },
@@ -157,6 +162,7 @@ function runNoBabylonSmoke(htmlPath, html, { withDeferredTelegram = false } = {}
   const scriptBlocks = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
   assert.ok(scriptBlocks.length >= 1, `expected inline script blocks in ${htmlPath}`);
   vm.createContext(context);
+  vm.runInContext(readFileSync(path.join(APP_ROOT, 'telegram-miniapp', 'studio-engine.js'), 'utf8'), context);
   vm.runInContext(readFileSync(path.join(APP_ROOT, 'telegram-miniapp', 'record.js'), 'utf8'), context);
   for (const block of scriptBlocks) {
     vm.runInContext(block, context);
@@ -217,9 +223,36 @@ function runNoBabylonSmoke(htmlPath, html, { withDeferredTelegram = false } = {}
     assert.equal(tgMainButtonShown, true, 'deferred Telegram.WebApp must still activate MainButton');
     assert.equal(rec.identity.source, 'telegram-miniapp');
   }
+  return { context, headScripts };
 }
 
 runNoBabylonSmoke(V2_HTML_PATH, v2Html);
-runNoBabylonSmoke(MINI_HTML_PATH, miniHtml, { withDeferredTelegram: true });
+const miniSmoke = runNoBabylonSmoke(MINI_HTML_PATH, miniHtml, { withDeferredTelegram: true });
+
+// 4. Verify Mini App on-demand plugin loader deduplication and retry-after-failure
+{
+  const { context, headScripts } = miniSmoke;
+  assert.equal(typeof context.window.ensureBabylonPlugin, 'function', 'Mini App must expose ensureBabylonPlugin');
+
+  // Concurrent calls share the same in-flight promise and inject only one <script>
+  const p1 = context.window.ensureBabylonPlugin('print_stl');
+  const p2 = context.window.ensureBabylonPlugin('print_stl');
+  assert.strictEqual(p1, p2, 'concurrent ensureBabylonPlugin calls must return the shared in-flight promise');
+  assert.equal(headScripts.length, 1, 'concurrent calls must inject only one script element');
+  assert.equal(headScripts[0].src, 'print_stl.js');
+
+  // Simulate load failure: both callers reject and failed cache entry is cleared
+  headScripts[0].onerror();
+  await assert.rejects(p1, /Failed to load print_stl\.js/);
+  await assert.rejects(p2, /Failed to load print_stl\.js/);
+
+  // Retry after failure injects a fresh <script> and resolves once AFPrintSTL registers
+  const pRetry = context.window.ensureBabylonPlugin('print_stl');
+  assert.equal(headScripts.length, 2, 'retry after failure must inject a new script element');
+  assert.equal(headScripts[1].src, 'print_stl.js');
+  context.AFPrintSTL = { buildAvatarSTL: async () => ({}) };
+  headScripts[1].onload();
+  await pRetry;
+}
 
 console.log('test_offline_ui: all checks passed');

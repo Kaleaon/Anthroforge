@@ -449,7 +449,7 @@
       "makehuman_hm08": {
         "id": "makehuman_hm08",
         "glb": "packs/makehuman_hm08_body.glb",
-        "vertex_count": 9193,
+        "vertex_count": 10182,
         "triangle_count": 18338,
         "morph_target_count": 13,
         "instanced_sliders": [
@@ -545,12 +545,40 @@
             "gamma": 1.0,
             "variants": {}
           }
+        },
+        "substrates": {
+          "bin": "packs/makehuman_hm08_substrates.bin",
+          "format": "AFSB",
+          "version": 1,
+          "vertex_count": 10182,
+          "byte_length": 743310,
+          "flags": 511,
+          "macro_names": [
+            "chest",
+            "waist",
+            "hips_glutes",
+            "thighs"
+          ],
+          "tissue_region_names": [
+            "abdomen",
+            "back",
+            "calf",
+            "chest",
+            "flanks",
+            "foot",
+            "forearm",
+            "glutes",
+            "hand",
+            "neck",
+            "thigh",
+            "upper_arm"
+          ]
         }
       },
       "makehuman_hm08_masculine": {
         "id": "makehuman_hm08_masculine",
         "glb": "packs/makehuman_hm08_masculine_body.glb",
-        "vertex_count": 8972,
+        "vertex_count": 9952,
         "triangle_count": 17892,
         "morph_target_count": 1,
         "instanced_sliders": [
@@ -564,6 +592,34 @@
             "gamma": 1.0,
             "variants": {}
           }
+        },
+        "substrates": {
+          "bin": "packs/makehuman_hm08_masculine_substrates.bin",
+          "format": "AFSB",
+          "version": 1,
+          "vertex_count": 9952,
+          "byte_length": 726520,
+          "flags": 511,
+          "macro_names": [
+            "chest",
+            "waist",
+            "hips_glutes",
+            "thighs"
+          ],
+          "tissue_region_names": [
+            "abdomen",
+            "back",
+            "calf",
+            "chest",
+            "flanks",
+            "foot",
+            "forearm",
+            "glutes",
+            "hand",
+            "neck",
+            "thigh",
+            "upper_arm"
+          ]
         }
       }
     },
@@ -579,8 +635,8 @@
         "id": "neutral_base_head_v5",
         "glb": "packs/neutral_base_head_v5.glb",
         "primitive_count": 24,
-        "vertex_count": 20191,
-        "triangle_count": 34440,
+        "vertex_count": 18945,
+        "triangle_count": 34436,
         "submeshes": [
           "TissueHead",
           "Ear_L",
@@ -608,15 +664,94 @@
           "NeckCollarSeam"
         ],
         "instanced_sliders": [
-          "head.cranium.width",
-          "head.cranium.height",
-          "head.muzzle.length",
-          "head.muzzle.width",
-          "head.muzzle.depth",
-          "head.jaw.width",
+          "head.brow.continuity",
+          "head.brow.padding",
+          "head.brow.position",
+          "head.brow.projection",
+          "head.brow.scowl",
+          "head.brow.shelf",
+          "head.brow.thickness",
           "head.cheek.width",
-          "head.brow.projection"
-        ]
+          "head.cranium.height",
+          "head.cranium.length",
+          "head.cranium.rise",
+          "head.cranium.width",
+          "head.ear.base_height",
+          "head.ear.length",
+          "head.ear.spread",
+          "head.ear.tilt",
+          "head.ear.tip_height",
+          "head.ear.tip_point",
+          "head.ear.width",
+          "head.eye.forwardness",
+          "head.eye.size",
+          "head.eye.spacing",
+          "head.forehead.width",
+          "head.jaw.depth",
+          "head.jaw.depth_profile",
+          "head.jaw.length",
+          "head.jaw.width",
+          "head.muzzle.depth",
+          "head.muzzle.length",
+          "head.muzzle.taper",
+          "head.muzzle.width",
+          "head.nose.size",
+          "head.orbit.height",
+          "head.orbit.rise",
+          "head.ruff.volume",
+          "head.stop.angle",
+          "head.stop.depth"
+        ],
+        "morph_target_count": 433,
+        "layer_order": [
+          "bone",
+          "muscle",
+          "tissue"
+        ],
+        "slider_layers": {
+          "head.brow.continuity": "bone",
+          "head.brow.padding": "tissue",
+          "head.brow.position": "muscle",
+          "head.brow.projection": "bone",
+          "head.brow.scowl": "muscle",
+          "head.brow.shelf": "bone",
+          "head.brow.thickness": "bone",
+          "head.cheek.width": "bone",
+          "head.cranium.height": "bone",
+          "head.cranium.length": "bone",
+          "head.cranium.rise": "bone",
+          "head.cranium.width": "bone",
+          "head.ear.base_height": "bone",
+          "head.ear.length": "bone",
+          "head.ear.spread": "bone",
+          "head.ear.tilt": "bone",
+          "head.ear.tip_height": "bone",
+          "head.ear.tip_point": "bone",
+          "head.ear.width": "bone",
+          "head.eye.forwardness": "bone",
+          "head.eye.size": "bone",
+          "head.eye.spacing": "bone",
+          "head.forehead.width": "bone",
+          "head.jaw.depth": "bone",
+          "head.jaw.depth_profile": "bone",
+          "head.jaw.length": "bone",
+          "head.jaw.width": "bone",
+          "head.muzzle.depth": "bone",
+          "head.muzzle.length": "bone",
+          "head.muzzle.taper": "bone",
+          "head.muzzle.width": "bone",
+          "head.nose.size": "bone",
+          "head.orbit.height": "bone",
+          "head.orbit.rise": "bone",
+          "head.ruff.volume": "tissue",
+          "head.stop.angle": "bone",
+          "head.stop.depth": "bone"
+        },
+        "layer_counts": {
+          "bone": 33,
+          "muscle": 2,
+          "tissue": 2
+        }
       }
     },
     "head_aliases": {
@@ -671,7 +806,7 @@
         "min": 0.0,
         "max": 2.0,
         "default": 0.0,
-        "safe_min": null,
+        "safe_min": 0.0,
         "safe_max": 2.0
       },
       "units": "normalised",
@@ -2658,11 +2793,14 @@
       },
       "units": "index points",
       "licence_tier": "build (own derivation from published craniometry)",
-      "bases_with_geometry": [],
-      "vocabulary_only": true,
+      "bases_with_geometry": [
+        "neutral_base_head_v5"
+      ],
+      "vocabulary_only": false,
       "has_sag": false,
       "gamma": 1.0,
-      "variants": []
+      "variants": [],
+      "layer": "bone"
     },
     {
       "id": "head.brow.padding",
@@ -2677,11 +2815,14 @@
       },
       "units": "index points",
       "licence_tier": "build (own derivation from published craniometry)",
-      "bases_with_geometry": [],
-      "vocabulary_only": true,
+      "bases_with_geometry": [
+        "neutral_base_head_v5"
+      ],
+      "vocabulary_only": false,
       "has_sag": false,
       "gamma": 1.0,
-      "variants": []
+      "variants": [],
+      "layer": "tissue"
     },
     {
       "id": "head.brow.position",
@@ -2696,11 +2837,14 @@
       },
       "units": "index points",
       "licence_tier": "build (own derivation from published craniometry)",
-      "bases_with_geometry": [],
-      "vocabulary_only": true,
+      "bases_with_geometry": [
+        "neutral_base_head_v5"
+      ],
+      "vocabulary_only": false,
       "has_sag": false,
       "gamma": 1.0,
-      "variants": []
+      "variants": [],
+      "layer": "muscle"
     },
     {
       "id": "head.brow.projection",
@@ -2721,7 +2865,8 @@
       "vocabulary_only": false,
       "has_sag": false,
       "gamma": 1.0,
-      "variants": []
+      "variants": [],
+      "layer": "bone"
     },
     {
       "id": "head.brow.scowl",
@@ -2736,11 +2881,14 @@
       },
       "units": "index points",
       "licence_tier": "build (own derivation from published craniometry)",
-      "bases_with_geometry": [],
-      "vocabulary_only": true,
+      "bases_with_geometry": [
+        "neutral_base_head_v5"
+      ],
+      "vocabulary_only": false,
       "has_sag": false,
       "gamma": 1.0,
-      "variants": []
+      "variants": [],
+      "layer": "muscle"
     },
     {
       "id": "head.brow.shelf",
@@ -2755,11 +2903,14 @@
       },
       "units": "index points",
       "licence_tier": "build (own derivation from published craniometry)",
-      "bases_with_geometry": [],
-      "vocabulary_only": true,
+      "bases_with_geometry": [
+        "neutral_base_head_v5"
+      ],
+      "vocabulary_only": false,
       "has_sag": false,
       "gamma": 1.0,
-      "variants": []
+      "variants": [],
+      "layer": "bone"
     },
     {
       "id": "head.brow.thickness",
@@ -2774,11 +2925,14 @@
       },
       "units": "index points",
       "licence_tier": "build (own derivation from published craniometry)",
-      "bases_with_geometry": [],
-      "vocabulary_only": true,
+      "bases_with_geometry": [
+        "neutral_base_head_v5"
+      ],
+      "vocabulary_only": false,
       "has_sag": false,
       "gamma": 1.0,
-      "variants": []
+      "variants": [],
+      "layer": "bone"
     },
     {
       "id": "head.cheek.width",
@@ -2799,7 +2953,8 @@
       "vocabulary_only": false,
       "has_sag": false,
       "gamma": 1.0,
-      "variants": []
+      "variants": [],
+      "layer": "bone"
     },
     {
       "id": "head.cranium.height",
@@ -2820,7 +2975,8 @@
       "vocabulary_only": false,
       "has_sag": false,
       "gamma": 1.0,
-      "variants": []
+      "variants": [],
+      "layer": "bone"
     },
     {
       "id": "head.cranium.length",
@@ -2835,11 +2991,14 @@
       },
       "units": "index points",
       "licence_tier": "build (own derivation from published craniometry)",
-      "bases_with_geometry": [],
-      "vocabulary_only": true,
+      "bases_with_geometry": [
+        "neutral_base_head_v5"
+      ],
+      "vocabulary_only": false,
       "has_sag": false,
       "gamma": 1.0,
-      "variants": []
+      "variants": [],
+      "layer": "bone"
     },
     {
       "id": "head.cranium.rise",
@@ -2854,11 +3013,14 @@
       },
       "units": "index points",
       "licence_tier": "build (own derivation from published craniometry)",
-      "bases_with_geometry": [],
-      "vocabulary_only": true,
+      "bases_with_geometry": [
+        "neutral_base_head_v5"
+      ],
+      "vocabulary_only": false,
       "has_sag": false,
       "gamma": 1.0,
-      "variants": []
+      "variants": [],
+      "layer": "bone"
     },
     {
       "id": "head.cranium.width",
@@ -2879,7 +3041,8 @@
       "vocabulary_only": false,
       "has_sag": false,
       "gamma": 1.0,
-      "variants": []
+      "variants": [],
+      "layer": "bone"
     },
     {
       "id": "head.ear.base_height",
@@ -2894,11 +3057,14 @@
       },
       "units": "index points",
       "licence_tier": "build (own derivation from published craniometry)",
-      "bases_with_geometry": [],
-      "vocabulary_only": true,
+      "bases_with_geometry": [
+        "neutral_base_head_v5"
+      ],
+      "vocabulary_only": false,
       "has_sag": false,
       "gamma": 1.0,
-      "variants": []
+      "variants": [],
+      "layer": "bone"
     },
     {
       "id": "head.ear.length",
@@ -2913,11 +3079,14 @@
       },
       "units": "index points",
       "licence_tier": "build (own derivation from published craniometry)",
-      "bases_with_geometry": [],
-      "vocabulary_only": true,
+      "bases_with_geometry": [
+        "neutral_base_head_v5"
+      ],
+      "vocabulary_only": false,
       "has_sag": false,
       "gamma": 1.0,
-      "variants": []
+      "variants": [],
+      "layer": "bone"
     },
     {
       "id": "head.ear.spread",
@@ -2932,11 +3101,14 @@
       },
       "units": "index points",
       "licence_tier": "build (own derivation from published craniometry)",
-      "bases_with_geometry": [],
-      "vocabulary_only": true,
+      "bases_with_geometry": [
+        "neutral_base_head_v5"
+      ],
+      "vocabulary_only": false,
       "has_sag": false,
       "gamma": 1.0,
-      "variants": []
+      "variants": [],
+      "layer": "bone"
     },
     {
       "id": "head.ear.tilt",
@@ -2951,11 +3123,14 @@
       },
       "units": "index points",
       "licence_tier": "build (own derivation from published craniometry)",
-      "bases_with_geometry": [],
-      "vocabulary_only": true,
+      "bases_with_geometry": [
+        "neutral_base_head_v5"
+      ],
+      "vocabulary_only": false,
       "has_sag": false,
       "gamma": 1.0,
-      "variants": []
+      "variants": [],
+      "layer": "bone"
     },
     {
       "id": "head.ear.tip_height",
@@ -2970,11 +3145,14 @@
       },
       "units": "index points",
       "licence_tier": "build (own derivation from published craniometry)",
-      "bases_with_geometry": [],
-      "vocabulary_only": true,
+      "bases_with_geometry": [
+        "neutral_base_head_v5"
+      ],
+      "vocabulary_only": false,
       "has_sag": false,
       "gamma": 1.0,
-      "variants": []
+      "variants": [],
+      "layer": "bone"
     },
     {
       "id": "head.ear.tip_point",
@@ -2989,11 +3167,14 @@
       },
       "units": "index points",
       "licence_tier": "build (own derivation from published craniometry)",
-      "bases_with_geometry": [],
-      "vocabulary_only": true,
+      "bases_with_geometry": [
+        "neutral_base_head_v5"
+      ],
+      "vocabulary_only": false,
       "has_sag": false,
       "gamma": 1.0,
-      "variants": []
+      "variants": [],
+      "layer": "bone"
     },
     {
       "id": "head.ear.width",
@@ -3008,11 +3189,14 @@
       },
       "units": "index points",
       "licence_tier": "build (own derivation from published craniometry)",
-      "bases_with_geometry": [],
-      "vocabulary_only": true,
+      "bases_with_geometry": [
+        "neutral_base_head_v5"
+      ],
+      "vocabulary_only": false,
       "has_sag": false,
       "gamma": 1.0,
-      "variants": []
+      "variants": [],
+      "layer": "bone"
     },
     {
       "id": "head.eye.forwardness",
@@ -3027,11 +3211,14 @@
       },
       "units": "index points",
       "licence_tier": "build (own derivation from published craniometry)",
-      "bases_with_geometry": [],
-      "vocabulary_only": true,
+      "bases_with_geometry": [
+        "neutral_base_head_v5"
+      ],
+      "vocabulary_only": false,
       "has_sag": false,
       "gamma": 1.0,
-      "variants": []
+      "variants": [],
+      "layer": "bone"
     },
     {
       "id": "head.eye.size",
@@ -3046,11 +3233,14 @@
       },
       "units": "index points",
       "licence_tier": "build (own derivation from published craniometry)",
-      "bases_with_geometry": [],
-      "vocabulary_only": true,
+      "bases_with_geometry": [
+        "neutral_base_head_v5"
+      ],
+      "vocabulary_only": false,
       "has_sag": false,
       "gamma": 1.0,
-      "variants": []
+      "variants": [],
+      "layer": "bone"
     },
     {
       "id": "head.eye.spacing",
@@ -3065,11 +3255,14 @@
       },
       "units": "index points",
       "licence_tier": "build (own derivation from published craniometry)",
-      "bases_with_geometry": [],
-      "vocabulary_only": true,
+      "bases_with_geometry": [
+        "neutral_base_head_v5"
+      ],
+      "vocabulary_only": false,
       "has_sag": false,
       "gamma": 1.0,
-      "variants": []
+      "variants": [],
+      "layer": "bone"
     },
     {
       "id": "head.forehead.width",
@@ -3084,11 +3277,14 @@
       },
       "units": "index points",
       "licence_tier": "build (own derivation from published craniometry)",
-      "bases_with_geometry": [],
-      "vocabulary_only": true,
+      "bases_with_geometry": [
+        "neutral_base_head_v5"
+      ],
+      "vocabulary_only": false,
       "has_sag": false,
       "gamma": 1.0,
-      "variants": []
+      "variants": [],
+      "layer": "bone"
     },
     {
       "id": "head.jaw.depth",
@@ -3103,11 +3299,14 @@
       },
       "units": "index points",
       "licence_tier": "build (own derivation from published craniometry)",
-      "bases_with_geometry": [],
-      "vocabulary_only": true,
+      "bases_with_geometry": [
+        "neutral_base_head_v5"
+      ],
+      "vocabulary_only": false,
       "has_sag": false,
       "gamma": 1.0,
-      "variants": []
+      "variants": [],
+      "layer": "bone"
     },
     {
       "id": "head.jaw.depth_profile",
@@ -3122,11 +3321,14 @@
       },
       "units": "index points",
       "licence_tier": "build (own derivation from published craniometry)",
-      "bases_with_geometry": [],
-      "vocabulary_only": true,
+      "bases_with_geometry": [
+        "neutral_base_head_v5"
+      ],
+      "vocabulary_only": false,
       "has_sag": false,
       "gamma": 1.0,
-      "variants": []
+      "variants": [],
+      "layer": "bone"
     },
     {
       "id": "head.jaw.length",
@@ -3141,11 +3343,14 @@
       },
       "units": "index points",
       "licence_tier": "build (own derivation from published craniometry)",
-      "bases_with_geometry": [],
-      "vocabulary_only": true,
+      "bases_with_geometry": [
+        "neutral_base_head_v5"
+      ],
+      "vocabulary_only": false,
       "has_sag": false,
       "gamma": 1.0,
-      "variants": []
+      "variants": [],
+      "layer": "bone"
     },
     {
       "id": "head.jaw.width",
@@ -3166,7 +3371,8 @@
       "vocabulary_only": false,
       "has_sag": false,
       "gamma": 1.0,
-      "variants": []
+      "variants": [],
+      "layer": "bone"
     },
     {
       "id": "head.muzzle.depth",
@@ -3187,7 +3393,8 @@
       "vocabulary_only": false,
       "has_sag": false,
       "gamma": 1.0,
-      "variants": []
+      "variants": [],
+      "layer": "bone"
     },
     {
       "id": "head.muzzle.length",
@@ -3208,7 +3415,8 @@
       "vocabulary_only": false,
       "has_sag": false,
       "gamma": 1.0,
-      "variants": []
+      "variants": [],
+      "layer": "bone"
     },
     {
       "id": "head.muzzle.taper",
@@ -3223,11 +3431,14 @@
       },
       "units": "index points",
       "licence_tier": "build (own derivation from published craniometry)",
-      "bases_with_geometry": [],
-      "vocabulary_only": true,
+      "bases_with_geometry": [
+        "neutral_base_head_v5"
+      ],
+      "vocabulary_only": false,
       "has_sag": false,
       "gamma": 1.0,
-      "variants": []
+      "variants": [],
+      "layer": "bone"
     },
     {
       "id": "head.muzzle.width",
@@ -3248,7 +3459,8 @@
       "vocabulary_only": false,
       "has_sag": false,
       "gamma": 1.0,
-      "variants": []
+      "variants": [],
+      "layer": "bone"
     },
     {
       "id": "head.nose.size",
@@ -3263,11 +3475,14 @@
       },
       "units": "index points",
       "licence_tier": "build (own derivation from published craniometry)",
-      "bases_with_geometry": [],
-      "vocabulary_only": true,
+      "bases_with_geometry": [
+        "neutral_base_head_v5"
+      ],
+      "vocabulary_only": false,
       "has_sag": false,
       "gamma": 1.0,
-      "variants": []
+      "variants": [],
+      "layer": "bone"
     },
     {
       "id": "head.orbit.height",
@@ -3282,11 +3497,14 @@
       },
       "units": "index points",
       "licence_tier": "build (own derivation from published craniometry)",
-      "bases_with_geometry": [],
-      "vocabulary_only": true,
+      "bases_with_geometry": [
+        "neutral_base_head_v5"
+      ],
+      "vocabulary_only": false,
       "has_sag": false,
       "gamma": 1.0,
-      "variants": []
+      "variants": [],
+      "layer": "bone"
     },
     {
       "id": "head.orbit.rise",
@@ -3301,11 +3519,14 @@
       },
       "units": "index points",
       "licence_tier": "build (own derivation from published craniometry)",
-      "bases_with_geometry": [],
-      "vocabulary_only": true,
+      "bases_with_geometry": [
+        "neutral_base_head_v5"
+      ],
+      "vocabulary_only": false,
       "has_sag": false,
       "gamma": 1.0,
-      "variants": []
+      "variants": [],
+      "layer": "bone"
     },
     {
       "id": "head.ruff.volume",
@@ -3320,11 +3541,14 @@
       },
       "units": "index points",
       "licence_tier": "build (own derivation from published craniometry)",
-      "bases_with_geometry": [],
-      "vocabulary_only": true,
+      "bases_with_geometry": [
+        "neutral_base_head_v5"
+      ],
+      "vocabulary_only": false,
       "has_sag": false,
       "gamma": 1.0,
-      "variants": []
+      "variants": [],
+      "layer": "tissue"
     },
     {
       "id": "head.stop.angle",
@@ -3339,11 +3563,14 @@
       },
       "units": "index points",
       "licence_tier": "build (own derivation from published craniometry)",
-      "bases_with_geometry": [],
-      "vocabulary_only": true,
+      "bases_with_geometry": [
+        "neutral_base_head_v5"
+      ],
+      "vocabulary_only": false,
       "has_sag": false,
       "gamma": 1.0,
-      "variants": []
+      "variants": [],
+      "layer": "bone"
     },
     {
       "id": "head.stop.depth",
@@ -3358,11 +3585,14 @@
       },
       "units": "index points",
       "licence_tier": "build (own derivation from published craniometry)",
-      "bases_with_geometry": [],
-      "vocabulary_only": true,
+      "bases_with_geometry": [
+        "neutral_base_head_v5"
+      ],
+      "vocabulary_only": false,
       "has_sag": false,
       "gamma": 1.0,
-      "variants": []
+      "variants": [],
+      "layer": "bone"
     }
   ],
   "couplings": [
@@ -3379,6 +3609,7 @@
           "tissue"
         ],
         "field_order": [
+          "bone_cage",
           "base",
           "muscle_field",
           "tissue_field",
@@ -3389,7 +3620,7 @@
         "licence": "build (ours)",
         "method": "authored coupling record (MUSCLE_TISSUE_MODEL.md)"
       },
-      "semantics": "Fields compose in a fixed order: base -> muscle field -> tissue field -> gravity/drape acting on the tissue over the MUSCLED shape. Fat drapes over whatever is under it; a power belly hangs from a built core. The vector-layer evaluation mirrors this: authoring (dial fills) -> distribution factors -> muscle (passes through untouched) -> tissue (regional tissue, attenuation, show-through, power-belly terms). Gravity itself is geometry-stage; its parameters (mobility, core share, tilt) are derived at the tissue stage.",
+      "semantics": "Fields compose in a fixed order: bone_cage (Stage 0 parametric skeletal clearance proxy) -> base -> muscle field -> tissue field -> gravity/drape acting on the tissue over the MUSCLED shape, enforcing a hard minimum-tissue clearance floor above the skeletal proxy before fold repair. Fat drapes over whatever is under it; a power belly hangs from a built core. The vector-layer evaluation mirrors this: authoring (dial fills) -> distribution factors -> muscle (passes through untouched) -> tissue (regional tissue, attenuation, show-through, power-belly terms). Gravity itself is geometry-stage; its parameters (mobility, core share, tilt) are derived at the tissue stage.",
       "stage": "meta",
       "version": 1
     },
@@ -5529,6 +5760,48 @@
   },
   "parts": [
     {
+      "id": "anatomy.genital.feline.v1",
+      "label": "Feline modular set",
+      "kind": "anatomy",
+      "sockets": [
+        "pelvis.genital"
+      ],
+      "tier": "build",
+      "ship_status": "shippable",
+      "adult_only": true,
+      "cost": {},
+      "conflicts": [],
+      "plan_fit": {
+        "plans": [
+          "plan.biped",
+          "plan.quadruped_feral",
+          "plan.quadruped_taur"
+        ],
+        "socket_by_plan": {
+          "plan.biped": "pelvis.genital",
+          "plan.quadruped_feral": "pelvis.genital",
+          "plan.quadruped_taur": "pelvis.genital"
+        },
+        "excluded_plans": []
+      },
+      "skin": {
+        "mode": "own-weights",
+        "bones": [
+          "Pelvis",
+          "GenBase",
+          "GenScrot",
+          "Gen01",
+          "Gen02",
+          "Gen03",
+          "Gen04"
+        ]
+      },
+      "web_packs": {
+        "pelvis.genital": "packs/parts/anatomy.genital.feline.v1.glb",
+        "default": "packs/parts/anatomy.genital.feline.v1.glb"
+      }
+    },
+    {
       "id": "ear_canine_upright",
       "label": "Upright canine ear (point tip family)",
       "kind": "anatomy",
@@ -5809,6 +6082,140 @@
       "web_packs": {
         "head.top": "packs/parts/horns_curved_pair.glb",
         "default": "packs/parts/horns_curved_pair.glb"
+      }
+    },
+    {
+      "id": "intake.base.dragon_model_base_zairiza",
+      "label": "Dragon Model Base (Zairiza) (intake proxy)",
+      "kind": "anatomy",
+      "sockets": [
+        "body.reference_base"
+      ],
+      "tier": "build",
+      "ship_status": "shippable",
+      "adult_only": false,
+      "cost": {},
+      "conflicts": [],
+      "plan_fit": {
+        "plans": [
+          "plan.biped"
+        ],
+        "socket_by_plan": {
+          "plan.biped": "body.reference_base"
+        }
+      },
+      "skin": {
+        "mode": "rigid",
+        "bones": [
+          "Root",
+          "Pelvis",
+          "Spine1",
+          "Chest",
+          "Neck",
+          "Head"
+        ]
+      },
+      "web_packs": {
+        "body.reference_base": "packs/parts/intake.base.dragon_model_base_zairiza.glb",
+        "default": "packs/parts/intake.base.dragon_model_base_zairiza.glb"
+      }
+    },
+    {
+      "id": "intake.parts.kfm_g_a001_tiger_head",
+      "label": "KFM-G-A001_Tiger_Parts (intake proxy)",
+      "kind": "anatomy",
+      "sockets": [
+        "head.species_reference",
+        "pelvis.tail"
+      ],
+      "tier": "build",
+      "ship_status": "shippable",
+      "adult_only": false,
+      "cost": {},
+      "conflicts": [],
+      "plan_fit": {
+        "plans": [
+          "plan.biped"
+        ],
+        "socket_by_plan": {
+          "plan.biped": "head.species_reference"
+        }
+      },
+      "skin": {
+        "mode": "rigid",
+        "bones": [
+          "Head",
+          "Tail_1",
+          "Tail_2",
+          "Tail_3"
+        ]
+      },
+      "web_packs": {
+        "head.species_reference": "packs/parts/intake.parts.kfm_g_a001_tiger_head.glb",
+        "pelvis.tail": "packs/parts/intake.parts.kfm_g_a001_tiger_head.glb",
+        "default": "packs/parts/intake.parts.kfm_g_a001_tiger_head.glb"
+      }
+    },
+    {
+      "id": "intake.skull.orc_skull",
+      "label": "orc_skull (intake proxy)",
+      "kind": "anatomy",
+      "sockets": [
+        "head.skull_reference"
+      ],
+      "tier": "build",
+      "ship_status": "shippable",
+      "adult_only": false,
+      "cost": {},
+      "conflicts": [],
+      "plan_fit": {
+        "plans": [
+          "plan.biped"
+        ],
+        "socket_by_plan": {
+          "plan.biped": "head.skull_reference"
+        }
+      },
+      "skin": {
+        "mode": "rigid",
+        "bones": [
+          "Head"
+        ]
+      },
+      "web_packs": {
+        "head.skull_reference": "packs/parts/intake.skull.orc_skull.glb",
+        "default": "packs/parts/intake.skull.orc_skull.glb"
+      }
+    },
+    {
+      "id": "intake.skull.puma_concolor_msbmamm214485",
+      "label": "puma_concolor_msbmamm214485 (intake proxy)",
+      "kind": "anatomy",
+      "sockets": [
+        "head.skull_reference"
+      ],
+      "tier": "build",
+      "ship_status": "shippable",
+      "adult_only": false,
+      "cost": {},
+      "conflicts": [],
+      "plan_fit": {
+        "plans": [
+          "plan.biped"
+        ],
+        "socket_by_plan": {
+          "plan.biped": "head.skull_reference"
+        }
+      },
+      "skin": {
+        "mode": "rigid",
+        "bones": [
+          "Head"
+        ]
+      },
+      "web_packs": {
+        "head.skull_reference": "packs/parts/intake.skull.puma_concolor_msbmamm214485.glb",
+        "default": "packs/parts/intake.skull.puma_concolor_msbmamm214485.glb"
       }
     },
     {
@@ -6121,12 +6528,14 @@
   ],
   "qa": {
     "ran": true,
-    "files_checked": 16,
+    "files_checked": 21,
     "all_parse_ok": true,
     "all_skin_ok": true,
     "all_contract_36_ok": true,
     "all_geometry_ok": true,
     "all_scale_ok": true,
+    "all_uvs_ok": true,
+    "all_tangents_ok": true,
     "neck_seam_matched_vertices": 46,
     "neck_seam_max_l1_divergence": 0.0,
     "part_seam_max_l1_divergence": 0.0

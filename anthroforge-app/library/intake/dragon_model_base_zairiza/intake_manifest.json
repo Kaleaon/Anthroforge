@@ -1,0 +1,101 @@
+{
+  "format": "anthroforge.intake_manifest",
+  "version": 1,
+  "pack_name": "Dragon Model Base (Zairiza)",
+  "slug": "dragon_model_base_zairiza",
+  "part_id": "intake.base.dragon_model_base_zairiza",
+  "formats_found": {
+    ".png": 9,
+    ".blend": 3,
+    ".ma": 3,
+    ".mb": 3,
+    ".fbx": 3,
+    ".jpg": 1,
+    ".psd": 2
+  },
+  "supported_mesh_files": [
+    "Dragon Model Base (Zairiza)/NSFW Models/Fbx/DragonModel_NSFW_DickBody_Import.fbx",
+    "Dragon Model Base (Zairiza)/NSFW Models/Fbx/DragonModel_NSFW_VagBody_Import.fbx",
+    "Dragon Model Base (Zairiza)/SFW Model/Fbx/DragonModel_SFW_Import.fbx"
+  ],
+  "unsupported_files_count": 11,
+  "chunk_manifests": [
+    {
+      "manifest": "Dragon Model Base (Zairiza)/Textures/MAINTEX.psd.CHUNKS.json",
+      "original_name": "MAINTEX.psd",
+      "expected_size": 67973282,
+      "expected_sha256": "fd2b1d4799999498bd6b858041a31c915febf18535a4f437140e8d651e4a1d4b",
+      "chunk_count": 2,
+      "verified": true,
+      "error": null
+    },
+    {
+      "manifest": "Dragon Model Base (Zairiza)/Textures/MAINTEX_SFW_LabelsandMap.psd.CHUNKS.json",
+      "original_name": "MAINTEX_SFW_LabelsandMap.psd",
+      "expected_size": 74279692,
+      "expected_sha256": "2ecee9f1c20fec7070e8572b2b7d603a0c200a085c57bd85aa72032a20ad86f7",
+      "chunk_count": 2,
+      "verified": true,
+      "error": null
+    },
+    {
+      "manifest": "Dragon Model Base (Zairiza)/Textures/NSFWTextures/MAINTEX_NSFW_DickBody.psd.CHUNKS.json",
+      "original_name": "MAINTEX_NSFW_DickBody.psd",
+      "expected_size": 68350347,
+      "expected_sha256": "092a0a5bf514c08427095a9a19194427990bb5d31735f35e367ac86a065be3cf",
+      "chunk_count": 2,
+      "verified": true,
+      "error": null
+    },
+    {
+      "manifest": "Dragon Model Base (Zairiza)/Textures/NSFWTextures/MAINTEX_NSFW_LabelsandMap.psd.CHUNKS.json",
+      "original_name": "MAINTEX_NSFW_LabelsandMap.psd",
+      "expected_size": 75714291,
+      "expected_sha256": "f463633f11f9b6e5f66e9a4e88ac03a21fedb10ab95c8086d1b5433f991fce6a",
+      "chunk_count": 2,
+      "verified": true,
+      "error": null
+    },
+    {
+      "manifest": "Dragon Model Base (Zairiza)/Textures/NSFWTextures/MAINTEX_NSFW_VagBody.psd.CHUNKS.json",
+      "original_name": "MAINTEX_NSFW_VagBody.psd",
+      "expected_size": 68365497,
+      "expected_sha256": "18e30164b6d309ea8e6be11a592eabe1e856552599705be6b38be851390d71f9",
+      "chunk_count": 2,
+      "verified": true,
+      "error": null
+    }
+  ],
+  "license": {
+    "tier": "study",
+    "license_type": "custom-creator-tos-image",
+    "redistribution_allowed": false,
+    "source_files": [
+      "Dragon Model Base (Zairiza)/Terms of Use.jpg"
+    ]
+  },
+  "primary_mesh": "Dragon Model Base (Zairiza)/SFW Model/Fbx/DragonModel_SFW_Import.fbx",
+  "original_vertices": 54121,
+  "original_triangles": 100354,
+  "compiled_vertices": 4431,
+  "compiled_triangles": 1500,
+  "unit_normalization": {
+    "detected_units": "millimetres",
+    "scale_applied": 0.031426,
+    "axis_convention": "glTF Y-up metres (+Y up, grounded y=0, centered XZ)",
+    "source_max_extent": 58.8689,
+    "normalized_bbox_m": [
+      1.6307,
+      1.5795,
+      1.85
+    ]
+  },
+  "warnings": [],
+  "artifacts": {
+    "part_manifest": "part.json",
+    "lod0_glb": "lod0.glb",
+    "lod0_bytes": 232580,
+    "lod0_sha256": "182ccdba51deac461e042a334b02b42fce948d416171df88b019bc1f328bd656",
+    "primary_source_sha256": "1f223671b0282b548df41dff75de160662c04a0b07a28c7c5cce563a2bc06e72"
+  }
+}

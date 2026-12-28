@@ -20,6 +20,7 @@ for _p in (str(V2), str(APP)):
         sys.path.insert(0, _p)
 
 from core.geometry import face_normals  # noqa: E402
+from v2_common.blender_scene import aim_camera  # noqa: E402
 
 ROOT = os.path.expanduser("~/workspace/anthroforge-v2/first-proof")
 ZIP = os.path.expanduser("~/workspace/stick-figure-avatar/photoreal/tools/mpfb2.zip")
@@ -136,12 +137,6 @@ sun = bpy.data.objects.new("Sun", sun_data)
 scene.collection.objects.link(sun)
 sun.rotation_euler = (0.9, 0.2, 0.6)
 
-from mathutils import Vector
-def aim(cam_obj, loc, target):
-    cam_obj.location = loc
-    d = Vector(target) - Vector(loc)
-    cam_obj.rotation_euler = d.to_track_quat("-Z", "Y").to_euler()
-
 for w, tag, loc, tgt in [
         (-1.0, "w-1.0_profile", (-2.1, -0.35, 1.02), (0, 0, 0.95)),
         (0.0,  "w+0.0_profile", (-2.1, -0.35, 1.02), (0, 0, 0.95)),
@@ -149,7 +144,7 @@ for w, tag, loc, tgt in [
         (1.0,  "w+1.0_profile", (-2.1, -0.35, 1.02), (0, 0, 0.95)),
         (1.0,  "w+1.0_front",   (0.25, -2.3, 1.02), (0, 0, 0.95))]:
     sk.value = w
-    aim(cam, loc, tgt)
+    aim_camera(cam, tgt, loc)
     scene.render.filepath = os.path.join(RENDERS, f"belly_{tag}.png")
     bpy.ops.render.render(write_still=True)
     print("rendered", scene.render.filepath)

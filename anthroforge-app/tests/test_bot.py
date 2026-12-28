@@ -666,3 +666,233 @@ def test_local_bot_api_hol_isolation_and_batch_concurrency(tmp_path, monkeypatch
         stop_event.set()
         server.shutdown()
         server.server_close()
+
+
+def test_offset_tracker_register_and_mark_done_do_not_block_on_stalled_write(
+    tmp_path, monkeypatch
+):
+    bot = _load_bot_module("anthroforge_bot_nonblocking_offset_test")
+    offset_file = tmp_path / ".offset"
+    orig_write = bot._atomic_write_text
+
+    first_write_started = threading.Event()
+    allow_first_write = threading.Event()
+    write_count = [0]
+
+    def stalled_write(path, text):
+        write_count[0] += 1
+        if write_count[0] == 1:
+            first_write_started.set()
+            assert allow_first_write.wait(timeout=5.0)
+        return orig_write(path, text)
+
+    monkeypatch.setattr(bot, "_atomic_write_text", stalled_write)
+
+    tracker = bot.OffsetTracker(str(offset_file), initial_offset=100)
+    try:
+        tracker.register(100)
+        tracker.register(101)
+        tracker.register(102)
+
+        assert tracker.mark_done(100) == 101
+        assert first_write_started.wait(timeout=2.0)
+
+        # While _atomic_write_text() is stalled on disk, register() and mark_done()
+        # must return immediately without waiting for the writer thread.
+        t0 = time.monotonic()
+        tracker.register(103)
+        assert tracker.mark_done(101) == 102
+        assert tracker.mark_done(102) == 103
+        elapsed = time.monotonic() - t0
+        assert elapsed < 0.2, f"register/mark_done stalled for {elapsed:.3f}s"
+        assert tracker.committed == 103
+
+        allow_first_write.set()
+        assert tracker.flush() == 103
+        assert offset_file.read_text(encoding="utf-8") == "103"
+    finally:
+        allow_first_write.set()
+        tracker.close()
+
+
+def test_offset_tracker_coalesces_rapid_commits(tmp_path, monkeypatch):
+    bot = _load_bot_module("anthroforge_bot_coalesce_offset_test")
+    offset_file = tmp_path / ".offset"
+    orig_write = bot._atomic_write_text
+
+    first_started = threading.Event()
+    release_first = threading.Event()
+    writes = []
+
+    def recording_write(path, text):
+        writes.append(text)
+        if len(writes) == 1:
+            first_started.set()
+            assert release_first.wait(timeout=5.0)
+        return orig_write(path, text)
+
+    monkeypatch.setattr(bot, "_atomic_write_text", recording_write)
+
+    tracker = bot.OffsetTracker(str(offset_file), initial_offset=1)
+    try:
+        for uid in range(1, 51):
+            tracker.register(uid)
+
+        assert tracker.mark_done(1) == 2
+        assert first_started.wait(timeout=2.0)
+
+        for uid in range(2, 51):
+            tracker.mark_done(uid)
+
+        release_first.set()
+        assert tracker.flush() == 51
+        assert offset_file.read_text(encoding="utf-8") == "51"
+        assert writes == ["2", "51"]
+    finally:
+        release_first.set()
+        tracker.close()
+
+
+def test_offset_tracker_flush_waits_for_durability(tmp_path, monkeypatch):
+    bot = _load_bot_module("anthroforge_bot_flush_durability_test")
+    offset_file = tmp_path / ".offset"
+    orig_write = bot._atomic_write_text
+
+    write_started = threading.Event()
+    allow_write = threading.Event()
+
+    def gated_write(path, text):
+        write_started.set()
+        assert allow_write.wait(timeout=5.0)
+        return orig_write(path, text)
+
+    monkeypatch.setattr(bot, "_atomic_write_text", gated_write)
+
+    tracker = bot.OffsetTracker(str(offset_file), initial_offset=10)
+    try:
+        tracker.register(10)
+        tracker.mark_done(10)
+        assert write_started.wait(timeout=2.0)
+
+        flush_done = threading.Event()
+        flushed_value = []
+
+        def do_flush():
+            flushed_value.append(tracker.flush())
+            flush_done.set()
+
+        t = threading.Thread(target=do_flush, daemon=True)
+        t.start()
+        time.sleep(0.05)
+        assert not flush_done.is_set()
+        assert not offset_file.exists()
+
+        allow_write.set()
+        assert flush_done.wait(timeout=2.0)
+        t.join(timeout=2.0)
+        assert flushed_value == [11]
+        assert offset_file.read_text(encoding="utf-8") == "11"
+    finally:
+        allow_write.set()
+        tracker.close()
+
+
+def test_offset_tracker_oserror_does_not_hang_flush_or_kill_writer(
+    tmp_path, monkeypatch, capsys
+):
+    bot = _load_bot_module("anthroforge_bot_oserror_offset_test")
+    offset_file = tmp_path / ".offset"
+    orig_write = bot._atomic_write_text
+
+    should_fail = [True]
+    attempts = []
+
+    def flaky_write(path, text):
+        attempts.append(text)
+        if should_fail[0]:
+            raise OSError("simulated read-only filesystem")
+        return orig_write(path, text)
+
+    monkeypatch.setattr(bot, "_atomic_write_text", flaky_write)
+
+    tracker = bot.OffsetTracker(str(offset_file), initial_offset=1)
+    try:
+        tracker.register(1)
+        tracker.mark_done(1)
+
+        # Wait until the initial background write attempt fails, then call flush()
+        # while the disk is still failing: flush() must retry once and return
+        # without hanging.
+        deadline = time.monotonic() + 2.0
+        while len(attempts) < 1 and time.monotonic() < deadline:
+            time.sleep(0.005)
+        assert len(attempts) == 1
+
+        flush_done = threading.Event()
+
+        def run_flush():
+            assert tracker.flush() == 2
+            flush_done.set()
+
+        t = threading.Thread(target=run_flush, daemon=True)
+        t.start()
+        assert flush_done.wait(timeout=2.0), "flush() hung after OSError"
+        t.join(timeout=2.0)
+
+        out = capsys.readouterr().out
+        assert "offset write failed: simulated read-only filesystem" in out
+        assert len(attempts) == 2
+        assert not offset_file.exists()
+
+        writer_thread = tracker._writer_thread
+        assert writer_thread is not None and writer_thread.is_alive()
+
+        # Once disk recovers, explicit flush() retries and persists the offset.
+        should_fail[0] = False
+        assert tracker.flush() == 2
+        assert offset_file.read_text(encoding="utf-8") == "2"
+
+        # Subsequent commits continue using the same live writer thread.
+        tracker.register(2)
+        tracker.mark_done(2)
+        assert tracker.flush() == 3
+        assert offset_file.read_text(encoding="utf-8") == "3"
+        assert tracker._writer_thread is writer_thread
+    finally:
+        tracker.close()
+
+    assert not tracker._writer_thread.is_alive()
+
+
+def test_offset_tracker_lazy_writer_and_close(tmp_path):
+    bot = _load_bot_module("anthroforge_bot_lazy_writer_test")
+
+    # offset_file=None never starts a writer thread.
+    no_file_tracker = bot.OffsetTracker(None, initial_offset=5)
+    no_file_tracker.register(5)
+    assert no_file_tracker.mark_done(5) == 6
+    assert no_file_tracker.flush() == 6
+    no_file_tracker.close()
+    assert no_file_tracker._writer_thread is None
+
+    # No commits -> no writer thread started even on flush()/close().
+    idle_tracker = bot.OffsetTracker(str(tmp_path / "idle.offset"), initial_offset=5)
+    assert idle_tracker._writer_thread is None
+    assert idle_tracker.flush() == 5
+    idle_tracker.close()
+    assert idle_tracker._writer_thread is None
+
+    # Commit starts daemon writer lazily, close() flushes and joins cleanly.
+    offset_file = tmp_path / "active.offset"
+    active_tracker = bot.OffsetTracker(str(offset_file), initial_offset=5)
+    assert active_tracker._writer_thread is None
+    active_tracker.register(5)
+    active_tracker.mark_done(5)
+    writer = active_tracker._writer_thread
+    assert writer is not None and writer.daemon
+    active_tracker.close()
+    assert not writer.is_alive()
+    assert offset_file.read_text(encoding="utf-8") == "6"
+    # Second close() is idempotent.
+    active_tracker.close()
+
