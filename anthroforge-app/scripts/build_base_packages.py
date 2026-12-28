@@ -33,7 +33,12 @@ WS = APP.parent
 sys.path.insert(0, str(APP))
 
 from core.bases import MACRO_NAMES, REGION_NAMES, BaseRegistry  # noqa: E402
-from core.geometry import export_positions, signed_volume  # noqa: E402
+from core.geometry import (  # noqa: E402
+    export_head_positions,
+    export_positions,
+    generate_cylindrical_uvs,
+    signed_volume,
+)
 from core.materials import UV_REGION_NAMES  # noqa: E402
 from core.rig import (  # noqa: E402
     CONTRACT_BONES,
@@ -1008,6 +1013,7 @@ def _build_layered_head_package(
         npz_arrays[f"mesh__{mname}__positions"] = pos_world
         npz_arrays[f"mesh__{mname}__triangles"] = tris
         npz_arrays[f"mesh__{mname}__edges"] = edges
+        npz_arrays[f"mesh__{mname}__uvs"] = generate_cylindrical_uvs(export_head_positions(pos_world))
         mesh_records.append({
             "name": mname,
             "role": role,
@@ -1019,6 +1025,7 @@ def _build_layered_head_package(
     th_tris = npz_arrays["mesh__TissueHead__triangles"]
     npz_arrays["positions"] = th_pos
     npz_arrays["triangles"] = th_tris
+    npz_arrays["uvs"] = npz_arrays["mesh__TissueHead__uvs"]
     npz_arrays["navel"] = np.int64(-1)
     npz_arrays["body_end"] = np.int64(len(th_pos))
 

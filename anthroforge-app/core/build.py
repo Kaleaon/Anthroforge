@@ -728,6 +728,10 @@ def run_qa_gauntlet(
         "negative_volume_components": neg_vol_comps,
         "winding_conflicts": data.get("winding_conflicts"),
         "signed_volume_m3": data.get("signed_volume_m3"),
+        "primitives_with_texcoord0": data.get("primitives_with_texcoord0"),
+        "primitives_with_nonzero_texcoord0": data.get("primitives_with_nonzero_texcoord0"),
+        "texcoord0_present": data.get("texcoord0_present"),
+        "texcoord0_nonzero": data.get("texcoord0_nonzero"),
         "blocked": blocked,
     }
     if reference is not None:
@@ -1845,7 +1849,7 @@ def build_character(
             "mesh_files": [p.name for p in mesh_paths],
         })
 
-    head_glb_meshes: dict[str, tuple[np.ndarray, np.ndarray]] | None = None
+    head_glb_meshes: dict[str, tuple[np.ndarray, ...]] | None = None
     head_glb_morph_targets: dict[str, list[dict[str, Any]]] | None = None
     head_mount = None
     if head_res is not None and head_base is not None:
@@ -1857,7 +1861,11 @@ def build_character(
             if mp.role == "anatomy" and not include_anatomy_layers:
                 continue
             h_arr = mp.positions if head_is_neutral else head_res.meshes[mname]
-            head_glb_meshes[mname] = (h_arr, mp.triangles)
+            head_glb_meshes[mname] = (
+                (h_arr, mp.triangles, mp.uvs)
+                if mp.uvs is not None
+                else (h_arr, mp.triangles)
+            )
         if include_morphs is not False:
             target_head_sids = sorted(head_res.applied)
             if not target_head_sids:
@@ -2159,6 +2167,12 @@ def build_character(
                     export_pos_yup,
                     export_tris,
                     normals=canonical_normals,
+                    uvs=base.uvs,
+                    uv_triangles=(
+                        base.uv_triangles[host_trim_mask]
+                        if base.uv_triangles is not None and host_trim_mask is not None
+                        else base.uv_triangles
+                    ),
                     skin=skin_dict,
                     morph_targets=glb_morph_targets,
                     morph_weights=glb_morph_weights,

@@ -907,6 +907,29 @@
       return 'torso';
     }
 
+    function stripDegenerateTriangles(mesh) {
+      const pos = mesh.getVerticesData(BABYLON.VertexBuffer.PositionKind);
+      const idx = mesh.getIndices();
+      if (!pos || !idx || idx.length < 3) return;
+      const clean = [];
+      for (let t = 0; t + 2 < idx.length; t += 3) {
+        const i0 = idx[t], i1 = idx[t + 1], i2 = idx[t + 2];
+        if (i0 === i1 || i1 === i2 || i2 === i0) continue;
+        const p0 = i0 * 3, p1 = i1 * 3, p2 = i2 * 3;
+        const e1x = pos[p1] - pos[p0], e1y = pos[p1 + 1] - pos[p0 + 1], e1z = pos[p1 + 2] - pos[p0 + 2];
+        const e2x = pos[p2] - pos[p0], e2y = pos[p2 + 1] - pos[p0 + 1], e2z = pos[p2 + 2] - pos[p0 + 2];
+        const cx = e1y * e2z - e1z * e2y;
+        const cy = e1z * e2x - e1x * e2z;
+        const cz = e1x * e2y - e1y * e2x;
+        const area2 = cx * cx + cy * cy + cz * cz;
+        if (!Number.isFinite(area2) || area2 <= 1e-24) continue;
+        clean.push(i0, i1, i2);
+      }
+      if (clean.length !== idx.length && clean.length >= 3) {
+        mesh.setIndices(clean);
+      }
+    }
+
     function attachPartMesh(mesh, boneName, mat, slot = null) {
       // === v2: bake the bind-pose world transform into the vertices, unparent,
       // and bind the mesh to the real Skeleton (below, after weights are computed).
@@ -918,6 +941,7 @@
         : null;
       mesh.parent = null;
       mesh.bakeTransformIntoVertices(bindWorld);
+      stripDegenerateTriangles(mesh);
       mesh.position.setAll(0);
       mesh.rotation.setAll(0);
       mesh.scaling.setAll(1);
