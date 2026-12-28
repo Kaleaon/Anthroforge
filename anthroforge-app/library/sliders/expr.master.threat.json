@@ -1,0 +1,34 @@
+{
+  "id": "expr.master.threat",
+  "label": "Threat (Offensive)",
+  "group": "expr/masters",
+  "kind": "vector",
+  "layer": "muscle",
+  "semantics": "Agonistic snarl display — upper lip lift, nose wrinkle, hard stare, ears forward.",
+  "range": {
+    "min": 0.0,
+    "max": 100.0,
+    "default": 0.0,
+    "safe_min": 0.0,
+    "safe_max": 100.0,
+    "units": "engagement %",
+    "endpoint_anchor": "100% scales master vector weights before species expression_gains and clamps"
+  },
+  "weights": {
+    "expr.lip.lift": 0.9,
+    "expr.nose.wrinkle": 0.75,
+    "expr.lid.raise": 0.55,
+    "expr.lid.tighten": 0.45,
+    "expr.brow.lower": 0.55,
+    "expr.ear.forward": 0.6,
+    "expr.jaw.protrude": 0.3,
+    "expr.lip.lower_depress": 0.2
+  },
+  "symmetry": "bilateral_x",
+  "provenance": {
+    "source": "anthroforge-v2/expression-system.md §3",
+    "licence": "build (pure weight vector over canonical FACS fine sliders)",
+    "method": "vector master"
+  },
+  "instances": {}
+}
