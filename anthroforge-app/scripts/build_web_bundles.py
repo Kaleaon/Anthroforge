@@ -42,10 +42,16 @@ def main() -> None:
         qa = None if args.no_qa else run_qa_gauntlet(res["glb_path"])
         qa_msg = ""
         if qa is not None:
-            morph_st = (qa.get("status") or {}).get("morphs")
+            st = qa.get("status") or {}
+            morph_st = st.get("morphs")
+            uv_st = st.get("uvs")
+            tan_st = st.get("tangents")
             parses = qa.get("parses")
-            qa_msg = f", qa parses={parses}, status.morphs={morph_st}, blocked={qa.get('blocked')}"
-            if not parses or morph_st != "ok" or qa.get("blocked"):
+            qa_msg = (
+                f", qa parses={parses}, status.morphs={morph_st}, "
+                f"status.uvs={uv_st}, status.tangents={tan_st}, blocked={qa.get('blocked')}"
+            )
+            if not parses or morph_st != "ok" or uv_st != "ok" or tan_st != "ok" or qa.get("blocked"):
                 raise SystemExit(
                     f"web bundle {base_id!r} failed QA gauntlet: {qa}"
                 )

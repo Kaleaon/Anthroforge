@@ -19,6 +19,24 @@
         "disp_max_m": 0.015213,
         "disp_at_+25_m": 0.003803
       }
+    },
+    "base-head-v6": {
+      "layer": "bone",
+      "unit_scale": 100.0,
+      "arrays": {
+        "pack": "anthroforge-app/library/instances/head.eye.size__base-head-v6.npz",
+        "meshes": [
+          "Muscles",
+          "Skull",
+          "TissueHead"
+        ]
+      },
+      "qa": {
+        "flips_at_+100": 0,
+        "flips_at_-100": 0,
+        "disp_max_m": 0.013986,
+        "disp_at_+25_m": 0.003497
+      }
     }
   },
   "label": "Eye size",

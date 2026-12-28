@@ -1,0 +1,47 @@
+{
+  "format": "anthroforge.intake_index",
+  "version": 1,
+  "count": 4,
+  "packs": [
+    {
+      "slug": "dragon_model_base_zairiza",
+      "part_id": "intake.base.dragon_model_base_zairiza",
+      "pack_name": "Dragon Model Base (Zairiza)",
+      "license_type": "custom-creator-tos-image",
+      "original_triangles": 100354,
+      "compiled_triangles": 1500,
+      "lod0_sha256": "182ccdba51deac461e042a334b02b42fce948d416171df88b019bc1f328bd656",
+      "manifest": "dragon_model_base_zairiza/part.json"
+    },
+    {
+      "slug": "kfm_g_a001_tiger_parts",
+      "part_id": "intake.parts.kfm_g_a001_tiger_head",
+      "pack_name": "KFM-G-A001_Tiger_Parts",
+      "license_type": "custom-creator-tos",
+      "original_triangles": 11188,
+      "compiled_triangles": 1500,
+      "lod0_sha256": "b1d2677faace350a9a44fe4dc0ea4e961b24209126fe11214c32d152126674b2",
+      "manifest": "kfm_g_a001_tiger_parts/part.json"
+    },
+    {
+      "slug": "orc_skull",
+      "part_id": "intake.skull.orc_skull",
+      "pack_name": "orc_skull",
+      "license_type": "CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)",
+      "original_triangles": 799388,
+      "compiled_triangles": 1500,
+      "lod0_sha256": "fdfb055548e464364c510cee4bb98dc87a6abdac320a9ee5c30b2df0fcb95cff",
+      "manifest": "orc_skull/part.json"
+    },
+    {
+      "slug": "puma_concolor_msbmamm214485",
+      "part_id": "intake.skull.puma_concolor_msbmamm214485",
+      "pack_name": "puma_concolor_msbmamm214485",
+      "license_type": "CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)",
+      "original_triangles": 2051344,
+      "compiled_triangles": 1500,
+      "lod0_sha256": "d6f7dfeea260bcb05e5b6cde31167b1658db3f5e5e050cafdcc03e4cf0e93c98",
+      "manifest": "puma_concolor_msbmamm214485/part.json"
+    }
+  ]
+}
