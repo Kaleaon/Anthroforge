@@ -195,7 +195,7 @@ _TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                 },
                 "include_anatomy_layers": {
                     "type": "boolean",
-                    "default": True,
+                    "default": False,
                     "description": "Include head internal anatomy layers.",
                 },
                 "check_folds": {
@@ -336,7 +336,7 @@ _TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                 },
                 "include_anatomy_layers": {
                     "type": "boolean",
-                    "default": True,
+                    "default": False,
                     "description": "Include head internal anatomy layers in the exported GLB.",
                 },
                 "include_morph_targets": {
@@ -821,7 +821,7 @@ def _export_run(arguments: dict[str, Any]) -> dict[str, Any]:
             adult_content_enabled=bool(adult_arg) if adult_arg is not None else None,
             body_plan=arguments.get("body_plan"),
             strict_parts=bool(arguments.get("strict_parts", True)),
-            include_anatomy_layers=bool(arguments.get("include_anatomy_layers", True)),
+            include_anatomy_layers=bool(arguments.get("include_anatomy_layers", False)),
             include_morph_targets=bool(arguments.get("include_morph_targets", False)),
             include_morphs=(
                 bool(arguments["include_morphs"])
@@ -891,7 +891,7 @@ def _sliders_set(arguments: dict) -> dict:
             character,
             Library.load_cached(),
             belly_variant=arguments.get("belly_variant"),
-            include_anatomy_layers=bool(arguments.get("include_anatomy_layers", True)),
+            include_anatomy_layers=bool(arguments.get("include_anatomy_layers", False)),
         )
         session_id = session_id or character.id
         _SESSIONS[session_id] = session

@@ -144,41 +144,88 @@ def read_buffer_view(gltf, binbuf, bv_idx):
 def read_accessor(gltf, binbuf, idx):
     """Read an accessor into a numpy array shaped (count, ncomp)."""
     acc = gltf["accessors"][idx]
-    if "sparse" in acc:
-        raise GLBError(f"accessor {idx}: sparse accessors unsupported")
-    bv_idx = acc.get("bufferView")
-    if bv_idx is None:
-        # Draco-compressed or all-zeros accessor.
-        raise GLBError(f"accessor {idx}: no bufferView (draco?)")
-    bv = gltf["bufferViews"][bv_idx]
-    if bv.get("buffer", 0) != 0:
-        raise GLBError(f"accessor {idx}: external buffer (not a self-contained GLB)")
     dtype, dsize = COMP[acc["componentType"]]
     ncomp = NCOMP[acc["type"]]
     count = acc["count"]
-    start = bv.get("byteOffset", 0) + acc.get("byteOffset", 0)
-    stride = bv.get("byteStride")
     elem = dsize * ncomp
-    if stride is None or stride == elem:
-        end = start + elem * count
-        if end > len(binbuf):
-            raise GLBError(f"accessor {idx}: overruns BIN chunk")
-        arr = np.frombuffer(binbuf, dtype=dtype, count=count * ncomp,
-                            offset=start)
+    bv_idx = acc.get("bufferView")
+    sparse = acc.get("sparse")
+    if bv_idx is None:
+        if sparse is None:
+            # Draco-compressed or missing bufferView accessor.
+            raise GLBError(f"accessor {idx}: no bufferView (draco?)")
+        arr = np.zeros((count, ncomp), dtype=dtype)
     else:
-        # Interleaved: gather element by element via strided view.
-        if count == 0:
-            arr = np.empty(0, dtype=dtype)
+        bv = gltf["bufferViews"][bv_idx]
+        if bv.get("buffer", 0) != 0:
+            raise GLBError(f"accessor {idx}: external buffer (not a self-contained GLB)")
+        start = bv.get("byteOffset", 0) + acc.get("byteOffset", 0)
+        stride = bv.get("byteStride")
+        if stride is None or stride == elem:
+            end = start + elem * count
+            if end > len(binbuf):
+                raise GLBError(f"accessor {idx}: overruns BIN chunk")
+            arr = np.frombuffer(binbuf, dtype=dtype, count=count * ncomp,
+                                offset=start)
         else:
-            span = stride * (count - 1) + elem
-            if start + span > len(binbuf):
-                raise GLBError(f"accessor {idx}: overruns BIN chunk (strided)")
-            base = np.frombuffer(binbuf, dtype=np.uint8,
-                                 count=span, offset=start)
-            arr = np.lib.stride_tricks.as_strided(
-                base, shape=(count, elem), strides=(stride, 1))
-            arr = arr.copy().view(dtype).reshape(count * ncomp)
-    arr = arr.reshape(count, ncomp)
+            # Interleaved: gather element by element via strided view.
+            if count == 0:
+                arr = np.empty(0, dtype=dtype)
+            else:
+                span = stride * (count - 1) + elem
+                if start + span > len(binbuf):
+                    raise GLBError(f"accessor {idx}: overruns BIN chunk (strided)")
+                base = np.frombuffer(binbuf, dtype=np.uint8,
+                                     count=span, offset=start)
+                arr = np.lib.stride_tricks.as_strided(
+                    base, shape=(count, elem), strides=(stride, 1))
+                arr = arr.copy().view(dtype).reshape(count * ncomp)
+        arr = arr.reshape(count, ncomp)
+        if sparse is not None:
+            arr = arr.copy()
+
+    if sparse is not None:
+        sp_count = int(sparse.get("count", -1))
+        if sp_count < 0 or sp_count > count:
+            raise GLBError(f"accessor {idx}: invalid sparse count {sp_count} (count={count})")
+        if sp_count > 0:
+            sp_idx_obj = sparse.get("indices")
+            sp_val_obj = sparse.get("values")
+            if not isinstance(sp_idx_obj, dict) or not isinstance(sp_val_obj, dict):
+                raise GLBError(f"accessor {idx}: sparse missing indices or values")
+            idx_ct = sp_idx_obj.get("componentType")
+            if idx_ct not in (5121, 5123, 5125):
+                raise GLBError(f"accessor {idx}: unsupported sparse index componentType {idx_ct}")
+            idx_dtype, idx_dsize = COMP[idx_ct]
+            idx_bv_i = sp_idx_obj.get("bufferView")
+            val_bv_i = sp_val_obj.get("bufferView")
+            bvs = gltf.get("bufferViews", [])
+            if not isinstance(idx_bv_i, int) or not (0 <= idx_bv_i < len(bvs)):
+                raise GLBError(f"accessor {idx}: sparse indices bufferView out of range")
+            if not isinstance(val_bv_i, int) or not (0 <= val_bv_i < len(bvs)):
+                raise GLBError(f"accessor {idx}: sparse values bufferView out of range")
+            idx_bv = bvs[idx_bv_i]
+            val_bv = bvs[val_bv_i]
+            if idx_bv.get("buffer", 0) != 0 or val_bv.get("buffer", 0) != 0:
+                raise GLBError(f"accessor {idx}: sparse external buffer unsupported")
+            idx_off = sp_idx_obj.get("byteOffset", 0)
+            val_off = sp_val_obj.get("byteOffset", 0)
+            idx_start = idx_bv.get("byteOffset", 0) + idx_off
+            val_start = val_bv.get("byteOffset", 0) + val_off
+            idx_end = idx_start + idx_dsize * sp_count
+            val_end = val_start + elem * sp_count
+            if idx_off < 0 or idx_start < 0 or idx_end > len(binbuf) or idx_off + idx_dsize * sp_count > idx_bv["byteLength"]:
+                raise GLBError(f"accessor {idx}: sparse indices overrun bufferView/BIN chunk")
+            if val_off < 0 or val_start < 0 or val_end > len(binbuf) or val_off + elem * sp_count > val_bv["byteLength"]:
+                raise GLBError(f"accessor {idx}: sparse values overrun bufferView/BIN chunk")
+            sp_indices = np.frombuffer(binbuf, dtype=idx_dtype, count=sp_count, offset=idx_start)
+            if int(sp_indices.max()) >= count:
+                raise GLBError(f"accessor {idx}: sparse index {int(sp_indices.max())} >= count {count}")
+            sp_values = np.frombuffer(
+                binbuf, dtype=dtype, count=sp_count * ncomp, offset=val_start
+            ).reshape(sp_count, ncomp)
+            arr[sp_indices] = sp_values
+
     if acc.get("normalized"):
         info = np.iinfo(dtype) if np.issubdtype(dtype, np.integer) else None
         if info is not None:
@@ -286,7 +333,17 @@ def _get_head_v5_reference():
                 nn0_yup = np.divide(
                     nn0_yup, ln0_yup, out=np.zeros_like(nn0_yup), where=ln0_yup > 1e-12
                 )
-                refs[name] = (len(p0), f0, nn0, nn0_yup)
+                f0_flip = f0[:, [0, 2, 1]]
+                p0_yup_posx = p0[:, [0, 2, 1]]
+                nn0_yup_posx = np.cross(
+                    p0_yup_posx[f0_flip[:, 1]] - p0_yup_posx[f0_flip[:, 0]],
+                    p0_yup_posx[f0_flip[:, 2]] - p0_yup_posx[f0_flip[:, 0]],
+                )
+                ln0_yup_posx = np.linalg.norm(nn0_yup_posx, axis=1, keepdims=True)
+                nn0_yup_posx = np.divide(
+                    nn0_yup_posx, ln0_yup_posx, out=np.zeros_like(nn0_yup_posx), where=ln0_yup_posx > 1e-12
+                )
+                refs[name] = (len(p0), f0, nn0, nn0_yup, f0_flip, nn0_yup_posx)
         _HEAD_V5_REF_CACHE = refs
     except Exception:
         _HEAD_V5_REF_CACHE = False
@@ -448,7 +505,9 @@ def _count_non_manifold_edges(fw, n_weld):
     return int(np.count_nonzero(ucounts > 2))
 
 
-def _audit_welded_mesh(pos, tris_idx, label=None, tol=1e-5, is_combined_avatar=False):
+def _audit_welded_mesh(
+    pos, tris_idx, label=None, tol=1e-5, is_combined_avatar=False, asset_base_id=None
+):
     """Weld coincident finite positions and audit bloat, manifoldness, and
     exterior dihedral folds (dot < 0.01)."""
     n_raw = len(pos)
@@ -504,8 +563,18 @@ def _audit_welded_mesh(pos, tris_idx, label=None, tol=1e-5, is_combined_avatar=F
                     "exterior_folds_below_0.01": int((f_dots < 0.0).sum()),
                 }
         n_f0 = len(f0_id)
-        if (
+        is_hm08_trimmed_label = (
             str(label) in ("makehuman_hm08__body", "makehuman_hm08_masculine__body")
+            or (
+                str(label) == "body"
+                and (
+                    is_combined_avatar
+                    or str(asset_base_id or "") in ("makehuman_hm08", "makehuman_hm08_masculine")
+                )
+            )
+        )
+        if (
+            is_hm08_trimmed_label
             and 0 < n_weld < body_end
             and len(tris_idx) < n_f0
         ):
@@ -593,25 +662,37 @@ def _audit_welded_mesh(pos, tris_idx, label=None, tol=1e-5, is_combined_avatar=F
     if is_combined_avatar and label in ("TissueHead", "Jaw"):
         hv5_ref = _get_head_v5_reference()
         if hv5_ref and label in hv5_ref:
-            n_p0, f0_h, nn0_h, nn0_h_yup = hv5_ref[label]
-            if n_raw == n_p0 and len(tris_idx) == len(f0_h) and np.array_equal(tris_idx, f0_h):
+            n_p0, f0_h, nn0_h, nn0_h_yup, f0_h_flip, nn0_h_yup_posx = hv5_ref[label]
+            matched_tris = None
+            matched_ref_n = None
+            if n_raw == n_p0 and len(tris_idx) == len(f0_h):
+                if np.array_equal(tris_idx, f0_h_flip):
+                    matched_tris = f0_h_flip
+                    matched_ref_n = nn0_h_yup_posx
+                elif np.array_equal(tris_idx, f0_h):
+                    matched_tris = f0_h
+                    matched_ref_n = None
+            if matched_tris is not None:
                 nn_h = np.cross(
-                    pos[f0_h[:, 1]] - pos[f0_h[:, 0]],
-                    pos[f0_h[:, 2]] - pos[f0_h[:, 0]],
+                    pos[matched_tris[:, 1]] - pos[matched_tris[:, 0]],
+                    pos[matched_tris[:, 2]] - pos[matched_tris[:, 0]],
                 )
                 ln_h = np.linalg.norm(nn_h, axis=1, keepdims=True)
                 nn_h = np.divide(nn_h, ln_h, out=np.zeros_like(nn_h), where=ln_h > 1e-12)
-                d_zup = np.einsum("ij,ij->i", nn0_h, nn_h)
-                d_yup = np.einsum("ij,ij->i", nn0_h_yup, nn_h)
-                f_dots = d_yup if float(d_yup.mean()) >= float(d_zup.mean()) else d_zup
-                fw_h = inv[f0_h]
+                if matched_ref_n is not None:
+                    f_dots = np.einsum("ij,ij->i", matched_ref_n, nn_h)
+                else:
+                    d_zup = np.einsum("ij,ij->i", nn0_h, nn_h)
+                    d_yup = np.einsum("ij,ij->i", nn0_h_yup, nn_h)
+                    f_dots = d_yup if float(d_yup.mean()) >= float(d_zup.mean()) else d_zup
+                fw_h = inv[matched_tris]
                 nm_h = _count_non_manifold_edges(fw_h, n_weld)
                 return {
                     "raw_vertices": int(n_raw),
                     "welded_vertices": int(n_weld),
                     "vertex_bloat_ratio": float(n_raw / max(n_weld, 1)),
                     "non_manifold_edges": int(nm_h),
-                    "exterior_pairs": int(len(f0_h)),
+                    "exterior_pairs": int(len(matched_tris)),
                     "min_exterior_dot": float(f_dots.min()),
                     "exterior_folds_below_0.01": int((f_dots < 0.0).sum()),
                 }
@@ -1076,6 +1157,8 @@ def validate(path, role="avatar", reference=None, strict_character=False):
             mesh_node_name[n["mesh"]] = n.get("name")
 
     total_welded_verts = 0
+    audited_raw_verts = 0
+    audited_welded_verts = 0
     welded_exterior_folds = 0
     welded_non_manifold_edges = 0
     min_exterior_dot = None
@@ -1083,11 +1166,46 @@ def validate(path, role="avatar", reference=None, strict_character=False):
     welded_mesh_reports = {}
 
     node_name_set = set(node_names)
-    is_combined_avatar = ("body" in node_name_set and "head_root" in node_name_set)
+    is_combined_avatar = (
+        "body" in node_name_set
+        and ("head_root" in node_name_set or "TissueHead" in node_name_set)
+    )
+
+    # Check skinned mesh nodes for non-identity local or ancestor transforms (glTF 2.0 §3.7.3.1)
+    parent_map = {}
+    for pi_n, pnode in enumerate(nodes):
+        for ci_n in pnode.get("children", []):
+            if 0 <= ci_n < len(nodes) and ci_n not in parent_map:
+                parent_map[ci_n] = pi_n
+    skinned_transform_violations = []
+    for ni, node in enumerate(nodes):
+        if "skin" in node and "mesh" in node:
+            cur = ni
+            visited = set()
+            bad_chain = []
+            while cur is not None and cur not in visited:
+                visited.add(cur)
+                lm = node_local_matrix(nodes[cur])
+                if not np.allclose(lm, np.eye(4), atol=1e-4):
+                    bad_chain.append(nodes[cur].get("name") or f"node_{cur}")
+                cur = parent_map.get(cur)
+            if bad_chain:
+                nlabel = node.get("name") or f"node_{ni}"
+                skinned_transform_violations.append(
+                    f"{nlabel} (non-identity: {', '.join(bad_chain)})"
+                )
+
+    facial_non_skin_names = frozenset({
+        "Eyeball_L", "Eyeball_R", "Iris_L", "Iris_R", "Pupil_L", "Pupil_R",
+        "TeethUpper", "TeethLower", "Tongue", "Throat", "NoseLeather",
+    })
+    ear_centroids = {}
+    facial_submesh_mats = {}
 
     for mi, mesh in enumerate(meshes):
         instances = mesh_instances.get(mi, [(None, np.eye(4))])
         label = mesh_node_name.get(mi) or mesh.get("name") or f"mesh_{mi}"
+        short_label = str(label).split("__")[-1]
         mname = mesh.get("name", f"mesh_{mi}")
         mesh_pos_parts = []
         mesh_tri_parts = []
@@ -1103,6 +1221,8 @@ def validate(path, role="avatar", reference=None, strict_character=False):
                 prims_with_weights += 1
 
             mat_idx = prim.get("material")
+            if short_label in facial_non_skin_names:
+                facial_submesh_mats.setdefault(short_label, set()).add(mat_idx)
             mat_dict = None
             if mat_idx is not None:
                 if isinstance(mat_idx, int) and 0 <= mat_idx < len(gltf_materials):
@@ -1248,10 +1368,17 @@ def validate(path, role="avatar", reference=None, strict_character=False):
 
         if mesh_pos_parts:
             m_pos = np.concatenate(mesh_pos_parts, axis=0)
+            if short_label in ("Ear_L", "Ear_R") and len(m_pos):
+                ear_centroids[short_label] = float(m_pos[:, 0].mean())
             m_tris = (np.concatenate(mesh_tri_parts, axis=0)
                       if mesh_tri_parts else np.empty((0, 3), dtype=np.int64))
+            asset_base_id = (gltf.get("asset", {}).get("extras") or {}).get("base_id")
             w_rep = _audit_welded_mesh(
-                m_pos, m_tris, label=label, is_combined_avatar=is_combined_avatar
+                m_pos,
+                m_tris,
+                label=label,
+                is_combined_avatar=is_combined_avatar,
+                asset_base_id=asset_base_id,
             )
             total_welded_verts += w_rep["welded_vertices"]
             is_attached_modular_part = (
@@ -1266,11 +1393,20 @@ def validate(path, role="avatar", reference=None, strict_character=False):
                 or (is_combined_avatar and "__" in str(label))
                 or ("__" in str(label) and not str(label).endswith("__body"))
             )
-            is_trimmed_hm08_body = str(label) in (
-                "makehuman_hm08__body",
-                "makehuman_hm08_masculine__body",
+            is_trimmed_hm08_body = (
+                str(label) in (
+                    "makehuman_hm08__body",
+                    "makehuman_hm08_masculine__body",
+                )
+                or (
+                    str(label) == "body"
+                    and str(asset_base_id or "") in ("makehuman_hm08", "makehuman_hm08_masculine")
+                    and len(m_tris) < 26756
+                )
             )
             if not is_sharp_subpart:
+                audited_raw_verts += w_rep["raw_vertices"]
+                audited_welded_verts += w_rep["welded_vertices"]
                 if not is_trimmed_hm08_body:
                     welded_exterior_folds += w_rep["exterior_folds_below_0.01"]
                 welded_non_manifold_edges += w_rep["non_manifold_edges"]
@@ -1299,8 +1435,13 @@ def validate(path, role="avatar", reference=None, strict_character=False):
 
     bloat_ratio = (float(total_verts / max(total_welded_verts, 1))
                    if total_verts > 0 else 1.0)
+    audited_bloat_ratio = (
+        float(audited_raw_verts / max(audited_welded_verts, 1))
+        if audited_raw_verts > 0
+        else bloat_ratio
+    )
     bloat_flag = bool(
-        (total_verts > 0 and bloat_ratio >= BLOAT_RATIO_LIMIT)
+        (total_verts > 0 and audited_bloat_ratio >= BLOAT_RATIO_LIMIT)
         or primary_mesh_bloat
     )
     degen_ratio = (degen / total_tris) if total_tris > 0 else 0.0
@@ -1420,6 +1561,38 @@ def validate(path, role="avatar", reference=None, strict_character=False):
     rep["skin"] = skin_rep
     rep["primitives_with_joints"] = prims_with_joints
     rep["primitives_with_weights"] = prims_with_weights
+    rep["skinned_transform_violations"] = skinned_transform_violations
+
+    # Ear_L (+X) / Ear_R (-X) side alignment check against canonical & joint X signs
+    joint_world_x = {}
+    for sk in skins:
+        for ji in sk.get("joints", []):
+            if 0 <= ji < len(node_names):
+                jn = node_names[ji]
+                if jn in ("Ear_L", "Ear_R") and ji in world:
+                    joint_world_x[jn] = float(world[ji][0, 3])
+    ear_side_violations = []
+    for ear_name, expected_sign in (("Ear_L", 1.0), ("Ear_R", -1.0)):
+        if ear_name not in ear_centroids:
+            continue
+        cx = ear_centroids[ear_name]
+        if cx * expected_sign <= 0.0:
+            ear_side_violations.append(
+                f"{ear_name} vertex X centroid {cx:+.4f} disagrees with canonical "
+                f"{'+X' if expected_sign > 0 else '-X'}"
+            )
+        elif ear_name in joint_world_x and abs(joint_world_x[ear_name]) > 1e-4:
+            jx = joint_world_x[ear_name]
+            if cx * jx <= 0.0:
+                ear_side_violations.append(
+                    f"{ear_name} vertex X centroid {cx:+.4f} disagrees with joint X {jx:+.4f}"
+                )
+    rep["ear_side_violations"] = ear_side_violations
+
+    all_facial_mats = {m for ms in facial_submesh_mats.values() for m in ms}
+    facial_single_material_zero = bool(facial_submesh_mats) and (all_facial_mats <= {0, None})
+    rep["material_details"]["facial_submeshes_checked"] = len(facial_submesh_mats)
+    rep["material_details"]["facial_single_material_zero"] = facial_single_material_zero
 
     # ---- status classification
     st = {}
@@ -1433,6 +1606,8 @@ def validate(path, role="avatar", reference=None, strict_character=False):
         st["skin"] = "fail"
     elif prims_with_joints == 0 or prims_with_weights == 0:
         st["skin"] = "fail"  # skin declared but geometry carries no weights
+    elif role == "avatar" and skinned_transform_violations:
+        st["skin"] = "fail"  # glTF 2.0 §3.7.3.1: skinned mesh has non-identity local/ancestor transform
     else:
         st["skin"] = "ok"
 
@@ -1478,12 +1653,21 @@ def validate(path, role="avatar", reference=None, strict_character=False):
     else:
         st["tangents"] = "warn"
 
-    if invalid_material_refs > 0 or len(anisotropy_missing_tangents) > 0:
+    if (
+        invalid_material_refs > 0
+        or len(anisotropy_missing_tangents) > 0
+        or (role == "avatar" and facial_single_material_zero)
+    ):
         st["materials"] = "fail"
     elif len(gltf_materials) > 0 and prims_with_materials == prim_count:
         st["materials"] = "ok"
     else:
         st["materials"] = "warn"
+
+    if role == "avatar" and ear_side_violations:
+        st["ear_alignment"] = "fail"
+    elif ear_centroids:
+        st["ear_alignment"] = "ok"
 
     avatar_fold_bloat_fail = (
         role == "avatar"

@@ -32,7 +32,7 @@ from typing import Any
 import numpy as np
 
 from .errors import GeometryError
-from .geometry import _cross3, _unit_rows, export_head_positions, export_positions
+from .geometry import compute_vertex_normals, export_head_positions, export_positions
 from .glb_io import pack_glb, parse_glb_bytes, read_glb_accessor
 
 # ---------------------------------------------------------------------------
@@ -829,22 +829,6 @@ def build_consolidated_atlas_png(
 # 7. Skinned + Morphed GLB & VRM 0.x Binary Serializer
 # ---------------------------------------------------------------------------
 
-def _compute_vertex_normals(pos: np.ndarray, idx: np.ndarray) -> np.ndarray:
-    n_v = len(pos)
-    i0, i1, i2 = idx[:, 0], idx[:, 1], idx[:, 2]
-    v0 = pos[i0]
-    fn = _cross3(pos[i1] - v0, pos[i2] - v0)
-    vn = np.zeros((n_v, 3), dtype=np.float64)
-    for c in range(3):
-        nc = fn[:, c]
-        vn[:, c] = (
-            np.bincount(i0, weights=nc, minlength=n_v)
-            + np.bincount(i1, weights=nc, minlength=n_v)
-            + np.bincount(i2, weights=nc, minlength=n_v)
-        )
-    return _unit_rows(vn).astype(np.float32)
-
-
 def write_avatar_glb_or_vrm(
     path: str | Path,
     *,
@@ -938,7 +922,7 @@ def write_avatar_glb_or_vrm(
         idx = np.ascontiguousarray(entry["triangles"], dtype=np.uint32)
         if not np.isfinite(pos).all():
             raise GeometryError(f"avatar export ({mname}): non-finite vertex positions")
-        vn = _compute_vertex_normals(pos, idx)
+        vn = compute_vertex_normals(pos, idx, zero_fallback=(0.0, 0.0, 0.0))
         uv = np.ascontiguousarray(entry["uvs"], dtype=np.float32)
         col = np.ascontiguousarray(entry["colors"], dtype=np.float32)
         j0 = np.ascontiguousarray(entry["joints"], dtype=np.uint16)
@@ -1446,7 +1430,7 @@ def export_avatar_package(
                 rgba = [0.62, 0.58, 0.55, 1.0]
             head_parts.append({
                 "positions": gp,
-                "triangles": np.asarray(htris, dtype=np.uint32),
+                "triangles": np.asarray(htris, dtype=np.uint32)[:, [0, 2, 1]],
                 "colors": np.tile(np.array(rgba, dtype=np.float32), (len(gp), 1)),
                 "uvs": np.full((len(gp), 2), 0.75, dtype=np.float32),
             })

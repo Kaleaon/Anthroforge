@@ -24,7 +24,14 @@ from core.anatomy import (
 from core.build import Library, build_character
 from core.character import Character
 from core.errors import ValidationError
-from core.rig import CONTRACT_BONES, seam_l1_divergence
+from core.rig import (
+    BONE_INDEX,
+    CONTRACT_BONES,
+    RigSpec,
+    evaluate_posed_lbs,
+    posed_part_separation,
+    seam_l1_divergence,
+)
 from mcp import server
 
 APP_ROOT = Path(__file__).resolve().parents[1]
@@ -34,6 +41,7 @@ PACKS_DIR = APP_ROOT / "telegram-miniapp" / "packs"
 QA_GAUNTLET = V2_ROOT / "qa-gauntlet" / "validate_glb.py"
 BLENDER_FBX_SCRIPT = APP_ROOT / "tools" / "blender" / "export_unity_fbx.py"
 COUPLINGS_JS_TEST = APP_ROOT / "tests" / "test_couplings_js.mjs"
+STUDIO_LOADER_JS_TEST = APP_ROOT / "tests" / "test_studio_loader_js.mjs"
 
 
 def _parse_glb_json_and_bin(path: Path) -> tuple[dict, bytes]:
@@ -276,6 +284,8 @@ def test_core_and_mcp_enforce_adult_content_gate_for_pelvis_genital(tmp_path):
         couplings=base_lib.couplings,
         bases=base_lib.bases,
         anatomy=AnatomyLibrary.from_folders([V2_ROOT, tmp_path / "adult_parts"], require_mesh_files=True),
+        materials=base_lib.materials,
+        fur=base_lib.fur,
     )
     char_dict = {
         "format": "anthroforge.character",
@@ -403,6 +413,31 @@ def test_static_web_packs_bundle_qa_gauntlet_and_seam_weights(tmp_path):
     assert "neutral_base_head_v5" in bundle["bases"]["heads"]
     assert tuple(bundle["rig"]["bone_names"]) == CONTRACT_BONES
 
+    # Verify compact AFSB binary substrate packs and unchanged GLB morph target counts
+    expected_morph_counts = {"makehuman_hm08": 13, "makehuman_hm08_masculine": 1}
+    bundle_js_text = bundle_js.read_text(encoding="utf-8")
+    for base_id, exp_morphs in expected_morph_counts.items():
+        body_meta = bundle["bases"]["bodies"][base_id]
+        assert body_meta["morph_target_count"] == exp_morphs
+        sub_meta = body_meta.get("substrates")
+        assert isinstance(sub_meta, dict), f"{base_id} missing substrates metadata"
+        assert sub_meta["format"] == "AFSB"
+        assert sub_meta["version"] == 1
+        assert sub_meta["vertex_count"] == body_meta["vertex_count"]
+        assert len(sub_meta["macro_names"]) == 4
+        assert len(sub_meta["tissue_region_names"]) == 12
+        sub_path = APP_ROOT / "telegram-miniapp" / sub_meta["bin"]
+        assert sub_path.is_file(), f"missing substrate pack {sub_path}"
+        raw_sub = sub_path.read_bytes()
+        assert len(raw_sub) == sub_meta["byte_length"]
+        assert len(raw_sub) < 750_000, f"{sub_path.name} exceeds 750 KB budget ({len(raw_sub)} bytes)"
+        magic, ver, v_cnt, m_cnt, r_cnt, flags = struct.unpack_from("<4sIIIII", raw_sub, 0)
+        assert magic == b"AFSB" and ver == 1
+        assert v_cnt == body_meta["vertex_count"]
+        assert m_cnt == 4 and r_cnt == 12
+        assert flags == 0x1FF
+        assert sub_meta["bin"] in bundle_js_text
+
     # Verify both instanced geometric sliders and vocabulary-only sliders are explicitly flagged
     geom_sliders = [s for s in bundle["sliders"] if not s["vocabulary_only"]]
     vocab_only_sliders = [s for s in bundle["sliders"] if s["vocabulary_only"]]
@@ -458,6 +493,217 @@ def test_static_web_packs_bundle_qa_gauntlet_and_seam_weights(tmp_path):
     assert matched_pairs >= 40
     assert max_l1 <= 1e-6
 
+    # Verify posed LBS rigid-versus-skin separation stays < 1.0 mm on Studio head & body packs
+    rig = RigSpec.canonical()
+    jw = np.array([rig.world_pos[b] for b in CONTRACT_BONES], dtype=np.float64)
+
+    head_meshes: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+    for mesh in head_gltf["meshes"]:
+        prim = mesh["primitives"][0]
+        attrs = prim["attributes"]
+        head_meshes[mesh["name"]] = (
+            _read_glb_accessor(head_gltf, head_bin, attrs["POSITION"]).astype(np.float64),
+            _read_glb_accessor(head_gltf, head_bin, attrs["JOINTS_0"]).astype(np.int64),
+            _read_glb_accessor(head_gltf, head_bin, attrs["WEIGHTS_0"]).astype(np.float64),
+        )
+
+    th_pos, th_j, th_w = head_meshes["head_v5__TissueHead"]
+    nl_pos, nl_j, nl_w = head_meshes["head_v5__NoseLeather"]
+    eb_pos, eb_j, eb_w = head_meshes["head_v5__Eyeball_L"]
+    jaw_pos, jaw_j, jaw_w = head_meshes["head_v5__Jaw"]
+    tl_pos, tl_j, tl_w = head_meshes["head_v5__TeethLower"]
+
+    rot_head_yaw = {"Head": ([0.0, 1.0, 0.0], 30.0)}
+    th_yaw = evaluate_posed_lbs(th_pos, th_j, th_w, jw, rot_head_yaw)
+    nl_yaw = evaluate_posed_lbs(nl_pos, nl_j, nl_w, jw, rot_head_yaw)
+    eb_yaw = evaluate_posed_lbs(eb_pos, eb_j, eb_w, jw, rot_head_yaw)
+    assert posed_part_separation(nl_pos, nl_yaw, th_pos, th_yaw) < 1e-3
+    assert posed_part_separation(eb_pos, eb_yaw, th_pos, th_yaw) < 1e-3
+
+    rot_jaw_open = {"Jaw": ([1.0, 0.0, 0.0], 25.0)}
+    th_jaw = evaluate_posed_lbs(th_pos, th_j, th_w, jw, rot_jaw_open)
+    jaw_open = evaluate_posed_lbs(jaw_pos, jaw_j, jaw_w, jw, rot_jaw_open)
+    tl_open = evaluate_posed_lbs(tl_pos, tl_j, tl_w, jw, rot_jaw_open)
+    assert float(np.linalg.norm(th_jaw - th_pos, axis=1).max()) < 1e-3
+    assert posed_part_separation(tl_pos, tl_open, jaw_pos, jaw_open) < 1e-3
+
+    paw_gltf, paw_bin = _parse_glb_json_and_bin(PACKS_DIR / "parts" / "paw_hand_L.glb")
+    paw_pos = np.vstack([
+        _read_glb_accessor(paw_gltf, paw_bin, m["primitives"][0]["attributes"]["POSITION"]).astype(np.float64)
+        for m in paw_gltf["meshes"]
+    ])
+    paw_j0 = np.vstack([
+        _read_glb_accessor(paw_gltf, paw_bin, m["primitives"][0]["attributes"]["JOINTS_0"]).astype(np.int64)
+        for m in paw_gltf["meshes"]
+    ])
+    paw_w0 = np.vstack([
+        _read_glb_accessor(paw_gltf, paw_bin, m["primitives"][0]["attributes"]["WEIGHTS_0"]).astype(np.float64)
+        for m in paw_gltf["meshes"]
+    ])
+    rot_wrist_l = {"Wrist_L": ([0.0, 0.0, 1.0], 30.0)}
+    paw_flex = evaluate_posed_lbs(paw_pos, paw_j0, paw_w0, jw, rot_wrist_l)
+    el_l, wr_l = jw[BONE_INDEX["Elbow_L"]], jw[BONE_INDEX["Wrist_L"]]
+    u_l = (wr_l - el_l) / np.linalg.norm(wr_l - el_l)
+    paw_distal = ((paw_pos - wr_l) @ u_l) >= 0.0
+
+    for body_glb_name in ("makehuman_hm08_body.glb", "makehuman_hm08_masculine_body.glb"):
+        bg, bb = _parse_glb_json_and_bin(PACKS_DIR / body_glb_name)
+        bp = bg["meshes"][0]["primitives"][0]
+        pos_b = _read_glb_accessor(bg, bb, bp["attributes"]["POSITION"]).astype(np.float64)
+        j0_b = _read_glb_accessor(bg, bb, bp["attributes"]["JOINTS_0"]).astype(np.int64)
+        w0_b = _read_glb_accessor(bg, bb, bp["attributes"]["WEIGHTS_0"]).astype(np.float64)
+        b_flex = evaluate_posed_lbs(pos_b, j0_b, w0_b, jw, rot_wrist_l)
+        b_distal = (((pos_b - wr_l) @ u_l) >= 0.0) & (pos_b[:, 0] > 0.30)
+        assert b_distal.sum() > 100
+        sep_w = posed_part_separation(
+            paw_pos[paw_distal], paw_flex[paw_distal], pos_b[b_distal], b_flex[b_distal]
+        )
+        assert sep_w < 1e-3, f"{body_glb_name}: Wrist_L flexion separation {sep_w*1000:.3f} mm >= 1.0 mm"
+
+
+def test_web_packs_welded_uint16_uint8_and_sparse_morphs():
+    """All static web packs emit uint16 indices, uint8 JOINTS_0, core glTF 2.0
+    only, sparse morph targets when sparse saves bytes, and < 1.25x vertex bloat
+    on neutral_base_head_v5.glb and all 7 previously unwelded part packs."""
+    sys.path.insert(0, str(V2_ROOT / "qa-gauntlet"))
+    import validate_glb as vglb
+
+    unwelded_targets = {
+        "neutral_base_head_v5.glb",
+        "ear_canine_upright_L.glb",
+        "ear_canine_upright_R.glb",
+        "fur_cheek_tufts.glb",
+        "fur_chest_ruff.glb",
+        "fur_ear_tufts.glb",
+        "horns_curved_pair.glb",
+        "tail_canine_bushy.glb",
+    }
+
+    glb_files = sorted(PACKS_DIR.rglob("*.glb"))
+    assert len(glb_files) >= 16
+    sparse_morphs_seen = 0
+
+    for glb_path in glb_files:
+        gltf, blob = vglb.parse_glb(str(glb_path))
+        assert not gltf.get("extensionsRequired"), f"{glb_path.name} must stay within core glTF 2.0"
+
+        for mesh in gltf.get("meshes", []):
+            for prim in mesh.get("primitives", []):
+                v_count = gltf["accessors"][prim["attributes"]["POSITION"]]["count"]
+                idx_acc = gltf["accessors"][prim["indices"]]
+                if v_count <= 65535:
+                    assert idx_acc["componentType"] == 5123, (
+                        f"{glb_path.name}:{mesh.get('name')} expected uint16 (5123) indices, got {idx_acc['componentType']}"
+                    )
+                if "JOINTS_0" in prim["attributes"]:
+                    j_acc = gltf["accessors"][prim["attributes"]["JOINTS_0"]]
+                    assert j_acc["componentType"] == 5121, (
+                        f"{glb_path.name}:{mesh.get('name')} expected uint8 (5121) JOINTS_0, got {j_acc['componentType']}"
+                    )
+                for targ in prim.get("targets", []):
+                    t_idx = targ["POSITION"]
+                    t_acc = gltf["accessors"][t_idx]
+                    decoded = vglb.read_accessor(gltf, blob, t_idx)
+                    assert decoded.shape == (v_count, 3)
+                    assert np.isfinite(decoded).all()
+                    nz = int(np.count_nonzero(np.any(decoded != 0.0, axis=1)))
+                    if 0 < nz and 14 * nz < 12 * v_count:
+                        assert "sparse" in t_acc and "bufferView" not in t_acc, (
+                            f"{glb_path.name}:{mesh.get('name')} target should use zero-base accessor.sparse"
+                        )
+                        sparse_morphs_seen += 1
+                    np.testing.assert_allclose(t_acc["min"], decoded.min(axis=0).tolist(), atol=1e-6)
+                    np.testing.assert_allclose(t_acc["max"], decoded.max(axis=0).tolist(), atol=1e-6)
+
+        if glb_path.name in unwelded_targets:
+            rep = vglb.validate(str(glb_path), role="part")
+            assert rep["vertex_bloat_ratio"] < 1.25, (
+                f"{glb_path.name} vertex bloat {rep['vertex_bloat_ratio']:.3f}x >= 1.25x"
+            )
+
+    assert sparse_morphs_seen >= 15
+
+
+def test_weld_primitive_vertices_preserves_attribute_seams_and_drops_degenerate():
+    from core.rig import weld_primitive_vertices
+
+    # Two triangles sharing an edge with duplicate vertices, plus a degenerate triangle
+    pos = np.array([
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [1.0, 0.0, 0.0],  # duplicate of 1
+        [1.0, 1.0, 0.0],
+        [0.0, 1.0, 0.0],  # duplicate of 2
+        [0.0, 0.0, 0.0],  # duplicate of 0 (used in degenerate tri)
+    ], dtype=np.float32)
+    tris = np.array([[0, 1, 2], [3, 4, 5], [0, 6, 1]], dtype=np.uint32)
+
+    # Identical attributes -> welds 7 -> 4 verts, drops degenerate tri (3 -> 2 tris)
+    w_plain = weld_primitive_vertices(pos, tris)
+    assert len(w_plain["positions"]) == 4
+    assert len(w_plain["triangles"]) == 2
+
+    # Distinct UV seam on vertex 3 vs vertex 1 -> keeps vertex 3 split (5 verts)
+    uvs = np.array([
+        [0.0, 0.0],
+        [1.0, 0.0],
+        [0.0, 1.0],
+        [0.5, 0.0],  # distinct UV at same position as vertex 1
+        [1.0, 1.0],
+        [0.0, 1.0],
+        [0.0, 0.0],
+    ], dtype=np.float32)
+    w_uv = weld_primitive_vertices(pos, tris, uvs=uvs)
+    assert len(w_uv["positions"]) == 5
+
+    # Distinct color seam on vertex 5 vs vertex 2 -> keeps vertex 5 split (5 verts)
+    cols = np.ones((7, 4), dtype=np.float32)
+    cols[5] = [0.2, 0.2, 0.2, 1.0]
+    w_col = weld_primitive_vertices(pos, tris, colors=cols)
+    assert len(w_col["positions"]) == 5
+
+    # Distinct skin-weight seam on vertex 3 vs vertex 1 -> keeps vertex 3 split (5 verts)
+    j0 = np.zeros((7, 4), dtype=np.uint16)
+    w0 = np.zeros((7, 4), dtype=np.float32)
+    w0[:, 0] = 1.0
+    j0[3, 0] = 5
+    w_skin = weld_primitive_vertices(pos, tris, joints_0=j0, weights_0=w0)
+    assert len(w_skin["positions"]) == 5
+
+
+def test_head_v5_web_pack_includes_skinned_underlayers_and_shared_js_parity():
+    head_gltf, head_bin = _parse_glb_json_and_bin(PACKS_DIR / "neutral_base_head_v5.glb")
+    meshes = head_gltf["meshes"]
+    names = [m["name"] for m in meshes]
+    assert len(meshes) == 24, f"Expected 24 head primitives, got {len(meshes)}: {names}"
+    for req in ("head_v5__Skull", "head_v5__SkullMandible", "head_v5__Muscles"):
+        assert req in names, f"Missing underlayer primitive {req} in neutral_base_head_v5.glb"
+
+    head_idx = CONTRACT_BONES.index("Head")
+    jaw_idx = CONTRACT_BONES.index("Jaw")
+    by_name = {m["name"]: m for m in meshes}
+
+    for mesh_name, expected_joint in (
+        ("head_v5__Skull", head_idx),
+        ("head_v5__Muscles", head_idx),
+        ("head_v5__SkullMandible", jaw_idx),
+    ):
+        prim = by_name[mesh_name]["primitives"][0]
+        j0 = _read_glb_accessor(head_gltf, head_bin, prim["attributes"]["JOINTS_0"])
+        w0 = _read_glb_accessor(head_gltf, head_bin, prim["attributes"]["WEIGHTS_0"])
+        assert np.all(j0[:, 0] == expected_joint), f"{mesh_name} primary joint must be {expected_joint}"
+        assert np.allclose(w0[:, 0], 1.0, atol=1e-5), f"{mesh_name} must be rigidly weighted to {expected_joint}"
+
+    # Verify both copies of pbr_studio.js and shellfur.js remain byte-for-byte identical
+    pbr_mini = (REPO_ROOT / "anthroforge-app" / "telegram-miniapp" / "pbr_studio.js").read_bytes()
+    pbr_v2 = (REPO_ROOT / "anthroforge-v2" / "lib" / "pbr_studio.js").read_bytes()
+    assert pbr_mini == pbr_v2, "pbr_studio.js copies diverged"
+
+    fur_mini = (REPO_ROOT / "anthroforge-app" / "telegram-miniapp" / "shellfur.js").read_bytes()
+    fur_v2 = (REPO_ROOT / "anthroforge-v2" / "fur-craft" / "a10-shellshader" / "shellfur.js").read_bytes()
+    assert fur_mini == fur_v2, "shellfur.js copies diverged"
+
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="Node.js CLI not installed in environment")
 def test_js_coupling_evaluator_matches_python_couplings():
@@ -470,3 +716,16 @@ def test_js_coupling_evaluator_matches_python_couplings():
     )
     assert proc.returncode == 0, f"test_couplings_js.mjs failed:\n{proc.stdout}\n{proc.stderr}"
     assert "PASS test_couplings_js.mjs" in proc.stdout
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node.js CLI not installed in environment")
+def test_studio_loader_js_presets_badges_masks_and_export():
+    proc = subprocess.run(
+        ["node", str(STUDIO_LOADER_JS_TEST)],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"test_studio_loader_js.mjs failed:\n{proc.stdout}\n{proc.stderr}"
+    assert "PASS test_studio_loader_js.mjs" in proc.stdout

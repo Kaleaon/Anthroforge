@@ -9,14 +9,8 @@ import numpy as np
 _V2 = str(Path(__file__).resolve().parents[3])
 if _V2 not in sys.path:
     sys.path.insert(0, _V2)
+from v2_common.blender_scene import set_world  # noqa: E402
 from v2_common.geom import world_co  # noqa: E402
-
-
-def set_world(o, W, M):
-    Minv = np.linalg.inv(M)
-    local = W @ Minv[:3, :3].T + Minv[:3, 3]
-    o.data.vertices.foreach_set("co", local.ravel())
-    o.data.update()
 
 
 def group_weights(o, name):

@@ -1,0 +1,60 @@
+{
+  "format": "anthroforge.part",
+  "version": 1,
+  "id": "intake.parts.kfm_g_a001_tiger_head",
+  "kind": "anatomy",
+  "label": "KFM-G-A001_Tiger_Parts (intake proxy)",
+  "sockets": [
+    "head.species_reference",
+    "pelvis.tail"
+  ],
+  "meshes": {
+    "lod0": "lod0.glb"
+  },
+  "skin": {
+    "mode": "rigid",
+    "bones": [
+      "Head",
+      "Tail_1",
+      "Tail_2",
+      "Tail_3"
+    ]
+  },
+  "plan_fit": {
+    "plans": [
+      "plan.biped"
+    ],
+    "socket_by_plan": {
+      "plan.biped": "head.species_reference"
+    }
+  },
+  "provenance": {
+    "source_repo": "Kaleaon/anthroforge-models",
+    "source_pack": "KFM-G-A001_Tiger_Parts",
+    "source_mesh": "KFM-G-A001-Tiger/FBX_Exports/Models/KFM-G_A001_TigerHead.fbx",
+    "source_mesh_sha256": "9b788e16d4d6e25508b916820d1fff3377457f66c80b764fb0f4e39be3cdf923",
+    "lod0_sha256": "b1d2677faace350a9a44fe4dc0ea4e961b24209126fe11214c32d152126674b2",
+    "license": {
+      "tier": "study",
+      "license_type": "custom-creator-tos",
+      "redistribution_allowed": false,
+      "source_files": [
+        "KFM-G-A001-Tiger/README.txt"
+      ],
+      "copyright": "Copyrights of this data and its modification data are attributed to Kurotori.",
+      "author": "kurotori"
+    },
+    "unit_normalization": {
+      "detected_units": "metres",
+      "scale_applied": 1.0,
+      "axis_convention": "glTF Y-up metres (+Y up, grounded y=0, centered XZ)",
+      "source_max_extent": 0.3183,
+      "normalized_bbox_m": [
+        0.2984,
+        0.3183,
+        0.2276
+      ]
+    },
+    "role": "species_parts_reference"
+  }
+}

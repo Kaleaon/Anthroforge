@@ -14,6 +14,7 @@ from typing import Any, Optional, Sequence
 import numpy as np
 
 from .errors import GeometryError
+from .geometry import smoothstep
 from .glb_io import compute_world_matrices, parse_glb, read_glb_accessor
 
 # Canonical 36-bone contract (must match qa-gauntlet/validate_glb.py CONTRACT_BONES)
@@ -121,6 +122,11 @@ BODY_SOMATIC_BONES: tuple[str, ...] = (
     "Pelvis", "Spine1", "Chest", "Neck", "Head", "Jaw", "Ear_L", "Ear_R",
     "Shoulder_L", "Elbow_L", "Wrist_L", "Shoulder_R", "Elbow_R", "Wrist_R",
     "Hip_L", "Knee_L", "Ankle_L", "Foot_L", "Hip_R", "Knee_R", "Ankle_R", "Foot_R",
+)
+
+# Torso-to-head axial chain (excludes Jaw, Ear_L, Ear_R to prevent facial/cranial bleed)
+TORSO_HEAD_BONES: tuple[str, ...] = (
+    "Pelvis", "Spine1", "Chest", "Neck", "Head",
 )
 
 # Module sub-bone -> nearest contract bone mapping so assembled characters maintain 36/36 contract
@@ -402,9 +408,305 @@ def _segment_distance(points: np.ndarray, a: np.ndarray, b: np.ndarray) -> np.nd
     return np.linalg.norm(points - proj, axis=1)
 
 
-def _smoothstep(x: np.ndarray, edge0: float, edge1: float) -> np.ndarray:
-    t = np.clip((x - edge0) / (edge1 - edge0), 0.0, 1.0)
-    return t * t * (3.0 - 2.0 * t)
+def _unit_vec(v: np.ndarray, fallback: tuple[float, float, float] = (0.0, 1.0, 0.0)) -> np.ndarray:
+    norm = float(np.linalg.norm(v))
+    if norm <= 1e-12:
+        return np.array(fallback, dtype=np.float64)
+    return v / norm
+
+
+def _chain_joint_plane_weights(
+    pts: np.ndarray,
+    joint_planes: Sequence[tuple[np.ndarray, np.ndarray, float]],
+) -> np.ndarray:
+    """Compute exact partition-of-unity weights along a linear parent-child bone chain.
+
+    For a chain of ``m`` bones with ``m - 1`` consecutive joint planes
+    ``(plane_center, unit_axis, half_width)``, each plane produces
+    ``alpha_i = smoothstep(-half_width_i, +half_width_i, (p - center_i) . axis_i)``.
+    Non-adjacent bones receive strictly 0.0 weight outside their narrow transition bands.
+    """
+    n = len(pts)
+    m = len(joint_planes) + 1
+    out = np.zeros((n, m), dtype=np.float64)
+    if m == 1:
+        out[:, 0] = 1.0
+        return out
+
+    alphas: list[np.ndarray] = []
+    for center, axis, half_w in joint_planes:
+        hw = max(float(half_w), 1e-4)
+        s = (pts - center[None, :]) @ axis
+        alphas.append(smoothstep(-hw, hw, s))
+
+    # Product cascade guarantees sum_i w_i == 1.0 identically with zero non-adjacent bleed
+    rem = np.ones(n, dtype=np.float64)
+    for i, a in enumerate(alphas):
+        out[:, i] = rem * (1.0 - a)
+        rem = rem * a
+    out[:, -1] = rem
+    return out
+
+
+def _min_chain_segment_distance(
+    pts: np.ndarray,
+    bones: Sequence[str],
+    rig: RigSpec,
+) -> np.ndarray:
+    dists = [_segment_distance(pts, *rig.segments[b]) for b in bones]
+    return np.minimum.reduce(dists)
+
+
+def _compute_somatic_chain_weights(
+    pts: np.ndarray,
+    rig: RigSpec,
+    cand_set: set[str],
+) -> dict[str, np.ndarray]:
+    """Deterministic world-space joint-plane capsule blending for somatic body/head meshes.
+
+    Partitions space across torso-head, left/right arm, and left/right leg chains with
+    narrow (2-4 cm) joint transition bands and locks cranial, distal hand, and distal
+    foot zones to 1.0 on Head, Wrist_L/R, and Foot_L/R respectively.
+    """
+    n = len(pts)
+    x = pts[:, 0]
+    y = pts[:, 1]
+    wp = rig.world_pos
+
+    torso_chain = [b for b in TORSO_HEAD_BONES if b in cand_set]
+    arm_l_chain = [b for b in ("Shoulder_L", "Elbow_L", "Wrist_L") if b in cand_set]
+    arm_r_chain = [b for b in ("Shoulder_R", "Elbow_R", "Wrist_R") if b in cand_set]
+    leg_l_chain = [b for b in ("Hip_L", "Knee_L", "Ankle_L", "Foot_L") if b in cand_set]
+    leg_r_chain = [b for b in ("Hip_R", "Knee_R", "Ankle_R", "Foot_R") if b in cand_set]
+
+    # 1. Per-chain axial joint-plane weights
+    chain_bone_w: dict[str, np.ndarray] = {}
+
+    if torso_chain:
+        planes: list[tuple[np.ndarray, np.ndarray, float]] = []
+        for p_b, c_b in zip(torso_chain[:-1], torso_chain[1:]):
+            u = _unit_vec(wp[c_b] - wp[p_b], (0.0, 1.0, 0.0))
+            seg_len = float(np.linalg.norm(wp[c_b] - wp[p_b]))
+            if p_b == "Neck" and c_b == "Head":
+                # Centered midway between Neck and Head with 3 cm band:
+                # preserves exact neck-cut continuity (y=1.435) and locks entire cranium
+                # (including upper muzzle / NoseLeather / Eyeballs) to Head = 1.0.
+                center = wp[p_b] + 0.50 * (wp[c_b] - wp[p_b])
+                hw = min(0.015, max(0.010, 0.20 * seg_len))
+            else:
+                center = wp[c_b]
+                hw = min(0.018, max(0.010, 0.12 * seg_len))
+            planes.append((center, u, hw))
+        tw = _chain_joint_plane_weights(pts, planes)
+        for idx, b in enumerate(torso_chain):
+            chain_bone_w[b] = tw[:, idx]
+
+    for arm_chain in (arm_l_chain, arm_r_chain):
+        if not arm_chain:
+            continue
+        planes = []
+        for p_b, c_b in zip(arm_chain[:-1], arm_chain[1:]):
+            u = _unit_vec(wp[c_b] - wp[p_b], (1.0 if c_b.endswith("_L") else -1.0, 0.0, 0.0))
+            seg_len = float(np.linalg.norm(wp[c_b] - wp[p_b]))
+            if c_b.startswith("Wrist_"):
+                # Place 3 cm wrist transition band immediately proximal to Wrist joint plane
+                # so all distal hand vertices beyond Wrist_L/R are strictly locked to 1.0.
+                hw = min(0.015, max(0.010, 0.08 * seg_len))
+                center = wp[c_b] - hw * u
+            else:
+                hw = min(0.018, max(0.010, 0.10 * seg_len))
+                center = wp[c_b]
+            planes.append((center, u, hw))
+        aw = _chain_joint_plane_weights(pts, planes)
+        for idx, b in enumerate(arm_chain):
+            chain_bone_w[b] = aw[:, idx]
+
+    for leg_chain in (leg_l_chain, leg_r_chain):
+        if not leg_chain:
+            continue
+        planes = []
+        for p_b, c_b in zip(leg_chain[:-1], leg_chain[1:]):
+            u = _unit_vec(wp[c_b] - wp[p_b], (0.0, -1.0, 0.0))
+            seg_len = float(np.linalg.norm(wp[c_b] - wp[p_b]))
+            if c_b.startswith("Foot_"):
+                # Narrow 3 cm ankle-to-foot band locking distal foot vertices to Foot_L/R = 1.0
+                hw = min(0.015, max(0.010, 0.12 * seg_len))
+                center = wp[p_b] + 0.35 * (wp[c_b] - wp[p_b])
+            elif c_b.startswith("Ankle_"):
+                hw = min(0.015, max(0.010, 0.08 * seg_len))
+                center = wp[c_b]
+            else:
+                hw = min(0.018, max(0.010, 0.10 * seg_len))
+                center = wp[c_b]
+            planes.append((center, u, hw))
+        lw = _chain_joint_plane_weights(pts, planes)
+        for idx, b in enumerate(leg_chain):
+            chain_bone_w[b] = lw[:, idx]
+
+    # 2. Smooth, narrow-band chain membership weights (zero cross-chain bleed away from roots)
+    # Torso-head is the default chain; arms blend out past Shoulder_L/R, legs blend out below Hip_L/R.
+    has_arms = bool(arm_l_chain or arm_r_chain)
+    has_legs = bool(leg_l_chain or leg_r_chain)
+
+    if not has_arms and not has_legs:
+        return chain_bone_w
+
+    torso_d = (
+        _min_chain_segment_distance(pts, torso_chain, rig)
+        if torso_chain
+        else np.full(n, 1e6, dtype=np.float64)
+    )
+
+    arm_l_m = np.zeros(n, dtype=np.float64)
+    arm_r_m = np.zeros(n, dtype=np.float64)
+    leg_l_m = np.zeros(n, dtype=np.float64)
+    leg_r_m = np.zeros(n, dtype=np.float64)
+
+    # Strict neck/head guard so limbs never bleed onto neck seam or cranium
+    neck_y = float(wp["Neck"][1])
+    below_neck_guard = 1.0 - smoothstep(neck_y - 0.06, neck_y - 0.02, y)
+
+    if arm_l_chain:
+        d_al = _min_chain_segment_distance(pts, arm_l_chain, rig)
+        u_sh_l = _unit_vec(wp["Shoulder_L"] - wp["Chest"], (1.0, 0.0, 0.0))
+        s_sh_l = (pts - wp["Shoulder_L"][None, :]) @ u_sh_l
+        # Arm starts smoothly across a 3 cm band around Shoulder_L plane & capsule competition
+        plane_gate = smoothstep(-0.020, 0.015, s_sh_l)
+        dist_gate = smoothstep(-0.015, 0.015, torso_d - d_al)
+        side_gate = smoothstep(0.02, 0.06, x)
+        arm_l_m = np.maximum(plane_gate * side_gate, dist_gate * smoothstep(-0.04, 0.0, s_sh_l)) * below_neck_guard
+
+    if arm_r_chain:
+        d_ar = _min_chain_segment_distance(pts, arm_r_chain, rig)
+        u_sh_r = _unit_vec(wp["Shoulder_R"] - wp["Chest"], (-1.0, 0.0, 0.0))
+        s_sh_r = (pts - wp["Shoulder_R"][None, :]) @ u_sh_r
+        plane_gate = smoothstep(-0.020, 0.015, s_sh_r)
+        dist_gate = smoothstep(-0.015, 0.015, torso_d - d_ar)
+        side_gate = smoothstep(0.02, 0.06, -x)
+        arm_r_m = np.maximum(plane_gate * side_gate, dist_gate * smoothstep(-0.04, 0.0, s_sh_r)) * below_neck_guard
+
+    if leg_l_chain or leg_r_chain:
+        hip_y = float(wp["Hip_L"][1]) if "Hip_L" in wp else float(wp["Pelvis"][1]) - 0.05
+        # Smooth 3.5 cm transition across hip plane; above hip_y + 0.018 legs have strictly 0.0 weight
+        below_hip = 1.0 - smoothstep(hip_y - 0.018, hip_y + 0.018, y)
+        # Ensure arms win if a hand hangs down near hip height
+        not_arm = np.clip(1.0 - (arm_l_m + arm_r_m), 0.0, 1.0)
+        leg_total = below_hip * not_arm
+        if leg_l_chain and leg_r_chain:
+            # Narrow 2 cm midline split prevents L/R thigh cross-bleed
+            l_share = smoothstep(-0.010, 0.010, x)
+            leg_l_m = leg_total * l_share
+            leg_r_m = leg_total * (1.0 - l_share)
+        elif leg_l_chain:
+            leg_l_m = leg_total * smoothstep(-0.010, 0.010, x)
+        elif leg_r_chain:
+            leg_r_m = leg_total * smoothstep(-0.010, 0.010, -x)
+
+    limb_sum = arm_l_m + arm_r_m + leg_l_m + leg_r_m
+    over = limb_sum > 1.0
+    if np.any(over):
+        inv = 1.0 / limb_sum[over]
+        arm_l_m[over] *= inv
+        arm_r_m[over] *= inv
+        leg_l_m[over] *= inv
+        leg_r_m[over] *= inv
+        limb_sum = arm_l_m + arm_r_m + leg_l_m + leg_r_m
+
+    torso_m = np.clip(1.0 - limb_sum, 0.0, 1.0) if torso_chain else np.zeros(n, dtype=np.float64)
+
+    out: dict[str, np.ndarray] = {}
+    for b in torso_chain:
+        out[b] = torso_m * chain_bone_w[b]
+    for b in arm_l_chain:
+        out[b] = arm_l_m * chain_bone_w[b]
+    for b in arm_r_chain:
+        out[b] = arm_r_m * chain_bone_w[b]
+    for b in leg_l_chain:
+        out[b] = leg_l_m * chain_bone_w[b]
+    for b in leg_r_chain:
+        out[b] = leg_r_m * chain_bone_w[b]
+    return out
+
+
+def _compute_subset_joint_plane_weights(
+    pts: np.ndarray,
+    rig: RigSpec,
+    candidates: list[str],
+) -> dict[str, np.ndarray]:
+    """Joint-plane blending for targeted bone subsets (e.g. Jaw/Head, Ear/Head, Tail, Wings, Gen*)."""
+    n = len(pts)
+    wp = rig.world_pos
+    cand_set = set(candidates)
+
+    if len(candidates) == 1:
+        return {candidates[0]: np.ones(n, dtype=np.float64)}
+
+    # Specialised tight hinge band for ("Jaw", "Head")
+    if cand_set == {"Jaw", "Head"}:
+        u_hj = _unit_vec(wp["Jaw"] - wp["Head"], (0.0, -0.7071, 0.7071))
+        # Tight 2 cm hinge transition band along Head -> Jaw centered at +1.5 cm from Head:
+        # posterior/superior TMJ hinge stays on Head while all mandible skin around
+        # TeethLower (s_hj >= 3.4 cm) reaches Jaw = 1.0.
+        center = wp["Head"] + 0.015 * u_hj
+        w_pair = _chain_joint_plane_weights(pts, [(center, u_hj, 0.010)])
+        return {"Head": w_pair[:, 0], "Jaw": w_pair[:, 1]}
+
+    # Specialised ear-base transition for ("Ear_L", "Head"), ("Ear_R", "Head"), or ("Ear_L", "Ear_R", "Head")
+    if cand_set <= {"Ear_L", "Ear_R", "Head"} and "Head" in cand_set:
+        out: dict[str, np.ndarray] = {"Head": np.ones(n, dtype=np.float64)}
+        x = pts[:, 0]
+        for eb in ("Ear_L", "Ear_R"):
+            if eb not in cand_set:
+                continue
+            seg_a, seg_b = rig.segments[eb]
+            u_ear = _unit_vec(seg_b - seg_a, (0.45 if eb == "Ear_L" else -0.45, 0.89, 0.0))
+            side = smoothstep(-0.010, 0.010, x) if eb == "Ear_L" else smoothstep(-0.010, 0.010, -x)
+            s = (pts - seg_a[None, :]) @ u_ear
+            a_ear = smoothstep(-0.012, 0.012, s) * side
+            out[eb] = a_ear
+            out["Head"] = np.clip(out["Head"] - a_ear, 0.0, 1.0)
+        return out
+
+    # General parent-child chain/tree in candidates
+    roots = [b for b in candidates if BONE_PARENTS.get(b) not in cand_set]
+    children_map: dict[str, list[str]] = {b: [] for b in candidates}
+    for b in candidates:
+        p = BONE_PARENTS.get(b)
+        if p in cand_set:
+            children_map[p].append(b)
+
+    # Check if candidates form a single linear chain
+    if len(roots) == 1 and all(len(v) <= 1 for v in children_map.values()):
+        chain = [roots[0]]
+        while children_map[chain[-1]]:
+            chain.append(children_map[chain[-1]][0])
+        planes: list[tuple[np.ndarray, np.ndarray, float]] = []
+        for p_b, c_b in zip(chain[:-1], chain[1:]):
+            u = _unit_vec(wp[c_b] - wp[p_b], (0.0, 1.0, 0.0))
+            seg_len = float(np.linalg.norm(wp[c_b] - wp[p_b]))
+            hw = min(0.015, max(0.008, 0.18 * seg_len))
+            planes.append((wp[c_b], u, hw))
+        cw = _chain_joint_plane_weights(pts, planes)
+        return {b: cw[:, i] for i, b in enumerate(chain)}
+
+    # General multi-branch tree: compute capsule distance per bone and sharp narrow-band competition
+    out = {}
+    dists = np.stack([_segment_distance(pts, *rig.segments[b]) for b in candidates], axis=1)
+    min_d = dists.min(axis=1, keepdims=True)
+    # 3 cm narrow-band ramp: bones > 3 cm farther than nearest bone contribute strictly 0.0
+    band = 0.030
+    raw = np.clip(1.0 - (dists - min_d) / band, 0.0, 1.0)
+    raw = raw * raw * (3.0 - 2.0 * raw)
+    # Apply L/R side guards
+    x = pts[:, 0]
+    for ci, b in enumerate(candidates):
+        if b.endswith("_L"):
+            raw[:, ci] *= smoothstep(-0.015, 0.015, x)
+        elif b.endswith("_R"):
+            raw[:, ci] *= smoothstep(-0.015, 0.015, -x)
+        out[b] = raw[:, ci]
+    return out
+
 
 
 def compute_seam_unified_weights(
@@ -416,10 +718,12 @@ def compute_seam_unified_weights(
 ) -> tuple[np.ndarray, np.ndarray]:
     """Deterministic, continuous world-space 4-influence LBS weight field.
 
-    Because the weight function depends strictly on world-space bind position
-    (x, y, z) for a given bone domain, any two vertices sitting on a shared
-    seam between body, head, and socket-matched parts receive identical
-    (JOINTS_0, WEIGHTS_0) tuples (0.0 L1 weight divergence).
+    Uses narrow (2-4 cm) joint-plane capsule blending along parent-child bone
+    chains with explicit cranial, jaw, and distal extremity locks. Because the
+    weight function depends strictly on world-space bind position (x, y, z),
+    any two vertices sitting on a shared seam between body, head, and
+    socket-matched parts receive identical (JOINTS_0, WEIGHTS_0) tuples
+    (0.0 L1 weight divergence).
     """
     rig = rig or RigSpec.canonical()
     pts = np.asarray(positions_yup, dtype=np.float64)
@@ -440,36 +744,23 @@ def compute_seam_unified_weights(
     if not candidates:
         candidates = ["Pelvis"]
 
+    cand_set = set(candidates)
+    somatic_core = set(TORSO_HEAD_BONES) | {
+        "Shoulder_L", "Elbow_L", "Wrist_L", "Shoulder_R", "Elbow_R", "Wrist_R",
+        "Hip_L", "Knee_L", "Ankle_L", "Foot_L", "Hip_R", "Knee_R", "Ankle_R", "Foot_R",
+    }
+
+    if cand_set <= (somatic_core | {"Jaw", "Ear_L", "Ear_R"}) and len(cand_set & somatic_core) >= 3:
+        # Full or partial somatic body/torso-head domain: Jaw/Ear_L/Ear_R do not bleed onto
+        # torso, neck, cranium, or upper muzzle.
+        weight_map = _compute_somatic_chain_weights(pts, rig, cand_set)
+    else:
+        weight_map = _compute_subset_joint_plane_weights(pts, rig, candidates)
+
     scores = np.zeros((n, len(candidates)), dtype=np.float64)
-    x = pts[:, 0]
-    y = pts[:, 1]
-    z = pts[:, 2]
-    jaw_y = float(rig.world_pos["Jaw"][1])
-
     for ci, bname in enumerate(candidates):
-        seg_a, seg_b = rig.segments[bname]
-        seg_len = float(np.linalg.norm(seg_b - seg_a))
-        sigma = max(0.085, 0.55 * seg_len)
-        dist = _segment_distance(pts, seg_a, seg_b)
-        w = np.exp(-0.5 * (dist / sigma) ** 2)
-
-        # Smooth anatomical side guards prevent left/right limb cross-bleed
-        if bname.endswith("_L"):
-            w = w * _smoothstep(x, -0.025, 0.035)
-        elif bname.endswith("_R"):
-            w = w * _smoothstep(-x, -0.025, 0.035)
-
-        # Jaw guard: restrict Jaw weight on somatic skin to chin/lower-muzzle band
-        if bname == "Jaw" and "Head" in candidates:
-            hinge_fade = (1.0 - _smoothstep(y, jaw_y - 0.01, jaw_y + 0.045)) * _smoothstep(z, 0.06, 0.11)
-            w = w * hinge_fade
-
-        # Ear guard on somatic body/head skin: prevent ears pulling cranium below ear base
-        if bname in ("Ear_L", "Ear_R") and "Head" in candidates and len(candidates) > 4:
-            ear_y = float(rig.world_pos[bname][1])
-            w = w * _smoothstep(y, ear_y - 0.03, ear_y + 0.01)
-
-        scores[:, ci] = w
+        if bname in weight_map:
+            scores[:, ci] = weight_map[bname]
 
     # Top-4 influences in canonical bone index order on ties
     k_take = min(4, len(candidates))
@@ -498,6 +789,8 @@ def compute_seam_unified_weights(
         norm_w[zero_rows, 0] = 1.0
 
     weights[:, :k_take] = norm_w
+    # Zero out joint index where weight is 0 for determinism and cleanliness
+    joints = np.where(weights > 0.0, joints, 0).astype(np.uint16)
     # Renormalize in float32 so sum == 1.0 to machine precision
     f32_sum = weights.sum(axis=1, keepdims=True)
     f32_sum[f32_sum == 0] = 1.0
@@ -588,6 +881,135 @@ def clean_nondegenerate_triangles(
     return (cleaned, keep) if return_mask else cleaned
 
 
+def weld_primitive_vertices(
+    positions: np.ndarray,
+    triangles: np.ndarray,
+    *,
+    uvs: Optional[np.ndarray] = None,
+    normals: Optional[np.ndarray] = None,
+    colors: Optional[np.ndarray] = None,
+    joints_0: Optional[np.ndarray] = None,
+    weights_0: Optional[np.ndarray] = None,
+    pos_tol: float = 1e-5,
+    uv_tol: float = 1e-5,
+    normal_tol: float = 1e-4,
+    color_tol: float = 1e-3,
+    weight_tol: float = 1e-4,
+) -> dict[str, Any]:
+    """Weld coincident vertices while preserving UV, normal, color, and skin-weight seams.
+
+    Merges vertices whose quantized positions and present attributes match within
+    tight tolerances, remaps triangle indices, drops collapsed/zero-area triangles,
+    and compacts any unreferenced vertices.
+    """
+    pos = np.asarray(positions, dtype=np.float64)
+    tris = np.asarray(triangles, dtype=np.int64).reshape(-1, 3)
+    n = len(pos)
+    if n == 0 or len(tris) == 0:
+        return {
+            "positions": pos.astype(np.float32),
+            "triangles": np.zeros((0, 3), dtype=np.uint32),
+            "uvs": uvs,
+            "normals": normals,
+            "colors": colors,
+            "joints_0": joints_0,
+            "weights_0": weights_0,
+        }
+
+    key_cols: list[np.ndarray] = [np.round(pos / pos_tol).astype(np.int64)]
+    if uvs is not None:
+        key_cols.append(np.round(np.asarray(uvs, dtype=np.float64) / uv_tol).astype(np.int64))
+    if normals is not None:
+        key_cols.append(np.round(np.asarray(normals, dtype=np.float64) / normal_tol).astype(np.int64))
+    if colors is not None:
+        key_cols.append(np.round(np.asarray(colors, dtype=np.float64) / color_tol).astype(np.int64))
+    if joints_0 is not None and weights_0 is not None:
+        j_arr = np.asarray(joints_0, dtype=np.int64)
+        w_arr = np.asarray(weights_0, dtype=np.float64)
+        w_q = np.round(w_arr / weight_tol).astype(np.int64)
+        # Mask joint IDs for zero-weight slots so unused slots do not split identical weights
+        j_masked = np.where(w_q > 0, j_arr, 0)
+        key_cols.append(j_masked)
+        key_cols.append(w_q)
+
+    keys = np.ascontiguousarray(np.hstack(key_cols), dtype=np.int64)
+    _, first_idx, inv_raw = np.unique(keys, axis=0, return_index=True, return_inverse=True)
+
+    # Preserve deterministic first-occurrence vertex ordering
+    order = np.argsort(first_idx, kind="mergesort")
+    rank = np.empty(len(order), dtype=np.int64)
+    rank[order] = np.arange(len(order), dtype=np.int64)
+    first_ordered = first_idx[order]
+    inv = rank[inv_raw]
+    n_weld = len(first_ordered)
+
+    # Average coincident positions within tolerance
+    counts = np.bincount(inv, minlength=n_weld).astype(np.float64)
+    new_pos = np.empty((n_weld, 3), dtype=np.float64)
+    for ax in range(3):
+        new_pos[:, ax] = np.bincount(inv, weights=pos[:, ax], minlength=n_weld) / counts
+
+    new_uvs = np.ascontiguousarray(np.asarray(uvs)[first_ordered]) if uvs is not None else None
+    new_colors = np.ascontiguousarray(np.asarray(colors)[first_ordered]) if colors is not None else None
+    new_joints = np.ascontiguousarray(np.asarray(joints_0)[first_ordered]) if joints_0 is not None else None
+    new_weights = np.ascontiguousarray(np.asarray(weights_0)[first_ordered]) if weights_0 is not None else None
+
+    new_normals = None
+    if normals is not None:
+        nrm_in = np.asarray(normals, dtype=np.float64)
+        avg_n = np.empty((n_weld, 3), dtype=np.float64)
+        for ax in range(3):
+            avg_n[:, ax] = np.bincount(inv, weights=nrm_in[:, ax], minlength=n_weld)
+        lens = np.linalg.norm(avg_n, axis=1, keepdims=True)
+        safe = lens > 1e-12
+        avg_n = np.divide(avg_n, lens, out=np.zeros_like(avg_n), where=safe)
+        if not np.all(safe):
+            avg_n[~safe[:, 0]] = nrm_in[first_ordered[~safe[:, 0]]]
+        new_normals = np.ascontiguousarray(avg_n, dtype=np.float32)
+
+    remapped = inv[tris]
+    distinct = (remapped[:, 0] != remapped[:, 1]) & (remapped[:, 1] != remapped[:, 2]) & (remapped[:, 2] != remapped[:, 0])
+    remapped_tris = clean_nondegenerate_triangles(new_pos, remapped[distinct])
+    if len(remapped_tris) == 0:
+        return {
+            "positions": np.zeros((0, 3), dtype=np.float32),
+            "triangles": np.zeros((0, 3), dtype=np.uint32),
+            "uvs": new_uvs[:0] if new_uvs is not None else None,
+            "normals": new_normals[:0] if new_normals is not None else None,
+            "colors": new_colors[:0] if new_colors is not None else None,
+            "joints_0": new_joints[:0] if new_joints is not None else None,
+            "weights_0": new_weights[:0] if new_weights is not None else None,
+        }
+
+    # Compact any vertices orphaned by dropping degenerate triangles
+    used = np.unique(remapped_tris)
+    if len(used) < n_weld:
+        compact_map = np.full(n_weld, -1, dtype=np.int64)
+        compact_map[used] = np.arange(len(used), dtype=np.int64)
+        remapped_tris = np.ascontiguousarray(compact_map[remapped_tris], dtype=np.uint32)
+        new_pos = new_pos[used]
+        if new_uvs is not None:
+            new_uvs = np.ascontiguousarray(new_uvs[used])
+        if new_normals is not None:
+            new_normals = np.ascontiguousarray(new_normals[used])
+        if new_colors is not None:
+            new_colors = np.ascontiguousarray(new_colors[used])
+        if new_joints is not None:
+            new_joints = np.ascontiguousarray(new_joints[used])
+        if new_weights is not None:
+            new_weights = np.ascontiguousarray(new_weights[used])
+
+    return {
+        "positions": np.ascontiguousarray(new_pos, dtype=np.float32),
+        "triangles": remapped_tris,
+        "uvs": new_uvs,
+        "normals": new_normals,
+        "colors": new_colors,
+        "joints_0": new_joints,
+        "weights_0": new_weights,
+    }
+
+
 def load_glb_primitives(path: str | Path) -> list[dict[str, Any]]:
     """Parse a GLB file and return mesh primitives with node world transforms and skin joint names."""
     gltf, blob = parse_glb(path)
@@ -595,6 +1017,7 @@ def load_glb_primitives(path: str | Path) -> list[dict[str, Any]]:
     world = compute_world_matrices(gltf)
 
     skins = gltf.get("skins", [])
+    gltf_materials = gltf.get("materials", [])
     out: list[dict[str, Any]] = []
     for ni, node in enumerate(nodes):
         if "mesh" not in node:
@@ -636,6 +1059,27 @@ def load_glb_primitives(path: str | Path) -> list[dict[str, Any]]:
                     c_raw = np.hstack([c_raw, np.ones((len(c_raw), 1), dtype=np.float32)])
                 colors = c_raw
 
+            material: Optional[dict[str, Any]] = None
+            mat_idx = prim.get("material")
+            if isinstance(mat_idx, int) and 0 <= mat_idx < len(gltf_materials):
+                raw_mat = gltf_materials[mat_idx]
+                pbr_raw = raw_mat.get("pbrMetallicRoughness") or {}
+                pbr_out: dict[str, Any] = {}
+                if pbr_raw.get("baseColorFactor") is not None:
+                    bcf = [float(x) for x in pbr_raw["baseColorFactor"]]
+                    if len(bcf) == 3:
+                        bcf.append(1.0)
+                    pbr_out["baseColorFactor"] = bcf[:4]
+                if pbr_raw.get("metallicFactor") is not None:
+                    pbr_out["metallicFactor"] = float(pbr_raw["metallicFactor"])
+                if pbr_raw.get("roughnessFactor") is not None:
+                    pbr_out["roughnessFactor"] = float(pbr_raw["roughnessFactor"])
+                material = {
+                    "name": str(raw_mat.get("name") or f"part_mat_{mat_idx}"),
+                    "pbrMetallicRoughness": pbr_out,
+                    "doubleSided": bool(raw_mat.get("doubleSided", False)),
+                }
+
             joints_raw = None
             weights_raw = None
             if "JOINTS_0" in attrs and "WEIGHTS_0" in attrs and skin_joint_names:
@@ -651,6 +1095,7 @@ def load_glb_primitives(path: str | Path) -> list[dict[str, Any]]:
                 "triangles": tris,
                 "uvs": uvs,
                 "colors": colors,
+                "material": material,
                 "joints_raw": joints_raw,
                 "weights_raw": weights_raw,
                 "skin_joint_names": skin_joint_names,
@@ -842,24 +1287,100 @@ def assemble_part_primitives(
                     pos, rig, allowed_bones=skin_bones or BODY_SOMATIC_BONES
                 )
 
+            p_mat = p.get("material")
+            mat_copy: Optional[dict[str, Any]] = None
+            if isinstance(p_mat, dict):
+                mat_copy = {
+                    "name": p_mat.get("name"),
+                    "pbrMetallicRoughness": dict(p_mat.get("pbrMetallicRoughness") or {}),
+                    "doubleSided": bool(p_mat.get("doubleSided", False)),
+                }
+
             uvs = p.get("uvs")
             if uvs is None or uvs.shape != (len(pos), 2) or not np.isfinite(uvs).all():
                 uvs = _synthesize_cylindrical_uvs(pos)
             else:
                 uvs = np.ascontiguousarray(np.clip(uvs, 0.0, 1.0), dtype=np.float32)
 
+            welded = weld_primitive_vertices(
+                pos,
+                tris,
+                uvs=uvs,
+                colors=p["colors"],
+                joints_0=j0,
+                weights_0=w0,
+            )
+            if len(welded["triangles"]) == 0:
+                continue
+
             assembled.append({
                 "name": f"{part_id}__{p['node_name']}",
                 "part_id": part_id,
                 "slot": slot,
-                "positions": pos.astype(np.float32),
-                "triangles": tris,
-                "uvs": uvs,
-                "colors": p["colors"],
-                "joints_0": j0,
-                "weights_0": w0,
+                "positions": welded["positions"],
+                "triangles": welded["triangles"],
+                "uvs": welded["uvs"],
+                "colors": welded["colors"],
+                "material": mat_copy,
+                "joints_0": welded["joints_0"],
+                "weights_0": welded["weights_0"],
             })
     return assembled
+
+
+def trimmed_bones_for_parts(
+    assembled_parts: Sequence[dict[str, Any]],
+) -> set[str]:
+    """Return the set of canonical 36-bone names whose host body triangles should be trimmed."""
+    trim_bones: set[str] = set()
+    for entry in assembled_parts or ():
+        pid = str(entry.get("part") or entry.get("part_id") or "")
+        slot = str(entry.get("slot") or "")
+        if pid in ("legs_digitigrade_l", "legs_digitigrade_r"):
+            is_left = slot.endswith(".L") or (not slot.endswith(".R") and pid == "legs_digitigrade_l")
+            if is_left:
+                trim_bones.update(("Hip_L", "Knee_L", "Ankle_L", "Foot_L"))
+            else:
+                trim_bones.update(("Hip_R", "Knee_R", "Ankle_R", "Foot_R"))
+        elif pid in ("paw_foot_digi_r", "paw_foot_digi_l"):
+            is_left = slot.endswith(".L") or (not slot.endswith(".R") and pid == "paw_foot_digi_l")
+            if is_left:
+                trim_bones.update(("Ankle_L", "Foot_L"))
+            else:
+                trim_bones.update(("Ankle_R", "Foot_R"))
+        elif pid in ("paw_hand_r", "paw_hand_l"):
+            is_left = slot.endswith(".L") or (not slot.endswith(".R") and pid == "paw_hand_l")
+            trim_bones.add("Wrist_L" if is_left else "Wrist_R")
+    return trim_bones
+
+
+def compute_host_limb_trim_mask(
+    triangles: np.ndarray,
+    joints_0: np.ndarray,
+    weights_0: np.ndarray,
+    assembled_parts: Sequence[dict[str, Any]],
+    *,
+    weight_threshold: float = 0.5,
+) -> Optional[np.ndarray]:
+    """Compute a boolean keep mask over host triangles by skin-weight ownership of replaced limb bones.
+
+    Returns ``None`` when no limb-replacing parts are equipped or no triangles are trimmed.
+    """
+    trim_bones = trimmed_bones_for_parts(assembled_parts)
+    if not trim_bones or len(triangles) == 0:
+        return None
+    bidx = np.array([BONE_INDEX[b] for b in trim_bones if b in BONE_INDEX], dtype=np.int64)
+    if len(bidx) == 0:
+        return None
+    j_arr = np.asarray(joints_0, dtype=np.int64)
+    w_arr = np.asarray(weights_0, dtype=np.float64)
+    trim_weight = np.where(np.isin(j_arr, bidx), w_arr, 0.0).sum(axis=1)
+    keep_vert = trim_weight < float(weight_threshold)
+    tris = np.asarray(triangles, dtype=np.int64)
+    face_keep = keep_vert[tris[:, 0]] & keep_vert[tris[:, 1]] & keep_vert[tris[:, 2]]
+    if bool(face_keep.all()):
+        return None
+    return face_keep
 
 
 def trim_body_for_anthro_head(
@@ -918,8 +1439,9 @@ def load_head_v5_skinned(
         "Eyeball_L", "Eyeball_R", "Eyelid_L", "Eyelid_R",
         "Iris_L", "Iris_R", "Pupil_L", "Pupil_R",
         "LidMargin_L", "LidMargin_R", "NoseLeather", "TeethUpper",
+        "Skull", "Muscles",
     }
-    rigid_jaw_nodes = {"TeethLower"}
+    rigid_jaw_nodes = {"TeethLower", "SkullMandible"}
 
     out: list[dict[str, Any]] = []
     for p in prims:
@@ -944,10 +1466,6 @@ def load_head_v5_skinned(
         else:
             uvs = np.ascontiguousarray(np.clip(uvs, 0.0, 1.0), dtype=np.float32)
 
-        pos_f32 = pos.astype(np.float32)
-        nrm_f32 = compute_vertex_normals(pos_f32, tris)
-        tan_f32 = compute_tangents(pos_f32, nrm_f32, uvs, tris)
-
         if nname in rigid_head_nodes:
             j0, w0 = compute_seam_unified_weights(pos, rig, rigid_bone="Head")
         elif nname in rigid_jaw_nodes:
@@ -956,22 +1474,38 @@ def load_head_v5_skinned(
             j0, w0 = compute_seam_unified_weights(pos, rig, allowed_bones=("Ear_L", "Head"))
         elif nname == "Ear_R":
             j0, w0 = compute_seam_unified_weights(pos, rig, allowed_bones=("Ear_R", "Head"))
-        elif nname in ("Jaw", "Tongue"):
-            j0, w0 = compute_seam_unified_weights(pos, rig, allowed_bones=("Jaw", "Head", "Neck"))
+        elif nname in ("Jaw", "Tongue", "SkullMandible"):
+            j0, w0 = compute_seam_unified_weights(pos, rig, allowed_bones=("Jaw", "Head"))
         else:
-            # TissueHead, NeckSocket, Throat use the EXACT body somatic field -> 0.0 seam divergence!
-            j0, w0 = compute_seam_unified_weights(pos, rig, allowed_bones=BODY_SOMATIC_BONES)
+            # TissueHead, NeckSocket, Throat use torso-head chain only (zero Jaw/Ear bleed,
+            # identical to BODY_SOMATIC_BONES at neck cut -> 0.0 seam divergence!)
+            j0, w0 = compute_seam_unified_weights(pos, rig, allowed_bones=TORSO_HEAD_BONES)
+
+        welded = weld_primitive_vertices(
+            pos,
+            tris,
+            uvs=uvs,
+            colors=p["colors"],
+            joints_0=j0,
+            weights_0=w0,
+        )
+        if len(welded["triangles"]) == 0:
+            continue
+
+        pos_f32 = welded["positions"]
+        nrm_f32 = compute_vertex_normals(pos_f32, welded["triangles"])
+        tan_f32 = compute_tangents(pos_f32, nrm_f32, welded["uvs"], welded["triangles"])
 
         out.append({
             "name": f"head_v5__{nname}",
             "node_name": nname,
             "positions": pos_f32,
-            "triangles": tris,
-            "uvs": uvs,
+            "triangles": welded["triangles"],
+            "uvs": welded["uvs"],
             "tangents": tan_f32,
-            "colors": p["colors"],
-            "joints_0": j0,
-            "weights_0": w0,
+            "colors": welded["colors"],
+            "joints_0": welded["joints_0"],
+            "weights_0": welded["weights_0"],
         })
     return out
 
@@ -992,12 +1526,21 @@ def _lap_smooth_weights(
     weights: np.ndarray,
     edges: np.ndarray,
     iters: int = 3,
+    *,
+    active_mask: Optional[np.ndarray] = None,
 ) -> np.ndarray:
-    """Vectorised graph Laplacian smoothing over mesh edges."""
+    """Vectorised graph Laplacian smoothing over mesh edges.
+
+    When ``active_mask`` (boolean array of length N) is provided, only vertices
+    marked True are updated; locked zones remain untouched at their exact weights.
+    """
     out = np.asarray(weights, dtype=np.float64).copy()
     if len(edges) == 0 or iters <= 0:
         return out
     n = len(out)
+    mask = None if active_mask is None else np.asarray(active_mask, dtype=bool)
+    if mask is not None and not np.any(mask):
+        return out
     e0 = edges[:, 0]
     e1 = edges[:, 1]
     cnt = (1.0 + np.bincount(e0, minlength=n) + np.bincount(e1, minlength=n)).astype(np.float64)
@@ -1011,7 +1554,11 @@ def _lap_smooth_weights(
                 np.bincount(e0, weights=oc[e1], minlength=n)
                 + np.bincount(e1, weights=oc[e0], minlength=n)
             )
-        out = acc * inv_cnt
+        smoothed = acc * inv_cnt
+        if mask is None:
+            out = smoothed
+        else:
+            out[mask] = smoothed[mask]
     return out
 
 
@@ -1261,60 +1808,120 @@ def compute_hm08_rig_and_weights(
         landmark_indices[j] = nearest.astype(np.int32)
         landmark_offsets[j] = joints[j] - pos[nearest].mean(axis=0)
 
-    # Compute anatomically partitioned skin weights across the 19 body-deforming bones
-    # (Torso/Head: Pelvis, Spine1, Chest, Neck, Head; Arms: Shoulder/Elbow/Wrist L/R;
-    #  Legs: Hip/Knee/Ankle/Foot L/R). Appendage bones (Wing/Tail/Gen/Ear/Jaw) carry 0
-    # weight on the base body mesh and are reserved for equipped parts/head.
-    body_segments: list[tuple[int, np.ndarray, np.ndarray, str]] = [
-        # Torso & Head
-        (BONE_INDEX["Pelvis"], joints[BONE_INDEX["Pelvis"]], joints[BONE_INDEX["Spine1"]], "torso"),
-        (BONE_INDEX["Spine1"], joints[BONE_INDEX["Spine1"]], joints[BONE_INDEX["Chest"]], "torso"),
-        (BONE_INDEX["Chest"], joints[BONE_INDEX["Chest"]], joints[BONE_INDEX["Neck"]], "torso"),
-        (BONE_INDEX["Neck"], joints[BONE_INDEX["Neck"]], joints[BONE_INDEX["Head"]], "torso"),
-        (BONE_INDEX["Head"], joints[BONE_INDEX["Head"]], np.array([0.0, y_head, z_max]), "torso"),
-        # Left Arm (+X)
-        (BONE_INDEX["Shoulder_L"], sh_l, el_l, "arm_l"),
-        (BONE_INDEX["Elbow_L"], el_l, wr_l, "arm_l"),
-        (BONE_INDEX["Wrist_L"], wr_l, wr_l + 0.35 * (wr_l - el_l), "arm_l"),
-        # Right Arm (-X)
-        (BONE_INDEX["Shoulder_R"], sh_r, el_r, "arm_r"),
-        (BONE_INDEX["Elbow_R"], el_r, wr_r, "arm_r"),
-        (BONE_INDEX["Wrist_R"], wr_r, wr_r + 0.35 * (wr_r - el_r), "arm_r"),
-        # Left Leg (+X)
-        (BONE_INDEX["Hip_L"], hip_l, knee_l, "leg_l"),
-        (BONE_INDEX["Knee_L"], knee_l, ank_l, "leg_l"),
-        (BONE_INDEX["Ankle_L"], ank_l, foot_l, "leg_l"),
-        (BONE_INDEX["Foot_L"], foot_l, foot_l + np.array([0.0, 0.08, 0.0]), "leg_l"),
-        # Right Leg (-X)
-        (BONE_INDEX["Hip_R"], hip_r, knee_r, "leg_r"),
-        (BONE_INDEX["Knee_R"], knee_r, ank_r, "leg_r"),
-        (BONE_INDEX["Ankle_R"], ank_r, foot_r, "leg_r"),
-        (BONE_INDEX["Foot_R"], foot_r, foot_r + np.array([0.0, 0.08, 0.0]), "leg_r"),
-    ]
-
+    # Compute anatomically partitioned joint-plane skin weights across the 19 body-deforming
+    # bones (Torso/Head: Pelvis, Spine1, Chest, Neck, Head; Arms: Shoulder/Elbow/Wrist L/R;
+    # Legs: Hip/Knee/Ankle/Foot L/R). Guided by region_weights with narrow (2-4 cm) joint
+    # transition bands and explicit locks on cranial, distal hand, and distal foot zones.
     arm_l_m = arm_mask & (pos[:, 0] >= 0.0)
     arm_r_m = arm_mask & (pos[:, 0] < 0.0)
     leg_l_m = leg_mask & (pos[:, 0] >= 0.0)
     leg_r_m = leg_mask & (pos[:, 0] < 0.0)
     torso_m = ~arm_mask & ~leg_mask
 
-    part_masks = {
-        "torso": torso_m,
-        "arm_l": arm_l_m,
-        "arm_r": arm_r_m,
-        "leg_l": leg_l_m,
-        "leg_r": leg_r_m,
-    }
+    hand_w = np.zeros(n_verts, dtype=np.float64)
+    foot_w = np.zeros(n_verts, dtype=np.float64)
+    if region_weights is not None and region_names is not None:
+        ridx = {name: i for i, name in enumerate(region_names)}
+        if "hand" in ridx:
+            hand_w = np.asarray(region_weights[:, ridx["hand"]], dtype=np.float64)
+        if "foot" in ridx:
+            foot_w = np.asarray(region_weights[:, ridx["foot"]], dtype=np.float64)
 
     dense_w = np.zeros((n_verts, 36), dtype=np.float64)
-    sigma = 0.085  # smooth falloff radius in metres
-    for b_idx, seg_a, seg_b, part in body_segments:
-        dist = _point_to_segment_dist(pos, seg_a, seg_b)
-        w = np.exp(-((dist / sigma) ** 2))
-        # Restrict primary weight to its anatomical partition to prevent arm/torso or L/R bleed
-        pmask = part_masks[part]
-        w = np.where(pmask, w, 0.0)
-        dense_w[:, b_idx] = w
+    locked_mask = np.zeros(n_verts, dtype=bool)
+
+    # 1. Torso & Head chain (Pelvis -> Spine1 -> Chest -> Neck -> Head)
+    if np.any(torso_m):
+        tp = pos[torso_m]
+        torso_bones = ("Pelvis", "Spine1", "Chest", "Neck", "Head")
+        torso_planes: list[tuple[np.ndarray, np.ndarray, float]] = []
+        for p_b, c_b in zip(torso_bones[:-1], torso_bones[1:]):
+            pa = joints[BONE_INDEX[p_b]]
+            pb = joints[BONE_INDEX[c_b]]
+            u = _unit_vec(pb - pa, (0.0, 0.0, 1.0))
+            seg_len = float(np.linalg.norm(pb - pa))
+            if p_b == "Neck" and c_b == "Head":
+                center = pa + 0.50 * (pb - pa)
+                hw = min(0.015, max(0.010, 0.20 * seg_len))
+            else:
+                center = pb
+                hw = min(0.018, max(0.010, 0.12 * seg_len))
+            torso_planes.append((center, u, hw))
+        tw = _chain_joint_plane_weights(tp, torso_planes)
+        for idx, b in enumerate(torso_bones):
+            dense_w[torso_m, BONE_INDEX[b]] = tw[:, idx]
+        # Lock cranial vertices above the Neck -> Head transition band to Head = 1.0
+        cranial_local = tw[:, -1] >= 1.0 - 1e-6
+        torso_indices = np.flatnonzero(torso_m)
+        locked_mask[torso_indices[cranial_local]] = True
+
+    # 2. Left and Right Arm chains (Shoulder -> Elbow -> Wrist)
+    for amask, sh_p, el_p, wr_p, bones in (
+        (arm_l_m, sh_l, el_l, wr_l, ("Shoulder_L", "Elbow_L", "Wrist_L")),
+        (arm_r_m, sh_r, el_r, wr_r, ("Shoulder_R", "Elbow_R", "Wrist_R")),
+    ):
+        if not np.any(amask):
+            continue
+        ap = pos[amask]
+        u_se = _unit_vec(el_p - sh_p, (1.0 if bones[0].endswith("_L") else -1.0, 0.0, 0.0))
+        u_ew = _unit_vec(wr_p - el_p, (1.0 if bones[0].endswith("_L") else -1.0, 0.0, 0.0))
+        len_se = float(np.linalg.norm(el_p - sh_p))
+        len_ew = float(np.linalg.norm(wr_p - el_p))
+        hw_el = min(0.018, max(0.010, 0.10 * len_se))
+        hw_wr = min(0.015, max(0.010, 0.08 * len_ew))
+        # Center wrist transition immediately proximal to Wrist joint plane so all distal
+        # hand vertices beyond Wrist_L/R (and strong hand-region vertices) lock to 1.0.
+        wr_center = wr_p - hw_wr * u_ew
+        aw = _chain_joint_plane_weights(
+            ap,
+            [
+                (el_p, u_se, hw_el),
+                (wr_center, u_ew, hw_wr),
+            ],
+        )
+        # Guide distal hand lock with region_weights["hand"]
+        s_wr = (ap - wr_p[None, :]) @ u_ew
+        hand_lock = (s_wr >= 0.0) | ((hand_w[amask] > 0.65) & (s_wr >= -0.025))
+        if np.any(hand_lock):
+            aw[hand_lock] = 0.0
+            aw[hand_lock, 2] = 1.0
+        for idx, b in enumerate(bones):
+            dense_w[amask, BONE_INDEX[b]] = aw[:, idx]
+        arm_indices = np.flatnonzero(amask)
+        locked_mask[arm_indices[hand_lock | (aw[:, 2] >= 1.0 - 1e-6)]] = True
+
+    # 3. Left and Right Leg chains (Hip -> Knee -> Ankle -> Foot)
+    for lmask, hip_p, kn_p, an_p, ft_p, bones in (
+        (leg_l_m, hip_l, knee_l, ank_l, foot_l, ("Hip_L", "Knee_L", "Ankle_L", "Foot_L")),
+        (leg_r_m, hip_r, knee_r, ank_r, foot_r, ("Hip_R", "Knee_R", "Ankle_R", "Foot_R")),
+    ):
+        if not np.any(lmask):
+            continue
+        lp = pos[lmask]
+        u_hk = _unit_vec(kn_p - hip_p, (0.0, 0.0, -1.0))
+        u_ka = _unit_vec(an_p - kn_p, (0.0, 0.0, -1.0))
+        u_af = _unit_vec(ft_p - an_p, (0.0, 1.0, 0.0))
+        hw_kn = min(0.018, max(0.010, 0.10 * float(np.linalg.norm(kn_p - hip_p))))
+        hw_an = min(0.015, max(0.010, 0.08 * float(np.linalg.norm(an_p - kn_p))))
+        hw_ft = min(0.015, max(0.010, 0.12 * float(np.linalg.norm(ft_p - an_p))))
+        ft_center = an_p + 0.35 * (ft_p - an_p)
+        lw = _chain_joint_plane_weights(
+            lp,
+            [
+                (kn_p, u_hk, hw_kn),
+                (an_p, u_ka, hw_an),
+                (ft_center, u_af, hw_ft),
+            ],
+        )
+        s_ft = (lp - ft_center[None, :]) @ u_af
+        foot_lock = (s_ft >= hw_ft) | ((foot_w[lmask] > 0.75) & (s_ft >= 0.0))
+        if np.any(foot_lock):
+            lw[foot_lock] = 0.0
+            lw[foot_lock, 3] = 1.0
+        for idx, b in enumerate(bones):
+            dense_w[lmask, BONE_INDEX[b]] = lw[:, idx]
+        leg_indices = np.flatnonzero(lmask)
+        locked_mask[leg_indices[foot_lock | (lw[:, 3] >= 1.0 - 1e-6)]] = True
 
     # Ensure every vertex has non-zero raw weight before smoothing
     row_sum = dense_w.sum(axis=1)
@@ -1324,8 +1931,24 @@ def compute_hm08_rig_and_weights(
         row_sum = dense_w.sum(axis=1)
     dense_w /= row_sum[:, None]
 
-    # Laplacian smoothing across region borders (3 passes, APP_BLUEPRINT §8.2)
-    dense_w = _lap_smooth_weights(dense_w, body_edges, iters=3)
+    # Restrict Laplacian smoothing to unlocked joint transition bands & partition borders
+    # (1-ring around partition seams or vertices with blended weights < 0.999) so locked
+    # cranial, distal hand, and distal foot zones are never diluted.
+    part_id = np.zeros(n_verts, dtype=np.int32)
+    part_id[arm_l_m] = 1
+    part_id[arm_r_m] = 2
+    part_id[leg_l_m] = 3
+    part_id[leg_r_m] = 4
+    transition_mask = dense_w.max(axis=1) < 0.999
+    if len(body_edges) > 0:
+        e0 = body_edges[:, 0]
+        e1 = body_edges[:, 1]
+        border_edge = part_id[e0] != part_id[e1]
+        if np.any(border_edge):
+            transition_mask[e0[border_edge]] = True
+            transition_mask[e1[border_edge]] = True
+    smooth_active = transition_mask & ~locked_mask
+    dense_w = _lap_smooth_weights(dense_w, body_edges, iters=3, active_mask=smooth_active)
 
     # Top-4 influences per vertex, prune < 0.01, renormalise to exact 1.0
     top_idx = np.argpartition(-dense_w, 4, axis=1)[:, :4]
@@ -1424,3 +2047,113 @@ def compute_bind_pose_deviation(
         skinned += w[:, k : k + 1] * transformed
 
     return float(np.linalg.norm(skinned - pos, axis=1).max())
+
+
+def _rotation_matrix_axis_angle(axis: Sequence[float], angle_deg: float) -> np.ndarray:
+    """Rodrigues 3x3 rotation matrix for a right-handed rotation around ``axis`` by ``angle_deg``."""
+    a = np.asarray(axis, dtype=np.float64)
+    norm = float(np.linalg.norm(a))
+    if norm <= 1e-12 or abs(float(angle_deg)) <= 1e-12:
+        return np.eye(3, dtype=np.float64)
+    x, y, z = a / norm
+    th = math.radians(float(angle_deg))
+    c = math.cos(th)
+    s = math.sin(th)
+    one_c = 1.0 - c
+    return np.array([
+        [c + x * x * one_c, x * y * one_c - z * s, x * z * one_c + y * s],
+        [y * x * one_c + z * s, c + y * y * one_c, y * z * one_c - x * s],
+        [z * x * one_c - y * s, z * y * one_c + x * s, c + z * z * one_c],
+    ], dtype=np.float64)
+
+
+def evaluate_posed_lbs(
+    positions_yup: np.ndarray,
+    skin_joints: np.ndarray,
+    skin_weights: np.ndarray,
+    joint_world_positions_yup: np.ndarray,
+    bone_rotations_deg: Optional[dict[str, tuple[Sequence[float], float]]] = None,
+    joint_parents: Sequence[int | None] = RIG_PARENTS,
+) -> np.ndarray:
+    """Evaluate posed linear blend skinning (LBS) in glTF Y-up metres.
+
+    ``bone_rotations_deg`` maps canonical bone names (e.g. ``"Head"``, ``"Jaw"``,
+    ``"Wrist_L"``, ``"Wrist_R"``) to ``(axis, angle_deg)`` local joint rotations.
+    Returns ``(N, 3)`` float64 posed vertex positions.
+    """
+    pos = np.asarray(positions_yup, dtype=np.float64)
+    if len(pos) == 0:
+        return pos.copy()
+    j_idx = np.asarray(skin_joints, dtype=np.int64)
+    w = np.asarray(skin_weights, dtype=np.float64)
+    jw = np.asarray(joint_world_positions_yup, dtype=np.float64)
+    n_joints = len(jw)
+    rot_map = bone_rotations_deg or {}
+
+    local_t = np.zeros_like(jw)
+    for j in range(n_joints):
+        p = joint_parents[j]
+        local_t[j] = jw[j] if p is None else (jw[j] - jw[p])
+
+    fk_world = np.zeros((n_joints, 4, 4), dtype=np.float64)
+    for j in range(n_joints):
+        m = np.eye(4, dtype=np.float64)
+        m[:3, 3] = local_t[j]
+        bname = CONTRACT_BONES[j] if j < len(CONTRACT_BONES) else None
+        if bname in rot_map:
+            axis, deg = rot_map[bname]
+            m[:3, :3] = _rotation_matrix_axis_angle(axis, deg)
+        p = joint_parents[j]
+        fk_world[j] = m if p is None else (fk_world[p] @ m)
+
+    ibm = np.broadcast_to(np.eye(4, dtype=np.float32), (n_joints, 4, 4)).copy()
+    ibm[:, :3, 3] = (-jw).astype(np.float32)
+    skin_mats = fk_world @ ibm.astype(np.float64)
+
+    pos_h = np.concatenate([pos, np.ones((len(pos), 1), dtype=np.float64)], axis=1)
+    skinned = np.zeros((len(pos), 3), dtype=np.float64)
+    for k in range(j_idx.shape[1]):
+        mats_k = skin_mats[j_idx[:, k]]
+        transformed = np.einsum("nij,nj->ni", mats_k[:, :3, :], pos_h)
+        skinned += w[:, k : k + 1] * transformed
+    return skinned
+
+
+def posed_part_separation(
+    bind_a: np.ndarray,
+    posed_a: np.ndarray,
+    bind_b: np.ndarray,
+    posed_b: np.ndarray,
+    *,
+    max_bind_dist_m: Optional[float] = None,
+) -> float:
+    """Return max posed displacement separation (metres) between part A and nearest bind vertices of B."""
+    pa = np.asarray(bind_a, dtype=np.float64)
+    pb = np.asarray(bind_b, dtype=np.float64)
+    qa = np.asarray(posed_a, dtype=np.float64)
+    qb = np.asarray(posed_b, dtype=np.float64)
+    if len(pa) == 0 or len(pb) == 0:
+        return 0.0
+
+    # Chunked nearest-neighbor lookup (pure NumPy, bounded memory)
+    nn = np.empty(len(pa), dtype=np.int64)
+    bind_d = np.empty(len(pa), dtype=np.float64)
+    chunk = 256
+    for start in range(0, len(pa), chunk):
+        block = pa[start : start + chunk]
+        diffs = block[:, None, :] - pb[None, :, :]
+        d2 = np.einsum("ijk,ijk->ij", diffs, diffs)
+        idx = np.argmin(d2, axis=1)
+        nn[start : start + chunk] = idx
+        bind_d[start : start + chunk] = np.sqrt(d2[np.arange(len(block)), idx])
+
+    if max_bind_dist_m is not None:
+        mask = bind_d <= float(max_bind_dist_m)
+        if not np.any(mask):
+            return 0.0
+    else:
+        mask = np.ones(len(pa), dtype=bool)
+
+    bind_dist = bind_d[mask]
+    posed_dist = np.linalg.norm(qa[mask] - qb[nn[mask]], axis=1)
+    return float(np.abs(posed_dist - bind_dist).max())

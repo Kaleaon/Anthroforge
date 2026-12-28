@@ -1,17 +1,25 @@
-"""AST CI gate preventing exact duplicate Python helpers (>= 5 statements)
+"""AST CI gate preventing exact and near-identical duplicate Python helpers
 across ``anthroforge-app`` and ``anthroforge-v2``.
 
-Three GLB-parser duplicate groups are explicitly allowlisted because they are
-tracked for a separate GLB-parser consolidation pass:
-- ``_quat_to_mat`` / ``quat_to_mat`` in ``export_glb.py`` & ``validate_glb.py``
-- ``add_view`` in ``build_atlas.py`` & ``remap_glb.py``
-- ``node_local`` in ``b20_inspect.py`` & ``reframe_panel.py``
+Checks enforced:
+1. Exact AST duplicates with ``>= 5`` statements (excluding docstrings), with
+   the 3 tracked GLB-parser groups in ``GLB_PARSER_ALLOWLIST``.
+2. Exact AST duplicates with ``>= 3`` statements that reference ``bpy`` or
+   ``mathutils``, with pre-existing out-of-scope entries in
+   ``BLENDER_3STMT_ALLOWLIST``.
+3. Exact AST duplicates with ``== 4`` statements, with pre-existing out-of-scope
+   entries in ``FOUR_STMT_ALLOWLIST``.
+4. Token-Jaccard near-duplicates (similarity ``>= 0.90``) across functions with
+   ``>= 15`` statements, with pre-existing out-of-scope pairs in
+   ``NEAR_DUPLICATE_ALLOWLIST``.
 """
 
 from __future__ import annotations
 
 import ast
 import copy
+import io
+import tokenize
 from collections import defaultdict
 from pathlib import Path
 
@@ -19,6 +27,7 @@ APP = Path(__file__).resolve().parent.parent
 WS = APP.parent
 SCAN_ROOTS = (APP, WS / "anthroforge-v2")
 SKIP_DIRS = {".git", "__pycache__", ".venv", "venv", "node_modules", ".pytest_cache"}
+_BLENDER_SYMBOL_NAMES = frozenset({"bpy", "mathutils", "Vector", "Matrix", "Euler", "Quaternion"})
 
 GLB_PARSER_ALLOWLIST: frozenset[frozenset[tuple[str, str]]] = frozenset(
     {
@@ -52,6 +61,183 @@ GLB_PARSER_ALLOWLIST: frozenset[frozenset[tuple[str, str]]] = frozenset(
     }
 )
 
+BLENDER_3STMT_ALLOWLIST: frozenset[frozenset[tuple[str, str]]] = frozenset(
+    {
+        frozenset(
+            {
+                ("anthroforge-v2/base-head-v3/work/stageB_measure.py", "cent"),
+                ("anthroforge-v2/base-head-v3/work/stageC_neutralise.py", "cent"),
+                ("anthroforge-v2/base-head-v3/work/stageF_final.py", "cent"),
+                ("anthroforge-v2/base-head-v4/work/diag_e.py", "cent"),
+                ("anthroforge-v2/base-head-v4/work/diag_g_muzzle_verdict.py", "cent"),
+                ("anthroforge-v2/base-head-v4/work/measure_v4.py", "cent"),
+                ("anthroforge-v2/base-head-v5/work/measure_v5.py", "cent"),
+            }
+        ),
+        frozenset(
+            {
+                ("anthroforge-v2/base-head-v3/work/stageG2_render.py", "unpose"),
+                ("anthroforge-v2/base-head-v3/work/stageG_render.py", "unpose"),
+            }
+        ),
+        frozenset(
+            {
+                ("anthroforge-v2/base-head-v5/work/mouth_open_v5.py", "min_clear"),
+                ("anthroforge-v2/base-head-v6/work/mouth_open_v6.py", "min_clear"),
+            }
+        ),
+        frozenset(
+            {
+                ("anthroforge-v2/first-proof/scripts/probe_mpfb.py", "evaluated_coords"),
+                ("anthroforge-v2/first-proof/scripts/test_mpfb.py", "evaluated_coords"),
+                ("anthroforge-v2/masculine-base/scripts/test_masculine.py", "evaluated_coords"),
+            }
+        ),
+        frozenset(
+            {
+                ("anthroforge-v2/model-craft/b17-rigfriendly/audit_rig.py", "fk"),
+                ("anthroforge-v2/model-craft/b17-rigfriendly/supplement.py", "fk"),
+                ("anthroforge-v2/model-craft/b6-optimize/work/pose_check.py", "fk"),
+            }
+        ),
+    }
+)
+
+FOUR_STMT_ALLOWLIST: frozenset[frozenset[tuple[str, str]]] = frozenset(
+    {
+        frozenset(
+            {
+                ("anthroforge-app/tests/test_avatar_export_script.py", "_load_module"),
+                ("anthroforge-app/tests/test_geometry.py", "load_mod"),
+            }
+        ),
+        frozenset(
+            {
+                ("anthroforge-v2/base-head-v2/build_base_head_v2.py", "shoot"),
+                ("anthroforge-v2/base-head-v3/work/stageG2_render.py", "shoot"),
+                ("anthroforge-v2/base-head-v3/work/stageG_render.py", "shoot"),
+            }
+        ),
+        frozenset(
+            {
+                ("anthroforge-v2/base-head-v3/work/stageB2_render.py", "mat"),
+                ("anthroforge-v2/base-head-v3/work/stageB_measure.py", "mat"),
+            }
+        ),
+        frozenset(
+            {
+                ("anthroforge-v2/base-head-v4/work/diag_g_muzzle_verdict.py", "section"),
+                ("anthroforge-v2/base-head-v5/work/measure_v5.py", "section"),
+                ("anthroforge-v2/base-head-v6/work/measure_v6.py", "section"),
+            }
+        ),
+        frozenset(
+            {
+                ("anthroforge-v2/base-head-v5/work/mouth_open_v5.py", "tri_stats"),
+                ("anthroforge-v2/base-head-v6/work/mouth_open_v6.py", "tri_stats"),
+            }
+        ),
+        frozenset(
+            {
+                ("anthroforge-v2/characters/kaleaon-head/scripts/stage4_diag.py", "mesh_tris"),
+                ("anthroforge-v2/characters/kaleaon-head/scripts/stage4_mouth.py", "mesh_tris"),
+            }
+        ),
+        frozenset(
+            {
+                ("anthroforge-v2/first-proof/scripts/build_belly_v2.py", "fwd_resid"),
+                ("anthroforge-v2/first-proof/scripts/build_belly_v3.py", "fwd_resid"),
+            }
+        ),
+        frozenset(
+            {
+                ("anthroforge-v2/first-proof/scripts/build_belly_v2.py", "patch_vol"),
+                ("anthroforge-v2/first-proof/scripts/build_belly_v3.py", "patch_vol"),
+            }
+        ),
+        frozenset(
+            {
+                ("anthroforge-v2/first-proof/scripts/build_target.py", "bad_faces"),
+                ("anthroforge-v2/masculine-base/scripts/build_masculine.py", "bad_faces"),
+            }
+        ),
+        frozenset(
+            {
+                ("anthroforge-v2/first-proof/scripts/build_target.py", "count_flips"),
+                ("anthroforge-v2/masculine-base/scripts/build_masculine.py", "count_flips"),
+            }
+        ),
+        frozenset(
+            {
+                ("anthroforge-v2/first-proof/scripts/test_belly_v2.py", "measure"),
+                ("anthroforge-v2/first-proof/scripts/test_belly_v3.py", "measure"),
+                ("anthroforge-v2/first-proof/scripts/test_belly_v4.py", "measure"),
+                ("anthroforge-v2/first-proof/scripts/test_belly_v5.py", "measure"),
+            }
+        ),
+        frozenset(
+            {
+                ("anthroforge-v2/fur-craft/a4-clumps/work/build_clumps.py", "export_stl"),
+                ("anthroforge-v2/model-craft/b11-handsfeet/work/build_hands_feet.py", "export_stl"),
+            }
+        ),
+        frozenset(
+            {
+                ("anthroforge-v2/model-craft/b15-clothing/scripts/measure_hyper2.py", "vert_normals"),
+                ("anthroforge-v2/model-craft/b15-clothing/scripts/measure_pokethrough.py", "vert_normals"),
+                ("anthroforge-v2/model-craft/b15-clothing/scripts/method_c.py", "vert_normals"),
+            }
+        ),
+        frozenset(
+            {
+                ("anthroforge-v2/retarget-prototype/work/metrics2.py", "segments"),
+                ("anthroforge-v2/retarget-prototype/work/retarget.py", "segments"),
+            }
+        ),
+    }
+)
+
+NEAR_DUPLICATE_ALLOWLIST: frozenset[frozenset[tuple[str, str]]] = frozenset(
+    {
+        frozenset(
+            {
+                ("anthroforge-v2/export-prototype/scripts/dump_interchange.py", "recompute_vertex_normals"),
+                ("anthroforge-v2/export-prototype/scripts/write_dae.py", "recompute_vertex_normals"),
+            }
+        ),
+        frozenset(
+            {
+                ("anthroforge-v2/characters/common/build_head.py", "codeform_mandibular_part"),
+                ("anthroforge-v2/characters/kaleaon-head/scripts/stage4_mouth.py", "codeform_mandibular_part"),
+            }
+        ),
+        frozenset(
+            {
+                ("anthroforge-v2/base-head-v3/work/stageC_neutralise.py", "split_faces"),
+                ("anthroforge-v2/base-head-v3/work/stageD_build.py", "separate_by"),
+            }
+        ),
+        frozenset(
+            {
+                ("anthroforge-v2/base-head-v4/work/measure_v4.py", "surface_metrics"),
+                ("anthroforge-v2/base-head-v5/work/measure_v5.py", "surface_metrics"),
+            }
+        ),
+        frozenset(
+            {
+                ("anthroforge-v2/base-head-v5/work/measure_v5.py", "surface_metrics"),
+                ("anthroforge-v2/base-head-v6/work/measure_v6.py", "surface_metrics"),
+            }
+        ),
+        frozenset(
+            {
+                ("anthroforge-v2/base-head-v3/work/stageF_final.py", "measure"),
+                ("anthroforge-v2/v2_common/head_measure.py", "measure"),
+            }
+        ),
+    }
+)
+
 
 def _strip_docstring(body: list[ast.stmt]) -> list[ast.stmt]:
     if (
@@ -74,27 +260,79 @@ def _iter_python_files(roots: tuple[Path, ...] | list[Path]) -> list[Path]:
     return files
 
 
+def _module_blender_names(tree: ast.AST) -> set[str]:
+    """Return local names bound from ``bpy`` or ``mathutils`` imports in ``tree``."""
+    names = set(_BLENDER_SYMBOL_NAMES)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                root = alias.name.split(".")[0]
+                if root in {"bpy", "mathutils"}:
+                    names.add(alias.asname or root)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            root = node.module.split(".")[0]
+            if root in {"bpy", "mathutils"}:
+                for alias in node.names:
+                    names.add(alias.asname or alias.name)
+    return names
+
+
+def _uses_bpy_or_mathutils(node: ast.AST, blender_names: set[str]) -> bool:
+    for sub in ast.walk(node):
+        if isinstance(sub, ast.Name) and sub.id in blender_names:
+            return True
+        if isinstance(sub, ast.Import) and any(
+            a.name.split(".")[0] in {"bpy", "mathutils"} for a in sub.names
+        ):
+            return True
+        if isinstance(sub, ast.ImportFrom) and sub.module and sub.module.split(".")[0] in {
+            "bpy",
+            "mathutils",
+        }:
+            return True
+    return False
+
+
+def _body_token_set(source_slice: str) -> set[tuple[int, str]]:
+    tokens: set[tuple[int, str]] = set()
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(source_slice).readline):
+            if tok.type in {tokenize.NAME, tokenize.OP, tokenize.NUMBER, tokenize.STRING}:
+                tokens.add((tok.type, tok.string))
+    except tokenize.TokenError:
+        pass
+    return tokens
+
+
 def find_duplicate_helpers(
     roots: tuple[Path, ...] | list[Path],
     *,
     base_dir: Path,
     min_statements: int = 5,
+    max_statements: int | None = None,
+    require_blender: bool = False,
     allowlist: frozenset[frozenset[tuple[str, str]]] = GLB_PARSER_ALLOWLIST,
 ) -> list[list[tuple[str, str, int]]]:
-    """Return groups of structurally identical functions (>= ``min_statements``
-    excluding docstrings, ignoring function name and source locations) that
-    appear in at least two distinct files and are not in ``allowlist``."""
+    """Return groups of structurally identical functions (excluding docstrings,
+    ignoring function name and source locations) with statement count in
+    ``[min_statements, max_statements]`` that appear in at least two distinct
+    files and are not in ``allowlist``."""
     by_ast: dict[str, list[tuple[str, str, int]]] = defaultdict(list)
 
     for path in _iter_python_files(roots):
         rel = path.relative_to(base_dir).as_posix()
         source = path.read_text(encoding="utf-8")
         tree = ast.parse(source, filename=rel)
+        blender_names = _module_blender_names(tree) if require_blender else set()
         for node in ast.walk(tree):
             if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
             body = _strip_docstring(list(node.body))
             if len(body) < min_statements:
+                continue
+            if max_statements is not None and len(body) > max_statements:
+                continue
+            if require_blender and not _uses_bpy_or_mathutils(node, blender_names):
                 continue
             clone = copy.deepcopy(node)
             clone.name = "__fn__"
@@ -115,6 +353,56 @@ def find_duplicate_helpers(
     return duplicates
 
 
+def find_near_duplicate_helpers(
+    roots: tuple[Path, ...] | list[Path],
+    *,
+    base_dir: Path,
+    min_statements: int = 15,
+    jaccard_threshold: float = 0.90,
+    allowlist: frozenset[frozenset[tuple[str, str]]] = NEAR_DUPLICATE_ALLOWLIST,
+) -> list[tuple[float, tuple[str, str, int], tuple[str, str, int]]]:
+    """Return cross-file pairs of functions (>= ``min_statements`` excluding
+    docstrings) whose token-Jaccard similarity is ``>= jaccard_threshold`` and
+    that are not in ``allowlist``."""
+    entries: list[tuple[str, str, int, set[tuple[int, str]]]] = []
+    for path in _iter_python_files(roots):
+        rel = path.relative_to(base_dir).as_posix()
+        source = path.read_text(encoding="utf-8")
+        tree = ast.parse(source, filename=rel)
+        lines = source.splitlines(keepends=True)
+        for node in ast.walk(tree):
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            body = _strip_docstring(list(node.body))
+            if len(body) < min_statements:
+                continue
+            seg = "".join(lines[body[0].lineno - 1 : node.end_lineno])
+            toks = _body_token_set(seg)
+            if toks:
+                entries.append((rel, node.name, node.lineno, toks))
+
+    near_dups: list[tuple[float, tuple[str, str, int], tuple[str, str, int]]] = []
+    for i in range(len(entries)):
+        r1, n1, l1, t1 = entries[i]
+        for j in range(i + 1, len(entries)):
+            r2, n2, l2, t2 = entries[j]
+            if r1 == r2:
+                continue
+            union = len(t1 | t2)
+            if not union:
+                continue
+            jac = len(t1 & t2) / union
+            if jac < jaccard_threshold:
+                continue
+            pair_key = frozenset({(r1, n1), (r2, n2)})
+            if pair_key in allowlist:
+                continue
+            a, b = sorted([(r1, n1, l1), (r2, n2, l2)])
+            near_dups.append((jac, a, b))
+    near_dups.sort(key=lambda item: (-item[0], item[1], item[2]))
+    return near_dups
+
+
 def test_no_uncovered_duplicate_helpers_in_app_and_v2():
     """Zero uncovered >= 5-statement duplicate Python helpers exist across
     ``anthroforge-app`` and ``anthroforge-v2``."""
@@ -124,6 +412,54 @@ def test_no_uncovered_duplicate_helpers_in_app_and_v2():
         for i, group in enumerate(dups, 1):
             locs = ", ".join(f"{rel}:{ln} ({fn})" for rel, fn, ln in group)
             lines.append(f"  {i}. {locs}")
+        raise AssertionError("\n".join(lines))
+
+
+def test_no_uncovered_3stmt_blender_duplicate_helpers_in_app_and_v2():
+    """Zero uncovered 3-statement exact duplicate Blender helpers (using
+    ``bpy`` or ``mathutils``) exist across ``anthroforge-app`` and ``anthroforge-v2``."""
+    dups = find_duplicate_helpers(
+        SCAN_ROOTS,
+        base_dir=WS,
+        min_statements=3,
+        max_statements=3,
+        require_blender=True,
+        allowlist=BLENDER_3STMT_ALLOWLIST,
+    )
+    if dups:
+        lines = ["Found uncovered 3-statement Blender duplicate helper groups:"]
+        for i, group in enumerate(dups, 1):
+            locs = ", ".join(f"{rel}:{ln} ({fn})" for rel, fn, ln in group)
+            lines.append(f"  {i}. {locs}")
+        raise AssertionError("\n".join(lines))
+
+
+def test_no_uncovered_4stmt_duplicate_helpers_in_app_and_v2():
+    """Zero uncovered 4-statement exact duplicate helpers exist across
+    ``anthroforge-app`` and ``anthroforge-v2``."""
+    dups = find_duplicate_helpers(
+        SCAN_ROOTS,
+        base_dir=WS,
+        min_statements=4,
+        max_statements=4,
+        allowlist=FOUR_STMT_ALLOWLIST,
+    )
+    if dups:
+        lines = ["Found uncovered 4-statement duplicate helper groups:"]
+        for i, group in enumerate(dups, 1):
+            locs = ", ".join(f"{rel}:{ln} ({fn})" for rel, fn, ln in group)
+            lines.append(f"  {i}. {locs}")
+        raise AssertionError("\n".join(lines))
+
+
+def test_no_uncovered_near_duplicate_helpers_in_app_and_v2():
+    """Zero uncovered near-identical (>= 15 statements, token-Jaccard >= 0.90)
+    helpers exist across ``anthroforge-app`` and ``anthroforge-v2``."""
+    near_dups = find_near_duplicate_helpers(SCAN_ROOTS, base_dir=WS)
+    if near_dups:
+        lines = ["Found uncovered near-duplicate helper pairs (>= 15 statements, Jaccard >= 0.90):"]
+        for i, (jac, (r1, f1, l1), (r2, f2, l2)) in enumerate(near_dups, 1):
+            lines.append(f"  {i}. {jac:.3f}: {r1}:{l1} ({f1}) <-> {r2}:{l2} ({f2})")
         raise AssertionError("\n".join(lines))
 
 
@@ -176,6 +512,104 @@ def test_duplicate_helper_gate_rejects_new_five_statement_duplicate(tmp_path: Pa
         ("mod_a.py", "helper_alpha"),
         ("mod_b.py", "helper_beta"),
     ]
+
+
+def test_duplicate_helper_gate_rejects_new_three_statement_blender_duplicate(tmp_path: Path):
+    """Regression test: adding a new 3-statement Blender helper duplicate is
+    rejected by the 3-statement Blender gate, while a 3-statement pure-Python
+    helper is ignored by the Blender-only 3-statement gate."""
+    a = tmp_path / "render_a.py"
+    b = tmp_path / "render_b.py"
+    a.write_text(
+        "from mathutils import Vector\n"
+        "def aim_a(cam, loc, target):\n"
+        "    cam.location = loc\n"
+        "    d = Vector(target) - Vector(loc)\n"
+        "    cam.rotation_euler = d.to_track_quat('-Z', 'Y').to_euler()\n"
+        "\n"
+        "def pure_a(x):\n"
+        "    y = x + 1\n"
+        "    z = y * 2\n"
+        "    return z\n",
+        encoding="utf-8",
+    )
+    b.write_text(
+        "from mathutils import Vector\n"
+        "def aim_b(cam, loc, target):\n"
+        "    cam.location = loc\n"
+        "    d = Vector(target) - Vector(loc)\n"
+        "    cam.rotation_euler = d.to_track_quat('-Z', 'Y').to_euler()\n"
+        "\n"
+        "def pure_b(x):\n"
+        "    y = x + 1\n"
+        "    z = y * 2\n"
+        "    return z\n",
+        encoding="utf-8",
+    )
+
+    dups = find_duplicate_helpers(
+        [tmp_path],
+        base_dir=tmp_path,
+        min_statements=3,
+        max_statements=3,
+        require_blender=True,
+        allowlist=frozenset(),
+    )
+    assert len(dups) == 1
+    assert [(rel, fn) for rel, fn, _ in dups[0]] == [
+        ("render_a.py", "aim_a"),
+        ("render_b.py", "aim_b"),
+    ]
+
+
+def test_duplicate_helper_gate_rejects_new_near_duplicate_render_helper(tmp_path: Path):
+    """Regression test: adding a near-identical 20-statement render helper with
+    tweaked energy/color constants is rejected by the token-Jaccard gate."""
+    template = (
+        "def setup_scene_{tag}():\n"
+        "    bpy.ops.wm.read_factory_settings(use_empty=True)\n"
+        "    sc = bpy.context.scene\n"
+        "    sc.render.engine = 'CYCLES'\n"
+        "    sc.cycles.samples = 48\n"
+        "    sc.cycles.device = 'CPU'\n"
+        "    sc.render.resolution_x = 460\n"
+        "    sc.render.resolution_y = 580\n"
+        "    sc.render.film_transparent = False\n"
+        "    sc.world = bpy.data.worlds.new('W')\n"
+        "    bg = sc.world.node_tree.nodes['Background']\n"
+        "    bg.inputs[0].default_value = (0.16, 0.16, 0.17, 1)\n"
+        "    bg.inputs[1].default_value = 0.7\n"
+        "    cam = bpy.data.objects.new('Cam', bpy.data.cameras.new('Cam'))\n"
+        "    sc.collection.objects.link(cam)\n"
+        "    cam.location = (1.02, 1.72, 1.06)\n"
+        "    sc.camera = cam\n"
+        "    mat = bpy.data.materials.new('Clay')\n"
+        "    bsdf = mat.node_tree.nodes['Principled BSDF']\n"
+        "    bsdf.inputs['Base Color'].default_value = {color}\n"
+        "    bsdf.inputs['Roughness'].default_value = {rough}\n"
+        "    return mat\n"
+    )
+    (tmp_path / "shot_a.py").write_text(
+        template.format(tag="a", color="(0.62, 0.58, 0.55, 1)", rough="0.62"),
+        encoding="utf-8",
+    )
+    (tmp_path / "shot_b.py").write_text(
+        template.format(tag="b", color="(0.55, 0.51, 0.48, 1)", rough="0.62"),
+        encoding="utf-8",
+    )
+
+    near_dups = find_near_duplicate_helpers(
+        [tmp_path],
+        base_dir=tmp_path,
+        min_statements=15,
+        jaccard_threshold=0.90,
+        allowlist=frozenset(),
+    )
+    assert len(near_dups) == 1
+    jac, a_loc, b_loc = near_dups[0]
+    assert jac >= 0.90
+    assert (a_loc[0], a_loc[1]) == ("shot_a.py", "setup_scene_a")
+    assert (b_loc[0], b_loc[1]) == ("shot_b.py", "setup_scene_b")
 
 
 def test_duplicate_helper_gate_respects_exact_allowlist(tmp_path: Path):

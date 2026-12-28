@@ -321,6 +321,277 @@ class ValidateGlbFoldAndBloatTests(unittest.TestCase):
             self.assertGreater(rep_bad["welded_exterior_folds"], 0)
             self.assertEqual(rep_bad["status"]["geometry"], "fail", rep_bad)
 
+    def test_read_accessor_sparse_zero_base_and_dense_override(self):
+        # 1. Zero-base sparse VEC3 accessor (no bufferView) with uint16 indices
+        sp_idx_u16 = np.array([1, 4], dtype="<u2")
+        sp_val_f32 = np.array([[0.25, -0.5, 1.0], [2.0, 3.0, -4.0]], dtype="<f4")
+        # 2. Dense-base sparse VEC3 accessor with uint32 indices overriding row 2
+        dense_base = np.full((5, 3), 1.5, dtype="<f4")
+        sp_idx_u32 = np.array([2], dtype="<u4")
+        sp_val2_f32 = np.array([[-9.0, 0.0, 9.0]], dtype="<f4")
+
+        bin_chunks = []
+        bvs = []
+        off = 0
+        for arr in (sp_idx_u16, sp_val_f32, dense_base, sp_idx_u32, sp_val2_f32):
+            raw = arr.tobytes()
+            bvs.append({"buffer": 0, "byteOffset": off, "byteLength": len(raw)})
+            pad = -len(raw) % 4
+            bin_chunks.append(raw + b"\x00" * pad)
+            off += len(raw) + pad
+        binbuf = b"".join(bin_chunks)
+
+        gltf = {
+            "bufferViews": bvs,
+            "accessors": [
+                {
+                    "componentType": 5126,
+                    "count": 5,
+                    "type": "VEC3",
+                    "sparse": {
+                        "count": 2,
+                        "indices": {"bufferView": 0, "componentType": 5123},
+                        "values": {"bufferView": 1},
+                    },
+                },
+                {
+                    "bufferView": 2,
+                    "componentType": 5126,
+                    "count": 5,
+                    "type": "VEC3",
+                    "sparse": {
+                        "count": 1,
+                        "indices": {"bufferView": 3, "componentType": 5125},
+                        "values": {"bufferView": 4},
+                    },
+                },
+                # Malformed: sparse index out of bounds
+                {
+                    "componentType": 5126,
+                    "count": 3,
+                    "type": "VEC3",
+                    "sparse": {
+                        "count": 2,
+                        "indices": {"bufferView": 0, "componentType": 5123},
+                        "values": {"bufferView": 1},
+                    },
+                },
+            ],
+        }
+
+        decoded_zero = validate_glb.read_accessor(gltf, binbuf, 0)
+        expected_zero = np.zeros((5, 3), dtype=np.float32)
+        expected_zero[1] = [0.25, -0.5, 1.0]
+        expected_zero[4] = [2.0, 3.0, -4.0]
+        np.testing.assert_array_equal(decoded_zero, expected_zero)
+
+        decoded_dense = validate_glb.read_accessor(gltf, binbuf, 1)
+        expected_dense = np.full((5, 3), 1.5, dtype=np.float32)
+        expected_dense[2] = [-9.0, 0.0, 9.0]
+        np.testing.assert_array_equal(decoded_dense, expected_dense)
+
+        with self.assertRaises(validate_glb.GLBError):
+            validate_glb.read_accessor(gltf, binbuf, 2)
+
+    def test_avatar_qa_blocks_skinned_ancestor_transform_mirrored_ears_and_single_material_face(self):
+        """Requirement 7: validate_glb.py blocks avatar exports with scaled/translated
+        head_root ancestors, mirrored Ear_L/Ear_R X centroids, or all-material-0 facial submeshes."""
+        def _write_avatar_fixture(
+            path: Path,
+            *,
+            head_root_scale=None,
+            mirror_ears: bool = False,
+            single_material_face: bool = False,
+        ):
+            def _quad_at(cx: float, cy: float, cz: float, size: float = 0.08):
+                h = size * 0.5
+                pos = np.array(
+                    [
+                        [cx - h, cy - h, cz],
+                        [cx + h, cy - h, cz],
+                        [cx + h, cy + h, cz],
+                        [cx - h, cy + h, cz],
+                    ],
+                    dtype="<f4",
+                )
+                idx = np.array([0, 1, 2, 0, 2, 3], dtype="<u4")
+                return pos, idx
+
+            ear_l_x = -0.10 if mirror_ears else 0.10
+            ear_r_x = 0.10 if mirror_ears else -0.10
+            mesh_defs = [
+                ("body", np.array([[-0.2, 0.0, 0.0], [0.2, 0.0, 0.0], [0.2, 1.4, 0.0], [-0.2, 1.4, 0.0]], dtype="<f4"), np.array([0, 1, 2, 0, 2, 3], dtype="<u4"), 0),
+                ("Ear_L", *_quad_at(ear_l_x, 1.55, 0.04), 0),
+                ("Ear_R", *_quad_at(ear_r_x, 1.55, 0.04), 0),
+                ("Eyeball_L", *_quad_at(0.05, 1.52, 0.08), 0 if single_material_face else 1),
+                ("TeethUpper", *_quad_at(0.0, 1.46, 0.09), 0 if single_material_face else 2),
+                ("Tongue", *_quad_at(0.0, 1.45, 0.08), 0 if single_material_face else 3),
+                ("NoseLeather", *_quad_at(0.0, 1.49, 0.12), 0 if single_material_face else 4),
+            ]
+
+            bvs, accs, meshes_json = [], [], []
+            bin_bytes = b""
+
+            def _add_buf(raw: bytes, target=None):
+                nonlocal bin_bytes
+                off = len(bin_bytes)
+                bin_bytes += raw
+                while len(bin_bytes) % 4:
+                    bin_bytes += b"\x00"
+                bv = {"buffer": 0, "byteOffset": off, "byteLength": len(raw)}
+                if target is not None:
+                    bv["target"] = target
+                bvs.append(bv)
+                return len(bvs) - 1
+
+            for mname, pos, idx, mat_idx in mesh_defs:
+                n = len(pos)
+                j0 = np.zeros((n, 4), dtype="<u2")
+                w0 = np.zeros((n, 4), dtype="<f4")
+                w0[:, 0] = 1.0
+                p_acc = len(accs)
+                accs.append({
+                    "bufferView": _add_buf(pos.tobytes(), 34962),
+                    "componentType": 5126,
+                    "count": n,
+                    "type": "VEC3",
+                    "min": pos.min(axis=0).astype(float).tolist(),
+                    "max": pos.max(axis=0).astype(float).tolist(),
+                })
+                j_acc = len(accs)
+                accs.append({
+                    "bufferView": _add_buf(j0.tobytes(), 34962),
+                    "componentType": 5123,
+                    "count": n,
+                    "type": "VEC4",
+                })
+                w_acc = len(accs)
+                accs.append({
+                    "bufferView": _add_buf(w0.tobytes(), 34962),
+                    "componentType": 5126,
+                    "count": n,
+                    "type": "VEC4",
+                })
+                i_acc = len(accs)
+                accs.append({
+                    "bufferView": _add_buf(idx.tobytes(), 34963),
+                    "componentType": 5125,
+                    "count": len(idx),
+                    "type": "SCALAR",
+                })
+                meshes_json.append({
+                    "name": mname,
+                    "primitives": [{
+                        "attributes": {"POSITION": p_acc, "JOINTS_0": j_acc, "WEIGHTS_0": w_acc},
+                        "indices": i_acc,
+                        "material": mat_idx,
+                    }],
+                })
+
+            # 36-bone contract joints with Ear_L at +0.068 and Ear_R at -0.068
+            ibms = np.tile(np.eye(4, dtype="<f4"), (len(validate_glb.CONTRACT_BONES), 1, 1))
+            ibm_acc = len(accs)
+            accs.append({
+                "bufferView": _add_buf(ibms.tobytes()),
+                "componentType": 5126,
+                "count": len(validate_glb.CONTRACT_BONES),
+                "type": "MAT4",
+            })
+
+            nodes = [{"name": "AnthroForgeRig", "children": []}]
+            joint_indices = []
+            for bname in validate_glb.CONTRACT_BONES:
+                ji = len(nodes)
+                jnode = {"name": bname}
+                if bname == "Ear_L":
+                    jnode["translation"] = [0.068, 1.545, 0.045]
+                elif bname == "Ear_R":
+                    jnode["translation"] = [-0.068, 1.545, 0.045]
+                nodes.append(jnode)
+                joint_indices.append(ji)
+            nodes[0]["children"].extend(joint_indices)
+
+            # Body node under Armature
+            body_ni = len(nodes)
+            nodes.append({"name": "body", "mesh": 0, "skin": 0})
+            nodes[0]["children"].append(body_ni)
+
+            scene_roots = [0]
+            if head_root_scale is not None:
+                hr_ni = len(nodes)
+                hr_children = []
+                nodes.append({"name": "head_root", "scale": list(head_root_scale), "children": hr_children})
+                scene_roots.append(hr_ni)
+                for mi in range(1, len(mesh_defs)):
+                    c_ni = len(nodes)
+                    nodes.append({"name": mesh_defs[mi][0], "mesh": mi, "skin": 0})
+                    hr_children.append(c_ni)
+            else:
+                for mi in range(1, len(mesh_defs)):
+                    c_ni = len(nodes)
+                    nodes.append({"name": mesh_defs[mi][0], "mesh": mi, "skin": 0})
+                    nodes[0]["children"].append(c_ni)
+
+            materials = [
+                {"name": "skin_smooth"},
+                {"name": "eye"},
+                {"name": "teeth_enamel"},
+                {"name": "tongue_mouth"},
+                {"name": "nose_leather"},
+            ] if not single_material_face else [{"name": "skin_smooth"}]
+
+            gltf = {
+                "asset": {"version": "2.0", "generator": "test_validate_glb"},
+                "scene": 0,
+                "scenes": [{"nodes": scene_roots}],
+                "nodes": nodes,
+                "meshes": meshes_json,
+                "materials": materials,
+                "skins": [{"joints": joint_indices, "inverseBindMatrices": ibm_acc}],
+                "buffers": [{"byteLength": len(bin_bytes)}],
+                "bufferViews": bvs,
+                "accessors": accs,
+            }
+            json_bytes = json.dumps(gltf).encode("utf-8")
+            while len(json_bytes) % 4:
+                json_bytes += b" "
+            total_len = 12 + 8 + len(json_bytes) + 8 + len(bin_bytes)
+            path.write_bytes(
+                struct.pack("<III", 0x46546C67, 2, total_len)
+                + struct.pack("<II", len(json_bytes), 0x4E4F534A) + json_bytes
+                + struct.pack("<II", len(bin_bytes), 0x004E4942) + bin_bytes
+            )
+
+        with tempfile.TemporaryDirectory() as td:
+            p_ok = Path(td) / "compliant_avatar.glb"
+            _write_avatar_fixture(p_ok)
+            rep_ok = validate_glb.validate(str(p_ok), role="avatar")
+            self.assertFalse(rep_ok["blocked"], rep_ok)
+            self.assertEqual(rep_ok["skinned_transform_violations"], [])
+            self.assertEqual(rep_ok["ear_side_violations"], [])
+            self.assertFalse(rep_ok["material_details"]["facial_single_material_zero"])
+
+            p_hr = Path(td) / "scaled_head_root.glb"
+            _write_avatar_fixture(p_hr, head_root_scale=[0.25, 0.25, 0.25])
+            rep_hr = validate_glb.validate(str(p_hr), role="avatar")
+            self.assertTrue(rep_hr["blocked"], rep_hr)
+            self.assertEqual(rep_hr["status"]["skin"], "fail")
+            self.assertTrue(rep_hr["skinned_transform_violations"])
+
+            p_ear = Path(td) / "mirrored_ears.glb"
+            _write_avatar_fixture(p_ear, mirror_ears=True)
+            rep_ear = validate_glb.validate(str(p_ear), role="avatar")
+            self.assertTrue(rep_ear["blocked"], rep_ear)
+            self.assertEqual(rep_ear["status"]["ear_alignment"], "fail")
+            self.assertEqual(len(rep_ear["ear_side_violations"]), 2)
+
+            p_mat = Path(td) / "single_mat_face.glb"
+            _write_avatar_fixture(p_mat, single_material_face=True)
+            rep_mat = validate_glb.validate(str(p_mat), role="avatar")
+            self.assertTrue(rep_mat["blocked"], rep_mat)
+            self.assertEqual(rep_mat["status"]["materials"], "fail")
+            self.assertTrue(rep_mat["material_details"]["facial_single_material_zero"])
+
 
 class AuditWeldedMeshVectorizedTests(unittest.TestCase):
     @staticmethod

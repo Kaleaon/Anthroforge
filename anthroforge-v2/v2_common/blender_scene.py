@@ -2,10 +2,20 @@
 
 from __future__ import annotations
 
+import math
 import os
 
-import bpy
 import numpy as np
+
+try:
+    import bpy
+except ImportError:  # pragma: no cover - allows importing pure-numpy helpers without Blender
+    bpy = None  # type: ignore[assignment]
+
+try:
+    from mathutils import Vector
+except ImportError:  # pragma: no cover - allows importing pure-numpy helpers without Blender
+    Vector = None  # type: ignore[assignment]
 
 
 def evaluated(human, M):
@@ -65,8 +75,30 @@ def add_light(name, loc, energy, size=2.0):
     return lo
 
 
-def add_camera(name, loc, target, lens=55, *, aim):
-    """Create, link, place, and aim a camera using the caller's ``aim`` helper."""
+def aim_camera(obj, target, loc=None):
+    """Optionally place ``obj`` at ``loc`` and aim its -Z axis at ``target``."""
+    if loc is not None:
+        obj.location = loc
+        origin = Vector(loc)
+    else:
+        origin = Vector(obj.location)
+    d = Vector(target) - origin
+    obj.rotation_euler = d.to_track_quat("-Z", "Y").to_euler()
+
+
+def point_camera(cam, loc, target=(0, 0, 0.95)):
+    """Place ``cam`` at ``loc`` and orient it toward ``target`` using Euler angles."""
+    cam.location = tuple(loc)
+    d = np.array(target, dtype=float) - np.array(loc, dtype=float)
+    cam.rotation_euler = (
+        math.atan2(d[2], math.hypot(d[0], d[1])) + math.pi / 2,
+        0,
+        math.atan2(d[1], d[0]) - math.pi / 2,
+    )
+
+
+def add_camera(name, loc, target, lens=55, *, aim=aim_camera):
+    """Create, link, place, and aim a camera using ``aim`` (defaults to ``aim_camera``)."""
     cd = bpy.data.cameras.new(name)
     co = bpy.data.objects.new(name, cd)
     bpy.context.collection.objects.link(co)
@@ -74,6 +106,47 @@ def add_camera(name, loc, target, lens=55, *, aim):
     aim(co, target)
     cd.lens = lens
     return co
+
+
+def bbox_of(objs):
+    """Return world-space ``(min_vec, max_vec)`` bounding-box corners over mesh objects."""
+    mn = Vector((1e9,) * 3)
+    mx = Vector((-1e9,) * 3)
+    for o in objs:
+        if o.type != "MESH":
+            continue
+        for c in o.bound_box:
+            w = o.matrix_world @ Vector(c)
+            mn = Vector(map(min, mn, w))
+            mx = Vector(map(max, mx, w))
+    return mn, mx
+
+
+def render_view(scene, cam, path, *, flush=True):
+    """Set ``scene.camera`` and render a still image to ``path``."""
+    scene.camera = cam
+    scene.render.filepath = path
+    bpy.ops.render.render(write_still=True)
+    print("RENDERED", path, flush=flush)
+
+
+def set_world(obj, world_coords, matrix):
+    """Write world-space vertex coordinates ``world_coords`` into ``obj`` using ``matrix``."""
+    minv = np.linalg.inv(matrix)
+    local = world_coords @ minv[:3, :3].T + minv[:3, 3]
+    obj.data.vertices.foreach_set("co", local.ravel())
+    obj.data.update()
+
+
+def append_from(path, names):
+    """Append named objects from a ``.blend`` library at ``path`` into the active collection."""
+    with bpy.data.libraries.load(path, link=False) as (src, dst):
+        dst.objects = [n for n in names if n in src.objects]
+    got = []
+    for ob in dst.objects:
+        bpy.context.collection.objects.link(ob)
+        got.append(ob)
+    return got
 
 
 def import_part(parts_dir, fname):
