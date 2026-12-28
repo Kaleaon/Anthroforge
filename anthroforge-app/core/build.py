@@ -1505,6 +1505,22 @@ def build_character(
         strict_unknown=strict_parts,
     )
 
+    # Fail closed (ported from the pre-assembly guard): a selected part
+    # that cannot be assembled must not be silently dropped from export.
+    if strict_parts and character.parts:
+        unassemblable = list(anat.unapplied_parts) + [
+            {"slot": r["slot"], "part": r["part"]}
+            for r in anat.resolved_parts
+            if library.anatomy.get(r["part"]) is None
+            or not library.anatomy.resolve_mesh_paths(r["part"], slot=r["slot"])
+        ]
+        if anat.errors or unassemblable:
+            raise GeometryError(
+                f"build of character {character.id!r}: selected anatomy "
+                f"part(s) cannot be assembled ({unassemblable or anat.errors}); "
+                "refusing to export an incomplete character"
+            )
+
     # Read composition field_order & coupling parameters directly from library.couplings
     comp_rec = library.couplings.find_kind("composition_order")
     field_order = (
