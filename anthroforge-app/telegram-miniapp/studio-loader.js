@@ -2008,6 +2008,57 @@
     }, scene);
     hand.position.set(s * 0.03, -0.03, 0.03);
     ctx.attachPartMesh(hand, 'Wrist_' + sideKey, armId === 'arm_gryphon' ? mats.claws : mats.accent);
+
+    // Articulated fingers + thumb skinned to the 3-phalanx digit chains
+    // (ported from the per-page inline studio, #74).
+    var fingerMat = armId === 'arm_gryphon' ? mats.claws : mats.accent;
+    var fingerSpecs = [
+      { name: 'Index',  len2: 0.036, len3: 0.028, rad: 0.0135 },
+      { name: 'Middle', len2: 0.038, len3: 0.030, rad: 0.0140 },
+      { name: 'Ring',   len2: 0.036, len3: 0.028, rad: 0.0130 },
+      { name: 'Pinky',  len2: 0.030, len3: 0.024, rad: 0.0115 }
+    ];
+    fingerSpecs.forEach(function (fg) {
+      var b1 = fg.name + '1_' + sideKey;
+      var b3 = fg.name + '3_' + sideKey;
+      var finger = BABYLON.MeshBuilder.CreateTube('finger_' + fg.name + '_' + sideKey, {
+        path: [
+          new BABYLON.Vector3(0, 0, 0),
+          new BABYLON.Vector3(s * 0.006, -fg.len2, 0.004),
+          new BABYLON.Vector3(s * 0.002, -(fg.len2 + fg.len3), 0.008),
+          new BABYLON.Vector3(0, -(fg.len2 + fg.len3 + 0.020), 0.010)
+        ],
+        radiusFunction: function (idx) { return fg.rad - idx * 0.0020; },
+        tessellation: 6,
+        cap: BABYLON.Mesh.CAP_ALL
+      }, scene);
+      ctx.attachPartMesh(finger, b1, fingerMat, 'arm' + sideKey);
+      var claw = BABYLON.MeshBuilder.CreateCylinder('handClaw_' + fg.name + '_' + sideKey, {
+        diameterTop: 0.002, diameterBottom: 0.013, height: 0.036, tessellation: 6
+      }, scene);
+      claw.position.set(0, -0.028, 0.004);
+      claw.rotation.z = Math.PI - s * 0.16;
+      ctx.attachPartMesh(claw, b3, mats.claws, 'arm' + sideKey);
+    });
+    var thumb = BABYLON.MeshBuilder.CreateTube('thumb_' + sideKey, {
+      path: [
+        new BABYLON.Vector3(0, 0, 0),
+        new BABYLON.Vector3(s * 0.008, -0.026, 0.018),
+        new BABYLON.Vector3(s * 0.012, -0.048, 0.032),
+        new BABYLON.Vector3(s * 0.014, -0.064, 0.042)
+      ],
+      radiusFunction: function (idx) { return 0.014 - idx * 0.0018; },
+      tessellation: 6,
+      cap: BABYLON.Mesh.CAP_ALL
+    }, scene);
+    ctx.attachPartMesh(thumb, 'Thumb1_' + sideKey, fingerMat, 'arm' + sideKey);
+    var thumbClaw = BABYLON.MeshBuilder.CreateCylinder('thumbClaw_' + sideKey, {
+      diameterTop: 0.002, diameterBottom: 0.012, height: 0.028, tessellation: 6
+    }, scene);
+    thumbClaw.position.set(s * 0.003, -0.022, 0.014);
+    thumbClaw.rotation.x = 0.55;
+    thumbClaw.rotation.z = Math.PI - s * 0.18;
+    ctx.attachPartMesh(thumbClaw, 'Thumb3_' + sideKey, mats.claws, 'arm' + sideKey);
   }
 
   function buildScaffoldingLeg(legId, sideKey, s) {

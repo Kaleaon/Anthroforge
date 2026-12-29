@@ -73,6 +73,8 @@ _TOOLS: list[tuple[int, str, bool]] = [
     # Body plans (BODY_PLANS.md §3.1 / §3.6)
     (29, "plan_inspect", True),
     (30, "plan_switch", True),
+    # Portable pose storage
+    (31, "pose_set", True),
 ]
 
 TOOL_NAMES: list[str] = [name for _, name, _ in _TOOLS]
@@ -86,6 +88,7 @@ _LIVE_TOOLS = frozenset({
     "validate_character",
     "export_run",
     "sliders_set",
+    "pose_set",
     "character_save",
     "undo",
     "redo",
@@ -120,6 +123,52 @@ _TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                 "preset_id": {
                     "type": "string",
                     "description": "Canonical preset identifier (e.g. 'sen', 'chr_preset_brand').",
+                },
+            },
+            "additionalProperties": False,
+        },
+    },
+    "pose_set": {
+        "description": (
+            "Update a character's stance and/or sparse joint rotations, validating "
+            "through Character.from_dict and returning the updated canonical record "
+            "and AF1- share code."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "character": {
+                    "type": ["object", "string"],
+                    "description": "Inline character object, AF1- share code, preset_id, or file path.",
+                },
+                "path": {
+                    "type": "string",
+                    "description": "Path to a saved .afchar.json character file.",
+                },
+                "share_code": {
+                    "type": "string",
+                    "description": "Portable AF1- share code.",
+                },
+                "preset_id": {
+                    "type": "string",
+                    "description": "Canonical preset identifier (e.g. 'sen', 'chr_preset_brand').",
+                },
+                "stance": {
+                    "type": ["string", "null"],
+                    "description": "Optional stance preset name (e.g. 'tpose', 'stand', 'combat', 'crouch').",
+                },
+                "joints": {
+                    "type": ["object", "null"],
+                    "description": "Sparse mapping of bone name to [rx, ry, rz] degrees (or null to clear a joint).",
+                },
+                "reset": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Clear existing stance and joints before applying incoming pose fields.",
+                },
+                "save": {
+                    "type": ["boolean", "string"],
+                    "description": "If true (with path) or a destination file path, save the updated character JSON.",
                 },
             },
             "additionalProperties": False,
@@ -1275,6 +1324,68 @@ def _sliders_set(arguments: dict) -> dict:
     }
 
 
+def _pose_set(arguments: dict) -> dict:
+    """#31: update a character's stance and/or sparse joint rotations,
+    validating through Character.from_dict and returning the updated
+    canonical record + AF1- share code."""
+    from core.character import Character
+    from core.sharecode import encode as encode_share_code
+
+    character = _character_from_args(arguments)
+    existing_pose = dict(character.pose or {})
+    reset = bool(arguments.get("reset", False))
+
+    stance = arguments.get("stance")
+    if stance is None and not reset:
+        stance = existing_pose.get("stance")
+
+    joints: dict[str, list[float]] = {}
+    if not reset and isinstance(existing_pose.get("joints"), dict):
+        for bname, vec in existing_pose["joints"].items():
+            joints[bname] = list(vec)
+
+    incoming_joints = arguments.get("joints")
+    if incoming_joints is not None:
+        if not isinstance(incoming_joints, dict):
+            raise ValueError("pose_set 'joints' must be an object mapping bone name -> [rx, ry, rz]")
+        for bname, vec in incoming_joints.items():
+            if vec is None:
+                joints.pop(bname, None)
+            else:
+                joints[bname] = list(vec) if isinstance(vec, (list, tuple)) else vec
+
+    new_pose: dict = {}
+    if stance is not None:
+        new_pose["stance"] = stance
+    if incoming_joints is not None or joints or stance is not None:
+        new_pose["joints"] = joints
+
+    rec = character.to_dict()
+    if new_pose:
+        rec["pose"] = new_pose
+    else:
+        rec.pop("pose", None)
+
+    updated = Character.from_dict(rec)
+    save_target = arguments.get("save")
+    saved_path = None
+    if save_target is True and "path" in arguments:
+        saved_path = str(updated.save(arguments["path"]))
+    elif isinstance(save_target, (str, Path)) and str(save_target):
+        saved_path = str(updated.save(save_target))
+
+    result = {
+        "ok": True,
+        "character_id": updated.id,
+        "pose": updated.pose,
+        "character": updated.to_dict(),
+        "share_code": encode_share_code(updated),
+    }
+    if saved_path is not None:
+        result["saved_path"] = saved_path
+    return result
+
+
 def _plan_inspect(arguments: dict) -> dict:
     """#29: inspect a body plan record (or list all available plans)."""
     from core.build import DEFAULT_LIBRARY
@@ -1358,6 +1469,7 @@ _HANDLERS = {
     "blend_set": _blend_set,
     "validate_character": _validate_character,
     "export_run": _export_run,
+    "pose_set": _pose_set,
     "plan_inspect": _plan_inspect,
     "plan_switch": _plan_switch,
     "sliders_set": _sliders_set,

@@ -3332,7 +3332,6 @@ def split_uv_seams(
             inverse = remap[inverse]
         wedge_uv = np.ascontiguousarray(uv_c[w_uv], dtype=np.float32)
         wedge_tris = np.ascontiguousarray(inverse.reshape(-1, 3), dtype=np.uint32)
-        wedge_uv = np.ascontiguousarray(uv[w_uv], dtype=np.float32)
         if can_cache_split:
             w_v.setflags(write=False)
             wedge_uv.setflags(write=False)

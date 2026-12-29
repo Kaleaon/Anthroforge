@@ -660,7 +660,7 @@
           <h1 class="text-sm font-bold tracking-wider uppercase bg-gradient-to-r from-amber-300 via-amber-400 to-cyan-300 bg-clip-text text-transparent truncate">AnthroForge 3D Pro <span class="text-cyan-300">v2</span></h1>
           <span class="af-wide-only text-[11px] font-mono-code px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">36-Bone Rig • Smooth Skinning</span>
         </div>
-        <p class="af-wide-only text-[11px] text-slate-300">36-Bone Skeletal Rig • Anatomical Morphs • Live Pose &amp; Sculpt</p>
+        <p class="af-wide-only text-[11px] text-slate-300">70-Joint XPMSE/Bento Rig • Grounded IK Stances • Live Pose &amp; Sculpt</p>
       </div>
     </div>
 
@@ -706,6 +706,10 @@
         <button type="button" id="btn-randomize" class="px-2.5 py-1 rounded-md text-xs font-medium bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 hover:bg-cyan-500/25 transition flex items-center gap-1" title="Randomize Hybrid Species">
           <span>🎲 Hybridize</span>
         </button>
+        <select id="sel-export-pose" class="px-2 py-1 rounded-md text-xs font-medium bg-slate-900 text-slate-200 border border-slate-700 focus:border-amber-400 outline-none" title="Choose whether GLB exports clean Bind Rest Pose or the current Active Stance">
+          <option value="bind" selected>Bind Rest Pose</option>
+          <option value="active">Active Stance</option>
+        </select>
         <button type="button" id="btn-export-glb" class="px-2.5 py-1 rounded-md text-xs font-semibold bg-gradient-to-r from-amber-500 to-amber-600 text-slate-950 hover:from-amber-400 hover:to-amber-500 transition shadow-md shadow-amber-500/10">
           Export Avatar
         </button>
@@ -794,7 +798,7 @@
       <div id="af-socket-bar" class="p-2 border-t border-slate-800/90 bg-[#060a12]/90 shrink-0">
         <div class="flex items-center justify-between gap-2 mb-1.5">
           <span id="sockets-helper-label" class="text-[11px] font-mono-code uppercase tracking-wider text-cyan-400 truncate">Active Rig Sockets (Drop / Click)</span>
-          <span id="poly-counter" class="text-[11px] font-mono-code text-emerald-400 shrink-0 selectable-text">36 Bones • 19.8k Verts</span>
+          <span id="poly-counter" class="text-[11px] font-mono-code text-emerald-400 shrink-0 selectable-text">70 Bones • 19.8k Verts</span>
         </div>
         <div id="socket-dropzones" class="grid grid-cols-5 gap-1 text-[11px] custom-scroll">
           <!-- Populated dynamically by JS -->
@@ -810,19 +814,23 @@
           <button id="btn-toggle-parts-drawer" type="button" class="af-tablet-up-only px-2.5 py-1 rounded-md text-xs font-semibold bg-slate-800/90 text-slate-200 border border-slate-700 hover:border-amber-400/50 transition shrink-0" aria-expanded="false" aria-controls="af-parts-panel">
             🧩 Parts
           </button>
-          <!-- Rig & Animation Bar (Inline on wide desktop, compact menu below 1280px) -->
+          <!-- Stances (t=0) & Test Drive (Loops) Bar (Inline on wide desktop, compact menu below 1280px) -->
           <div class="af-menu-wrap" id="menu-anim">
             <button type="button" id="btn-menu-anim" data-menu-toggle="menu-anim" class="af-menu-trigger px-2.5 py-1 rounded-md text-xs font-medium bg-amber-500/20 text-amber-300 border border-amber-400/50 transition">
               <span id="lbl-active-anim">▶ Idle</span><span>▾</span>
             </button>
             <div id="anim-tabs" role="tablist" aria-label="Animation pose" class="af-menu-popover">
-              <span class="af-wide-only text-[11px] font-mono-code uppercase text-amber-400 mr-1">Anim:</span>
+              <span class="af-wide-only text-[11px] font-mono-code uppercase text-cyan-400 mr-1">Stances:</span>
+              <button type="button" role="tab" aria-selected="false" tabindex="-1" data-anim="tpose" class="anim-btn px-2 py-1 rounded text-xs font-medium bg-slate-800/90 text-slate-300 hover:bg-slate-700 transition">Bind T-Pose</button>
+              <button type="button" role="tab" aria-selected="false" tabindex="-1" data-anim="stand" class="anim-btn px-2 py-1 rounded text-xs font-medium bg-slate-800/90 text-slate-300 hover:bg-slate-700 transition">Grounded Stand</button>
+              <button type="button" role="tab" aria-selected="false" tabindex="-1" data-anim="combat" class="anim-btn px-2 py-1 rounded text-xs font-medium bg-slate-800/90 text-slate-300 hover:bg-slate-700 transition">Claw Stance</button>
+              <button type="button" role="tab" aria-selected="false" tabindex="-1" data-anim="crouch" class="anim-btn px-2 py-1 rounded text-xs font-medium bg-slate-800/90 text-slate-300 hover:bg-slate-700 transition">Prowl Crouch</button>
+              <span class="af-wide-only text-slate-600 mx-0.5">|</span>
+              <span class="af-wide-only text-[11px] font-mono-code uppercase text-amber-400 mr-1">Test Drive:</span>
               <button type="button" role="tab" aria-selected="true" tabindex="0" data-anim="idle" class="anim-btn px-2 py-1 rounded text-xs font-medium bg-amber-500 text-slate-950 transition">Idle Breathe</button>
-              <button type="button" role="tab" aria-selected="false" tabindex="-1" data-anim="walk" class="anim-btn px-2 py-1 rounded text-xs font-medium bg-slate-800/90 text-slate-300 hover:bg-slate-700 transition">Prolific Walk</button>
+              <button type="button" role="tab" aria-selected="false" tabindex="-1" data-anim="walk" class="anim-btn px-2 py-1 rounded text-xs font-medium bg-slate-800/90 text-slate-300 hover:bg-slate-700 transition">Planted Walk</button>
               <button type="button" role="tab" aria-selected="false" tabindex="-1" data-anim="hover" class="anim-btn px-2 py-1 rounded text-xs font-medium bg-slate-800/90 text-slate-300 hover:bg-slate-700 transition">Wing Hover</button>
               <button type="button" role="tab" aria-selected="false" tabindex="-1" data-anim="tailwag" class="anim-btn px-2 py-1 rounded text-xs font-medium bg-slate-800/90 text-slate-300 hover:bg-slate-700 transition">Happy Wag</button>
-              <button type="button" role="tab" aria-selected="false" tabindex="-1" data-anim="combat" class="anim-btn px-2 py-1 rounded text-xs font-medium bg-slate-800/90 text-slate-300 hover:bg-slate-700 transition">Claw Stance</button>
-              <button type="button" role="tab" aria-selected="false" tabindex="-1" data-anim="tpose" class="anim-btn px-2 py-1 rounded text-xs font-medium bg-slate-800/90 text-slate-300 hover:bg-slate-700 transition">Bind T-Pose</button>
             </div>
           </div>
           <!-- Explicit Orbit vs Page Scroll toggle for mobile touch screens -->
@@ -838,6 +846,9 @@
               <span>👁 View</span><span>▾</span>
             </button>
             <div class="af-menu-popover af-menu-right">
+              <button type="button" id="btn-toggle-gizmo" aria-pressed="false" class="px-2 py-1 rounded text-xs font-medium bg-amber-500/15 text-amber-300 border border-amber-500/40 hover:bg-amber-500/25 transition" title="Attach 3D RotationGizmo rings to the selected bone (mirrors when L/R Symmetry is ON)">
+                🔄 3D Gizmo: OFF
+              </button>
               <button type="button" id="btn-toggle-weights" aria-pressed="false" class="px-2 py-1 rounded text-xs font-medium bg-rose-500/20 text-rose-300 border border-rose-500/40 hover:bg-rose-500/30 transition" title="Visualize bone skin weights on the mesh for the selected bone">
                 🔥 Skin Weights: OFF
               </button>
@@ -950,7 +961,7 @@
       <div id="rtab-content-rig" role="tabpanel" aria-labelledby="rtab-rig" class="flex-1 overflow-y-auto custom-scroll p-3 space-y-3">
         <div class="bg-slate-900/80 border border-slate-800 rounded-lg p-2.5">
           <div class="flex items-center justify-between mb-2">
-            <label for="sel-bone" class="text-xs font-bold uppercase tracking-wider text-amber-400">Active Rig Bone (36-Bone Skeleton)</label>
+            <label for="sel-bone" class="text-xs font-bold uppercase tracking-wider text-amber-400">Active Rig Bone (70-Joint XPMSE/Bento)</label>
             <button type="button" id="btn-reset-pose" class="text-[11px] px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-cyan-500/30 transition">Reset All Bones</button>
           </div>
           <select id="sel-bone" class="w-full bg-slate-950 border border-slate-700 rounded-md px-2.5 py-1.5 text-xs text-slate-100 font-mono-code focus:border-amber-400 outline-none">
@@ -1029,12 +1040,47 @@
           </div>
         </div>
 
+        <!-- Hand & Finger Articulation (30 Phalanx Bones) -->
+        <div class="bg-slate-900/80 border border-slate-800 rounded-lg p-2.5 space-y-2">
+          <div class="flex items-center justify-between">
+            <h3 class="text-xs font-bold uppercase tracking-wider text-amber-400">Hand Gestures (30 Finger Bones)</h3>
+            <span class="text-[10px] font-mono-code text-slate-400">L/R Sync</span>
+          </div>
+          <div class="grid grid-cols-5 gap-1">
+            <button type="button" data-hand="open" class="hand-preset-btn py-1 px-1 rounded text-[10px] font-medium bg-slate-800 text-slate-200 border border-slate-700 hover:border-amber-400/50 transition">Open</button>
+            <button type="button" data-hand="relaxed" class="hand-preset-btn py-1 px-1 rounded text-[10px] font-medium bg-slate-800 text-slate-200 border border-slate-700 hover:border-amber-400/50 transition">Relaxed</button>
+            <button type="button" data-hand="fist" class="hand-preset-btn py-1 px-1 rounded text-[10px] font-medium bg-slate-800 text-slate-200 border border-slate-700 hover:border-amber-400/50 transition">Fist</button>
+            <button type="button" data-hand="claw" class="hand-preset-btn py-1 px-1 rounded text-[10px] font-medium bg-slate-800 text-slate-200 border border-slate-700 hover:border-amber-400/50 transition">Claw</button>
+            <button type="button" data-hand="point" class="hand-preset-btn py-1 px-1 rounded text-[10px] font-medium bg-slate-800 text-slate-200 border border-slate-700 hover:border-amber-400/50 transition">Point</button>
+          </div>
+          <div>
+            <div class="flex justify-between text-xs mb-0.5">
+              <span class="text-slate-300">Finger Curl (Index–Pinky)</span>
+              <span id="val-finger-curl" class="font-mono-code text-amber-300">0%</span>
+            </div>
+            <input id="rng-finger-curl" type="range" min="0" max="100" step="1" value="0" class="w-full" />
+          </div>
+          <div>
+            <div class="flex justify-between text-xs mb-0.5">
+              <span class="text-slate-300">Thumb Curl</span>
+              <span id="val-thumb-curl" class="font-mono-code text-amber-300">0%</span>
+            </div>
+            <input id="rng-thumb-curl" type="range" min="0" max="100" step="1" value="0" class="w-full" />
+          </div>
+          <div>
+            <div class="flex justify-between text-xs mb-0.5">
+              <span class="text-slate-300">Finger Spread</span>
+              <span id="val-finger-spread" class="font-mono-code text-amber-300">0%</span>
+            </div>
+            <input id="rng-finger-spread" type="range" min="-30" max="100" step="1" value="0" class="w-full" />
+          </div>
+        </div>
         <!-- FACS Emotion Masters & 24 Fine Controls (base-head-v5) -->
         <div id="facs-expression-root" class="bg-slate-900/80 border border-amber-500/30 rounded-lg p-2.5 space-y-2"></div>
 
         <!-- Interactive Bone Tree Overview -->
         <div class="bg-slate-900/80 border border-slate-800 rounded-lg p-2.5">
-          <h3 class="text-xs font-bold uppercase tracking-wider text-slate-300 mb-2">Hierarchical Joint Tree (36 Bones)</h3>
+          <h3 class="text-xs font-bold uppercase tracking-wider text-slate-300 mb-2">Hierarchical Joint Tree (66 Bones)</h3>
           <div id="bone-tree-list" class="max-h-44 overflow-y-auto custom-scroll space-y-1 text-[11px] font-mono-code">
             <!-- Populated by JS -->
           </div>
@@ -1737,6 +1783,12 @@
         },
         onAfterApply: function (record) {
           refreshAllStudioUI(record);
+          document.querySelectorAll('.anim-btn').forEach(function (b) {
+            b.className = b.dataset.anim === state.animMode
+              ? 'anim-btn px-2 py-1 rounded text-xs font-medium bg-amber-500 text-slate-950 transition'
+              : 'anim-btn px-2 py-1 rounded text-xs font-medium bg-slate-800/90 text-slate-300 hover:bg-slate-700 transition';
+          });
+          if (typeof selectBoneInUI === 'function') selectBoneInUI(state.selectedBone);
           autosaveController.scheduleSave();
         }
       });

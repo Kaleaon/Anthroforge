@@ -280,6 +280,10 @@
       wireframe: false,
       selectedBone: 'Chest',
       manualBoneOffsets: {},
+      showGizmo: false,
+      handPose: { fingerCurl: 0, thumbCurl: 0, spread: 0 },
+      bindRootY: 0,
+      legMetrics: null,
       draggedPartId: null,
       importedGlbMeshes: [],
       importedGlbName: '',
@@ -308,6 +312,37 @@
     const BONE_INDEX_MAP = {};
     BONE_HIERARCHY.forEach((b, idx) => { BONE_INDEX_MAP[b.name] = idx; });
     AFAvatarPipeline.attachLegacyAliases(BONE_INDEX_MAP);
+
+    const FINGER_BONE_RE = /^(?:(Thumb|Index|Middle|Ring|Pinky)[123]_[LR]|(Left|Right)(Thumb|Index|Middle|Ring|Little)(Proximal|Intermediate|Distal))$/;
+
+    function getMirrorBoneName(boneName) {
+      if (boneName.endsWith('_L')) return boneName.slice(0, -2) + '_R';
+      if (boneName.endsWith('_R')) return boneName.slice(0, -2) + '_L';
+      if (boneName.startsWith('Left')) return 'Right' + boneName.slice(4);
+      if (boneName.startsWith('Right')) return 'Left' + boneName.slice(5);
+      return null;
+    }
+
+    function setBoneManualOffset(boneName, rx, ry, rz, applySymmetry = true) {
+      const clampDeg = v => Math.max(-110, Math.min(110, Math.round(v * 10) / 10));
+      const cRx = clampDeg(rx), cRy = clampDeg(ry), cRz = clampDeg(rz);
+      const canon = AFAvatarPipeline.resolveCanonicalBoneName(boneName);
+      if (state.manualBoneOffsets[canon]) {
+        state.manualBoneOffsets[canon].rx = cRx;
+        state.manualBoneOffsets[canon].ry = cRy;
+        state.manualBoneOffsets[canon].rz = cRz;
+      } else {
+        state.manualBoneOffsets[canon] = { rx: cRx, ry: cRy, rz: cRz };
+      }
+      if (applySymmetry && state.symmetry) {
+        const mirror = getMirrorBoneName(canon);
+        if (mirror && state.manualBoneOffsets[mirror]) {
+          state.manualBoneOffsets[mirror].rx = cRx;
+          state.manualBoneOffsets[mirror].ry = -cRy;
+          state.manualBoneOffsets[mirror].rz = -cRz;
+        }
+      }
+    }
 
     const materials = {};
 
@@ -727,7 +762,8 @@
       // state.morphs.height (Root scaling) — scale the falloff with
       // it so tall/short characters keep the same relative falloff.
       const heightScale = state.morphs && state.morphs.height > 0 ? state.morphs.height : 1;
-      const sigma = 0.16 * state.weightFalloffSigma * heightScale;
+      const isFingerChain = FINGER_BONE_RE.test(canonPrimary);
+      const sigma = (isFingerChain ? 0.032 : 0.16) * state.weightFalloffSigma * heightScale;
       const twoSigmaSq = 2 * sigma * sigma;
       const primaryIdx = BONE_INDEX_MAP[canonPrimary] ?? 0;
 
@@ -905,6 +941,7 @@
       if (boneName.startsWith('Gen')) return 'pelvis';
       if (boneName === 'Shoulder_L' || boneName === 'Elbow_L' || boneName === 'Wrist_L') return 'armL';
       if (boneName === 'Shoulder_R' || boneName === 'Elbow_R' || boneName === 'Wrist_R') return 'armR';
+      if (FINGER_BONE_RE.test(boneName)) return boneName.endsWith('_R') || boneName.startsWith('Right') ? 'armR' : 'armL';
       if (boneName === 'Hip_L' || boneName === 'Knee_L' || boneName === 'Ankle_L' || boneName === 'Foot_L') return 'legL';
       if (boneName === 'Hip_R' || boneName === 'Knee_R' || boneName === 'Ankle_R' || boneName === 'Foot_R') return 'legR';
       if (boneName.startsWith('Wing_')) return 'wings';
@@ -1489,7 +1526,171 @@
       importExternalGlbFile(file);
     }
 
+    // Grounded 2-bone foot IK + stance presets + finger articulation +
+    // rotation gizmo, ported from the per-page inline studio (#74).
+    let gizmoUtilLayer = null;
+    let rotationGizmo = null;
+    let lastProcPose = {};
+
+    function initRotationGizmo() {
+      if (rotationGizmo || !scene || typeof BABYLON === 'undefined') return;
+      if (typeof BABYLON.UtilityLayerRenderer === 'undefined' || typeof BABYLON.RotationGizmo === 'undefined') return;
+      gizmoUtilLayer = new BABYLON.UtilityLayerRenderer(scene);
+      rotationGizmo = new BABYLON.RotationGizmo(gizmoUtilLayer);
+      rotationGizmo.updateGizmoRotationToMatchAttachedMesh = true;
+      rotationGizmo.scaleRatio = 0.85;
+      rotationGizmo.attachedNode = null;
+      const syncFromGizmo = () => {
+        const bname = state.selectedBone;
+        const node = rigNodes[bname];
+        if (!node) return;
+        const euler = node.rotationQuaternion ? node.rotationQuaternion.toEulerAngles() : node.rotation;
+        const rad2deg = 180 / Math.PI;
+        const baseProc = lastProcPose[bname] || { x: 0, y: 0, z: 0 };
+        const rx = (euler.x - baseProc.x) * rad2deg;
+        const ry = (euler.y - baseProc.y) * rad2deg;
+        const rz = (euler.z - baseProc.z) * rad2deg;
+        node.rotationQuaternion = null;
+        setBoneManualOffset(bname, rx, ry, rz, true);
+        selectBoneInUI(bname);
+        if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
+      };
+      [rotationGizmo.xGizmo, rotationGizmo.yGizmo, rotationGizmo.zGizmo].forEach(g => {
+        if (g && g.dragBehavior) {
+          g.dragBehavior.onDragObservable.add(syncFromGizmo);
+          g.dragBehavior.onDragEndObservable.add(syncFromGizmo);
+        }
+      });
+    }
+
+    function updateRotationGizmoAttachment() {
+      if (!rotationGizmo) return;
+      rotationGizmo.attachedNode = (state.showGizmo && rigNodes[state.selectedBone]) ? rigNodes[state.selectedBone] : null;
+    }
+
+    function applyHandCurlSliders(presetMode = null) {
+      if (!state.handPose) state.handPose = { fingerCurl: 0, thumbCurl: 0, spread: 0 };
+      const sides = state.symmetry
+        ? ['L', 'R']
+        : ((state.selectedBone.endsWith('_R') || state.selectedBone.startsWith('Right')) ? ['R'] : ((state.selectedBone.endsWith('_L') || state.selectedBone.startsWith('Left')) ? ['L'] : ['L', 'R']));
+      const fCurl = state.handPose.fingerCurl / 100;
+      const tCurl = state.handPose.thumbCurl / 100;
+      const spread = state.handPose.spread / 100;
+      const digits = [
+        { name: 'Index',  spreadSign:  1.0 },
+        { name: 'Middle', spreadSign:  0.3 },
+        { name: 'Ring',   spreadSign: -0.3 },
+        { name: 'Pinky',  spreadSign: -1.0 }
+      ];
+      sides.forEach(side => {
+        const s = side === 'L' ? 1 : -1;
+        digits.forEach(d => {
+          let c1 = fCurl * 65, c2 = fCurl * 75, c3 = fCurl * 60;
+          if (presetMode === 'claw') {
+            c1 = -12; c2 = 68; c3 = 72;
+          } else if (presetMode === 'point' && d.name === 'Index') {
+            c1 = 0; c2 = 0; c3 = 0;
+          }
+          const spX = d.spreadSign * spread * 18;
+          setBoneManualOffset(d.name + '1_' + side, spX, 0, -s * c1, false);
+          setBoneManualOffset(d.name + '2_' + side, 0, 0, -s * c2, false);
+          setBoneManualOffset(d.name + '3_' + side, 0, 0, -s * c3, false);
+        });
+        setBoneManualOffset('Thumb1_' + side, tCurl * 28, -s * tCurl * 18, -s * tCurl * 24, false);
+        setBoneManualOffset('Thumb2_' + side, tCurl * 16, 0, -s * tCurl * 38, false);
+        setBoneManualOffset('Thumb3_' + side, tCurl * 10, 0, -s * tCurl * 42, false);
+      });
+      selectBoneInUI(state.selectedBone);
+      if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
+    }
+
+    // Per-side leg metrics for 2-bone analytic IK, derived from the rig
+    // nodes' current local positions (morph-adjusted by the loader) with
+    // the canonical hierarchy as fallback. Sole offset uses the PR's
+    // unmeasured fallback; the loader owns mesh-sole grounding.
+    function computeLegMetrics() {
+      const hS = state.morphs && state.morphs.height > 0 ? state.morphs.height : 1;
+      const posOf = (name) => {
+        const node = rigNodes[name];
+        if (node && node.position) return node.position;
+        const def = BONE_HIERARCHY.find(b => b.name === name);
+        return def ? { x: def.pos[0], y: def.pos[1], z: def.pos[2] } : { x: 0, y: 0, z: 0 };
+      };
+      state.bindRootY = rigNodes['Root'] && rigNodes['Root'].position ? rigNodes['Root'].position.y : 0;
+      const side = (sideKey) => {
+        const hipPos = posOf('Hip_' + sideKey);
+        const kneePos = posOf('Knee_' + sideKey);
+        const anklePos = posOf('Ankle_' + sideKey);
+        const footPos = posOf('Foot_' + sideKey);
+        const hipsPos = posOf('Hips');
+        const L1 = Math.hypot(kneePos.y, kneePos.z) * hS;
+        const L2 = Math.hypot(anklePos.y, anklePos.z) * hS;
+        return {
+          isDigi: state.equipped['leg' + sideKey] !== 'leg_plantigrade',
+          L1, L2,
+          restTheta1: Math.atan2(-kneePos.z, -kneePos.y),
+          restTheta2: Math.atan2(-anklePos.z, -anklePos.y),
+          ankleToFootY: footPos.y * hS,
+          ankleToFootZ: footPos.z * hS,
+          soleBelowFoot: 0.006 * hS,
+          restFootX: hipPos.x * hS,
+          restFootZ: (hipsPos.z + hipPos.z + kneePos.z + anklePos.z + footPos.z) * hS,
+          restSoleY: 0,
+          hipLocalX: hipPos.x,
+          hipLocalY: hipPos.y,
+          hipLocalZ: hipPos.z,
+          legLen: L1 + L2 + Math.hypot(footPos.y, footPos.z) * hS
+        };
+      };
+      state.legMetrics = { L: side('L'), R: side('R') };
+      return state.legMetrics;
+    }
+
+    function solveLegIK(sideKey, targetSoleY, targetSoleZ, footPitch, pelvisDropY, pelvisPitchX, proc) {
+      if (!state.legMetrics || !state.legMetrics[sideKey]) return;
+      const m = state.legMetrics[sideKey];
+      const hS = state.morphs.height;
+
+      const hipY = state.bindRootY + (1.04 + pelvisDropY + m.hipLocalY) * hS;
+      const hipZ = m.hipLocalZ * hS;
+
+      const footTargetY = targetSoleY + m.soleBelowFoot;
+      const footTargetZ = targetSoleZ;
+
+      const cf = Math.cos(footPitch), sf = Math.sin(footPitch);
+      const afY = m.ankleToFootY * cf - m.ankleToFootZ * sf;
+      const afZ = m.ankleToFootY * sf + m.ankleToFootZ * cf;
+      const ankleTargetY = footTargetY - afY;
+      const ankleTargetZ = footTargetZ - afZ;
+
+      const dy = hipY - ankleTargetY;
+      const dz = ankleTargetZ - hipZ;
+      const rawDist = Math.hypot(dy, dz);
+      const minDist = Math.abs(m.L1 - m.L2) + 0.005;
+      const maxDist = (m.L1 + m.L2) - 0.002;
+      const dist = Math.max(minDist, Math.min(maxDist, rawDist));
+
+      const baseAngle = Math.atan2(-dz, Math.max(1e-4, dy));
+      const cosAlpha = Math.max(-1, Math.min(1, (m.L1 * m.L1 + dist * dist - m.L2 * m.L2) / (2 * m.L1 * dist)));
+      const cosBeta = Math.max(-1, Math.min(1, (m.L1 * m.L1 + m.L2 * m.L2 - dist * dist) / (2 * m.L1 * m.L2)));
+      const alpha = Math.acos(cosAlpha);
+      const beta = Math.acos(cosBeta);
+
+      const worldTheta1 = baseAngle - alpha;
+      const worldTheta2 = worldTheta1 + (Math.PI - beta);
+
+      const hipRotX = worldTheta1 - m.restTheta1 - pelvisPitchX;
+      const kneeRotX = (worldTheta2 - worldTheta1) - (m.restTheta2 - m.restTheta1);
+      const ankleRotX = footPitch - (pelvisPitchX + hipRotX + kneeRotX);
+
+      proc['Hip_' + sideKey].x = hipRotX;
+      proc['Knee_' + sideKey].x = kneeRotX;
+      proc['Ankle_' + sideKey].x = ankleRotX;
+    }
+
     function updateRigAnimation(t) {
+      state._lastAnimElapsed = t;
+      computeLegMetrics();
       const deg2rad = Math.PI / 180;
       const mode = state.animMode;
 
@@ -1497,32 +1698,82 @@
       BONE_HIERARCHY.forEach(b => { proc[b.name] = { x: 0, y: 0, z: 0 }; });
       AFAvatarPipeline.attachLegacyAliases(proc);
 
-      const jawRad = (state.drivers.jawOpen / 100) * 0.55;
-      const earRad = ((state.drivers.earPerk - 50) / 50) * 0.45;
-      const wingSpreadRad = ((state.drivers.wingSpread - 50) / 50) * 0.55;
-      const tailCurlRad = ((state.drivers.tailCurl - 50) / 50) * 0.50;
+      rigNodes['Root'].position.set(0, state.bindRootY, 0);
+      rigNodes['Root'].scaling.setAll(state.morphs.height);
+      let pelvisDropY = 0;
 
-      proc['Jaw'].x = jawRad;
-      proc['Ear_L'].x = earRad;
-      proc['Ear_R'].x = earRad;
-      proc['Wing_L1'].y = -wingSpreadRad * 0.5;
-      proc['Wing_R1'].y = wingSpreadRad * 0.5;
-      proc['Wing_L2'].z = wingSpreadRad * 0.4;
-      proc['Wing_R2'].z = -wingSpreadRad * 0.4;
-      proc['Tail_1'].x = tailCurlRad * 0.5;
-      proc['Tail_2'].x = tailCurlRad * 0.6;
-      proc['Tail_3'].x = tailCurlRad * 0.6;
+      if (mode !== 'tpose') {
+        const jawRad = (state.drivers.jawOpen / 100) * 0.55;
+        const earRad = ((state.drivers.earPerk - 50) / 50) * 0.45;
+        const wingSpreadRad = ((state.drivers.wingSpread - 50) / 50) * 0.55;
+        const tailCurlRad = ((state.drivers.tailCurl - 50) / 50) * 0.50;
 
-      // Apply SoS / XPMSE Pelvic Chain Bone Rotations (GenBase pitch + Gen01-04 serial curve)
-      const sosLiftRad = -state.sos.lift * deg2rad;
-      const sosCurveRad = -(state.sos.curve * deg2rad) / 3.0;
-      proc['GenBase'].x = sosLiftRad;
-      proc['Gen01'].x = sosCurveRad * 0.6;
-      proc['Gen02'].x = sosCurveRad;
-      proc['Gen03'].x = sosCurveRad;
-      proc['Gen04'].x = sosCurveRad * 0.8;
+        proc['Jaw'].x = jawRad;
+        proc['Ear_L'].x = earRad;
+        proc['Ear_R'].x = earRad;
+        proc['Wing_L1'].y = -wingSpreadRad * 0.5;
+        proc['Wing_R1'].y = wingSpreadRad * 0.5;
+        proc['Wing_L2'].z = wingSpreadRad * 0.4;
+        proc['Wing_R2'].z = -wingSpreadRad * 0.4;
+        proc['Tail_1'].x = tailCurlRad * 0.5;
+        proc['Tail_2'].x = tailCurlRad * 0.6;
+        proc['Tail_3'].x = tailCurlRad * 0.6;
 
-      if (mode === 'idle') {
+        const sosLiftRad = -state.sos.lift * deg2rad;
+        const sosCurveRad = -(state.sos.curve * deg2rad) / 3.0;
+        proc['GenBase'].x = sosLiftRad;
+        proc['Gen01'].x = sosCurveRad * 0.6;
+        proc['Gen02'].x = sosCurveRad;
+        proc['Gen03'].x = sosCurveRad;
+        proc['Gen04'].x = sosCurveRad * 0.8;
+      }
+
+      const lmL = state.legMetrics && state.legMetrics.L;
+      const lmR = state.legMetrics && state.legMetrics.R;
+      const restZL = lmL ? lmL.restFootZ : 0.08;
+      const restZR = lmR ? lmR.restFootZ : 0.08;
+      const legRatio = lmL ? (lmL.legLen / 0.96) : state.morphs.height;
+
+      if (mode === 'tpose') {
+        // Pure grounded bind T-Pose at t = 0
+      } else if (mode === 'stand') {
+        pelvisDropY = -0.025;
+        proc['Spine1'].x = 0.03;
+        proc['Chest'].x = -0.02;
+        proc['Shoulder_L'].z = -0.22;
+        proc['Shoulder_R'].z = 0.22;
+        proc['Elbow_L'].x = -0.14;
+        proc['Elbow_R'].x = -0.14;
+        solveLegIK('L', 0, restZL + 0.02 * legRatio, 0, pelvisDropY, 0, proc);
+        solveLegIK('R', 0, restZR - 0.02 * legRatio, 0, pelvisDropY, 0, proc);
+      } else if (mode === 'combat') {
+        pelvisDropY = -0.11;
+        proc['Spine1'].x = 0.16;
+        proc['Chest'].y = 0.18;
+        proc['Head'].y = -0.14;
+        proc['Jaw'].x += 0.30;
+        proc['Shoulder_L'].x = -0.55;
+        proc['Elbow_L'].x = -0.65;
+        proc['Shoulder_R'].x = -0.35;
+        proc['Elbow_R'].x = -0.75;
+        solveLegIK('L', 0, restZL + 0.14 * legRatio, 0, pelvisDropY, 0, proc);
+        solveLegIK('R', 0, restZR - 0.14 * legRatio, 0, pelvisDropY, 0, proc);
+      } else if (mode === 'crouch') {
+        pelvisDropY = -0.22;
+        proc['Spine1'].x = 0.28;
+        proc['Chest'].x = 0.12;
+        proc['Head'].x = -0.26;
+        proc['Shoulder_L'].x = -0.45;
+        proc['Shoulder_L'].z = -0.12;
+        proc['Elbow_L'].x = -0.55;
+        proc['Shoulder_R'].x = -0.45;
+        proc['Shoulder_R'].z = 0.12;
+        proc['Elbow_R'].x = -0.55;
+        proc['Tail_1'].x += 0.18;
+        solveLegIK('L', 0, restZL + 0.12 * legRatio, 0, pelvisDropY, 0, proc);
+        solveLegIK('R', 0, restZR - 0.06 * legRatio, 0, pelvisDropY, 0, proc);
+      } else if (mode === 'idle') {
+        pelvisDropY = -0.022 + Math.sin(t * 2.1) * 0.008;
         proc['Spine1'].x = Math.sin(t * 2.1) * 0.03;
         proc['Chest'].x = Math.sin(t * 2.1 - 0.5) * 0.04;
         proc['Head'].y = Math.sin(t * 1.1) * 0.08;
@@ -1538,14 +1789,37 @@
         proc['Wing_R1'].y -= Math.sin(t * 2.1) * 0.08;
         proc['Gen01'].x += Math.sin(t * 2.1) * 0.025;
         proc['Gen02'].x += Math.sin(t * 2.1 - 0.4) * 0.03;
+        solveLegIK('L', 0, restZL, 0, pelvisDropY, 0, proc);
+        solveLegIK('R', 0, restZR, 0, pelvisDropY, 0, proc);
       } else if (mode === 'walk') {
-        const w = t * 4.6;
-        proc['Pelvis'].y = Math.sin(w) * 0.08;
-        proc['Chest'].y = -Math.sin(w) * 0.10;
-        proc['Hip_L'].x = Math.sin(w) * 0.45;
-        proc['Knee_L'].x = Math.max(0, -Math.cos(w) * 0.45);
-        proc['Hip_R'].x = -Math.sin(w) * 0.45;
-        proc['Knee_R'].x = Math.max(0, Math.cos(w) * 0.45);
+        const cycle = (t * 1.15) % 1.0;
+        const w = cycle * Math.PI * 2;
+        const stride = 0.20 * legRatio;
+        const liftH = 0.075 * legRatio;
+
+        const evalFoot = (phase) => {
+          const p = ((phase % 1.0) + 1.0) % 1.0;
+          if (p < 0.55) {
+            const u = p / 0.55;
+            return { zOff: stride * (1 - 2 * u), y: 0, pitch: 0 };
+          } else {
+            const u = (p - 0.55) / 0.45;
+            const s = Math.sin(u * Math.PI);
+            return { zOff: stride * (-1 + 2 * u), y: liftH * s, pitch: 0.16 * s };
+          }
+        };
+        const footL = evalFoot(cycle);
+        const footR = evalFoot(cycle + 0.5);
+
+        const maxStrideSpread = Math.max(Math.abs(footL.zOff), Math.abs(footR.zOff));
+        pelvisDropY = -0.055 - 0.045 * (maxStrideSpread / Math.max(0.01, stride)) + Math.cos(w * 2) * 0.014;
+
+        proc['Pelvis'].y = Math.sin(w) * 0.05;
+        proc['Chest'].y = -Math.sin(w) * 0.09;
+        proc['Spine1'].x = 0.06;
+        solveLegIK('L', footL.y, restZL + footL.zOff, footL.pitch, pelvisDropY, 0, proc);
+        solveLegIK('R', footR.y, restZR + footR.zOff, footR.pitch, pelvisDropY, 0, proc);
+
         proc['Shoulder_L'].x = -Math.sin(w) * 0.35;
         proc['Elbow_L'].x = -0.25 - Math.sin(w) * 0.20;
         proc['Shoulder_R'].x = Math.sin(w) * 0.35;
@@ -1556,6 +1830,7 @@
         proc['Gen02'].x += Math.cos(w * 2) * 0.08;
       } else if (mode === 'hover') {
         const f = t * 5.5;
+        pelvisDropY = 0.06 + Math.sin(f) * 0.03;
         proc['Wing_L1'].y += Math.sin(f) * 0.48;
         proc['Wing_L2'].y += Math.sin(f - 0.6) * 0.38;
         proc['Wing_R1'].y -= Math.sin(f) * 0.48;
@@ -1567,41 +1842,33 @@
         proc['Tail_1'].x += Math.sin(f * 0.5) * 0.15;
       } else if (mode === 'tailwag') {
         const wag = t * 7.5;
+        pelvisDropY = -0.025;
         proc['Tail_1'].y = Math.sin(wag) * 0.42;
         proc['Tail_2'].y = Math.sin(wag - 0.5) * 0.52;
         proc['Tail_3'].y = Math.sin(wag - 1.0) * 0.55;
         proc['Head'].z = Math.sin(wag * 0.5) * 0.09;
         proc['Ear_L'].x += Math.sin(wag) * 0.12;
         proc['Ear_R'].x += Math.cos(wag) * 0.12;
-      } else if (mode === 'combat') {
-        proc['Spine1'].x = 0.18;
-        proc['Chest'].y = 0.22;
-        proc['Head'].y = -0.18;
-        proc['Jaw'].x += 0.35 + Math.sin(t * 4) * 0.08;
-        proc['Shoulder_L'].x = -0.55;
-        proc['Elbow_L'].x = -0.65;
-        proc['Shoulder_R'].x = -0.35;
-        proc['Elbow_R'].x = -0.75;
-        proc['Hip_L'].x = -0.22;
-        proc['Hip_R'].x = 0.18;
-        proc['Tail_1'].y = Math.sin(t * 3.5) * 0.32;
+        solveLegIK('L', 0, restZL, 0, pelvisDropY, 0, proc);
+        solveLegIK('R', 0, restZR, 0, pelvisDropY, 0, proc);
       }
+
+      rigNodes['Pelvis'].position.y = 1.04 + pelvisDropY;
+      lastProcPose = proc;
 
       BONE_HIERARCHY.forEach(def => {
         const node = rigNodes[def.name];
+        if (!node) return;
         const manual = state.manualBoneOffsets[def.name] || { rx: 0, ry: 0, rz: 0 };
-        const mrx = manual.rx ?? manual.x ?? 0;
-        const mry = manual.ry ?? manual.y ?? 0;
-        const mrz = manual.rz ?? manual.z ?? 0;
         const p = proc[def.name];
+        node.rotationQuaternion = null;
         node.rotation.set(
-          p.x + mrx * deg2rad,
-          p.y + mry * deg2rad,
-          p.z + mrz * deg2rad
+          p.x + (manual.rx ?? manual.x ?? 0) * deg2rad,
+          p.y + (manual.ry ?? manual.y ?? 0) * deg2rad,
+          p.z + (manual.rz ?? manual.z ?? 0) * deg2rad
         );
       });
     }
-
     // ============================================================================
     // 9. UI RENDERING, DRAG-AND-DROP & EVENT HANDLERS
     // ============================================================================
@@ -2037,6 +2304,7 @@
 
       updateBoneOverlayVisibility();
       refreshSkinWeightHeatmapView();
+      updateRotationGizmoAttachment();
     }
 
     function updateBaseBodyButtons() {
@@ -2645,6 +2913,17 @@
         refreshSkinWeightHeatmapView();
       });
 
+      const gizmoBtn = document.getElementById('btn-toggle-gizmo');
+      if (gizmoBtn) {
+        gizmoBtn.addEventListener('click', (e) => {
+          state.showGizmo = !state.showGizmo;
+          if (state.showGizmo) initRotationGizmo();
+          e.currentTarget.textContent = `🔄 3D Gizmo: ${state.showGizmo ? 'ON' : 'OFF'}`;
+          e.currentTarget.setAttribute('aria-pressed', state.showGizmo ? 'true' : 'false');
+          updateRotationGizmoAttachment();
+        });
+      }
+
       document.getElementById('rng-weight-falloff').addEventListener('input', (e) => {
         state.weightFalloffSigma = parseFloat(e.target.value);
         document.getElementById('val-weight-falloff').textContent = state.weightFalloffSigma.toFixed(2) + 'σ';
@@ -2735,11 +3014,58 @@
         Object.keys(state.manualBoneOffsets).forEach(k => {
           state.manualBoneOffsets[k] = { rx: 0, ry: 0, rz: 0 };
         });
+        state.handPose = { fingerCurl: 0, thumbCurl: 0, spread: 0 };
+        ['finger-curl', 'thumb-curl', 'finger-spread'].forEach(id => {
+          const r = document.getElementById('rng-' + id);
+          const v = document.getElementById('val-' + id);
+          if (r) r.value = 0;
+          if (v) v.textContent = '0%';
+        });
         selectBoneInUI(state.selectedBone);
         if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
-        showToast('🦴 Reset all 36 bones to rest pose', {
+        showToast(`🦴 Reset all ${BONE_HIERARCHY.length} bones to rest pose`, {
           actionLabel: 'Undo',
           onAction: () => { if (window.__AFHistory) window.__AFHistory.undo(); }
+        });
+      });
+
+      const HAND_PRESETS = {
+        open:    { fingerCurl: 0,  thumbCurl: 0,  spread: 35, mode: null },
+        relaxed: { fingerCurl: 28, thumbCurl: 20, spread: 5,  mode: null },
+        fist:    { fingerCurl: 95, thumbCurl: 85, spread: -10, mode: null },
+        claw:    { fingerCurl: 80, thumbCurl: 55, spread: 45, mode: 'claw' },
+        point:   { fingerCurl: 92, thumbCurl: 65, spread: 0,  mode: 'point' }
+      };
+      document.querySelectorAll('.hand-preset-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const preset = HAND_PRESETS[btn.dataset.hand];
+          if (!preset) return;
+          if (window.__AFHistory) window.__AFHistory.record(`Hand preset: ${btn.dataset.hand}`);
+          state.handPose.fingerCurl = preset.fingerCurl;
+          state.handPose.thumbCurl = preset.thumbCurl;
+          state.handPose.spread = preset.spread;
+          [['finger-curl', preset.fingerCurl], ['thumb-curl', preset.thumbCurl], ['finger-spread', preset.spread]].forEach(([id, val]) => {
+            const r = document.getElementById('rng-' + id);
+            const v = document.getElementById('val-' + id);
+            if (r) r.value = val;
+            if (v) v.textContent = `${val}%`;
+          });
+          applyHandCurlSliders(preset.mode);
+        });
+      });
+      [
+        { id: 'finger-curl', key: 'fingerCurl' },
+        { id: 'thumb-curl', key: 'thumbCurl' },
+        { id: 'finger-spread', key: 'spread' }
+      ].forEach(b => {
+        const el = document.getElementById('rng-' + b.id);
+        if (!el) return;
+        el.addEventListener('input', (e) => {
+          if (window.__AFHistory) window.__AFHistory.scheduleGesture(`Hand ${b.key}`);
+          state.handPose[b.key] = parseFloat(e.target.value);
+          const v = document.getElementById('val-' + b.id);
+          if (v) v.textContent = `${state.handPose[b.key]}%`;
+          applyHandCurlSliders(null);
         });
       });
 
@@ -3067,10 +3393,31 @@
         const exportHierarchy = includeAdultRig
           ? BONE_HIERARCHY
           : BONE_HIERARCHY.filter(b => !GENITAL_BONE_NAMES.has(b.name));
-        const compiled = AFAvatarPipeline.compileAvatarBinary(
-          avatarMeshGroup, rigNodes, exportHierarchy,
-          { profile, title: `AnthroForge ${state.activeSpecies || 'Avatar'}`, includeAdultRig }
-        );
+        const exportPoseMode = (document.getElementById('sel-export-pose') || {}).value || 'bind';
+        let compiled;
+        try {
+          if (exportPoseMode === 'bind') {
+            BONE_HIERARCHY.forEach(def => {
+              const node = rigNodes[def.name];
+              if (!node) return;
+              node.rotationQuaternion = null;
+              node.rotation.set(0, 0, 0);
+            });
+            if (rigNodes['Root']) {
+              rigNodes['Root'].position.set(0, state.bindRootY || 0, 0);
+              rigNodes['Root'].scaling.setAll(state.morphs.height);
+            }
+            if (rigNodes['Pelvis']) rigNodes['Pelvis'].position.set(0, 1.04, 0);
+            BONE_HIERARCHY.forEach(def => { if (rigNodes[def.name]) rigNodes[def.name].computeWorldMatrix(true); });
+            if (avatarSkeleton) avatarSkeleton.prepare();
+          }
+          compiled = AFAvatarPipeline.compileAvatarBinary(
+            avatarMeshGroup, rigNodes, exportHierarchy,
+            { profile, title: `AnthroForge ${state.activeSpecies || 'Avatar'}`, includeAdultRig }
+          );
+        } finally {
+          updateRigAnimation(state._lastAnimElapsed || 0);
+        }
         lastCompiledExport = compiled;
         const report = compiled.report;
         window.__lastExportReport = report;
@@ -3505,6 +3852,11 @@
       applySpeciesPreset,
       equipPart,
       selectBoneInUI,
+      setBoneManualOffset,
+      applyHandCurlSliders,
+      solveLegIK,
+      computeLegMetrics,
+      updateRotationGizmoAttachment,
       importExternalGlbFile,
       handleImportedFile,
       clearImportedGlbPreview,
