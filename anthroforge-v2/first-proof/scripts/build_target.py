@@ -56,6 +56,7 @@ from body_machinery import (  # noqa: E402
     field_eval as _bm_field_eval,
     load_mpfb_base_obj,
     neck_base,
+    relax_folds,
     shipped_residuals as _bm_shipped_residuals,
     torso_cylindrical as torso_params,
     tri_closest,
@@ -289,31 +290,22 @@ print(f"navel pin: total radial correction {pin_size*100:.2f} cm at the "
       f"landmark (sigma_u 0.035, sigma_v 0.045 in torso-param units)")
 Fb_all = mh_tris[belly_face]
 BASES = {"raw": mh_pos, "macro": mh_pos_mac}
-n0_all = {k: face_normals(p, Fb_all) for k, p in BASES.items()}
-def bad_faces(delta, thresh=0.03):
-    """Union of near-degenerate belly faces over BOTH bases."""
-    bad = np.zeros(len(Fb_all), bool)
-    mind = 1.0
-    for k, p in BASES.items():
-        nn_ = face_normals(p + delta, Fb_all)
-        dots = np.einsum("ij,ij->i", n0_all[k], nn_)
-        bad |= dots < thresh
-        mind = min(mind, float(dots.min()))
-    return bad, mind
 nbrs = [np.asarray(A[v].nonzero()[1]) for v in range(len(mh_pos))]
 gain = 1.0
-for rnd in range(60):
-    bad, mind = bad_faces(mh_delta)
-    if not bad.any():
-        print(f"fold repair (dual-base): clean after {rnd} rounds "
-              f"(min_dot {mind:.3f})")
-        break
-    bad_verts = np.unique(Fb_all[bad])
-    grow = np.unique(np.concatenate([nbrs[v] for v in bad_verts]))
-    grow = grow[mh_w[grow] > 0.003]
-    sm = Lop @ mh_delta
-    mh_delta[grow] = mh_delta[grow] + 0.5 * mh_w[grow][:, None] * \
-        (sm[grow] - mh_delta[grow])
+mh_delta, rnd, mind, converged = relax_folds(
+    mh_delta,
+    list(BASES.values()),
+    Fb_all,
+    nbrs,
+    Lop,
+    mh_w,
+    thresh=0.03,
+    weight_floor=0.003,
+    max_rounds=60,
+)
+if converged:
+    print(f"fold repair (dual-base): clean after {rnd} rounds "
+          f"(min_dot {mind:.3f})")
 else:
     print("fold repair: rounds exhausted")
 # guarded micro-pin: repair may relax the landmark by ~2 mm; re-centre it

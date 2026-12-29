@@ -18,9 +18,12 @@ _V2 = str(Path(__file__).resolve().parents[3])
 if _V2 not in sys.path:
     sys.path.insert(0, _V2)
 from v2_common.blender_scene import (  # noqa: E402
-    add_camera as _add_camera,
+    add_camera,
     add_light,
+    aim_camera,
+    bbox_of,
     import_part as _import_part,
+    render_view,
     world_stl,
 )
 
@@ -46,27 +49,6 @@ world = bpy.data.worlds.new("W")
 scene.world = world
 world.node_tree.nodes["Background"].inputs[0].default_value = (0.16, 0.16, 0.17, 1)
 world.node_tree.nodes["Background"].inputs[1].default_value = 0.45
-
-def aim(obj, target):
-    obj.rotation_euler = (Vector(target) - obj.location).to_track_quat('-Z', 'Y').to_euler()
-
-add_camera = partial(_add_camera, aim=aim)
-
-def render(cam, path):
-    scene.camera = cam
-    scene.render.filepath = path
-    bpy.ops.render.render(write_still=True)
-    print("RENDERED", path, flush=True)
-
-def bbox_of(objs):
-    mn = Vector((1e9,) * 3); mx = Vector((-1e9,) * 3)
-    for o in objs:
-        if o.type != 'MESH':
-            continue
-        for c in o.bound_box:
-            w = o.matrix_world @ Vector(c)
-            mn = Vector(map(min, mn, w)); mx = Vector(map(max, mx, w))
-    return mn, mx
 
 import_part = partial(_import_part, PARTS)
 
@@ -97,7 +79,7 @@ for r in horn_roots:
 for nm, off, en in (("hkey", (-0.45, 0, 0.35), 240), ("hfill", (0.5, 0, 0.1), 80),
                     ("hrim", (0.1, 0, 0.55), 200)):
     L = add_light(nm, HC + Vector((off[0], facing * (abs(off[0]) * 0.4 - 0.55), off[2])), en, 1.2)
-    aim(L, HC)
+    aim_camera(L, HC)
 for roots, side in ((earR_roots, 1), (earL_roots, -1)):
     for r in roots:
         r.location = Vector((HC.x + side * HS.x * 0.335, HC.y - facing * HS.y * 0.06,
@@ -112,7 +94,7 @@ for tag, objs, key in (("ear_pair", earR_objs + earL_objs, "ear"), ("horns", hor
     for o in objs:
         if o.type == 'MESH' and key in o.name.lower():
             world_stl(o, os.path.join(FIT, f"{tag}_{o.name}.stl"))
-render(add_camera("cam_ear", Vector((HC.x + HS.x * 0.75, HC.y + facing * HS.y * 0.85,
+render_view(scene, add_camera("cam_ear", Vector((HC.x + HS.x * 0.75, HC.y + facing * HS.y * 0.85,
                                      HC.z + HS.z * 0.62)),
                   Vector((HC.x + HS.x * 0.33, HC.y, HC.z + HS.z * 0.36))),
        os.path.join(REND, "ear_closeup.png"))
@@ -203,7 +185,7 @@ rump.hide_render = False
 for o in tail_objs:
     o.hide_render = ('core' in o.name)
 ttarget = tpos + tdir * 0.11 * U + up * 0.03 * U
-render(add_camera("cam_tail", tpos + side_v * 0.30 * U + up * 0.10 * U + tdir * 0.16 * U,
+render_view(scene, add_camera("cam_tail", tpos + side_v * 0.30 * U + up * 0.10 * U + tdir * 0.16 * U,
                   ttarget), os.path.join(REND, "tail_on_wolf_rump.png"))
 
 # move the wolf assembly aside and save the combined file
@@ -243,9 +225,9 @@ po.data.materials.append(gm)
 for nm, loc, en in (("key2", (-0.8, -1.2, 1.6), 500), ("fill2", (1.2, -0.6, 0.8), 200),
                     ("rim2", (0.3, 1.2, 1.0), 300)):
     L = add_light(nm, loc, en, 1.5)
-    aim(L, (0, 0, 0.15))
+    aim_camera(L, (0, 0, 0.15))
 scene.render.resolution_x = 960
 scene.render.resolution_y = 640
-render(add_camera("cam_lineup", (0, -1.35, 0.42), (0.02, 0, 0.16)),
+render_view(scene, add_camera("cam_lineup", (0, -1.35, 0.42), (0.02, 0, 0.16)),
        os.path.join(REND, "parts_lineup.png"))
 print("B14 FINAL DONE", flush=True)

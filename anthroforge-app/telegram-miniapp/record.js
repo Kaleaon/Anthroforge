@@ -903,6 +903,39 @@
       return parsed;
     }
 
+    function formatImportError(err) {
+      var raw = (err && err.message ? String(err.message) : String(err || '')).trim();
+      var lower = raw.toLowerCase();
+      if (!raw || lower.indexOf('paste a share code or pick a preset') >= 0 || lower.indexOf('paste an af1- share code') >= 0) {
+        return 'Paste an AF1- share code, .afchar.json text, or choose a preset from the list above.';
+      }
+      if (lower.indexOf('4194304-byte limit') >= 0 || lower.indexOf('expands beyond') >= 0) {
+        return 'This share code expands past the 4 MiB (4194304-byte limit) safety cap and was blocked.';
+      }
+      if (lower.indexOf('size limit') >= 0) {
+        return 'This share code exceeds the 1,000,000-character safety limit and was blocked.';
+      }
+      if (lower.indexOf("must start with 'af1-'") >= 0) {
+        return 'Share codes must start with "AF1-". Check that you copied the full code.';
+      }
+      if (lower.indexOf('empty payload') >= 0) {
+        return 'This share code is incomplete. Copy the full AF1- code and try again.';
+      }
+      if (lower.indexOf('base64url') >= 0) {
+        return 'This share code contains invalid characters. Re-copy it without extra text or line breaks.';
+      }
+      if (lower.indexOf('checksum') >= 0 || lower.indexOf('too short') >= 0) {
+        return 'This share code appears damaged or cut off. Ask the sender to copy it again.';
+      }
+      if (lower.indexOf('does not decompress') >= 0) {
+        return 'Could not unpack this share code. Check that it was copied completely.';
+      }
+      if (lower.indexOf('not valid json') >= 0 || lower.indexOf('not an anthroforge character record') >= 0 || lower.indexOf('invalid .afchar.json') >= 0 || lower.indexOf('not an anthroforge .afchar.json') >= 0) {
+        return 'This code does not contain a valid AnthroForge character. Check the code or pick a preset.';
+      }
+      return raw;
+    }
+
     async function parseCharacterText(text) {
       if (typeof text !== 'string') throw new Error('character input must be text');
       var trimmed = text.trim();
@@ -967,6 +1000,8 @@
         if (cb) layerCheckboxes[l] = cb;
       });
       var pendingFileRecord = null;
+      var lastFocusedElement = null;
+      var autoCloseTimer = null;
 
       var presetsMod = getPresets();
       if (importPreset && presetsMod && Array.isArray(presetsMod.presets)) {
@@ -1022,6 +1057,105 @@
         }
       }
 
+      function isModalOpen() {
+        if (!importModal || !importModal.classList) return false;
+        if (typeof importModal.classList.contains === 'function') {
+          return !importModal.classList.contains('hidden');
+        }
+        if (importModal.classList.classes && typeof importModal.classList.classes.has === 'function') {
+          return !importModal.classList.classes.has('hidden');
+        }
+        return false;
+      }
+
+      function getFocusableElements() {
+        if (!importModal || typeof importModal.querySelectorAll !== 'function') return [];
+        var nodes = importModal.querySelectorAll(
+          'button:not([disabled]), select:not([disabled]), textarea:not([disabled]), input:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'
+        );
+        return Array.prototype.slice.call(nodes || []);
+      }
+
+      function openModal() {
+        if (!importModal) return;
+        if (autoCloseTimer) {
+          clearTimeout(autoCloseTimer);
+          autoCloseTimer = null;
+        }
+        lastFocusedElement = doc.activeElement || importBtn || null;
+        if (importStatus) importStatus.textContent = '';
+        if (importModal.classList) importModal.classList.remove('hidden');
+        var focusTarget = importPreset || importCode || getFocusableElements()[0];
+        if (focusTarget && typeof focusTarget.focus === 'function') {
+          focusTarget.focus();
+        }
+        updatePreview();
+      }
+
+      function closeModal() {
+        if (!importModal) return;
+        if (autoCloseTimer) {
+          clearTimeout(autoCloseTimer);
+          autoCloseTimer = null;
+        }
+        if (importModal.classList) importModal.classList.add('hidden');
+        if (importStatus) importStatus.textContent = '';
+        var restoreTarget = lastFocusedElement || importBtn;
+        lastFocusedElement = null;
+        if (restoreTarget && typeof restoreTarget.focus === 'function') {
+          restoreTarget.focus();
+        }
+      }
+
+      if (importPreset && typeof importPreset.addEventListener === 'function') {
+        importPreset.addEventListener('change', function () {
+          if (importPreset.value) {
+            if (importCode) importCode.value = '';
+            if (importStatus) importStatus.textContent = '';
+          }
+        });
+      }
+
+      if (importCode && typeof importCode.addEventListener === 'function') {
+        importCode.addEventListener('input', function () {
+          if ((importCode.value || '').trim() && importPreset) {
+            importPreset.value = '';
+          }
+        });
+      }
+
+      function finishSuccess(record) {
+        var label = record.name || 'character';
+        var warnings = lastWarnings.slice();
+        if (warnings.length) {
+          var suffix = lastAdultBlockNotice ? ' (' + lastAdultBlockNotice + ')' : '';
+          if (importStatus) {
+            importStatus.textContent = '⚠️ Imported ' + label + ' with warning: ' + warnings.join('; ') + suffix;
+          }
+          if (typeof toastFn === 'function') toastFn('⚠️ Imported ' + label + ' — ' + warnings[0]);
+        } else if (lastAdultBlockNotice) {
+          if (importStatus) {
+            importStatus.textContent = '✅ Imported ' + label + ' — ' + lastAdultBlockNotice;
+          }
+          if (typeof toastFn === 'function') toastFn(lastAdultBlockNotice);
+        } else {
+          if (importStatus) {
+            importStatus.textContent = '✅ Imported ' + label +
+              ' — ' + Object.keys(record.sliders || {}).length + ' sliders.';
+          }
+          if (typeof toastFn === 'function') toastFn('✅ Imported ' + label);
+        }
+        if (importModal && importModal.classList) {
+          if (autoCloseTimer) clearTimeout(autoCloseTimer);
+          autoCloseTimer = setTimeout(function () {
+            autoCloseTimer = null;
+            closeModal();
+          }, 900);
+        }
+        return record;
+      }
+
+
       async function runImport() {
         try {
           var rec = await resolvePendingRecord();
@@ -1056,12 +1190,16 @@
           }
           pendingFileRecord = null;
           if (importModal && importModal.classList) {
-            setTimeout(function () { importModal.classList.add('hidden'); }, 900);
+            if (autoCloseTimer) clearTimeout(autoCloseTimer);
+            autoCloseTimer = setTimeout(function () {
+              autoCloseTimer = null;
+              closeModal();
+            }, 900);
           }
           return rec;
         } catch (err) {
           if (importStatus) {
-            importStatus.textContent = '⛔ Import failed: ' + (err && err.message ? err.message : String(err));
+            importStatus.textContent = '⛔ Import failed: ' + formatImportError(err);
           }
           return null;
         }
@@ -1090,7 +1228,11 @@
             await updatePreview();
           } catch (err) {
             pendingFileRecord = null;
-            if (importStatus) importStatus.textContent = '⛔ File error: ' + (err && err.message ? err.message : String(err));
+            if (importStatus) {
+              importStatus.textContent = '⛔ Import failed: ' + formatImportError(err);
+            }
+          } finally {
+            try { importFileEl.value = ''; } catch (ignore) {}
           }
         });
       }
@@ -1113,16 +1255,45 @@
       }
 
       if (importBtn && importModal) {
-        importBtn.addEventListener('click', function () {
-          if (importStatus) importStatus.textContent = '';
-          importModal.classList.remove('hidden');
-          updatePreview();
-        });
+        importBtn.addEventListener('click', openModal);
         if (cancelBtn) {
-          cancelBtn.addEventListener('click', function () { importModal.classList.add('hidden'); });
+          cancelBtn.addEventListener('click', closeModal);
         }
         if (goBtn) {
           goBtn.addEventListener('click', runImport);
+        }
+        if (typeof importModal.addEventListener === 'function') {
+          importModal.addEventListener('click', function (e) {
+            if (e && e.target === importModal) closeModal();
+          });
+        }
+        var keydownTarget = (doc && typeof doc.addEventListener === 'function')
+          ? doc
+          : (typeof importModal.addEventListener === 'function' ? importModal : null);
+        if (keydownTarget) {
+          keydownTarget.addEventListener('keydown', function (e) {
+            if (!e || !isModalOpen()) return;
+            if (e.key === 'Escape') {
+              if (typeof e.preventDefault === 'function') e.preventDefault();
+              closeModal();
+              return;
+            }
+            if (e.key === 'Tab') {
+              var focusables = getFocusableElements();
+              if (!focusables.length) return;
+              var first = focusables[0];
+              var last = focusables[focusables.length - 1];
+              if (e.shiftKey) {
+                if (doc.activeElement === first || focusables.indexOf(doc.activeElement) < 0) {
+                  if (typeof e.preventDefault === 'function') e.preventDefault();
+                  if (typeof last.focus === 'function') last.focus();
+                }
+              } else if (doc.activeElement === last || focusables.indexOf(doc.activeElement) < 0) {
+                if (typeof e.preventDefault === 'function') e.preventDefault();
+                if (typeof first.focus === 'function') first.focus();
+              }
+            }
+          });
         }
       }
 
@@ -1130,7 +1301,9 @@
         runImport: runImport,
         importFile: importFile,
         updatePreview: updatePreview,
-        getSelectedLayers: getSelectedLayers
+        getSelectedLayers: getSelectedLayers,
+        openModal: openModal,
+        closeModal: closeModal
       };
     }
 

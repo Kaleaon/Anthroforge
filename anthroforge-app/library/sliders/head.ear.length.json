@@ -18,6 +18,23 @@
         "disp_max_m": 0.146505,
         "disp_at_+25_m": 0.036626
       }
+    },
+    "base-head-v6": {
+      "layer": "bone",
+      "unit_scale": 100.0,
+      "arrays": {
+        "pack": "anthroforge-app/library/instances/head.ear.length__base-head-v6.npz",
+        "meshes": [
+          "Ear_L",
+          "Ear_R"
+        ]
+      },
+      "qa": {
+        "flips_at_+100": 0,
+        "flips_at_-100": 0,
+        "disp_max_m": 0.156675,
+        "disp_at_+25_m": 0.039169
+      }
     }
   },
   "label": "Ear length",

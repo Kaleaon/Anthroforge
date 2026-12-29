@@ -18,9 +18,12 @@ _V2 = str(Path(__file__).resolve().parents[3])
 if _V2 not in sys.path:
     sys.path.insert(0, _V2)
 from v2_common.blender_scene import (  # noqa: E402
-    add_camera as _add_camera,
+    add_camera,
     add_light,
+    aim_camera,
+    bbox_of,
     import_part as _import_part,
+    render_view,
     world_stl,
 )
 
@@ -55,27 +58,6 @@ def add_sun(name, rot, energy=3.0):
     lo.rotation_euler = rot
     return lo
 
-def aim(obj, target):
-    obj.rotation_euler = (Vector(target) - obj.location).to_track_quat('-Z', 'Y').to_euler()
-
-add_camera = partial(_add_camera, aim=aim)
-
-def render(cam, path):
-    scene.camera = cam
-    scene.render.filepath = path
-    bpy.ops.render.render(write_still=True)
-    print("RENDERED", path, flush=True)
-
-def bbox_of(objs):
-    mn = Vector((1e9,) * 3); mx = Vector((-1e9,) * 3)
-    for o in objs:
-        if o.type != 'MESH':
-            continue
-        for c in o.bound_box:
-            w = o.matrix_world @ Vector(c)
-            mn = Vector(map(min, mn, w)); mx = Vector(map(max, mx, w))
-    return mn, mx
-
 import_part = partial(_import_part, PARTS)
 
 # ================================================================ head stage
@@ -105,7 +87,7 @@ for r in horn_roots:
 for nm, off, en in (("hkey", (-0.45, 0, 0.35), 240), ("hfill", (0.5, 0, 0.1), 80),
                     ("hrim", (0.1, 0, 0.55), 200)):
     L = add_light(nm, HC + Vector((off[0], facing * (abs(off[0]) * 0.4 - 0.55), off[2])), en, 1.2)
-    aim(L, HC)
+    aim_camera(L, HC)
 placements = {}
 # REAL ear sites on this base: v3 Ear_L/R centres (+/-0.314, -0.166, 0.238)
 for tag, roots, side in (("R", earR_roots, 1), ("L", earL_roots, -1)):
@@ -214,7 +196,7 @@ _hi = bpy.data.materials.new('TailHighlight')
 _hi.node_tree.nodes['Principled BSDF'].inputs['Base Color'].default_value = (0.62, 0.42, 0.24, 1)
 _hi.node_tree.nodes['Principled BSDF'].inputs['Roughness'].default_value = 0.9
 _tv.data.materials.append(_hi)
-render(add_camera("cam_tail", ttarget + side_v * 1.05 * U + back * 0.95 * U + up * 0.45 * U,
+render_view(scene, add_camera("cam_tail", ttarget + side_v * 1.05 * U + back * 0.95 * U + up * 0.45 * U,
                   ttarget), os.path.join(REND, "tail_on_wolf_rump.png"))
 # park the wolf group aside for the saved assembly
 for o in wolf_objs + tail_objs + [rump]:
@@ -250,7 +232,7 @@ po.data.materials.append(gm)
 add_sun("lsun1", (0.7, 0.4, 0.6), 3.0)
 add_sun("lsun2", (-0.5, -0.6, 0.8), 1.0)
 L = add_light("larea", (-0.7, -1.1, 1.3), 60, 1.2)
-aim(L, (0, 0, 0.15))
+aim_camera(L, (0, 0, 0.15))
 scene.render.resolution_x = 960
 scene.render.resolution_y = 640
 print("B14 RENDERS_FIX DONE", flush=True)
