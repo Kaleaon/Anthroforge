@@ -20,6 +20,7 @@
     brow: 1.0
   };
   var VALID_BASE_BODIES = ['max', 'maxine', 'maxwell', 'bara'];
+  var ADULT_PELVIS_PARTS = ['pelvis_canine', 'pelvis_draconic', 'pelvis_equine'];
   var SAFE_CHAR_ID = /^[A-Za-z0-9_-]+$/;
   var IMPORT_LAYERS = ['species', 'body', 'head', 'pose', 'parts', 'colors'];
   var BODY_MORPH_KEYS = ['height', 'torso', 'shoulders', 'limbs', 'tail', 'wings'];
@@ -38,6 +39,58 @@
     if (!entry || typeof entry !== 'object') return false;
     if (entry.slot === 'pelvis.genital') return true;
     return entry.slot === 'pelvis' && isAdultPelvisPart(entry.part);
+  }
+
+  function resolveCanonicalSpecies(speciesPreset, furObj, identity) {
+    var candidates = [];
+    if (speciesPreset && typeof speciesPreset === 'object') {
+      if (typeof speciesPreset.preset === 'string' && speciesPreset.preset) candidates.push(speciesPreset.preset);
+      if (typeof speciesPreset.preset_id === 'string' && speciesPreset.preset_id) candidates.push(speciesPreset.preset_id);
+      if (typeof speciesPreset.species === 'string' && speciesPreset.species) candidates.push(speciesPreset.species);
+    }
+    if (furObj && typeof furObj === 'object' && typeof furObj.profile === 'string' && furObj.profile) {
+      candidates.push(furObj.profile);
+    }
+    if (identity && typeof identity === 'object' && typeof identity.species === 'string' && identity.species) {
+      candidates.push(identity.species);
+    }
+    var exactKeys = ['fennec', 'wolf', 'protogen', 'dragon', 'gryphon', 'leopard', 'bear', 'orc', 'st_bernard', 'clydesdale', 'owl', 'serval', 'badger'];
+    for (var i = 0; i < candidates.length; i++) {
+      var low = String(candidates[i]).toLowerCase();
+      if (exactKeys.indexOf(low) >= 0) return low;
+      if (low.indexOf('bear') >= 0 || low.indexOf('sen') === 0) return 'bear';
+      if (low.indexOf('orc') >= 0) return 'orc';
+      if (low.indexOf('bernard') >= 0 || low.indexOf('jorge') === 0 || low.indexOf('dog') >= 0) return 'st_bernard';
+      if (low.indexOf('clydesdale') >= 0 || low.indexOf('sage') === 0 || low.indexOf('pony') >= 0 || low.indexOf('horse') >= 0) return 'clydesdale';
+      if (low.indexOf('owl') >= 0 || low.indexOf('thatch') === 0) return 'owl';
+      if (low.indexOf('serval') >= 0 || low.indexOf('hollis') === 0) return 'serval';
+      if (low.indexOf('badger') >= 0 || low.indexOf('brand') === 0) return 'badger';
+      if (low.indexOf('wolf') >= 0 || low.indexOf('alpha') === 0 || low.indexOf('beta') === 0 || low.indexOf('gamma') === 0 || low.indexOf('delta') === 0) return 'wolf';
+      if (low.indexOf('fennec') >= 0 || low.indexOf('pyn') === 0) return 'fennec';
+      if (low.indexOf('dragon') >= 0) return 'dragon';
+      if (low.indexOf('gryphon') >= 0) return 'gryphon';
+      if (low.indexOf('leopard') >= 0) return 'leopard';
+      if (low.indexOf('protogen') >= 0) return 'protogen';
+    }
+    return null;
+  }
+
+  function applyCanonicalHeadSliders(target, headSliders) {
+    if (!headSliders || typeof headSliders !== 'object') return;
+    function n(k) { return typeof headSliders[k] === 'number' && isFinite(headSliders[k]) ? headSliders[k] : 0; }
+    var clamp = function (v, lo, hi) { return Math.min(hi, Math.max(lo, v)); };
+    var w = n('head.cranium.width') || n('head.face.width');
+    var mw = n('head.muzzle.width') || n('head.muzzle.snout_width');
+    var mh = n('head.muzzle.height') || n('head.muzzle.length');
+    var jw = n('head.jaw.width');
+    var ch = n('head.cheek.fullness') || n('head.cheek.prominence');
+    var br = n('head.brow.projection');
+    if (w) target.width = clamp(1.0 + w / 200, 0.70, 1.45);
+    if (mw) target.muzzleWidth = clamp(1.0 + mw / 180, 0.65, 1.55);
+    if (mh) target.muzzleHeight = clamp(1.0 + mh / 180, 0.65, 1.55);
+    if (jw) target.jawWidth = clamp(1.0 + jw / 180, 0.65, 1.50);
+    if (ch) target.cheek = clamp(1.0 + ch / 160, 0.50, 1.70);
+    if (br) target.brow = clamp(1.0 + br / 160, 0.50, 1.80);
   }
 
   function cloneJson(value) {
@@ -173,6 +226,8 @@
   function extractRecordSpecies(record, speciesMap) {
     var sp = record && record.species_preset;
     var identity = (record && record.identity) || {};
+    var canonical = resolveCanonicalSpecies(sp, record && record.fur, identity);
+    if (canonical) return canonical;
     if (sp && typeof sp.preset === 'string' && sp.preset) return sp.preset;
     if (typeof identity.species === 'string' && identity.species) return identity.species;
     if (sp && typeof sp.species === 'string' && sp.species) {
@@ -234,6 +289,10 @@
     }
     function getSculpt() {
       return opts.sculpt || global.AFSculpt || null;
+    }
+
+    function getLibraryBundle() {
+      return opts.libraryBundle || global.AFLibraryBundle || null;
     }
 
     var shareCodeMod = getShareCode();
@@ -500,6 +559,8 @@
           : null;
       }
 
+      var presetMeta = null;
+
       // 1. Species layer: activeSpecies, species_preset metadata (excl. head_sliders if head unselected), export_scale, fur
       if (hasLayer('species')) {
         var recSpecies = extractRecordSpecies(record, speciesMap);
@@ -530,11 +591,17 @@
         storedFur = (record.fur && typeof record.fur === 'object' && !Array.isArray(record.fur))
           ? cloneJson(record.fur)
           : {};
+        presetMeta = speciesMap[state.activeSpecies] || null;
       }
 
       // 2. Parts layer: equipped slots (applied before headSculpt so unscoped sculpt keys resolve against equipped.head)
       if (hasLayer('parts')) {
         resetObjectFromDefaults(state.equipped, defaults.equipped);
+        if (presetMeta && presetMeta.equipped && state.equipped) {
+          Object.keys(presetMeta.equipped).forEach(function (slot) {
+            if (slot in state.equipped) state.equipped[slot] = presetMeta.equipped[slot];
+          });
+        }
         var studioLoader = global.AFStudioLoader || null;
         if (identity.equipped && typeof identity.equipped === 'object' && !Array.isArray(identity.equipped) && state.equipped) {
           Object.keys(identity.equipped).forEach(function (slot) {
@@ -600,13 +667,32 @@
       if (hasLayer('body')) {
         state.baseBody = (identity.base_body && VALID_BASE_BODIES.indexOf(identity.base_body) >= 0)
           ? identity.base_body
-          : defaults.baseBody;
+          : ((presetMeta && VALID_BASE_BODIES.indexOf(presetMeta.baseBody) >= 0)
+              ? presetMeta.baseBody
+              : defaults.baseBody);
 
         resetObjectFromDefaults(state.morphs, defaults.morphs, BODY_MORPH_KEYS);
+        if (presetMeta && presetMeta.morphs && state.morphs) {
+          BODY_MORPH_KEYS.forEach(function (k) {
+            if (typeof presetMeta.morphs[k] === 'number') state.morphs[k] = presetMeta.morphs[k];
+          });
+        }
         if (identity.morphs && typeof identity.morphs === 'object' && state.morphs) {
           BODY_MORPH_KEYS.forEach(function (k) {
             if (k in identity.morphs && k in state.morphs) state.morphs[k] = identity.morphs[k];
           });
+        }
+
+        if (
+          hasLayer('species') &&
+          record.species_preset &&
+          typeof record.species_preset.export_scale === 'number' &&
+          isFinite(record.species_preset.export_scale) &&
+          state.morphs &&
+          'height' in state.morphs &&
+          !(identity.morphs && typeof identity.morphs.height === 'number')
+        ) {
+          state.morphs.height = Math.min(1.85, Math.max(0.75, record.species_preset.export_scale));
         }
 
         resetObjectFromDefaults(state.sos, defaults.sos);
@@ -629,8 +715,19 @@
           state.headShape = {};
         }
         resetAndApplyHeadShape(state.headShape, identity.head_shape);
+        if (!identity.head_shape) {
+          if (record.species_preset && record.species_preset.head_sliders) {
+            applyCanonicalHeadSliders(state.headShape, record.species_preset.head_sliders);
+          }
+          applyCanonicalHeadSliders(state.headShape, sliders);
+        }
 
         resetObjectFromDefaults(state.morphs, defaults.morphs, HEAD_MORPH_KEYS);
+        if (presetMeta && presetMeta.morphs && state.morphs) {
+          HEAD_MORPH_KEYS.forEach(function (k) {
+            if (typeof presetMeta.morphs[k] === 'number') state.morphs[k] = presetMeta.morphs[k];
+          });
+        }
         if (identity.morphs && typeof identity.morphs === 'object' && state.morphs) {
           HEAD_MORPH_KEYS.forEach(function (k) {
             if (k in identity.morphs && k in state.morphs) state.morphs[k] = identity.morphs[k];
@@ -710,6 +807,9 @@
           }
         }
       }
+      if (state.adultContentEnabled === false && state.equipped && isAdultPelvisPart(state.equipped.pelvis)) {
+        state.equipped.pelvis = 'pelvis_smooth';
+      }
 
       // 5. Pose layer: manualBoneOffsets (under identity.pose or legacy identity.manual_bone_offsets) and pose drivers
       if (hasLayer('pose')) {
@@ -736,6 +836,19 @@
       // 6. Colors layer: all 6 material colors (primary, secondary, accent, glow, claws, finish)
       if (hasLayer('colors')) {
         resetObjectFromDefaults(state.colors, defaults.colors);
+        if (presetMeta && presetMeta.colors && state.colors) {
+          Object.keys(presetMeta.colors).forEach(function (k) {
+            if (k in state.colors) state.colors[k] = presetMeta.colors[k];
+          });
+        }
+        var bundle = getLibraryBundle();
+        if (hasLayer('species') && storedFur.profile && bundle && bundle.fur_profiles && bundle.fur_profiles[storedFur.profile] && state.colors) {
+          var fp = bundle.fur_profiles[storedFur.profile];
+          if (fp.primary && 'primary' in state.colors) state.colors.primary = fp.primary;
+          if (fp.secondary && 'secondary' in state.colors) state.colors.secondary = fp.secondary;
+          if (fp.accent && 'accent' in state.colors) state.colors.accent = fp.accent;
+          if ('finish' in state.colors) state.colors.finish = 'fur';
+        }
         if (record.materials && record.materials.colors && typeof record.materials.colors === 'object' && state.colors) {
           Object.keys(record.materials.colors).forEach(function (k) {
             if (k in state.colors || COLOR_KEYS.indexOf(k) >= 0) {
@@ -1307,6 +1420,45 @@
       };
     }
 
+    function bindCanonicalPresetSelector(selectOptions) {
+      var sopts = selectOptions || {};
+      var doc = sopts.document || global.document;
+      if (!doc || typeof doc.getElementById !== 'function') return null;
+      var sel = doc.getElementById(sopts.selectId || 'sel-canonical-preset');
+      var presetsMod = getPresets();
+      var toastFn = sopts.toast || opts.toast || null;
+      if (!sel || !presetsMod || !Array.isArray(presetsMod.presets)) return null;
+
+      presetsMod.presets.forEach(function (p) {
+        var opt = doc.createElement('option');
+        opt.value = p.id;
+        opt.textContent = p.name;
+        sel.appendChild(opt);
+      });
+
+      async function loadById(presetId) {
+        var chosen = presetsMod.presets.find(function (p) { return p.id === presetId; });
+        if (!chosen) return null;
+        var sc = getShareCode();
+        if (!sc || typeof sc.decodeShareCode !== 'function') {
+          throw new Error('share-code codec not loaded');
+        }
+        var rec = await sc.decodeShareCode(chosen.share_code);
+        applyRecord(rec);
+        if (typeof toastFn === 'function') toastFn('🧬 Loaded canonical preset: ' + chosen.name);
+        return rec;
+      }
+
+      sel.addEventListener('change', function () {
+        loadById(sel.value).catch(function (err) {
+          if (typeof toastFn === 'function') {
+            toastFn('⛔ Failed to load preset: ' + (err && err.message ? err.message : String(err)));
+          }
+        });
+      });
+      return { loadById: loadById };
+    }
+
     if (opts.exposeGlobal !== false) {
       global.AFBuildRecord = buildRecord;
     }
@@ -1323,6 +1475,7 @@
       importText: importText,
       importFile: importFile,
       bindImportModal: bindImportModal,
+      bindCanonicalPresetSelector: bindCanonicalPresetSelector,
       getLastImportWarnings: function () { return lastImportWarnings.slice(); },
       getCharacterId: function () { return charId; },
       getLastWarnings: function () { return lastWarnings.slice(); },
@@ -1601,10 +1754,12 @@
 
   var api = {
     DEFAULT_HEAD_SHAPE: DEFAULT_HEAD_SHAPE,
+    ADULT_PELVIS_PARTS: ADULT_PELVIS_PARTS,
     IMPORT_LAYERS: IMPORT_LAYERS,
     SFW_PELVIS_PART: SFW_PELVIS_PART,
     MAX_HISTORY_SNAPSHOTS: MAX_HISTORY_SNAPSHOTS,
     isAdultPelvisPart: isAdultPelvisPart,
+    resolveCanonicalSpecies: resolveCanonicalSpecies,
     isCharacterFile: isCharacterFile,
     serializeBonePose: serializeBonePose,
     applyBonePose: applyBonePose,

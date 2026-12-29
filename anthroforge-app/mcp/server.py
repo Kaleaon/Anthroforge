@@ -1103,6 +1103,7 @@ def _export_run(arguments: dict[str, Any]) -> dict[str, Any]:
             body_plan=arguments.get("body_plan"),
             strict_parts=bool(arguments.get("strict_parts", True)),
             include_anatomy_layers=bool(arguments.get("include_anatomy_layers", False)),
+            clean_export=bool(arguments.get("clean_export", False)),
             include_morph_targets=bool(arguments.get("include_morph_targets", False)),
             include_morphs=(
                 bool(arguments["include_morphs"])
@@ -1132,6 +1133,10 @@ def _export_run(arguments: dict[str, Any]) -> dict[str, Any]:
         "glb_path": report.glb_path,
         "stl_path": report.stl_path,
         "base_stl_path": report.base_stl_path,
+        "fur_profile": report.fur_profile,
+        "parts_assembled": report.parts_assembled,
+        "parts_excluded": report.parts_excluded,
+        "skinned": report.skinned,
         "conformance": report.conformance,
         "licence_tier": report.licence_tier,
         "credits_path": report.credits_path,

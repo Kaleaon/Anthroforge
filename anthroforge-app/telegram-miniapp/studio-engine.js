@@ -2093,7 +2093,7 @@
     const DEFAULT_BODYSLIDE = { samson: 0, samuel: 0, samael: 0, glutes: 25, traps: 15, meaner: 20 };
     const DEFAULT_SOS = { length: 1.0, girth: 1.0, knot: 25, lift: 0, curve: 12, scrot: 1.0 };
     const MORPH_SLIDER_BOUNDS = {
-      height: { min: 0.75, max: 1.30 }, torso: { min: 0.75, max: 1.45 },
+      height: { min: 0.75, max: 1.85 }, torso: { min: 0.75, max: 1.45 },
       shoulders: { min: 0.80, max: 1.40 }, muzzle: { min: 0.60, max: 1.60 },
       ears: { min: 0.50, max: 1.75 }, limbs: { min: 0.75, max: 1.45 },
       tail: { min: 0.60, max: 1.65 }, wings: { min: 0.60, max: 1.60 }
@@ -2121,7 +2121,7 @@
       }
       if (k === 'samuel') return { min: -100, max: 200, safe_min: 0, safe_max: 200 };
       if (k === 'samael') return { min: -100, max: 100, safe_min: -100, safe_max: 100 };
-      if (k === 'meaner') return { min: -33.34, max: 100, safe_min: -30, safe_max: 100 };
+      if (k === 'meaner') return { min: -50, max: 150, safe_min: -30, safe_max: 100 };
       return { min: 0, max: 100, safe_min: 0, safe_max: 100 };
     }
     function updateBodyslideWarning(k, value) {
@@ -2256,9 +2256,41 @@
       if (state.selectedBone && document.getElementById('sel-bone')) {
         selectBoneInUI(state.selectedBone);
       }
+      renderCanonicalSlidersPanel();
       if (materials.organicSkin) updateMaterialsFromState();
       if (window.AFStudioLoader) window.AFStudioLoader.syncCanonicalControlsFromState();
       if (sculptController) sculptController.syncToolbarUI();
+    }
+
+    function renderCanonicalSlidersPanel() {
+      const listEl = document.getElementById('canonical-sliders-list');
+      const sumEl = document.getElementById('canonical-coupling-summary');
+      if (!listEl) return;
+      const derived = (state.lastCouplingEval && state.lastCouplingEval.derived) || {};
+      if (sumEl) {
+        const tl = Math.round((Number(derived['tissue.level'] || 0)) * 100);
+        const cs = Math.round((Number(derived['power_belly.core_share'] || 0)) * 100);
+        sumEl.textContent = `Tissue ${tl}% \u2022 Core ${cs}%`;
+      }
+      const core = state.coreSliders || {};
+      const keys = Object.keys(core);
+      if (!keys.length) {
+        listEl.innerHTML = '<p class="text-[10px] text-slate-400">Load any of the 15 canonical presets or paste an AF1- share code to inspect active &amp; non-geometric sliders.</p>';
+        return;
+      }
+      const cls = (window.AFCouplings && typeof window.AFCouplings.classifySliders === 'function')
+        ? window.AFCouplings.classifySliders(core, 'makehuman_hm08', window.AFLibraryBundle)
+        : { active: [], nonGeometric: [] };
+      const rows = cls.active.concat(cls.nonGeometric);
+      listEl.innerHTML = rows.map(item => {
+        const badge = item.nonGeometric
+          ? '<span class="non-geometric-badge px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[9px] font-mono-code">Non-geometric</span>'
+          : '<span class="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[9px] font-mono-code">Active</span>';
+        return `<div class="flex items-center justify-between gap-2 py-0.5 border-b border-slate-800/60">
+          <span class="truncate text-slate-300" title="${item.id}">${item.label}</span>
+          <span class="flex items-center gap-1.5 shrink-0"><span class="font-mono-code text-cyan-300">${Number(item.value).toFixed(2)}</span>${badge}</span>
+        </div>`;
+      }).join('');
     }
 
     function syncAdultContentUI() {
@@ -3332,6 +3364,7 @@
       renderPartsGrid,
       renderSocketDropzones,
       syncControlsFromState,
+      renderCanonicalSlidersPanel,
       rebuildAvatarGeometry,
       rebuildAvatarSlots,
       applySpeciesPreset,

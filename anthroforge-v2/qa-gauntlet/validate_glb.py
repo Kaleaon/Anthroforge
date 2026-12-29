@@ -351,39 +351,53 @@ def _get_head_v5_reference():
 
 
 def _get_hm08_reference():
-    """Load MakeHuman hm08 body topology (13,380 body verts, 26,756 body tris)
-    once when present so hm08 body exports exclude MakeHuman helper shells and
-    evaluate the body lineage's base-pose normal flip gate."""
+    """Load MakeHuman hm08 (neutral + masculine) body topology (13,380 body
+    verts, 26,756 body tris) once when present so hm08 body exports exclude
+    MakeHuman helper shells and evaluate the body lineage's base-pose normal
+    flip gate against the matching base mesh."""
     global _HM08_REF_CACHE
     if _HM08_REF_CACHE is not None:
         return _HM08_REF_CACHE
-    pkg = os.path.join(
+    bases_dir = os.path.join(
         os.path.dirname(os.path.abspath(__file__)),
-        "..", "..", "anthroforge-app", "library", "bases", "makehuman_hm08.npz",
+        "..", "..", "anthroforge-app", "library", "bases",
     )
+    pkg = os.path.join(bases_dir, "makehuman_hm08.npz")
     if not os.path.isfile(pkg):
         _HM08_REF_CACHE = False
         return False
     try:
-        with np.load(pkg) as data:
-            body_end = int(data["body_end"])
-            p0 = data["positions"][:body_end].astype(np.float64)
-            tris = data["triangles"].astype(np.int64)
-            f0 = tris[(tris < body_end).all(axis=1)]
-        nn0 = np.cross(p0[f0[:, 1]] - p0[f0[:, 0]], p0[f0[:, 2]] - p0[f0[:, 0]])
-        ln0 = np.linalg.norm(nn0, axis=1, keepdims=True)
-        nn0 = np.divide(nn0, ln0, out=np.zeros_like(nn0), where=ln0 > 1e-12)
-        p0_yup = p0[:, [0, 2, 1]]
-        nn0_yup = np.cross(
-            p0_yup[f0[:, 1]] - p0_yup[f0[:, 0]],
-            p0_yup[f0[:, 2]] - p0_yup[f0[:, 0]],
-        )
-        ln0_yup = np.linalg.norm(nn0_yup, axis=1, keepdims=True)
-        nn0_yup = np.divide(
-            nn0_yup, ln0_yup, out=np.zeros_like(nn0_yup), where=ln0_yup > 1e-12
-        )
+        def _load_normals(npz_path):
+            with np.load(npz_path) as data:
+                body_end = int(data["body_end"])
+                p0 = data["positions"][:body_end].astype(np.float64)
+                tris = data["triangles"].astype(np.int64)
+                f0 = tris[(tris < body_end).all(axis=1)]
+            nn0 = np.cross(p0[f0[:, 1]] - p0[f0[:, 0]], p0[f0[:, 2]] - p0[f0[:, 0]])
+            ln0 = np.linalg.norm(nn0, axis=1, keepdims=True)
+            nn0 = np.divide(nn0, ln0, out=np.zeros_like(nn0), where=ln0 > 1e-12)
+            p0_yup = p0[:, [0, 2, 1]]
+            nn0_yup = np.cross(
+                p0_yup[f0[:, 1]] - p0_yup[f0[:, 0]],
+                p0_yup[f0[:, 2]] - p0_yup[f0[:, 0]],
+            )
+            ln0_yup = np.linalg.norm(nn0_yup, axis=1, keepdims=True)
+            nn0_yup = np.divide(
+                nn0_yup, ln0_yup, out=np.zeros_like(nn0_yup), where=ln0_yup > 1e-12
+            )
+            return body_end, p0_yup, f0, nn0, nn0_yup
+
+        body_end, p0_yup, f0, nn0, nn0_yup = _load_normals(pkg)
+        nn0_list = [nn0]
+        nn0_yup_list = [nn0_yup]
+        masc_pkg = os.path.join(bases_dir, "makehuman_hm08_masculine.npz")
+        if os.path.isfile(masc_pkg):
+            m_end, _m_p0_yup, m_f0, m_nn0, m_nn0_yup = _load_normals(masc_pkg)
+            if m_end == body_end and len(m_f0) == len(f0) and np.array_equal(m_f0, f0):
+                nn0_list.append(m_nn0)
+                nn0_yup_list.append(m_nn0_yup)
         _HM08_REF_CACHE = (
-            body_end, f0, f0[:, [0, 2, 1]], nn0, nn0_yup,
+            body_end, f0, f0[:, [0, 2, 1]], nn0_list, nn0_yup_list,
         )
     except Exception:
         _HM08_REF_CACHE = False
@@ -487,17 +501,30 @@ def _audit_against_hm08_ref(pos, tris_idx, inv, n_raw, n_weld, hm08_ref):
     if hm_mode == "id":
         p_body = pos[:body_end]
         span = p_body.max(axis=0) - p_body.min(axis=0)
-        ref_nn = nn0_yup if span[1] > span[2] else nn0
+        ref_candidates = nn0_yup if span[1] > span[2] else nn0
     else:
         p_body = pos[:body_end, [0, 2, 1]]
-        ref_nn = nn0
+        ref_candidates = nn0
+    if isinstance(ref_candidates, np.ndarray):
+        ref_candidates = [ref_candidates]
     nn_b = np.cross(
         p_body[f0_id[:, 1]] - p_body[f0_id[:, 0]],
         p_body[f0_id[:, 2]] - p_body[f0_id[:, 0]],
     )
     ln_b = np.linalg.norm(nn_b, axis=1, keepdims=True)
     nn_b = np.divide(nn_b, ln_b, out=np.zeros_like(nn_b), where=ln_b > 1e-12)
-    f_dots = np.einsum("ij,ij->i", ref_nn, nn_b)
+    # Exact topology already matched; when several base lineages share that
+    # topology (hm08 neutral + masculine), audit against the best-matching
+    # lineage's rest normals.
+    f_dots = None
+    for ref_nn in ref_candidates:
+        cand_dots = np.einsum("ij,ij->i", ref_nn, nn_b)
+        if f_dots is None or (
+            int((cand_dots < 0.0).sum()), -float(cand_dots.min())
+        ) < (
+            int((f_dots < 0.0).sum()), -float(f_dots.min())
+        ):
+            f_dots = cand_dots
     fw_b = inv[head_tris]
     ef_b = defaultdict(int)
     for u0, u1, u2 in fw_b:

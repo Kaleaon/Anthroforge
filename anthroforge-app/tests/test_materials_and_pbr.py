@@ -464,7 +464,7 @@ def test_hm08_export_has_outward_normals_ccw_winding_and_anterior_markings(
     and composite ventral markings (e.g. Sen's chest crescent) onto the anterior chest."""
     sen = Character.load(LIB / "presets" / "sen.afchar.json")
     out_glb = tmp_path / "sen_outward.glb"
-    build_character(
+    rep_sen = build_character(
         sen,
         library,
         out_path=out_glb,

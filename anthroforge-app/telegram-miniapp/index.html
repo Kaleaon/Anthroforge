@@ -677,6 +677,9 @@
         <button type="button" id="preset-dragon" data-species="dragon" aria-pressed="false" class="species-btn px-2.5 py-1 rounded-md text-xs font-medium bg-slate-800/80 text-slate-300 border border-slate-700 hover:border-amber-400/40 transition">Solar Dragon</button>
         <button type="button" id="preset-gryphon" data-species="gryphon" aria-pressed="false" class="species-btn px-2.5 py-1 rounded-md text-xs font-medium bg-slate-800/80 text-slate-300 border border-slate-700 hover:border-amber-400/40 transition">Avian Gryphon</button>
         <button type="button" id="preset-leopard" data-species="leopard" aria-pressed="false" class="species-btn px-2.5 py-1 rounded-md text-xs font-medium bg-slate-800/80 text-slate-300 border border-slate-700 hover:border-amber-400/40 transition">Snow Leopard</button>
+        <select id="sel-canonical-preset" aria-label="Canonical 15-Preset Catalog" style="background-color:#0f172a;color:#a5f3fc;" class="bg-slate-900 border border-cyan-500/40 rounded-md px-2 py-1 text-xs text-cyan-200 outline-none">
+          <option value="">Canonical Presets (15)…</option>
+        </select>
       </div>
     </div>
 
@@ -1038,7 +1041,7 @@
                 <button id="reset-morph-height" type="button" class="af-slider-reset" title="Reset to species default">↺</button>
               </div>
             </div>
-            <input id="rng-morph-height" type="range" min="0.75" max="1.30" step="0.01" value="1.00" aria-valuetext="1.00x" class="w-full" />
+            <input id="rng-morph-height" type="range" min="0.75" max="1.85" step="0.01" value="1.00" aria-valuetext="1.00x" class="w-full" />
           </div>
 
           <div>
@@ -1245,7 +1248,18 @@
                 <button id="reset-bsd-meaner" type="button" class="af-slider-reset" title="Reset slider">↺</button>
               </div>
             </div>
-            <input id="rng-bsd-meaner" type="range" min="-33.34" max="100" step="0.01" value="20" aria-valuetext="20%" class="w-full" />
+            <input id="rng-bsd-meaner" type="range" min="-50" max="150" step="1" value="20" aria-valuetext="20%" class="w-full" />
+          </div>
+        </div>
+
+        <!-- Section B2: Canonical Core Sliders, Couplings & Non-geometric Intent Inspector -->
+        <div id="canonical-sliders-panel" class="bg-slate-900/80 border border-indigo-500/30 rounded-lg p-2.5 space-y-2">
+          <div class="flex items-center justify-between">
+            <h3 class="text-xs font-bold uppercase tracking-wider text-indigo-300">Canonical Core Sliders &amp; Couplings</h3>
+            <span id="canonical-coupling-summary" class="text-[9px] font-mono-code text-cyan-300">Tissue 0% • Core 0%</span>
+          </div>
+          <div id="canonical-sliders-list" class="space-y-1 max-h-40 overflow-y-auto custom-scroll text-[11px] text-slate-300">
+            <p class="text-[10px] text-slate-400">Load any of the 15 canonical presets or paste an AF1- share code to inspect active &amp; non-geometric sliders.</p>
           </div>
         </div>
 
@@ -1276,13 +1290,15 @@
           <div>
             <label for="sel-pelvis-addon" class="text-[11px] text-slate-300 block mb-1">Equipped Pelvic Style</label>
             <select id="sel-pelvis-addon" class="w-full bg-slate-950 border border-slate-700 rounded px-2 py-1 text-xs text-amber-200 outline-none">
-              <option value="pelvis_smooth">Smooth Pelvis (Default)</option>
-              <option value="pelvis_bulge">Contoured Athletic Briefs</option>
-              <option value="pelvis_canine">Canid / Vulpine Sheath &amp; Knot</option>
-              <option value="pelvis_draconic">Draconic Tapered Ridge</option>
-              <option value="pelvis_equine">Feline / Equine Flared Style</option>
+              <option value="pelvis_smooth">Smooth Null Pelvis (SFW Default)</option>
+              <option value="pelvis_bulge">Contoured Athletic Bulge / Briefs</option>
+              <option value="pelvis_canine" data-adult-only="true" hidden>Anthro Canid/Vulpine Sheath &amp; Knot (SoS 6-Bone)</option>
+              <option value="pelvis_draconic" data-adult-only="true" hidden>Draconic Tapered Vent &amp; Ridge (SoS 6-Bone)</option>
+              <option value="pelvis_equine" data-adult-only="true" hidden>Feline / Equine Flared Addon (SoS 6-Bone)</option>
             </select>
           </div>
+
+          <div id="sos-adult-sliders" class="space-y-2 hidden">
 
           <div>
             <div class="af-slider-head text-xs">
@@ -1354,6 +1370,7 @@
               </div>
             </div>
             <input id="rng-sos-scrot" type="range" min="0.40" max="1.85" step="0.02" value="1.00" aria-valuetext="1.00x" class="w-full" />
+          </div>
           </div>
         </div>
       </div>
@@ -1575,6 +1592,7 @@
   <script src="sharecode.js"></script>
   <script src="vocabulary.js"></script>
   <script src="presets.js"></script>
+  <script src="library_bundle.js"></script>
   <script src="canonical_morphs.js"></script>
   <script src="record.js"></script>
   <script src="history.js"></script>
@@ -1852,6 +1870,11 @@
           toast('⛔ Could not open ' + (file && file.name ? file.name : 'file') + ': ' + (err && err.message ? err.message : String(err)));
         }
       };
+
+      // Populate top-bar 15-preset canonical selector
+      recordHelper.bindCanonicalPresetSelector({ toast: toast });
+      if (typeof syncControlsFromState === 'function') syncControlsFromState();
+      if (typeof renderPartsGrid === 'function') renderPartsGrid();
 
       function applyTheme() {
         if (!tg) return;
