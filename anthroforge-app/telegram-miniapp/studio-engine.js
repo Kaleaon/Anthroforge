@@ -1459,6 +1459,31 @@
     // ============================================================================
     // 8. PROCEDURAL SKELETAL ANIMATION ENGINE + SOS/XPMSE BONE TRANSFORMS
     // ============================================================================
+
+    // Route character files (.afchar.json / AF1- JSON) to the record
+    // importer and everything else to the GLB importer. Ported from the
+    // per-page inline handlers when the studio engine was extracted;
+    // importExternalGlbFile itself also routes character files when
+    // __AFImportCharacterFile is present.
+    async function handleImportedFile(file) {
+      if (!file) return;
+      if (typeof AFRecord !== 'undefined' && AFRecord.isCharacterFile(file)) {
+        if (typeof window.__AFImportCharacterFile === 'function') {
+          await window.__AFImportCharacterFile(file);
+          return;
+        }
+        if (typeof window.AFImportJsonFile === 'function') {
+          try {
+            await window.AFImportJsonFile(file);
+          } catch (err) {
+            showToast(`⛔ JSON import failed: ${err && err.message ? err.message : err}`);
+          }
+          return;
+        }
+      }
+      importExternalGlbFile(file);
+    }
+
     function updateRigAnimation(t) {
       const deg2rad = Math.PI / 180;
       const mode = state.animMode;
@@ -2293,10 +2318,22 @@
       }
       fileInput.addEventListener('change', (e) => {
         if (e.target.files && e.target.files[0]) {
-          importExternalGlbFile(e.target.files[0]);
+          handleImportedFile(e.target.files[0]);
           e.target.value = '';
         }
       });
+
+      const jsonInput = document.getElementById('file-import-json');
+      const jsonBtn = document.getElementById('btn-import-json');
+      if (jsonBtn && jsonInput) {
+        jsonBtn.addEventListener('click', () => jsonInput.click());
+        jsonInput.addEventListener('change', (e) => {
+          if (e.target.files && e.target.files[0]) {
+            handleImportedFile(e.target.files[0]);
+            e.target.value = '';
+          }
+        });
+      }
 
       document.querySelectorAll('.cat-tab').forEach(tab => {
         tab.addEventListener('click', () => {
@@ -2331,7 +2368,7 @@
         e.preventDefault();
         banner.classList.add('hidden');
         if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-          importExternalGlbFile(e.dataTransfer.files[0]);
+          handleImportedFile(e.dataTransfer.files[0]);
           return;
         }
         const partId = e.dataTransfer.getData('text/plain') || state.draggedPartId;
@@ -3163,6 +3200,7 @@
     const studio = {
       state,
       SPECIES_PRESETS,
+      PART_CATALOG,
       BONE_HIERARCHY,
       materials,
       showToast,
@@ -3183,6 +3221,7 @@
       equipPart,
       selectBoneInUI,
       importExternalGlbFile,
+      handleImportedFile,
       clearImportedGlbPreview,
       clearExternalGlbModel,
       updateExternalModelVisibility,

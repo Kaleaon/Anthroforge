@@ -307,7 +307,16 @@ def summarise(code, chat_id):
         "to edit it again, open the studio (/app) and paste your AF1- code into "
         "<b>Import AF1- / Preset</b>."
     )
-    send(chat_id, "\n".join(lines))
+    canonical_code = code.strip()
+    escaped_code = _esc(canonical_code)
+    code_block = f"Share code:\n<code>{escaped_code}</code>"
+    reply = "\n".join(lines)
+    if len(reply) + 2 + len(code_block) <= 4096:
+        send(chat_id, reply + "\n\n" + code_block)
+    else:
+        send(chat_id, reply)
+        wrapped = f"<code>{escaped_code}</code>"
+        send(chat_id, wrapped if len(wrapped) <= 4096 else escaped_code)
 
 
 def handle_update(upd):

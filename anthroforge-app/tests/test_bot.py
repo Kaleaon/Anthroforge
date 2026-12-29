@@ -32,6 +32,41 @@ def _load_bot_module(name: str = "anthroforge_telegram_bot"):
     return mod
 
 
+def test_web_app_data_save_reply_echoes_copyable_share_code(tmp_path, monkeypatch):
+    bot = _load_bot_module("anthroforge_bot_echo_test")
+    sent: list[tuple[int, str]] = []
+    monkeypatch.setattr(bot, "RECEIVED", str(tmp_path))
+    monkeypatch.setattr(
+        bot,
+        "send",
+        lambda chat_id, text, reply_markup=None, parse_mode="HTML": sent.append((chat_id, text)),
+    )
+
+    ch = Character(
+        name="Bot Echo Dragon",
+        sliders={"body.build.muscle": 0.75},
+        species_preset={"preset": "dragon", "label": "Solar Dragon"},
+        materials={"colors": {"primary": "#cc3311"}},
+    )
+    code = sharecode.encode(ch)
+
+    bot.handle_update({
+        "message": {
+            "chat": {"id": 12345},
+            "web_app_data": {"data": code},
+        }
+    })
+
+    saved_file = tmp_path / f"{ch.id}.afchar.json"
+    assert saved_file.is_file()
+    assert len(sent) == 1
+    chat_id, reply = sent[0]
+    assert chat_id == 12345
+    assert "Character saved!" in reply
+    assert f"<code>{code}</code>" in reply
+    assert len(reply) <= 4096
+
+
 def _make_character(cid: str = "chr_testbot0000000000000001", name: str = "Fennec", species: str = "fennec"):
     from core.character import Character
 
