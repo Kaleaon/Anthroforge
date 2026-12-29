@@ -19,6 +19,24 @@
         "disp_max_m": 0.054997,
         "disp_at_+25_m": 0.013749
       }
+    },
+    "base-head-v6": {
+      "layer": "bone",
+      "unit_scale": 100.0,
+      "arrays": {
+        "pack": "anthroforge-app/library/instances/head.cranium.height__base-head-v6.npz",
+        "meshes": [
+          "Muscles",
+          "Skull",
+          "TissueHead"
+        ]
+      },
+      "qa": {
+        "flips_at_+100": 0,
+        "flips_at_-100": 0,
+        "disp_max_m": 0.054995,
+        "disp_at_+25_m": 0.013749
+      }
     }
   },
   "label": "Cranium height",

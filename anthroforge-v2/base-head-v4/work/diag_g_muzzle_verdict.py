@@ -1,27 +1,22 @@
 """MuzzleWidth verdict: ruler (vertex-slab) vs surface-true section, v3 vs v4.
 Gate replication + surface measures + attaining-vert forensics + subdivided-unrelaxed control.
 Measurement only; modifies no delivered file (control subdivision happens in-memory)."""
-import bpy, json
+import bpy, json, sys
+from pathlib import Path
 import numpy as np
 import bmesh
 from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 
+_V2 = Path(__file__).resolve().parents[2]
+if str(_V2) not in sys.path:
+    sys.path.insert(0, str(_V2))
+from v2_common.head_measure import cent, polys_of, section, world_verts  # noqa: E402
+
 V3 = "/home/hatch/workspace/anthroforge-v2/base-head-v3/neutral_base_head_v3.blend"
 V4A = "/home/hatch/workspace/anthroforge-v2/base-head-v4/work/stage_v4a.blend"
 V4 = "/home/hatch/workspace/anthroforge-v2/base-head-v4/neutral_base_head_v4.blend"
 OUT = {}
-
-def cent(vs):
-    c = Vector((0, 0, 0))
-    for v in vs: c += v
-    return c / len(vs)
-
-def world_verts(ob):
-    return np.array([tuple(ob.matrix_world @ v.co) for v in ob.data.vertices], float)
-
-def polys_of(ob):
-    return [tuple(p.vertices) for p in ob.data.polygons]
 
 def slab_ruler(P, ycan):
     m = np.abs(P[:, 1] - ycan) < 0.02
@@ -32,25 +27,6 @@ def slab_ruler(P, ycan):
             "n_slab": int(len(S)),
             "argmax": [round(float(v), 4) for v in S[int(np.argmax(S[:, 0]))]],
             "argmin": [round(float(v), 4) for v in S[int(np.argmin(S[:, 0]))]]}
-
-def section(P, F, y):
-    """Edge-plane intersections at plane y: x-extent + chord-length (section curve length)."""
-    xs, chord = [], 0.0
-    for f in F:
-        pts = P[list(f)]
-        hit = []
-        for i in range(len(pts)):
-            a, b = pts[i], pts[(i + 1) % len(pts)]
-            if (a[1] - y) * (b[1] - y) < 0 and a[1] != b[1]:
-                t = (y - a[1]) / (b[1] - a[1])
-                hit.append(a + t * (b - a))
-        if len(hit) == 2:
-            xs += [hit[0][0], hit[1][0]]
-            chord += float(np.linalg.norm(hit[0] - hit[1]))
-        elif len(hit) > 2:
-            xs += [h[0] for h in hit]
-    if not xs: return None
-    return {"width": round(float(max(xs) - min(xs)), 4), "chord_len": round(chord, 4), "n_pts": len(xs)}
 
 def measure_head(path, tag):
     bpy.ops.wm.open_mainfile(filepath=path)

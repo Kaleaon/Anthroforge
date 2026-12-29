@@ -17,6 +17,20 @@ from mcp import server
 APP = Path(__file__).resolve().parent.parent
 
 
+EXPECTED_LIVE_TOOLS = {
+    "character_load",
+    "character_share_code",
+    "preset_apply",
+    "blend_set",
+    "validate_character",
+    "export_run",
+    "sliders_set",
+    "character_save",
+    "undo",
+    "redo",
+}
+
+
 def _web_character_dict(**overrides) -> dict:
     rec = {
         "format": "anthroforge.character",
@@ -44,28 +58,20 @@ def _web_character_dict(**overrides) -> dict:
 
 
 def test_tool_discovery_exposes_only_live_tools():
-    expected_live = {
-        "validate_character",
-        "export_run",
-        "sliders_set",
-        "character_save",
-        "undo",
-        "redo",
-    }
     live_tools = server.list_tools()
     names = {t["name"] for t in live_tools}
-    assert names == expected_live
+    assert names == EXPECTED_LIVE_TOOLS
     for tool in live_tools:
         assert isinstance(tool["description"], str) and tool["description"]
         assert tool["inputSchema"]["type"] == "object"
 
     described = server.describe_tools()
-    assert {t["name"] for t in described} == expected_live
+    assert {t["name"] for t in described} == EXPECTED_LIVE_TOOLS
     assert all(t["status"] == "live" for t in described)
 
     full = server.describe_tools(include_stubs=True)
     assert len(full) == 32
-    assert {t["name"] for t in full if t["status"] == "live"} == expected_live
+    assert {t["name"] for t in full if t["status"] == "live"} == EXPECTED_LIVE_TOOLS
     assert set(server.MVP_TOOL_NAMES) <= set(server.TOOL_NAMES)
 
 
@@ -145,6 +151,75 @@ def test_export_run_live(tmp_path):
     assert brand_res["ok"] is True
     assert brand_res["flips_body"] == 0
     assert brand_res["flips_all"] == 0
+
+
+def test_phase1_character_load_and_share_code():
+    loaded = server.call_tool("character_load", {
+        "path": str(APP / "library" / "presets" / "brand.afchar.json"),
+    })
+    assert loaded["ok"] is True
+    assert loaded["summary"]["id"] == "chr_preset_brand"
+    assert loaded["summary"]["name"] == "Brand"
+    assert loaded["summary"]["sliders_count"] == 48
+
+    encoded = server.call_tool("character_share_code", {
+        "character": loaded["character"],
+    })
+    assert encoded["character_id"] == "chr_preset_brand"
+    assert encoded["share_code"].startswith("AF1-")
+    assert encoded["length"] < 4096
+
+    reloaded = server.call_tool("character_load", {
+        "character": encoded["share_code"],
+    })
+    assert reloaded["ok"] is True
+    assert reloaded["summary"]["id"] == "chr_preset_brand"
+    assert reloaded["character"]["sliders"] == loaded["character"]["sliders"]
+
+
+def test_phase1_preset_apply_and_blend_set():
+    base_char = {
+        "format": "anthroforge.character",
+        "version": 1,
+        "name": "Remix Subject",
+        "sliders": {"body.muscle": 0.2, "head.brow.projection": 10.0},
+        "materials": {"colors": {"primary": "#112233"}},
+        "identity": {"pose": {"manualBoneOffsets": {"Chest": {"rx": 15.0, "ry": 0.0, "rz": 0.0}}}},
+    }
+    # Apply only Sen's body layer at weight 0.5 — leaves pose, colors, and head untouched.
+    applied = server.call_tool("preset_apply", {
+        "character": base_char,
+        "preset_id": "sen",
+        "weight": 0.5,
+        "sections": ["body"],
+    })
+    assert applied["ok"] is True
+    assert applied["preset_id"] == "chr_preset_sen"
+    assert applied["character"]["sliders"]["head.brow.projection"] == pytest.approx(10.0)
+    assert applied["character"]["materials"] == {"colors": {"primary": "#112233"}}
+    assert applied["character"]["identity"]["pose"]["manualBoneOffsets"]["Chest"]["rx"] == pytest.approx(15.0)
+    assert applied["character"]["sliders"]["body.muscle"] == pytest.approx(0.425)
+
+    # Body composition triangle blend
+    tri = server.call_tool("blend_set", {
+        "character": base_char,
+        "space": "body_composition",
+        "point": [0.6, 0.2],
+    })
+    assert tri["ok"] is True
+    assert tri["sliders"]["body.muscle"] == pytest.approx(0.6)
+    assert tri["sliders"]["body.chubby"] == pytest.approx(0.2)
+    assert tri["sliders"]["body.himbo.lean"] == pytest.approx(0.0)
+
+    # Species poles blend between Sen and Pyn
+    poles = server.call_tool("blend_set", {
+        "character": base_char,
+        "space": "species_poles",
+        "weights": {"sen": 0.5, "pyn": 0.5},
+    })
+    assert poles["ok"] is True
+    assert "body.muscle" in poles["sliders"]
+    assert poles["character"]["species_preset"]["blend_poles"] == {"sen": 0.5, "pyn": 0.5}
 
 
 def test_character_save_undo_and_redo_live(tmp_path):
@@ -500,14 +575,7 @@ def test_stdio_transport_lists_and_calls_every_live_tool(tmp_path):
 
     # 2. tools/list — only live tools advertised
     listed = responses[1]["result"]["tools"]
-    assert {t["name"] for t in listed} == {
-        "validate_character",
-        "export_run",
-        "sliders_set",
-        "character_save",
-        "undo",
-        "redo",
-    }
+    assert {t["name"] for t in listed} == EXPECTED_LIVE_TOOLS
 
     # 3. validate_character over stdio
     val_res = responses[2]["result"]

@@ -1,15 +1,19 @@
 """Regression tests for consolidated GLB readers, writers, and atlas remappers."""
 from __future__ import annotations
 
+import ast
 import importlib.util
+import os
 import struct
+import subprocess
 import sys
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-from core.geometry import GeometryError, pack_glb, write_glb
+from core import glb_io
+from core.geometry import GeometryError, _pack_glb_prefix, pack_glb, write_glb
 
 APP_ROOT = Path(__file__).resolve().parents[1]
 WS = APP_ROOT.parent
@@ -375,3 +379,217 @@ def test_no_hardcoded_workspace_paths_in_consolidated_scripts():
     for path in targets:
         text = path.read_text(encoding="utf-8")
         assert "/home/hatch/workspace" not in text, f"hardcoded path found in {path}"
+
+
+# ---------------------------------------------------------------------------
+# core.glb_io consolidation tests & inline parser/writer guard
+# ---------------------------------------------------------------------------
+
+_FORBIDDEN_GLB_CONSTANTS = (b"glTF", b"BIN\x00", 0x46546C67, 0x4E4F534A)
+
+
+def _find_inline_glb_parsers(
+    roots: list[Path] | tuple[Path, ...],
+    *,
+    allowed_files: set[Path] | None = None,
+) -> list[tuple[Path, int, object]]:
+    """Return ``(path, lineno, value)`` for any AST literal matching GLB magic/chunk tags."""
+    allowed = {p.resolve() for p in (allowed_files or ())}
+    hits: list[tuple[Path, int, object]] = []
+    for root in roots:
+        for path in sorted(root.rglob("*.py")):
+            if "__pycache__" in path.parts or path.resolve() in allowed:
+                continue
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Constant) and node.value in _FORBIDDEN_GLB_CONSTANTS:
+                    hits.append((path, getattr(node, "lineno", 0), node.value))
+    return hits
+
+
+def test_core_glb_io_reexports_and_parity(tmp_path):
+    assert pack_glb is glb_io.pack_glb
+    assert _pack_glb_prefix is glb_io._pack_glb_prefix
+
+    verts = np.array([[0.1, 0.2, 0.3], [1.4, -0.5, 0.6], [0.0, 1.0, -0.2]], dtype=np.float32)
+    uvs = np.array([[0.0, 0.0], [1.0, 0.0], [0.5, 1.0]], dtype=np.float32)
+    tris = np.array([[0, 1, 2]], dtype=np.uint16)
+    raw = _make_strided_glb_bytes(
+        verts, uvs, tris, translation=[0.5, -0.25, 0.1], include_orphan_node=True
+    )
+    glb_path = tmp_path / "parity.glb"
+    glb_path.write_bytes(raw)
+
+    gltf_b, bin_b = glb_io.parse_glb_bytes(raw)
+    gltf_p, bin_p = glb_io.parse_glb(glb_path)
+    gltf_j = glb_io.read_glb_json(glb_path)
+    assert gltf_b == gltf_p == gltf_j
+    assert bin_b == bin_p
+
+    # Strided accessor parity
+    pos = glb_io.read_glb_accessor(gltf_p, bin_p, 0)
+    uv = glb_io.read_glb_accessor(gltf_p, bin_p, 1)
+    idx = glb_io.read_glb_accessor(gltf_p, bin_p, 2)
+    assert np.allclose(pos, verts)
+    assert np.allclose(uv, uvs)
+    assert np.array_equal(idx, tris.ravel())
+
+    # Quaternion, local matrix, and world matrix hierarchy
+    q90y = [0.0, np.sin(np.pi / 4.0), 0.0, np.cos(np.pi / 4.0)]
+    rot = glb_io.quat_to_mat3(q90y)
+    assert np.allclose(rot @ np.array([1.0, 0.0, 0.0]), np.array([0.0, 0.0, -1.0]), atol=1e-6)
+
+    child_gltf = {
+        "scenes": [{"nodes": [0]}],
+        "nodes": [
+            {"translation": [1.0, 2.0, 3.0], "children": [1]},
+            {"rotation": q90y, "scale": [2.0, 2.0, 2.0]},
+            {"matrix": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 4, 5, 6, 1]},
+        ],
+    }
+    world = glb_io.compute_world_matrices(child_gltf)
+    assert np.allclose(world[0][:3, 3], [1.0, 2.0, 3.0])
+    assert np.allclose(world[1][:3, 3], [1.0, 2.0, 3.0])
+    assert np.allclose(world[1][:3, :3] @ np.array([1.0, 0.0, 0.0]), [0.0, 0.0, -2.0], atol=1e-6)
+    assert np.allclose(world[2][:3, 3], [4.0, 5.0, 6.0])
+
+
+def test_core_glb_io_negative_det_winding_and_caller_contracts(tmp_path):
+    from core.avatar_pipeline import evaluate_export_package
+    from core.print_stl import load_glb_meshes
+    from core.rig import load_glb_primitives
+    from mcp.server import _glb_is_rigged
+
+    verts = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=np.float32)
+    uvs = np.zeros((3, 2), dtype=np.float32)
+    tris = np.array([[0, 1, 2]], dtype=np.uint16)
+    raw = _make_strided_glb_bytes(verts, uvs, tris, node_name="Mirrored")
+    gltf, binbuf = glb_io.parse_glb_bytes(raw)
+    gltf["nodes"][0]["scale"] = [-1.0, 1.0, 1.0]
+    mirrored_path = tmp_path / "mirrored.glb"
+    mirrored_path.write_bytes(glb_io.pack_glb(gltf, binbuf))
+
+    prims = load_glb_primitives(mirrored_path)
+    meshes = load_glb_meshes(mirrored_path)
+    assert len(prims) == 1 and len(meshes) == 1
+    assert np.array_equal(prims[0]["triangles"], np.array([[0, 2, 1]], dtype=np.uint32))
+    assert np.array_equal(meshes[0][2], np.array([[0, 2, 1]], dtype=np.int64))
+    assert np.allclose(prims[0]["positions"], meshes[0][1])
+
+    # Invalid GLB error contracts per caller
+    bad_path = tmp_path / "bad.glb"
+    bad_path.write_bytes(b"NOT_A_GLB_FILE_AT_ALL")
+    with pytest.raises(GeometryError):
+        load_glb_primitives(bad_path)
+    with pytest.raises(GeometryError):
+        load_glb_meshes(bad_path)
+
+    ev = evaluate_export_package(bad_path)
+    assert ev["passed"] is False and ev["blocked"] is True
+    assert ev["blocking_errors"] and ev["stats"] == {}
+
+    assert _glb_is_rigged(bad_path) is False
+    assert _glb_is_rigged(mirrored_path) is False
+
+    gltf_rigged = dict(gltf)
+    gltf_rigged["asset"] = {"version": "2.0", "extras": {"rigged": True}}
+    rigged_path = tmp_path / "rigged.glb"
+    rigged_path.write_bytes(glb_io.pack_glb(gltf_rigged, binbuf))
+    assert _glb_is_rigged(rigged_path) is True
+
+
+def test_read_glb_json_header_only_and_stdlib_lightweight(tmp_path):
+    # Verify read_glb_json does not read the BIN chunk (even if BIN is huge/truncated after JSON).
+    gltf = {"asset": {"version": "2.0", "extras": {"rigged": False}}}
+    prefix = glb_io._pack_glb_prefix(gltf, 1024 * 1024)
+    # Write only the header + JSON chunk + BIN header without the 1 MiB BIN payload.
+    header_only = tmp_path / "header_only.glb"
+    header_only.write_bytes(prefix)
+    assert glb_io.read_glb_json(header_only) == gltf
+
+    # Verify core/glb_io.py has no top-level numpy import (only inside array helpers / TYPE_CHECKING).
+    glb_io_src = (APP_ROOT / "core" / "glb_io.py").read_text(encoding="utf-8")
+    tree = ast.parse(glb_io_src)
+    for node in tree.body:
+        if isinstance(node, ast.Import):
+            assert all(alias.name != "numpy" for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            assert node.module != "numpy"
+
+    # Verify stdlib-only helpers execute even when numpy is unavailable.
+    code = (
+        "import importlib.util, sys, types; "
+        "from pathlib import Path; "
+        "sys.modules['numpy'] = None; "
+        "pkg = types.ModuleType('core'); "
+        f"pkg.__path__ = [{str(APP_ROOT / 'core')!r}]; "
+        "sys.modules['core'] = pkg; "
+        "from core.glb_io import read_glb_json, parse_glb_bytes, parse_glb, pack_glb; "
+        "raw = pack_glb({'asset': {'version': '2.0'}}, b'\\x01\\x02\\x03'); "
+        "g, b = parse_glb_bytes(raw); "
+        "assert g['asset']['version'] == '2.0' and b == b'\\x01\\x02\\x03\\x00'; "
+        f"assert read_glb_json(Path({str(header_only)!r}))['asset']['version'] == '2.0'"
+    )
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=str(tmp_path),
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_export_unity_fbx_standalone_import_without_package_context(tmp_path):
+    gltf = {"asset": {"version": "2.0", "generator": "AnthroForge core.geometry"}}
+    glb_path = tmp_path / "sample.glb"
+    glb_path.write_bytes(glb_io.pack_glb(gltf, b"\x00\x00\x00\x00"))
+    bad_path = tmp_path / "missing.glb"
+    corrupt_path = tmp_path / "corrupt.glb"
+    corrupt_path.write_bytes(b"NOT_GLB")
+
+    script_dir = APP_ROOT / "tools" / "blender"
+    code = (
+        "import sys; "
+        f"sys.path.insert(0, {str(script_dir)!r}); "
+        "import export_unity_fbx as mod; "
+        "from pathlib import Path; "
+        f"res = mod.read_glb_json(Path({str(glb_path)!r})); "
+        "assert res is not None and res['asset']['version'] == '2.0'; "
+        f"assert mod.read_glb_json(Path({str(bad_path)!r})) is None; "
+        f"assert mod.read_glb_json(Path({str(corrupt_path)!r})) is None"
+    )
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=str(tmp_path),
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_no_inline_glb_parsers_or_writers_outside_core_glb_io(tmp_path):
+    scan_roots = (APP_ROOT / "core", APP_ROOT / "mcp", APP_ROOT / "tools")
+    hits = _find_inline_glb_parsers(
+        scan_roots,
+        allowed_files={APP_ROOT / "core" / "glb_io.py"},
+    )
+    assert not hits, (
+        "Inline GLB magic/chunk constants found outside core/glb_io.py: "
+        + ", ".join(f"{p.relative_to(APP_ROOT)}:{ln} ({val!r})" for p, ln, val in hits)
+    )
+
+    # Negative check: guard must reject any newly added inline parser or writer.
+    offender = tmp_path / "inline_glb.py"
+    offender.write_text(
+        'import struct\n'
+        'def parse(raw):\n'
+        '    return raw[:4] == b"glTF" and b"BIN\\x00" in raw\n',
+        encoding="utf-8",
+    )
+    bad_hits = _find_inline_glb_parsers([tmp_path])
+    assert len(bad_hits) == 2
+

@@ -18,6 +18,23 @@
         "disp_max_m": 0.139301,
         "disp_at_+25_m": 0.034825
       }
+    },
+    "base-head-v6": {
+      "layer": "bone",
+      "unit_scale": 100.0,
+      "arrays": {
+        "pack": "anthroforge-app/library/instances/head.ear.spread__base-head-v6.npz",
+        "meshes": [
+          "Ear_L",
+          "Ear_R"
+        ]
+      },
+      "qa": {
+        "flips_at_+100": 0,
+        "flips_at_-100": 0,
+        "disp_max_m": 0.171583,
+        "disp_at_+25_m": 0.042896
+      }
     }
   },
   "label": "Ear spread",

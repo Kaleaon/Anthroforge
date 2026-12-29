@@ -21,7 +21,6 @@ const AFRecord = require(path.join(ROOT, 'telegram-miniapp', 'record.js'));
 const AFSculpt = require(path.join(ROOT, 'telegram-miniapp', 'sculpt.js'));
 const AFPBRStudio = require(path.join(ROOT, 'telegram-miniapp', 'pbr_studio.js'));
 const AFAvatarPipeline = require(path.join(ROOT, 'telegram-miniapp', 'avatar_pipeline.js'));
-const AFStudioPBR = require(path.join(ROOT, 'telegram-miniapp', 'pbr-studio.js'));
 
 const record = {
   format: 'anthroforge.character',
@@ -39,7 +38,7 @@ const record = {
 
 // 1. JS encode -> JS decode is lossless.
 const comp = zlib.deflateSync(AFShareCode.canonicalBytes(record), { level: 9 });
-const code = AFShareCode.encodeShareCodeWith(record, comp);
+const code = AFShareCode.frameFromCompressed(comp);
 assert.ok(code.startsWith('AF1-'));
 const back = await AFShareCode.decodeShareCode(code);
 assert.deepEqual(back, record);
@@ -51,6 +50,7 @@ assert.deepEqual(await AFShareCode.decodeShareCode(code2), record);
 // 3. Python-generated preset codes decode in JS (cross-language proof:
 //    these codes were produced by the Python build script in INDEX.json).
 assert.equal(AFPresets.presets.length, 15);
+assert.ok(AFPresets.presets.some((p) => p.id === 'chr_preset_brand'), 'Brand preset must be synced in presets.js');
 for (const preset of AFPresets.presets) {
   const decoded = await AFShareCode.decodeShareCode(preset.share_code);
   assert.equal(decoded.format, 'anthroforge.character');
@@ -441,21 +441,124 @@ function createMiniAppHarness() {
 
   const elements = new Map();
   const domListeners = [];
-  const makeEl = (id = '') => ({
-    id, value: '', textContent: '', innerHTML: '', checked: true, style: {}, dataset: {},
-    classList: { add() {}, remove() {}, toggle() {} },
-    addEventListener() {}, appendChild() {}, setAttribute() {}, getAttribute() { return ''; },
-    querySelectorAll() { return []; },
-    select() {}, remove() {}, click() {},
-  });
+  const makeEl = (id = '') => {
+    const classes = new Set();
+    const listeners = {};
+    return {
+      id, value: '', textContent: '', innerHTML: '', title: '', checked: true, style: {}, dataset: {},
+      _listeners: listeners,
+      _classes: classes,
+      classList: {
+        add(c) { classes.add(c); },
+        remove(c) { classes.delete(c); },
+        toggle(c, force) {
+          if (force === undefined) {
+            if (classes.has(c)) classes.delete(c);
+            else classes.add(c);
+          } else if (force) {
+            classes.add(c);
+          } else {
+            classes.delete(c);
+          }
+        },
+        contains(c) { return classes.has(c); },
+      },
+      addEventListener(type, fn) {
+        if (!listeners[type]) listeners[type] = [];
+        listeners[type].push(fn);
+      },
+      dispatch(type, event = {}) {
+        const fns = listeners[type] || [];
+        const ev = { target: this, currentTarget: this, ...event };
+        for (const fn of fns) fn(ev);
+      },
+      appendChild() {}, setAttribute() {}, getAttribute() { return ''; },
+      querySelectorAll() { return []; },
+      select() {}, remove() {}, click() { this.dispatch('click'); },
+    };
+  };
   const getEl = (id) => {
     if (!elements.has(id)) elements.set(id, makeEl(id));
     return elements.get(id);
   };
   getEl('af-char-name').value = 'Harness Fox';
 
+  const createMockStudioLoader = () => {
+    let hostCtx = null;
+
+    const buildAvatar = () => {
+      if (!hostCtx) return;
+      hostCtx.getAvatarMeshes().forEach((m) => m.dispose());
+      hostCtx.setAvatarMeshes([]);
+      if (typeof hostCtx.onBeginHeadRebuild === 'function') {
+        hostCtx.onBeginHeadRebuild();
+      }
+      hostCtx.BONE_HIERARCHY.forEach((def) => {
+        const n = hostCtx.rigNodes[def.name];
+        if (!n) return;
+        n.rotation.set(0, 0, 0);
+        n.rotationQuaternion = null;
+        n.scaling.set(1, 1, 1);
+      });
+      hostCtx.rigNodes['Root'].scaling.setAll(hostCtx.state.morphs.height);
+
+      const steps = hostCtx.state.highSubD ? 36 : 24;
+      const rings = [];
+      for (let r = 0; r < 10; r++) {
+        const t = r / 9;
+        const rx = 0.088 - t * 0.042;
+        const ry = 0.082 - t * 0.038;
+        const cz = -0.02 + t * 0.24 * (hostCtx.state.morphs.muzzle || 1.0);
+        const cy = 0.04 - t * 0.015;
+        const ring = [];
+        for (let s = 0; s < steps; s++) {
+          const theta = (s / steps) * Math.PI * 2;
+          ring.push(new Vector3(Math.cos(theta) * rx, cy + Math.sin(theta) * ry, cz));
+        }
+        rings.push(ring);
+      }
+      const headMesh = AFSculpt.createWeldedLoftMesh(
+        BABYLON,
+        hostCtx.scene,
+        'headSnoutLoft',
+        rings,
+        hostCtx.state.colors,
+        { smoothPasses: hostCtx.state.highSubD ? 2 : 0 },
+      );
+      hostCtx.attachPartMesh(headMesh, 'Head', hostCtx.materials.organicSkin, 'head');
+
+      const pelvisMesh = makeDummyPrim('pelvisLoft', 16);
+      hostCtx.attachPartMesh(pelvisMesh, 'Pelvis', hostCtx.materials.organicSkin, 'torso');
+
+      hostCtx.refreshSkeletonBindPose();
+      if (typeof hostCtx.onFinalizeHeadGeometry === 'function') {
+        hostCtx.onFinalizeHeadGeometry();
+      }
+      hostCtx.updateMaterialsFromState();
+      hostCtx.updatePolyCounter();
+    };
+
+    return {
+      init(ctx) {
+        hostCtx = ctx;
+        buildAvatar();
+      },
+      buildAvatar,
+      applyLiveColors() {},
+      applyLiveSliders() {},
+      handleEquipPart(partId, targetSlotKey, origEquipFn) {
+        if (typeof origEquipFn === 'function') origEquipFn(partId, targetSlotKey);
+      },
+      decoratePartCardsDom() {},
+      applySpeciesAccessories() {},
+      syncCanonicalControlsFromState() {},
+      syncAdultGateUI() {},
+    };
+  };
+
   const context = {
-    BABYLON, AFShareCode, AFVocabulary, AFPresets, AFRecord, AFSculpt, AFPBRStudio, AFAvatarPipeline, AFStudioPBR,
+    BABYLON, AFShareCode, AFVocabulary, AFPresets, AFRecord, AFSculpt, AFPBRStudio, AFAvatarPipeline,
+    AFStudioLoader: createMockStudioLoader(),
     console, Math, Date, Number, String, Boolean, Object, Array, Set, Map,
     Float32Array, Uint8Array, Uint16Array, Uint32Array, Int8Array, Int32Array, DataView, ArrayBuffer,
     TextEncoder, TextDecoder, Blob, Response, CompressionStream, DecompressionStream,
@@ -479,9 +582,11 @@ function createMiniAppHarness() {
   context.window.addEventListener = (ev, fn) => { if (ev === 'DOMContentLoaded') domListeners.push(fn); };
 
   const html = readFileSync(path.join(ROOT, 'telegram-miniapp', 'index.html'), 'utf8');
+  const studioEngineCode = readFileSync(path.join(ROOT, 'telegram-miniapp', 'studio-engine.js'), 'utf8');
   const scriptBlocks = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
   assert.equal(scriptBlocks.length, 2);
   vm.createContext(context);
+  vm.runInContext(studioEngineCode, context);
   for (const codeBlock of scriptBlocks) vm.runInContext(codeBlock, context);
   for (const fn of domListeners) fn();
   return context;
@@ -843,14 +948,14 @@ assert.equal(okImport.name, 'Kael the Sculpted Wolf');
 assert.match(els['af-import-status'].textContent, /^✅ Imported Kael the Sculpted Wolf/);
 assert.deepEqual(toasts, ['✅ Imported Kael the Sculpted Wolf']);
 
-// 15. Both web apps reference the 4 shared scripts and v2 has zero inline duplicates.
+// 15. Both web apps reference the 6 shared scripts and have zero inline duplicates.
 const REPO_ROOT = path.resolve(ROOT, '..');
 const v2HtmlPath = path.join(REPO_ROOT, 'anthroforge-v2', 'anthroforge_3d_pro_v2.html');
 const miniHtmlPath = path.join(ROOT, 'telegram-miniapp', 'index.html');
 const v2Html = readFileSync(v2HtmlPath, 'utf8');
 const miniHtml = readFileSync(miniHtmlPath, 'utf8');
 
-for (const scriptName of ['sharecode.js', 'vocabulary.js', 'presets.js', 'record.js']) {
+for (const scriptName of ['sharecode.js', 'vocabulary.js', 'presets.js', 'record.js', 'sculpt.js', 'studio-engine.js']) {
   const canonicalPath = path.join(ROOT, 'telegram-miniapp', scriptName);
   assert.match(
     v2Html,
@@ -867,11 +972,177 @@ for (const scriptName of ['sharecode.js', 'vocabulary.js', 'presets.js', 'record
     `Mini App HTML must load shared ${scriptName}`
   );
 }
-for (const forbidden of ['AF_VOCABULARY', 'function decodeShareCode', 'AF_PRESETS', 'buildAfcharRecord', 'applyAfcharRecord']) {
+for (const forbidden of [
+  'AF_VOCABULARY',
+  'function decodeShareCode',
+  'AF_PRESETS',
+  'buildAfcharRecord',
+  'applyAfcharRecord',
+  'BASE_BODY_PROFILES',
+  'function initBabylon(',
+  'function rebuildAvatarGeometry(',
+  'function createOrganicLoftMesh(',
+]) {
   assert.ok(!v2Html.includes(forbidden), `v2 HTML must not contain inline ${forbidden}`);
 }
+for (const forbidden of [
+  'BASE_BODY_PROFILES',
+  'function initBabylon(',
+  'function rebuildAvatarGeometry(',
+  'function createOrganicLoftMesh(',
+]) {
+  assert.ok(!miniHtml.includes(forbidden), `Mini App HTML must not contain inline ${forbidden}`);
+}
 
-// 16. Web slots carry under identity.equipped while canonical parts stay in parts[].
+// 16. Lossless round-trip (6 colors, manualBoneOffsets, fur, head_sliders, export_scale),
+//     zero state leak on full import, per-layer remix, diff warnings, and .afchar.json loader.
+const fullStateA = {
+  activeSpecies: 'dragon',
+  baseBody: 'bara',
+  characterName: 'Ember',
+  equipped: { head: 'head_dragon', ears: 'ears_dragon', wings: 'wings_dragon', tail: 'tail_dragon', pelvis: 'pelvis_smooth' },
+  colors: { primary: '#aa2211', secondary: '#ffdd99', accent: '#33ccff', glow: '#ff6600', claws: '#111111', finish: 'glossy' },
+  morphs: { height: 1.22, torso: 1.30, shoulders: 1.25, muzzle: 1.15, ears: 0.90, limbs: 1.10, tail: 1.40, wings: 1.50 },
+  bodyslide: { samson: 75, samuel: 30, samael: 10, glutes: 50, traps: 60, meaner: 45 },
+  sos: { length: 1.20, girth: 1.15, knot: 60, lift: 15, curve: 20, scrot: 1.10 },
+  drivers: { jawOpen: 35, earPerk: 80, wingSpread: 95, tailCurl: 65 },
+  headShape: { width: 1.12, height: 0.94, muzzleWidth: 1.20, muzzleHeight: 1.04, jawWidth: 1.18, cheek: 0.95, brow: 1.25 },
+  headSculpt: {},
+  manualBoneOffsets: {
+    Chest: { rx: 12, ry: -8, rz: 4 },
+    Head: { rx: -5, ry: 15, rz: 0 },
+    Neck: { rx: 0, ry: 0, rz: 0 },
+  },
+  coreSliders: {},
+};
+const cleanDefaults = {
+  activeSpecies: 'fennec',
+  baseBody: 'max',
+  equipped: { head: 'head_fennec', ears: 'ears_fennec', wings: 'none', tail: 'tail_fennec', pelvis: 'pelvis_smooth' },
+  colors: { primary: '#e09f5a', secondary: '#fff3e0', accent: '#22d3ee', glow: '#38bdf8', claws: '#1e293b', finish: 'matte' },
+  morphs: { height: 1.0, torso: 1.0, shoulders: 1.0, muzzle: 1.0, ears: 1.0, limbs: 1.0, tail: 1.0, wings: 1.0 },
+  bodyslide: { samson: 0, samuel: 0, samael: 0, glutes: 0, traps: 0, meaner: 0 },
+  sos: { length: 1.0, girth: 1.0, knot: 0, lift: 0, curve: 0, scrot: 1.0 },
+  drivers: { jawOpen: 0, earPerk: 50, wingSpread: 0, tailCurl: 0 },
+};
+const remixHelper = AFRecord.createRecordHelper({
+  state: fullStateA,
+  defaults: cleanDefaults,
+  source: 'web',
+  speciesPresets: { ...SPECIES_PRESETS, dragon: { label: 'Solar Dragon Preset' } },
+  partCatalog: [
+    { id: 'head_fennec' }, { id: 'head_dragon' }, { id: 'ears_fennec' },
+    { id: 'ears_dragon' }, { id: 'wings_dragon' }, { id: 'tail_dragon' },
+    { id: 'tail_fennec' }, { id: 'pelvis_smooth' },
+  ],
+  getName: () => fullStateA.characterName,
+  setName: (n) => { fullStateA.characterName = n; },
+  exposeGlobal: false,
+});
+
+const dragonRecord = remixHelper.buildRecord();
+assert.deepEqual(dragonRecord.materials.colors, fullStateA.colors);
+assert.deepEqual(dragonRecord.identity.pose, {
+  Chest: { rx: 12, ry: -8, rz: 4 },
+  Head: { rx: -5, ry: 15, rz: 0 },
+});
+const dragonCode = await remixHelper.buildShareCode();
+assert.ok(dragonCode.startsWith('AF1-') && dragonCode.length < 4096);
+
+// Cross-language proof: v2 share code decodes identically in Python core.sharecode.decode.
+const pyDragonOut = execFileSync(
+  pyBin,
+  [
+    '-c',
+    'import json, sys; from core.sharecode import decode; ch = decode(sys.argv[1]); print(json.dumps(ch.to_dict(include_provenance=False)))',
+    dragonCode,
+  ],
+  { cwd: ROOT, encoding: 'utf8' },
+);
+const pyDragon = JSON.parse(pyDragonOut.trim());
+assert.equal(pyDragon.name, 'Ember');
+assert.deepEqual(pyDragon.materials.colors, fullStateA.colors);
+assert.deepEqual(pyDragon.identity.pose, {
+  Chest: { rx: 12, ry: -8, rz: 4 },
+  Head: { rx: -5, ry: 15, rz: 0 },
+});
+
+// Full import of Sen after editing Dragon must leave ZERO leaked state.
+const senPreset = AFPresets.presets.find((p) => p.id === 'chr_preset_sen');
+assert.ok(senPreset, 'Sen preset must exist');
+const senRec = await AFShareCode.decodeShareCode(senPreset.share_code);
+remixHelper.applyRecord(senRec);
+assert.equal(fullStateA.characterName, 'Sen');
+assert.equal(fullStateA.baseBody, 'max');
+assert.equal(fullStateA.equipped.wings, 'none');
+assert.deepEqual(fullStateA.colors, cleanDefaults.colors);
+assert.deepEqual(fullStateA.manualBoneOffsets.Chest, { rx: 0, ry: 0, rz: 0 });
+assert.deepEqual(fullStateA.manualBoneOffsets.Head, { rx: 0, ry: 0, rz: 0 });
+assert.equal(fullStateA.morphs.wings, 1.0);
+assert.equal(fullStateA.sos.knot, 0);
+assert.equal(fullStateA.drivers.jawOpen, 0);
+
+// Round-tripping Sen preserves fur, head_sliders, export_scale, and name.
+const senRoundTrip = remixHelper.buildRecord();
+assert.equal(senRoundTrip.name, 'Sen');
+assert.deepEqual(senRoundTrip.fur, { profile: 'species.bear.coat' });
+assert.equal(senRoundTrip.species_preset.export_scale, 1.74);
+assert.deepEqual(senRoundTrip.species_preset.head_sliders, senRec.species_preset.head_sliders);
+
+// Per-layer remix: importing ONLY pose + colors from Dragon onto Sen leaves Sen's body/head/species/parts intact!
+const diffBeforeRemix = remixHelper.computeImportDiff(dragonRecord, ['pose', 'colors']);
+assert.equal(diffBeforeRemix.layers.pose.changed, true);
+assert.equal(diffBeforeRemix.layers.colors.changed, true);
+remixHelper.applyRecord(dragonRecord, { layers: ['pose', 'colors'] });
+assert.equal(fullStateA.characterName, 'Sen'); // name untouched on partial remix
+assert.equal(fullStateA.baseBody, 'max'); // body untouched
+assert.equal(fullStateA.equipped.wings, 'none'); // parts untouched
+assert.deepEqual(fullStateA.colors, dragonRecord.materials.colors); // colors updated
+assert.deepEqual(fullStateA.manualBoneOffsets.Chest, { rx: 12, ry: -8, rz: 4 }); // pose updated
+assert.equal(fullStateA.drivers.jawOpen, 35); // pose drivers updated
+assert.equal(remixHelper.buildRecord().species_preset.export_scale, 1.74); // species untouched
+
+// Legacy nested identity.pose.manualBoneOffsets records also import cleanly.
+const legacyNestedPoseRec = {
+  ...dragonRecord,
+  identity: { ...dragonRecord.identity, pose: { manualBoneOffsets: { Chest: { rx: 7, ry: 3, rz: -2 } } } },
+};
+remixHelper.applyRecord(legacyNestedPoseRec, { layers: ['pose'] });
+assert.deepEqual(fullStateA.manualBoneOffsets.Chest, { rx: 7, ry: 3, rz: -2 });
+
+// Explicit warnings for unknown sliders and missing parts.
+const warnRecord = {
+  ...dragonRecord,
+  parts: [{ slot: 'head', part: 'head_missing_xyz' }],
+  identity: { ...dragonRecord.identity, unmapped_sliders: { 'bodyslide.unknown_foo': 42 } },
+};
+const warnList = remixHelper.inspectImportWarnings(warnRecord);
+assert.ok(warnList.some((w) => w.includes('bodyslide.unknown_foo')), 'must warn on unknown slider');
+assert.ok(warnList.some((w) => w.includes('head_missing_xyz')), 'must warn on missing part');
+
+// .afchar.json file loader works cleanly.
+const loadedFromFile = await remixHelper.importJsonFile({
+  name: 'ember.afchar.json',
+  text: async () => JSON.stringify(dragonRecord),
+});
+assert.equal(loadedFromFile.record.name, 'Ember');
+assert.equal(fullStateA.characterName, 'Ember');
+assert.equal(fullStateA.baseBody, 'bara');
+
+// Both studio HTML files expose JSON loader, layer checkboxes, diff preview, and v2 Copy AF1-.
+for (const html of [v2Html, miniHtml]) {
+  for (const id of [
+    'btn-import-json', 'file-import-json', 'af-import-file',
+    'af-layer-species', 'af-layer-body', 'af-layer-head',
+    'af-layer-pose', 'af-layer-parts', 'af-layer-colors',
+    'af-import-diff', 'af-import-warnings',
+  ]) {
+    assert.ok(html.includes(`id="${id}"`), `studio HTML must include #${id}`);
+  }
+}
+assert.ok(v2Html.includes('id="btn-copy-sharecode"'), 'v2 HTML must include Copy AF1- button');
+
+// 16b. Web slots carry under identity.equipped while canonical parts stay in parts[].
 assert.deepEqual(canonical.parts, []);
 assert.deepEqual(canonical.identity.equipped, { head: 'head_fennec' });
 assert.deepEqual(miniExport.parts, []);
@@ -929,6 +1200,7 @@ mockImportedMesh.getBoundingInfo = () => ({
   },
 });
 app.BABYLON.SceneLoader = {
+  IsPluginForExtensionAvailable: (ext) => ext === '.glb',
   ImportMeshAsync: async () => ({ meshes: [mockImportedMesh] }),
 };
 __AF.importExternalGlbFile({ name: 'study_preview.glb' });
@@ -1250,5 +1522,80 @@ for (const [label, htmlText] of [['Desktop v2', v2Html], ['Mini App', miniHtml]]
   assert.ok(Math.abs(unpackedExtreme[4] - 0.01234) <= 5e-5);
   assert.ok(Math.abs(unpackedExtreme[5] - (-0.00567)) <= 5e-5);
 }
+
+// 18. Vocabulary slider_bounds & safe-band checks + negative/200% AFRecord round-trip.
+assert.equal(typeof AFVocabulary.getSliderBounds, 'function');
+assert.equal(typeof AFVocabulary.isOutsideSafeBounds, 'function');
+assert.deepEqual(AFVocabulary.getSliderBounds('bodyslide.samuel'), {
+  min: -100, max: 200, safe_min: 0, safe_max: 200,
+  canonical_min: 0, canonical_max: 2, canonical_safe_min: 0, canonical_safe_max: 2,
+});
+assert.equal(AFVocabulary.isOutsideSafeBounds('bodyslide.samuel', -10), true);
+assert.equal(AFVocabulary.isOutsideSafeBounds('bodyslide.samuel', 0), false);
+assert.equal(AFVocabulary.isOutsideSafeBounds('bodyslide.samuel', 200), false);
+assert.equal(AFVocabulary.isOutsideSafeBounds('bodyslide.meaner', -31), true);
+assert.equal(AFVocabulary.isOutsideSafeBounds('bodyslide.meaner', -30), false);
+assert.equal(AFVocabulary.isOutsideSafeBounds('bodyslide.samael', -100), false);
+
+const senJson = JSON.parse(readFileSync(path.join(ROOT, 'library', 'presets', 'sen.afchar.json'), 'utf8'));
+const negState = makeMockState();
+const negHelper = AFRecord.createRecordHelper({ state: negState, source: 'web', speciesPresets: SPECIES_PRESETS });
+negHelper.applyRecord(senJson);
+assert.equal(negState.bodyslide.samael, -100);
+assert.ok(Math.abs(negState.bodyslide.meaner - (-20 / 1.5)) < 1e-9);
+negState.bodyslide.samuel = 200;
+const negExport = negHelper.buildRecord();
+assert.equal(negExport.sliders['body.himbo.lean'], -1);
+assert.ok(Math.abs(negExport.sliders['head.brow.projection'] - (-20)) < 1e-9);
+assert.equal(negExport.sliders['body.belly.protrusion'], 2);
+
+// 19. Both web studios expose text-selectable inputs, unclamped BodySlide ranges,
+//     paired number inputs, scoped resets, and fold-risk badges.
+for (const [label, htmlText] of [['v2', v2Html], ['miniapp', miniHtml]]) {
+  assert.match(htmlText, /user-select:\s*text/, `${label} must allow text selection on inputs`);
+  assert.match(htmlText, /id="rng-bsd-samuel"[^>]*min="-100"[^>]*max="200"/, `${label} samuel must span -100..200`);
+  assert.match(htmlText, /id="rng-bsd-samael"[^>]*min="-100"[^>]*max="100"/, `${label} samael must span -100..100`);
+  assert.match(htmlText, /id="rng-bsd-meaner"[^>]*min="-33\.34"[^>]*max="100"[^>]*step="0\.01"/, `${label} meaner must span -33.34..100 step 0.01`);
+  assert.match(htmlText, /id="num-bsd-samuel"[^>]*type="number"/, `${label} must pair samuel with number input`);
+  assert.match(htmlText, /id="num-morph-height"[^>]*type="number"/, `${label} must pair morph height with number input`);
+  assert.match(htmlText, /id="num-sos-length"[^>]*type="number"/, `${label} must pair sos length with number input`);
+  assert.match(htmlText, /id="warn-bsd-samuel"/, `${label} must render samuel fold-risk badge`);
+  assert.match(htmlText, /id="warn-bsd-meaner"/, `${label} must render meaner fold-risk badge`);
+  assert.match(htmlText, /id="btn-reset-bodyslide"/, `${label} must include scoped BodySlide reset button`);
+  assert.match(htmlText, /id="btn-reset-sos"/, `${label} must include scoped SoS reset button`);
+  assert.match(htmlText, /id="reset-bsd-samuel"/, `${label} must include per-slider reset buttons`);
+}
+
+// 20. Mini App harness: scoped resets do not clobber sibling cards, number inputs clamp on blur
+//     while ignoring transient empty/NaN text, and fold-risk badges toggle outside safe bounds.
+__AF.applySpeciesPreset('wolf');
+__AF.state.morphs.height = 1.22;
+__AF.state.bodyslide.samuel = 175;
+__AF.state.sos.length = 1.6;
+app.document.getElementById('btn-reset-morphs').click();
+assert.equal(__AF.state.morphs.height, 1.05, '#btn-reset-morphs must reset to active species preset');
+assert.equal(__AF.state.bodyslide.samuel, 175, '#btn-reset-morphs must not clobber bodyslide');
+assert.equal(__AF.state.sos.length, 1.6, '#btn-reset-morphs must not clobber sos');
+
+app.document.getElementById('btn-reset-bodyslide').click();
+assert.equal(__AF.state.bodyslide.samuel, 0);
+assert.equal(__AF.state.sos.length, 1.6, '#btn-reset-bodyslide must not clobber sos');
+
+app.document.getElementById('btn-reset-sos').click();
+assert.equal(__AF.state.sos.length, 1.0);
+
+const numSamuel = app.document.getElementById('num-bsd-samuel');
+const warnSamuel = app.document.getElementById('warn-bsd-samuel');
+numSamuel.value = '';
+numSamuel.dispatch('input');
+assert.equal(__AF.state.bodyslide.samuel, 0, 'empty transient text must be ignored');
+numSamuel.value = '-25';
+numSamuel.dispatch('input');
+assert.equal(__AF.state.bodyslide.samuel, -25);
+assert.equal(warnSamuel.classList.contains('hidden'), false, 'negative samuel must show fold-risk badge');
+numSamuel.value = '250';
+numSamuel.dispatch('blur');
+assert.equal(__AF.state.bodyslide.samuel, 200, 'out-of-range value must clamp on blur');
+assert.equal(warnSamuel.classList.contains('hidden'), true, 'samuel=200 sits inside safe band [0, 200]');
 
 console.log('test_sharecode_js: all checks passed');

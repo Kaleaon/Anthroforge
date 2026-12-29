@@ -71,9 +71,9 @@ def _measure_body_girths(base, pos: np.ndarray) -> dict[str, float]:
 
 def test_composition_field_order_matches_coupling_record(tmp_path, library):
     """Requirement 1: build_character executes muscle_tissue.composition.json
-    field_order ['base', 'muscle_field', 'tissue_field', 'gravity_drape']."""
+    field_order ['bone_cage', 'base', 'muscle_field', 'tissue_field', 'gravity_drape']."""
     comp = library.couplings.find_kind("composition_order")
-    expected_order = ["base", "muscle_field", "tissue_field", "gravity_drape"]
+    expected_order = ["bone_cage", "base", "muscle_field", "tissue_field", "gravity_drape"]
     assert comp is not None
     assert comp.params["field_order"] == expected_order
 

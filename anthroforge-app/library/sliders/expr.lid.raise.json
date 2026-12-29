@@ -1,0 +1,54 @@
+{
+  "id": "expr.lid.raise",
+  "label": "Lid Raise (AU5)",
+  "group": "expr/lids-cheeks",
+  "kind": "delta",
+  "layer": "muscle",
+  "channel": "lids",
+  "semantics": "AU5 levator palpebrae: upper lid retracts for wide-eyed stare.",
+  "region": {
+    "landmarks": [
+      "eye_socket_upper_l",
+      "eye_socket_upper_r"
+    ],
+    "mask_rule": "procedural spatial/geodesic mask from neutral_base_head_v5.groups.json"
+  },
+  "range": {
+    "min": 0.0,
+    "max": 100.0,
+    "default": 0.0,
+    "safe_min": 0.0,
+    "safe_max": 100.0,
+    "units": "engagement %",
+    "endpoint_anchor": "full engagement (+100%) on base-head-v5 (max disp 0.0091 m)"
+  },
+  "symmetry": "bilateral_x",
+  "provenance": {
+    "source": "anthroforge-v2/expression-system.md §2",
+    "licence": "build (procedural FACS authoring on base-head-v5)",
+    "method": "procedural delta (muscle layer)"
+  },
+  "instances": {
+    "base-head-v5": {
+      "layer": "muscle",
+      "unit_scale": 100.0,
+      "arrays": {
+        "pack": "anthroforge-app/library/instances/expr.lid.raise__base-head-v5.npz",
+        "meshes": [
+          "Muscles",
+          "TissueHead"
+        ]
+      },
+      "pose": {
+        "target": "eyelids",
+        "rot_x_deg": 14.0
+      },
+      "qa": {
+        "flips_at_+25": 0,
+        "flips_at_+50": 0,
+        "flips_at_+100": 0,
+        "disp_max_m": 0.009126
+      }
+    }
+  }
+}

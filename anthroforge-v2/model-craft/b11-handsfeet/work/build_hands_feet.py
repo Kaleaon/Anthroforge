@@ -494,14 +494,6 @@ def sleeve_stub(name, ring_specs):
     bpy.context.collection.objects.link(ob)
     return ob
 
-def _stl_export_selected(path):
-    try:
-        bpy.ops.wm.stl_export(filepath=path, export_selected_objects=True)
-    except AttributeError:
-        import addon_utils
-        addon_utils.enable("io_mesh_stl", default_set=False)
-        bpy.ops.export_mesh.stl(filepath=path, use_selection=True)
-
 def export_cuff_stl(src_ob, path, pred, fit_flags=None):
     """Export only the faces whose verts all satisfy pred(co) — the
     part's socket fit region — as a temp mesh STL. Faces touching a
@@ -527,7 +519,7 @@ def export_cuff_stl(src_ob, path, pred, fit_flags=None):
     bpy.ops.object.select_all(action="DESELECT")
     o2.select_set(True)
     bpy.context.view_layer.objects.active = o2
-    _stl_export_selected(path)
+    bpy.ops.wm.stl_export(filepath=path, export_selected_objects=True)
     bpy.data.objects.remove(o2, do_unlink=True)
     return len(nv)
 
@@ -605,7 +597,7 @@ def main():
         bpy.ops.object.select_all(action="DESELECT")
         ob.select_set(True)
         bpy.context.view_layer.objects.active = ob
-        _stl_export_selected(path)
+        bpy.ops.wm.stl_export(filepath=path, export_selected_objects=True)
     export_stl(hand_main, os.path.join(HERE, "hand_main.stl"))
     export_stl(wrist_stub, os.path.join(HERE, "wrist_stub.stl"))
     export_stl(foot_main, os.path.join(HERE, "foot_main.stl"))
