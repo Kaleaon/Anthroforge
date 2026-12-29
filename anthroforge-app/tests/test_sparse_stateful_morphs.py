@@ -173,7 +173,14 @@ def test_character_session_matches_build_character_across_core_presets(tmp_path)
         if rep.export_scale != 1.0:
             sess_pos *= rep.export_scale
         if sess.base.has_uvs and "body" in sess.base.face_group_names:
-            used_v = np.unique(sess.base.triangles[sess.base.face_group_mask("body")].ravel())
+            if rep.head_base_id:
+                from core.rig import trim_body_for_anthro_head
+
+                base_yup = export_positions(sess.base.positions).astype(np.float64, copy=True)
+                base_yup[:, 1] -= float(sess.base.positions[:, 2].min())
+                used_v, _, _ = trim_body_for_anthro_head(base_yup, sess.base.triangles, sess.base.body_end)
+            else:
+                used_v = np.unique(sess.base.triangles[sess.base.face_group_mask("body")].ravel())
             err = float(np.max(np.abs(sess_pos[used_v] - glb_pos[:len(used_v)])))
         else:
             err = float(np.max(np.abs(sess_pos - glb_pos[:len(sess_pos)])))
@@ -200,7 +207,14 @@ def test_character_session_matches_build_character_across_core_presets(tmp_path)
     if rep_sen.export_scale != 1.0:
         sen_sess_pos *= rep_sen.export_scale
     if sess.base.has_uvs and "body" in sess.base.face_group_names:
-        used_v = np.unique(sess.base.triangles[sess.base.face_group_mask("body")].ravel())
+        if rep_sen.head_base_id:
+            from core.rig import trim_body_for_anthro_head
+
+            base_yup = export_positions(sess.base.positions).astype(np.float64, copy=True)
+            base_yup[:, 1] -= float(sess.base.positions[:, 2].min())
+            used_v, _, _ = trim_body_for_anthro_head(base_yup, sess.base.triangles, sess.base.body_end)
+        else:
+            used_v = np.unique(sess.base.triangles[sess.base.face_group_mask("body")].ravel())
         err = float(np.max(np.abs(sen_sess_pos[used_v] - sen_glb_pos[:len(used_v)])))
     else:
         err = float(np.max(np.abs(sen_sess_pos - sen_glb_pos[:len(sen_sess_pos)])))
@@ -265,8 +279,13 @@ def test_sparse_200_sliders_45k_vertices_full_recompute_under_100ms():
 
 def test_glb_morph_targets_and_default_morphless_export(tmp_path):
     """Default write_glb/build_character stays morphless; include_morphs=True
-    emits standard bufferView float32 morph targets (no accessor.sparse),
+    emits glTF 2.0 float32 morph targets (using accessor.sparse when it saves bytes),
     zeros solver dust <= 1e-7 m, and passes validate_glb.py."""
+    import sys
+
+    sys.path.insert(0, str(WORKSPACE / "anthroforge-v2" / "qa-gauntlet"))
+    import validate_glb as vglb
+
     lib = Library.load()
     char = Character.from_dict({
         "format": "anthroforge.character",
@@ -292,13 +311,18 @@ def test_glb_morph_targets_and_default_morphless_export(tmp_path):
     assert rep.qa["parses"] is True
     assert rep.qa["status"]["morphs"] == "ok"
 
-    morph_gltf = _read_glb_json(morph_path)
+    morph_gltf, morph_bin = vglb.parse_glb(str(morph_path))
     prim = morph_gltf["meshes"][0]["primitives"][0]
     assert "targets" in prim and len(prim["targets"]) == 13
     assert len(morph_gltf["meshes"][0]["weights"]) == 13
     assert len(morph_gltf["meshes"][0]["extras"]["targetNames"]) == 13
-    for acc in morph_gltf["accessors"]:
-        assert "sparse" not in acc, "accessor.sparse must not be emitted"
+    sparse_targets = [
+        t["POSITION"] for t in prim["targets"] if "sparse" in morph_gltf["accessors"][t["POSITION"]]
+    ]
+    assert len(sparse_targets) >= 1, "Zero-heavy morph targets should emit glTF 2.0 accessor.sparse"
+    for t in prim["targets"]:
+        arr_t = vglb.read_accessor(morph_gltf, morph_bin, t["POSITION"])
+        assert np.isfinite(arr_t).all()
 
     # Solver dust <= 1e-7 m is zeroed before float32 cast in write_glb
     base = lib.bases.load("makehuman_hm08")
@@ -315,15 +339,11 @@ def test_glb_morph_targets_and_default_morphless_export(tmp_path):
     )
     qa = _run_qa(dust_path, tmp_path)
     assert qa["parses"] is True and qa["status"]["morphs"] == "ok"
-    data = dust_path.read_bytes()
-    jlen = struct.unpack_from("<I", data, 12)[0]
-    gltf = json.loads(data[20 : 20 + jlen].decode("utf-8"))
-    bin_off = 20 + jlen + 8
-    t_acc = gltf["accessors"][gltf["meshes"][0]["primitives"][0]["targets"][0]["POSITION"]]
-    bv = gltf["bufferViews"][t_acc["bufferView"]]
-    arr = np.frombuffer(
-        data, dtype="<f4", count=t_acc["count"] * 3, offset=bin_off + bv.get("byteOffset", 0)
-    ).reshape(-1, 3)
+    gltf, binbuf = vglb.parse_glb(str(dust_path))
+    t_acc_idx = gltf["meshes"][0]["primitives"][0]["targets"][0]["POSITION"]
+    t_acc = gltf["accessors"][t_acc_idx]
+    assert "sparse" in t_acc and t_acc["sparse"]["count"] == 1
+    arr = vglb.read_accessor(gltf, binbuf, t_acc_idx)
     np.testing.assert_array_equal(arr[0], np.zeros(3, dtype=np.float32))
     assert abs(float(arr[1, 0]) - 0.01) < 1e-6
 

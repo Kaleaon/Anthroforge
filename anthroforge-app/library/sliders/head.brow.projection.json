@@ -19,6 +19,24 @@
         "disp_max_m": 0.022788,
         "disp_at_+25_m": 0.003798
       }
+    },
+    "base-head-v6": {
+      "layer": "bone",
+      "unit_scale": 150.0,
+      "arrays": {
+        "pack": "anthroforge-app/library/instances/head.brow.projection__base-head-v6.npz",
+        "meshes": [
+          "Muscles",
+          "Skull",
+          "TissueHead"
+        ]
+      },
+      "qa": {
+        "flips_at_+150": 0,
+        "flips_at_-50": 0,
+        "disp_max_m": 0.023048,
+        "disp_at_+25_m": 0.003841
+      }
     }
   },
   "label": "Brow projection",

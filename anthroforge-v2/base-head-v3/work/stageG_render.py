@@ -3,8 +3,11 @@ from pathlib import Path
 from mathutils import Vector, Matrix
 
 _HERE = str(Path(__file__).resolve().parent)
-if _HERE not in sys.path:
-    sys.path.insert(0, _HERE)
+_V2 = str(Path(__file__).resolve().parents[2])
+for _p in (_HERE, _V2):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+from v2_common.blender_scene import append_from  # noqa: E402
 from v3_render_common import place  # noqa: E402
 OUT="/home/hatch/workspace/anthroforge-v2/base-head-v3"
 bpy.ops.wm.open_mainfile(filepath=OUT+"/neutral_base_head_v3.blend")
@@ -70,13 +73,6 @@ print("MAIN RENDERS DONE")
 
 # ---------- comparison: v1 / v2 / v3 front
 for ob in list(bpy.data.objects): bpy.data.objects.remove(ob, do_unlink=True)
-def append_from(path, names):
-    with bpy.data.libraries.load(path, link=False) as (src,dst):
-        dst.objects=[n for n in names if n in src.objects]
-    got=[]
-    for ob in dst.objects:
-        bpy.context.collection.objects.link(ob); got.append(ob)
-    return got
 v1=append_from("/home/hatch/workspace/anthroforge-v2/base-head/neutral_base_head.blend", ["Head"])
 v2=append_from("/home/hatch/workspace/anthroforge-v2/base-head-v2/neutral_base_head_v2.blend", ["TissueHead"])
 v3=append_from(OUT+"/neutral_base_head_v3.blend", ["TissueHead","Ear_L","Ear_R","Jaw"])

@@ -323,4 +323,228 @@ function makeState() {
   engine.dispose();
 }
 
+// 5. Shared Float32Array snapshots across 50 non-sculpt edits, undo isolation after
+//    in-place mutation, and deterministic -0 / non-finite normalization.
+{
+  const state = makeState();
+  const meshA = new Float32Array(3000);
+  const meshB = new Float32Array(1500);
+  meshA[0] = 0.0125;
+  meshA[300] = -0.025;
+  meshB[9] = 0.0075;
+  state.headSculpt = { 'head_fennec:head': meshA, 'head_fennec:ear': meshB };
+  state.headSculptTiers = {
+    high: { 'head_fennec:head': new Float32Array(meshA), 'head_fennec:ear': new Float32Array(meshB) },
+    base: { 'head_fennec:head': new Float32Array(900) },
+  };
+  state.headSculptTiers.base['head_fennec:head'][6] = 0.004;
+
+  const observedSnapshots = [];
+  const hist = AFHistory.createHistoryManager({
+    state,
+    storage: makeMockStorage(),
+    debounceMs: 99999,
+    buildRecord: () => null,
+    onAfterRestore: (snap) => { observedSnapshots.push(snap); },
+  });
+
+  const initialEntry = hist.seed('initial');
+  const initialHeadRef = initialEntry.data.headSculpt['head_fennec:head'];
+  const initialEarRef = initialEntry.data.headSculpt['head_fennec:ear'];
+  const initialHighRef = initialEntry.data.headSculptTiers.high['head_fennec:head'];
+  const initialBaseRef = initialEntry.data.headSculptTiers.base['head_fennec:head'];
+
+  assert.ok(initialHeadRef instanceof Float32Array, 'snapshot must store Float32Array, not boxed Array');
+  assert.notEqual(initialHeadRef, meshA, 'snapshot must not alias live state Float32Array');
+
+  // -0, NaN, and Infinity normalize to 0 and deduplicate against unchanged buffer.
+  meshA[1] = -0;
+  meshA[2] = Number.NaN;
+  meshA[3] = Number.POSITIVE_INFINITY;
+  meshA[4] = Number.NEGATIVE_INFINITY;
+  assert.equal(hist.commit('non_finite_noop'), false, '-0 and non-finite floats must normalize to 0 and deduplicate');
+  meshA[1] = 0;
+  meshA[2] = 0;
+  meshA[3] = 0;
+  meshA[4] = 0;
+
+  // Push 50 non-sculpt edits; every snapshot must share the same Float32Array references.
+  for (let i = 1; i <= 50; i++) {
+    state.morphs.height = Number((1.0 + i * 0.01).toFixed(2));
+    assert.equal(hist.commit('morph_' + i), true);
+  }
+  assert.equal(hist.getCounts().length, 51);
+
+  for (let u = 0; u < 50; u++) {
+    assert.equal(hist.undo(), true);
+  }
+  assert.equal(observedSnapshots.length, 50);
+  for (const snap of observedSnapshots) {
+    assert.equal(snap.headSculpt['head_fennec:head'], initialHeadRef, 'unchanged headSculpt Float32Array must be shared');
+    assert.equal(snap.headSculpt['head_fennec:ear'], initialEarRef, 'unchanged ear Float32Array must be shared');
+    assert.equal(snap.headSculptTiers.high['head_fennec:head'], initialHighRef, 'unchanged high tier Float32Array must be shared');
+    assert.equal(snap.headSculptTiers.base['head_fennec:head'], initialBaseRef, 'unchanged base tier Float32Array must be shared');
+  }
+
+  // Undo isolation: mutating restored live Float32Array in place (like sculpt.js) must NOT
+  // mutate the stored history snapshot, and committing creates a new copy only for the edited mesh.
+  assert.ok(state.headSculpt['head_fennec:head'] instanceof Float32Array);
+  assert.notEqual(state.headSculpt['head_fennec:head'], initialHeadRef, 'restoreSculptMap must return a fresh Float32Array copy');
+  state.headSculpt['head_fennec:head'][0] = 0.0999;
+  assert.ok(Math.abs(initialHeadRef[0] - 0.0125) < 1e-6, 'in-place mutation must not corrupt history buffer');
+
+  assert.equal(hist.commit('sculpt_stroke'), true);
+  observedSnapshots.length = 0;
+  assert.equal(hist.undo(), true);
+  assert.ok(Math.abs(state.headSculpt['head_fennec:head'][0] - 0.0125) < 1e-6, 'undo must restore pre-stroke offset');
+  assert.equal(hist.redo(), true);
+  assert.ok(Math.abs(state.headSculpt['head_fennec:head'][0] - 0.0999) < 1e-6, 'redo must restore post-stroke offset');
+  const postStrokeSnap = observedSnapshots[observedSnapshots.length - 1];
+  assert.notEqual(postStrokeSnap.headSculpt['head_fennec:head'], initialHeadRef, 'modified mesh must get new Float32Array');
+  assert.equal(postStrokeSnap.headSculpt['head_fennec:ear'], initialEarRef, 'unmodified sibling mesh must stay shared');
+}
+
+// 6. Packed autosave drafts (with AFShareCode and sparse fallback), legacy dense-array
+//    v1 draft restoration, and UTF-16 draft size well under 5 MB.
+{
+  const numVerts = 20000;
+  const highBuf = new Float32Array(numVerts * 3);
+  const baseBuf = new Float32Array(6000 * 3);
+  for (let v = 0; v < numVerts; v += 2) {
+    highBuf[v * 3] = ((v % 19) - 9) * 0.0012;
+    highBuf[v * 3 + 1] = ((v % 13) - 6) * 0.0009;
+    highBuf[v * 3 + 2] = ((v % 17) - 8) * 0.0011;
+  }
+  for (let v = 0; v < 6000; v += 3) {
+    baseBuf[v * 3] = ((v % 11) - 5) * 0.001;
+  }
+
+  // 6a. Packed draft with AFShareCode stays well below 5 MB UTF-16 and restores cleanly.
+  const state = makeState();
+  state.headSculpt = { 'head_fennec:head': new Float32Array(highBuf) };
+  state.headSculptTiers = {
+    high: { 'head_fennec:head': new Float32Array(highBuf) },
+    base: { 'head_fennec:head': new Float32Array(baseBuf) },
+  };
+  const storage = makeMockStorage();
+  const hist = AFHistory.createHistoryManager({
+    state,
+    storage,
+    storageKey: 'test.draft.packed',
+    debounceMs: 0,
+    shareCode: AFShareCode,
+    buildRecord: () => null,
+  });
+  hist.seed('initial');
+  assert.equal(hist.flushAutosave(), true);
+
+  const rawPacked = storage.getItem('test.draft.packed');
+  assert.ok(typeof rawPacked === 'string' && rawPacked.length > 0);
+  const utf16Bytes = rawPacked.length * 2;
+  assert.ok(utf16Bytes < 5 * 1024 * 1024, `expected packed draft < 5 MB UTF-16, got ${(utf16Bytes / (1024 * 1024)).toFixed(2)} MB`);
+  const parsedPacked = JSON.parse(rawPacked);
+  assert.equal(typeof parsedPacked.studioState.headSculpt['head_fennec:head'].b, 'string', 'expected AFShareCode packed entry');
+
+  const restoredState = makeState();
+  const restoredHist = AFHistory.createHistoryManager({
+    state: restoredState,
+    storage,
+    storageKey: 'test.draft.packed',
+    shareCode: AFShareCode,
+    buildRecord: () => null,
+  });
+  assert.equal(restoredHist.restoreDraft(), true);
+  assert.ok(restoredState.headSculpt['head_fennec:head'] instanceof Float32Array);
+  assert.equal(restoredState.headSculpt['head_fennec:head'].length, highBuf.length);
+  assert.ok(restoredState.headSculptTiers.high['head_fennec:head'] instanceof Float32Array);
+  assert.ok(restoredState.headSculptTiers.base['head_fennec:head'] instanceof Float32Array);
+  for (let i = 0; i < highBuf.length; i += 97) {
+    assert.ok(Math.abs(restoredState.headSculpt['head_fennec:head'][i] - highBuf[i]) <= 2e-4, `packed float ${i} drifted`);
+  }
+  for (let i = 0; i < baseBuf.length; i += 53) {
+    assert.ok(Math.abs(restoredState.headSculptTiers.base['head_fennec:head'][i] - baseBuf[i]) <= 2e-4, `packed base float ${i} drifted`);
+  }
+
+  // 6b. Sparse fallback when AFShareCode is absent.
+  const sparseStorage = makeMockStorage();
+  const sparseState = makeState();
+  const sparseBuf = new Float32Array(900);
+  sparseBuf[3] = 0.015;
+  sparseBuf[4] = -0.02;
+  sparseBuf[300] = 0.03;
+  sparseState.headSculpt = { 'head_fennec:head': sparseBuf };
+  sparseState.headSculptTiers = { high: { 'head_fennec:head': new Float32Array(sparseBuf) }, base: {} };
+
+  const sparseHist = AFHistory.createHistoryManager({
+    state: sparseState,
+    storage: sparseStorage,
+    storageKey: 'test.draft.sparse',
+    debounceMs: 0,
+    shareCode: null,
+    buildRecord: () => null,
+  });
+  sparseHist.seed('initial');
+  assert.equal(sparseHist.flushAutosave(), true);
+  const parsedSparse = JSON.parse(sparseStorage.getItem('test.draft.sparse'));
+  assert.equal(parsedSparse.studioState.headSculpt['head_fennec:head'].format, 'sparse_v1');
+
+  const sparseRestored = makeState();
+  const sparseRestoredHist = AFHistory.createHistoryManager({
+    state: sparseRestored,
+    storage: sparseStorage,
+    storageKey: 'test.draft.sparse',
+    shareCode: null,
+    buildRecord: () => null,
+  });
+  assert.equal(sparseRestoredHist.restoreDraft(), true);
+  assert.ok(sparseRestored.headSculpt['head_fennec:head'] instanceof Float32Array);
+  assert.equal(sparseRestored.headSculpt['head_fennec:head'].length, 900);
+  assert.ok(Math.abs(sparseRestored.headSculpt['head_fennec:head'][3] - 0.015) <= 2e-4);
+  assert.ok(Math.abs(sparseRestored.headSculpt['head_fennec:head'][4] - (-0.02)) <= 2e-4);
+  assert.ok(Math.abs(sparseRestored.headSculpt['head_fennec:head'][300] - 0.03) <= 2e-4);
+
+  // 6c. Legacy dense-array v1 drafts still restore cleanly into Float32Array buffers.
+  const legacyStorage = makeMockStorage();
+  const legacyDraft = {
+    version: 1,
+    savedAt: '2026-01-01T00:00:00.000Z',
+    record: null,
+    studioState: {
+      activeSpecies: 'wolf',
+      baseBody: 'bara',
+      highSubD: false,
+      characterName: 'Legacy Wolf',
+      equipped: { head: 'head_wolf' },
+      colors: { primary: '#556677' },
+      morphs: { height: 1.15 },
+      headShape: { width: 1.05 },
+      bodyslide: {},
+      sos: {},
+      drivers: {},
+      coreSliders: {},
+      manualBoneOffsets: {},
+      headSculpt: { 'head_wolf:head': [0, 0.012, -0.005, 0, 0, 0] },
+      headSculptTiers: {
+        high: { 'head_wolf:head': [0.002, 0, 0, 0, 0, 0] },
+        base: { 'head_wolf:head': [0, 0.012, -0.005, 0, 0, 0] },
+      },
+    },
+  };
+  legacyStorage.setItem('test.draft.legacy', JSON.stringify(legacyDraft));
+  const legacyState = makeState();
+  const legacyHist = AFHistory.createHistoryManager({
+    state: legacyState,
+    storage: legacyStorage,
+    storageKey: 'test.draft.legacy',
+    buildRecord: () => null,
+  });
+  assert.equal(legacyHist.restoreDraft(), true);
+  assert.equal(legacyState.activeSpecies, 'wolf');
+  assert.equal(legacyState.characterName, 'Legacy Wolf');
+  assert.ok(legacyState.headSculpt['head_wolf:head'] instanceof Float32Array);
+  assert.ok(Math.abs(legacyState.headSculpt['head_wolf:head'][1] - 0.012) < 1e-6);
+  assert.ok(legacyState.headSculptTiers.high['head_wolf:head'] instanceof Float32Array);
+  assert.ok(Math.abs(legacyState.headSculptTiers.high['head_wolf:head'][0] - 0.002) < 1e-6);
+}
+
 console.log('test_history_js: all checks passed');

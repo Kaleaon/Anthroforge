@@ -59,6 +59,7 @@ from body_machinery import (  # noqa: E402
     axis_at,
     compute_axis,
     load_mpfb_base_obj,
+    repair_attenuated,
     slope_limit_iter,
     torso_cylindrical as torso_params,
     tri_closest,
@@ -228,32 +229,27 @@ print(f"pre-repair: sag max edge excess {float(_d.max())*100:.3f} cm, "
 # a smooth attenuation field a(v) -- the same operation as painting
 # influence weight down in dForce / Chaos Cloth.
 Dsag_raw = Dsag.copy()
-att = np.ones(len(Dsag))
 def flips_both(D):
     return flips(D, "raw"), flips(D, "macro")
-for rnd in range(80):
-    (fr, mr), (fm, mm) = flips_both(D2)
-    if fr == 0 and fm == 0:
-        print(f"attenuation repair: clean after {rnd} rounds "
-              f"(min_dot raw {mr:.3f}, macro {mm:.3f}); "
-              f"att min {att.min():.2f}, verts att<0.99: {(att < 0.99).sum()}")
-        break
-    bad = np.zeros(len(Fb), bool)
-    for k, p in BASES.items():
-        nn = face_normals(p + D2, Fb)
-        dots = np.einsum("ij,ij->i", n0_all[k], nn)
-        bad |= dots < 0.01
-    bad_verts = np.unique(Fb[bad])
-    ring = np.unique(np.concatenate([nbrs[v] for v in bad_verts]))
-    att[bad_verts] *= 0.82
-    att[ring] *= 0.94
-    for _ in range(2):
-        att = np.where(mask > 0.003, 0.5 * att + 0.5 * (Lop @ att), att)
-    att = np.clip(att, 0.10, 1.0)
-    Dsag = att[:, None] * Dsag_raw
-    D2 = D1 + Dsag
+Dsag, att, converged, rnd = repair_attenuated(
+    D1,
+    Dsag_raw,
+    list(BASES.values()),
+    Fb,
+    nbrs,
+    Lop,
+    mask > 0.003,
+    max_rounds=80,
+    smooth_passes=2,
+    smooth_blend=0.5,
+)
+D2 = D1 + Dsag
+(fr, mr), (fm, mm) = flips_both(D2)
+if converged:
+    print(f"attenuation repair: clean after {rnd} rounds "
+          f"(min_dot raw {mr:.3f}, macro {mm:.3f}); "
+          f"att min {att.min():.2f}, verts att<0.99: {(att < 0.99).sum()}")
 else:
-    (fr, mr), (fm, mm) = flips_both(D2)
     print(f"attenuation repair: rounds exhausted (raw flips {fr}, macro {fm}); "
           f"att min {att.min():.2f}")
 

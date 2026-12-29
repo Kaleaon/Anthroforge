@@ -1,0 +1,68 @@
+{
+  "format": "anthroforge.intake_manifest",
+  "version": 1,
+  "pack_name": "KFM-G-A001_Tiger_Parts",
+  "slug": "kfm_g_a001_tiger_parts",
+  "part_id": "intake.parts.kfm_g_a001_tiger_head",
+  "formats_found": {
+    ".fbx": 15,
+    ".blend": 3,
+    ".unitypackage": 1,
+    ".psd": 4,
+    ".txt": 1,
+    ".png": 14
+  },
+  "supported_mesh_files": [
+    "KFM-G-A001-Tiger/FBX_Exports/Models/KFM-G_A001_TigerHead.fbx",
+    "KFM-G-A001-Tiger/FBX_Exports/Models/KFM-G_A002_TigerHead.fbx",
+    "KFM-G-A001-Tiger/FBX_Exports/Models/KFM-G_Base.fbx",
+    "KFM-G-A001-Tiger/FBX_Exports/Models/KFM-G_Bikini.fbx",
+    "KFM-G-A001-Tiger/FBX_Exports/Models/KFM-G_BusinessShirt.fbx",
+    "KFM-G-A001-Tiger/FBX_Exports/Models/KFM-G_Harness-Wear.fbx",
+    "KFM-G-A001-Tiger/FBX_Exports/Models/KFM-G_Harness.fbx",
+    "KFM-G-A001-Tiger/FBX_Exports/Models/KFM-G_KungFuPants.fbx",
+    "KFM-G-A001-Tiger/FBX_Exports/Models/KFM-G_Shoes.fbx",
+    "KFM-G-A001-Tiger/FBX_Exports/Models/KFM-G_Shoes_Booth.fbx",
+    "KFM-G-A001-Tiger/FBX_Exports/Models/KFM-G_Slacks.fbx",
+    "KFM-G-A001-Tiger/FBX_Exports/Models/KFM-G_Slacks_Short.fbx",
+    "KFM-G-A001-Tiger/FBX_Exports/Models/KFM-G_Spats.fbx",
+    "KFM-G-A001-Tiger/FBX_Exports/Models/KFM-G_TankTop.fbx",
+    "KFM-G-A001-Tiger/FBX_Exports/Models/KFM-G_TigerTail.fbx"
+  ],
+  "unsupported_files_count": 8,
+  "chunk_manifests": [],
+  "license": {
+    "tier": "study",
+    "license_type": "custom-creator-tos",
+    "redistribution_allowed": false,
+    "source_files": [
+      "KFM-G-A001-Tiger/README.txt"
+    ],
+    "copyright": "Copyrights of this data and its modification data are attributed to Kurotori.",
+    "author": "kurotori"
+  },
+  "primary_mesh": "KFM-G-A001-Tiger/FBX_Exports/Models/KFM-G_A001_TigerHead.fbx",
+  "original_vertices": 5909,
+  "original_triangles": 11188,
+  "compiled_vertices": 3667,
+  "compiled_triangles": 1500,
+  "unit_normalization": {
+    "detected_units": "metres",
+    "scale_applied": 1.0,
+    "axis_convention": "glTF Y-up metres (+Y up, grounded y=0, centered XZ)",
+    "source_max_extent": 0.3183,
+    "normalized_bbox_m": [
+      0.2984,
+      0.3183,
+      0.2276
+    ]
+  },
+  "warnings": [],
+  "artifacts": {
+    "part_manifest": "part.json",
+    "lod0_glb": "lod0.glb",
+    "lod0_bytes": 195876,
+    "lod0_sha256": "b1d2677faace350a9a44fe4dc0ea4e961b24209126fe11214c32d152126674b2",
+    "primary_source_sha256": "9b788e16d4d6e25508b916820d1fff3377457f66c80b764fb0f4e39be3cdf923"
+  }
+}

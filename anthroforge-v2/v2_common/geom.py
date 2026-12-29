@@ -96,12 +96,14 @@ def tri_tri(p1, p2, p3, q1, q2, q3):
     return False
 
 
-def detect_lipcage_verts(Fw):
-    """Detect the 81x5 LipCage oral-margin quad strip topologically so its
-    intentional interior tuck folds are exempted while exterior folds fail."""
+def detect_lipcage_rows(Fw):
+    """Detect the 81x5 LipCage oral-margin quad strip topologically and return
+    its 5x81 vertex row list (or ``None`` if no LipCage strip is present)."""
     ef = defaultdict(list)
     adj = defaultdict(set)
     for fi, (a, b, c) in enumerate(Fw):
+        if a == b or b == c or c == a:
+            continue
         for u, v in ((a, b), (b, c), (c, a)):
             ef[(min(int(u), int(v)), max(int(u), int(v)))].append(fi)
             adj[int(u)].add(int(v))
@@ -130,12 +132,12 @@ def detect_lipcage_verts(Fw):
             prev, cur = cur, w
         loops.append(lp)
     if not loops:
-        return set()
+        return None
     loops.sort(key=len, reverse=True)
     lp = loops[0]
     n_lp = len(lp)
     if n_lp < 95:
-        return set()
+        return None
     cands = []
     for i in range(n_lp):
         arc = [lp[(i + k) % n_lp] for k in range(81)]
@@ -144,7 +146,7 @@ def detect_lipcage_verts(Fw):
             if d4 >= 70:
                 cands.append((d4, i, arc))
     if not cands:
-        return set()
+        return None
     cands.sort(reverse=True)
     _, i0, row0 = cands[0]
     left_col = [lp[(i0 - k) % n_lp] for k in range(5)]
@@ -161,13 +163,20 @@ def detect_lipcage_verts(Fw):
         for c in range(1, 80):
             com = (adj[pr[c]] & adj[cr[c - 1]]) - used
             if not com:
-                return set()
+                return None
             v = (next(iter(com)) if len(com) == 1
                  else min(com, key=lambda x: len(adj[x])))
             cr[c] = v
             used.add(v)
         rows.append(cr)
-    return {v for r in rows for v in r}
+    return rows
+
+
+def detect_lipcage_verts(Fw):
+    """Detect the 81x5 LipCage oral-margin quad strip topologically so its
+    intentional interior tuck folds are exempted while exterior folds fail."""
+    rows = detect_lipcage_rows(Fw)
+    return {v for r in rows for v in r} if rows else set()
 
 
 def dihedral_dots(P, E0, E1, idx=None):
