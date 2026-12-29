@@ -139,6 +139,28 @@ assert.equal(vrm.filename.endsWith('.vrm'), true);
 const dv = new DataView(pc.buffer);
 const jsonLen = dv.getUint32(12, true);
 const gltf = JSON.parse(new TextDecoder().decode(new Uint8Array(pc.buffer, 20, jsonLen)));
+// Verify valid non-degenerate UVs and unit TANGENT vectors on PC, Mobile, and VRM
+for (const [label, res] of [['vrchat-pc', pc], ['vrchat-mobile', mob], ['vrm', vrm]]) {
+  assert.equal(res.report.stats.missing_uv_primitives, 0, `${label}: missing UVs`);
+  assert.equal(res.report.stats.degenerate_uv_primitives, 0, `${label}: degenerate UVs`);
+  assert.equal(res.report.stats.nonfinite_uvs, 0, `${label}: non-finite UVs`);
+  assert.equal(res.report.stats.out_of_range_uvs, 0, `${label}: out-of-range UVs`);
+  assert.equal(res.report.stats.missing_tangent_primitives, 0, `${label}: missing TANGENT`);
+  assert.equal(res.report.stats.invalid_tangents, 0, `${label}: invalid TANGENT`);
+}
+// Verify spherical UV fallback on a UV-less procedural mesh
+const uvlessMesh = BABYLON.MeshBuilder.CreateSphere('uvlessTail', { diameter: 0.2, segments: 8 }, scene);
+uvlessMesh.setVerticesData('uv', null);
+uvlessMesh.metadata = { boneName: 'Tail_1' };
+const uvlessCompile = Pipeline.compileAvatarBinary([uvlessMesh], rigNodes, Pipeline.CANONICAL_BONE_HIERARCHY, {
+  profile: 'vrchat-pc',
+  title: 'UV-less Test',
+});
+assert.equal(uvlessCompile.report.passed, true, `UV-less fallback failed: ${uvlessCompile.report.blocking_errors.join('; ')}`);
+assert.equal(uvlessCompile.report.stats.degenerate_uv_primitives, 0);
+assert.equal(uvlessCompile.report.stats.missing_tangent_primitives, 0);
+assert.equal(uvlessCompile.report.stats.invalid_tangents, 0);
+
 // Corrupt first vertex to NaN in a cloned buffer
 const nanBuf = pc.buffer.slice(0);
 const posAcc = gltf.accessors[gltf.meshes[0].primitives[0].attributes.POSITION];
@@ -148,6 +170,26 @@ f32[0] = Number.NaN;
 const nanCheck = Pipeline.validateExportBinary(nanBuf, 'vrchat-pc');
 assert.equal(nanCheck.blocked, true);
 assert.ok(nanCheck.blocking_errors.some(e => e.includes('non-finite')));
+
+// Corrupt UVs to constant (0.5, 0.5) and verify export gate blocks degenerate UVs
+const flatUvBuf = pc.buffer.slice(0);
+const uvAcc = gltf.accessors[gltf.meshes[0].primitives[0].attributes.TEXCOORD_0];
+const uvBv = gltf.bufferViews[uvAcc.bufferView];
+const uvF32 = new Float32Array(flatUvBuf, 20 + jsonLen + 8 + (uvBv.byteOffset || 0), uvAcc.count * 2);
+uvF32.fill(0.5);
+const flatUvCheck = Pipeline.validateExportBinary(flatUvBuf, 'vrchat-pc');
+assert.equal(flatUvCheck.blocked, true);
+assert.ok(flatUvCheck.blocking_errors.some(e => e.includes('Degenerate constant UVs')));
+
+// Corrupt first TANGENT vector to zero length and verify export gate blocks invalid tangents
+const badTanBuf = pc.buffer.slice(0);
+const tanAcc = gltf.accessors[gltf.meshes[0].primitives[0].attributes.TANGENT];
+const tanBv = gltf.bufferViews[tanAcc.bufferView];
+const tanF32 = new Float32Array(badTanBuf, 20 + jsonLen + 8 + (tanBv.byteOffset || 0), 4);
+tanF32[0] = 0; tanF32[1] = 0; tanF32[2] = 0; tanF32[3] = 0;
+const badTanCheck = Pipeline.validateExportBinary(badTanBuf, 'vrchat-pc');
+assert.equal(badTanCheck.blocked, true);
+assert.ok(badTanCheck.blocking_errors.some(e => e.includes('Invalid TANGENT')));
 
 // 7. Verify both HTML files load avatar_pipeline.js and have zero 'bone_' TransformNode prefixes
 const v2Html = readFileSync(path.join(REPO_ROOT, 'anthroforge-v2', 'anthroforge_3d_pro_v2.html'), 'utf8');

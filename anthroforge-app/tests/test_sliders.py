@@ -54,7 +54,9 @@ def test_seed_registry_loads_nineteen_records(registry):
     # the full species-head-spec.md set (sections 3.1 + 5.4) and the
     # brow-study.md brow vector, alongside the seed head.brow.projection
     # - all 37 specced head sliders are now canonical records.
-    assert len(registry) == 110
+    # Expression pass (Dec 2026): + 24 FACS fine sliders (expr.*) + 7 emotion
+    # masters + Threat (defensive) variant (expr.master.*) = 32 records.
+    assert len(registry) == 142
     for sid in SEED_IDS:
         assert sid in registry
     for sid in ("body.build.muscle", "body.build.chest_width",

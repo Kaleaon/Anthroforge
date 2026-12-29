@@ -15,13 +15,20 @@ import pytest
 
 from core.build import Library, _resolve_head_sliders, build_character, evaluate_character
 from core.character import Character
-from core.geometry import compose_body_fields, compose_head_fields
+from core.geometry import (
+    compose_body_fields,
+    compose_head_fields,
+    export_head_positions,
+    load_head_instance,
+)
+from core.rig import HEAD_V5_SCALE, RigSpec, head_origin_yup
 from mcp import server
 
 APP = Path(__file__).resolve().parent.parent
 WS = APP.parent
 LIB = APP / "library"
 HEAD_V5_DIR = WS / "anthroforge-v2" / "base-head-v5"
+PACKS_DIR = APP / "telegram-miniapp" / "packs"
 
 
 @pytest.fixture(scope="module")
@@ -277,7 +284,9 @@ def test_multi_node_glb_anatomy_toggle_and_mcp_species_export(tmp_path):
     assert "head.muzzle.length" in res_with["applied"]
 
     nodes_with = _read_glb_node_names(glb_with)
-    for expected in ("body", "head_root", "TissueHead", "Jaw", "Ear_L", "Ear_R", "Skull", "Muscles", "SkullMandible"):
+    assert "head_root" not in nodes_with
+    assert "NeckSocketDisc" not in nodes_with
+    for expected in ("body", "TissueHead", "Jaw", "Ear_L", "Ear_R", "Skull", "Muscles", "SkullMandible"):
         assert expected in nodes_with
 
     glb_without = tmp_path / "alpha_surface_only.glb"
@@ -286,7 +295,6 @@ def test_multi_node_glb_anatomy_toggle_and_mcp_species_export(tmp_path):
         {
             "path": str(LIB / "presets" / "alpha.afchar.json"),
             "out": str(glb_without),
-            "include_anatomy_layers": False,
             "allow_study_tier": True,
             "run_qa": False,
         },
@@ -294,7 +302,7 @@ def test_multi_node_glb_anatomy_toggle_and_mcp_species_export(tmp_path):
     assert res_without["ok"] is True
     nodes_without = _read_glb_node_names(glb_without)
     assert "TissueHead" in nodes_without and "body" in nodes_without
-    assert {"Skull", "Muscles", "SkullMandible"}.isdisjoint(nodes_without)
+    assert {"head_root", "Skull", "Muscles", "SkullMandible", "NeckSocketDisc"}.isdisjoint(nodes_without)
 
 
 def test_combined_body_and_37_head_evaluation_runs_under_100_ms(library):
@@ -331,3 +339,274 @@ def test_combined_body_and_37_head_evaluation_runs_under_100_ms(library):
 
     median_ms = float(np.median(durations_ms))
     assert median_ms < 100.0, f"Combined body+head NumPy evaluation took {median_ms:.2f} ms (budget: < 100 ms)"
+
+
+def test_all_15_presets_bake_head_transforms_route_facial_pbr_and_pass_qa(tmp_path, library):
+    """Acceptance criteria: all 15 character presets bake head_mount into vertex buffers,
+    align Ear_L/Eyeball_L to +X and Ear_R/Eyeball_R to -X, trim HM08 head vertices,
+    apply seam-unified weights to TissueHead/NeckSocket, omit anatomy/NeckSocketDisc by default,
+    emit >= 5 distinct PBR materials, and pass validate_glb.py."""
+    import sys
+
+    gauntlet_dir = str(WS / "anthroforge-v2" / "qa-gauntlet")
+    if gauntlet_dir not in sys.path:
+        sys.path.insert(0, gauntlet_dir)
+    import validate_glb  # noqa: E402
+
+    from core.build import build_character
+
+    preset_paths = sorted((LIB / "presets").glob("*.afchar.json"))
+    assert len(preset_paths) == 15
+
+    for preset_path in preset_paths:
+        char = Character.load(preset_path)
+        out_glb = tmp_path / f"{preset_path.stem.replace('.afchar', '')}.glb"
+        rep = build_character(
+            char,
+            library,
+            out_path=out_glb,
+            allow_study_tier=True,
+            run_qa=True,
+        )
+        assert rep.ok is True, f"{preset_path.name}: build failed"
+        assert rep.qa is not None and rep.qa["blocked"] is False, f"{preset_path.name}: QA blocked {rep.qa}"
+        assert len(rep.material_ids) >= 5, f"{preset_path.name}: expected >=5 materials, got {rep.material_ids}"
+        nose_slot = ((char.materials or {}).get("slots") or {}).get("nose") or {}
+        expected_nose_mat = str(nose_slot.get("material") or "nose_leather")
+        for expected_mat in ("eye", "teeth_enamel", "tongue_mouth", expected_nose_mat):
+            assert expected_mat in rep.material_ids, f"{preset_path.name}: missing {expected_mat}"
+
+        gltf, binbuf = validate_glb.parse_glb(str(out_glb))
+        node_names = {n.get("name") for n in gltf.get("nodes", [])}
+        assert "head_root" not in node_names
+        assert {"Skull", "Muscles", "SkullMandible", "NeckSocketDisc"}.isdisjoint(node_names)
+
+        qa = validate_glb.validate(str(out_glb), role="avatar", strict_character=True)
+        assert qa["blocked"] is False
+        assert qa["skinned_transform_violations"] == []
+        assert qa["ear_side_violations"] == []
+        assert qa["material_details"]["facial_single_material_zero"] is False
+        assert qa["negative_volume_components"] == 0
+        assert qa["degenerate_triangles"] == 0
+        assert qa["nan_vertices"] == 0
+
+        mesh_by_name = {m["name"]: m for m in gltf["meshes"]}
+        mat_names = [m.get("name") for m in gltf.get("materials", [])]
+        assert len(mat_names) >= 5
+
+        ear_l_pos = validate_glb.read_accessor(gltf, binbuf, mesh_by_name["Ear_L"]["primitives"][0]["attributes"]["POSITION"])
+        ear_r_pos = validate_glb.read_accessor(gltf, binbuf, mesh_by_name["Ear_R"]["primitives"][0]["attributes"]["POSITION"])
+        eye_l_pos = validate_glb.read_accessor(gltf, binbuf, mesh_by_name["Eyeball_L"]["primitives"][0]["attributes"]["POSITION"])
+        eye_r_pos = validate_glb.read_accessor(gltf, binbuf, mesh_by_name["Eyeball_R"]["primitives"][0]["attributes"]["POSITION"])
+        assert float(ear_l_pos[:, 0].mean()) > 0.0
+        assert float(eye_l_pos[:, 0].mean()) > 0.0
+        assert float(ear_r_pos[:, 0].mean()) < 0.0
+        assert float(eye_r_pos[:, 0].mean()) < 0.0
+
+        # Facial PBR material routing
+        assert mat_names[mesh_by_name["Eyeball_L"]["primitives"][0]["material"]] == "eye"
+        assert mat_names[mesh_by_name["TeethUpper"]["primitives"][0]["material"]] == "teeth_enamel"
+        assert mat_names[mesh_by_name["Tongue"]["primitives"][0]["material"]] == "tongue_mouth"
+        assert mat_names[mesh_by_name["NoseLeather"]["primitives"][0]["material"]] == expected_nose_mat
+        assert mesh_by_name["TissueHead"]["primitives"][0]["material"] == 0
+
+        # Seam-unified weights on TissueHead and NeckSocket (not rigid 1.0)
+        for seam_mesh in ("TissueHead", "NeckSocket"):
+            w0 = validate_glb.read_accessor(
+                gltf, binbuf, mesh_by_name[seam_mesh]["primitives"][0]["attributes"]["WEIGHTS_0"]
+            )
+            assert int((w0[:, 1] > 0.01).sum()) > 0, f"{preset_path.name}: {seam_mesh} has rigid weights"
+
+        # Trimmed HM08 body: far fewer than untrimmed 13,380 vertices (rest-pose neck cut removes 4,187 head verts)
+        body_pos = validate_glb.read_accessor(
+            gltf, binbuf, mesh_by_name["body"]["primitives"][0]["attributes"]["POSITION"]
+        )
+        assert len(body_pos) < 11000, f"{preset_path.name}: body appears untrimmed ({len(body_pos)} verts)"
+
+
+def _load_glb_with_morph_accessors(glb_path: Path) -> tuple[dict, bytes]:
+    raw = glb_path.read_bytes()
+    jlen = struct.unpack_from("<I", raw, 12)[0]
+    gltf = json.loads(raw[20 : 20 + jlen].decode("utf-8"))
+    bin_off = 20 + jlen
+    bin_len = struct.unpack_from("<I", raw, bin_off)[0]
+    return gltf, raw[bin_off + 8 : bin_off + 8 + bin_len]
+
+
+def _read_vec3_f32(gltf: dict, blob: bytes, acc_idx: int) -> np.ndarray:
+    acc = gltf["accessors"][acc_idx]
+    assert acc["componentType"] == 5126 and acc["type"] == "VEC3"
+    count = int(acc["count"])
+    if "bufferView" in acc:
+        bv = gltf["bufferViews"][acc["bufferView"]]
+        off = int(bv.get("byteOffset", 0)) + int(acc.get("byteOffset", 0))
+        arr = np.frombuffer(blob, dtype="<f4", count=count * 3, offset=off).reshape(-1, 3).copy()
+    else:
+        arr = np.zeros((count, 3), dtype=np.float32)
+    sparse = acc.get("sparse")
+    if sparse is not None:
+        sp_count = int(sparse["count"])
+        idx_info = sparse["indices"]
+        idx_bv = gltf["bufferViews"][idx_info["bufferView"]]
+        idx_off = int(idx_bv.get("byteOffset", 0)) + int(idx_info.get("byteOffset", 0))
+        idx_dtype = {5121: "<u1", 5123: "<u2", 5125: "<u4"}[int(idx_info["componentType"])]
+        sp_indices = np.frombuffer(blob, dtype=idx_dtype, count=sp_count, offset=idx_off)
+        val_info = sparse["values"]
+        val_bv = gltf["bufferViews"][val_info["bufferView"]]
+        val_off = int(val_bv.get("byteOffset", 0)) + int(val_info.get("byteOffset", 0))
+        sp_values = np.frombuffer(blob, dtype="<f4", count=sp_count * 3, offset=val_off).reshape(-1, 3)
+        arr[sp_indices] = sp_values
+    return arr
+
+
+def test_web_pack_head_v5_bakes_all_37_layered_morphs_with_compose_parity(library):
+    """Verify neutral_base_head_v5.glb bakes float32 morph targets for all 37
+    canonical head.* sliders (33 bone, 2 muscle, 2 tissue), library_bundle.json
+    marks 0 head sliders as vocabulary-only with staged layer metadata, and
+    baked deltas match compose_head_fields unit outputs."""
+    head_ids = sorted(sid for sid in library.sliders.ids() if sid.startswith("head."))
+    assert len(head_ids) == 37
+
+    bundle = json.loads((PACKS_DIR / "library_bundle.json").read_text(encoding="utf-8"))
+    head_meta = bundle["bases"]["heads"]["neutral_base_head_v5"]
+    assert sorted(head_meta["instanced_sliders"]) == head_ids
+    assert head_meta["layer_order"] == ["bone", "muscle", "tissue"]
+    assert head_meta["layer_counts"] == {"bone": 33, "muscle": 2, "tissue": 2}
+    assert set(head_meta["slider_layers"].keys()) == set(head_ids)
+
+    head_slider_entries = [s for s in bundle["sliders"] if s["id"].startswith("head.")]
+    assert len(head_slider_entries) == 37
+    assert [s for s in head_slider_entries if s["vocabulary_only"]] == []
+    for entry in head_slider_entries:
+        assert "neutral_base_head_v5" in entry["bases_with_geometry"]
+        assert entry["layer"] == head_meta["slider_layers"][entry["id"]]
+
+    gltf, blob = _load_glb_with_morph_accessors(PACKS_DIR / "neutral_base_head_v5.glb")
+    meshes_by_name = {m["name"]: m for m in gltf["meshes"]}
+    assert "head_v5__NeckCollarSeam" in meshes_by_name
+    collar_prim = meshes_by_name["head_v5__NeckCollarSeam"]["primitives"][0]
+    assert not collar_prim.get("targets"), "NeckCollarSeam must remain static to preserve neck seam"
+
+    seen_targets: set[str] = set()
+    for mesh in gltf["meshes"]:
+        prim = mesh["primitives"][0]
+        targets = prim.get("targets") or []
+        if not targets:
+            continue
+        tnames = (mesh.get("extras") or {}).get("targetNames") or []
+        weights = mesh.get("weights") or []
+        assert len(tnames) == len(targets) == len(weights)
+        for t_entry, t_name in zip(targets, tnames):
+            arr = _read_vec3_f32(gltf, blob, t_entry["POSITION"])
+            assert np.isfinite(arr).all()
+            assert float(np.max(np.abs(arr))) > 1e-6, f"Zero-amplitude delta not pruned on {mesh['name']}:{t_name}"
+            seen_targets.add(t_name)
+    assert sorted(seen_targets) == head_ids
+
+    # Vertex-delta parity against compose_head_fields unit outputs across bone, muscle, and tissue sliders
+    head_base = library.bases.load("base-head-v5")
+    horigin = head_origin_yup(RigSpec.canonical())
+    parity_checks = (
+        ("head.muzzle.length", ("TissueHead", "Jaw", "NoseLeather", "TeethUpper", "TeethLower", "Tongue")),
+        ("head.ear.length", ("Ear_L", "Ear_R")),
+        ("head.eye.spacing", ("TissueHead", "Eyeball_L", "Eyeball_R")),
+        ("head.brow.scowl", ("TissueHead",)),
+        ("head.brow.padding", ("TissueHead",)),
+        ("head.ruff.volume", ("TissueHead", "Jaw")),
+    )
+    for sid, expected_meshes in parity_checks:
+        rec = library.sliders.get(sid)
+        hfld = load_head_instance(sid, rec.instances["base-head-v5"], head_base, WS)
+        unit_res = compose_head_fields(head_base, {sid: hfld.unit_scale}, library.sliders, WS)
+        for mname in expected_meshes:
+            mesh = meshes_by_name[f"head_v5__{mname}"]
+            tnames = mesh["extras"]["targetNames"]
+            assert sid in tnames, f"{sid} missing from head_v5__{mname}"
+            t_idx = tnames.index(sid)
+            glb_pos = _read_vec3_f32(gltf, blob, mesh["primitives"][0]["attributes"]["POSITION"]).astype(np.float64)
+            glb_delta = _read_vec3_f32(gltf, blob, mesh["primitives"][0]["targets"][t_idx]["POSITION"]).astype(np.float64)
+
+            bp = head_base.meshes[mname].positions
+            ref_yup = np.column_stack([bp[:, 0], bp[:, 2], bp[:, 1]]) * HEAD_V5_SCALE + horigin
+            d_zup = unit_res.meshes[mname] - bp
+            expected_yup = np.column_stack([d_zup[:, 0], d_zup[:, 2], d_zup[:, 1]]) * HEAD_V5_SCALE
+
+            d2 = (
+                np.sum(glb_pos * glb_pos, axis=1, keepdims=True)
+                + np.sum(ref_yup * ref_yup, axis=1, keepdims=True).T
+                - 2.0 * (glb_pos @ ref_yup.T)
+            )
+            vmap = np.argmin(d2, axis=1)
+            np.testing.assert_allclose(glb_delta, expected_yup[vmap], atol=1e-5, rtol=1e-4)
+
+
+def test_core_build_head_morph_targets_and_compose_parity(tmp_path, library):
+    """Verify build_character writes named float32 head morph targets on head_meshes
+    primitives for active bone/muscle/tissue sliders with exact compose_head_fields
+    parity (scaled by baked neck_mount), emits a neutral fallback when no head slider
+    is active, and omits head morph targets when include_morphs=False."""
+    active_head_sliders = {
+        "head.muzzle.length": 40.0,   # bone
+        "head.brow.scowl": 50.0,      # muscle
+        "head.brow.padding": 60.0,    # tissue
+    }
+    char = Character(name="Layered Head Morph Export", sliders=active_head_sliders)
+    out_glb = tmp_path / "layered_head_morphs.glb"
+    rep = build_character(char, library, out_path=out_glb, run_qa=True)
+    assert rep.ok is True
+    assert rep.flips_head == 0
+    assert rep.flips_all == 0
+    assert rep.new_degenerate_faces == 0
+    assert rep.qa is not None and rep.qa["blocked"] is False
+    for gate in ("parse", "skin", "contract", "geometry", "scale"):
+        assert rep.qa["status"][gate] == "ok"
+
+    gltf, blob = _load_glb_with_morph_accessors(out_glb)
+    meshes_by_name = {m["name"]: m for m in gltf["meshes"]}
+    tissue_mesh = meshes_by_name["TissueHead"]
+    tissue_prim = tissue_mesh["primitives"][0]
+    tissue_tnames = (tissue_mesh.get("extras") or {}).get("targetNames") or []
+    assert tissue_tnames == sorted(active_head_sliders.keys())
+    assert len(tissue_prim["targets"]) == 3
+    assert tissue_mesh["weights"] == [0.0, 0.0, 0.0]
+
+    # Exact vertex-delta parity against compose_head_fields unit outputs in baked export_head_positions space
+    head_base = library.bases.load("base-head-v5")
+    mount_scale = np.asarray(
+        (head_base.neck_mount or {}).get("scale", [1.0, 1.0, 1.0]), dtype=np.float64
+    )
+    for sid in sorted(active_head_sliders):
+        rec = library.sliders.get(sid)
+        hfld = load_head_instance(sid, rec.instances["base-head-v5"], head_base, WS)
+        unit_res = compose_head_fields(head_base, {sid: hfld.unit_scale}, library.sliders, WS)
+        for mname in ("TissueHead", "Jaw", "NoseLeather", "TeethUpper"):
+            d_zup = unit_res.meshes[mname] - head_base.meshes[mname].positions
+            if float(np.max(np.abs(d_zup))) <= 1e-6:
+                continue
+            mesh = meshes_by_name[mname]
+            tnames = mesh["extras"]["targetNames"]
+            assert sid in tnames
+            t_idx = tnames.index(sid)
+            glb_delta = _read_vec3_f32(gltf, blob, mesh["primitives"][0]["targets"][t_idx]["POSITION"])
+            expected_gltf = (export_head_positions(d_zup) * mount_scale).astype(np.float32)
+            np.testing.assert_allclose(glb_delta, expected_gltf, atol=1e-6, rtol=1e-5)
+
+    # Neutral fallback when no head slider is active
+    neutral_glb = tmp_path / "neutral_head_fallback.glb"
+    rep_neutral = build_character(Character(name="Neutral"), library, out_path=neutral_glb, run_qa=False)
+    assert rep_neutral.ok is True
+    n_gltf, _ = _load_glb_with_morph_accessors(neutral_glb)
+    n_meshes = {m["name"]: m for m in n_gltf["meshes"]}
+    assert n_meshes["TissueHead"]["extras"]["targetNames"] == ["head.muzzle.length"]
+    assert len(n_meshes["TissueHead"]["primitives"][0]["targets"]) == 1
+
+    # include_morphs=False omits head morph targets
+    morphless_glb = tmp_path / "morphless_head.glb"
+    rep_morphless = build_character(
+        char, library, out_path=morphless_glb, run_qa=False, include_morphs=False
+    )
+    assert rep_morphless.ok is True
+    m_gltf, _ = _load_glb_with_morph_accessors(morphless_glb)
+    m_meshes = {m["name"]: m for m in m_gltf["meshes"]}
+    assert "targets" not in m_meshes["TissueHead"]["primitives"][0]
+

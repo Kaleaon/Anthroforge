@@ -399,12 +399,32 @@
     var bn = (mesh.metadata && mesh.metadata.boneName) ? resolveCanonicalBoneName(mesh.metadata.boneName) : 'Hips';
     var defBone = boneIndexMap[bn] !== undefined ? boneIndexMap[bn] : fallbackBoneIdx;
 
+    var hasValidUvs = false;
+    if (uvs && uvs.length >= n * 2) {
+      var minU = Infinity, maxU = -Infinity, minV = Infinity, maxV = -Infinity;
+      var allFinite = true;
+      for (var ui = 0; ui < n; ui++) {
+        var uu = uvs[ui * 2], vv = uvs[ui * 2 + 1];
+        if (!Number.isFinite(uu) || !Number.isFinite(vv)) { allFinite = false; break; }
+        if (uu < minU) minU = uu; if (uu > maxU) maxU = uu;
+        if (vv < minV) minV = vv; if (vv > maxV) maxV = vv;
+      }
+      if (allFinite && ((maxU - minU) > 1e-5 || (maxV - minV) > 1e-5)) {
+        hasValidUvs = true;
+      }
+    }
+
+    var minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, minZ = Infinity, maxZ = -Infinity;
     for (var i = 0; i < n; i++) {
       // Left-handed Babylon -> Right-handed glTF (+Y up, +Z forward): negate X
       var px = pos[i * 3], py = pos[i * 3 + 1], pz = pos[i * 3 + 2];
-      outPos[i * 3] = -px;
-      outPos[i * 3 + 1] = py;
-      outPos[i * 3 + 2] = pz;
+      var gx = -px, gy = py, gz = pz;
+      outPos[i * 3] = gx;
+      outPos[i * 3 + 1] = gy;
+      outPos[i * 3 + 2] = gz;
+      if (gx < minX) minX = gx; if (gx > maxX) maxX = gx;
+      if (gy < minY) minY = gy; if (gy > maxY) maxY = gy;
+      if (gz < minZ) minZ = gz; if (gz > maxZ) maxZ = gz;
 
       if (cols && cols.length >= (i + 1) * 4) {
         outCol[i * 4] = cols[i * 4];
@@ -415,10 +435,10 @@
         outCol[i * 4] = dc.r; outCol[i * 4 + 1] = dc.g; outCol[i * 4 + 2] = dc.b; outCol[i * 4 + 3] = 1.0;
       }
 
-      if (uvs && uvs.length >= (i + 1) * 2) {
-        outUv[i * 2] = uvs[i * 2]; outUv[i * 2 + 1] = uvs[i * 2 + 1];
-      } else {
-        outUv[i * 2] = 0.5; outUv[i * 2 + 1] = 0.5;
+      if (hasValidUvs) {
+        var cu = uvs[i * 2], cv = uvs[i * 2 + 1];
+        outUv[i * 2] = cu < 0 ? 0 : (cu > 1 ? 1 : cu);
+        outUv[i * 2 + 1] = cv < 0 ? 0 : (cv > 1 ? 1 : cv);
       }
 
       var wSum = 0;
@@ -442,6 +462,29 @@
       } else {
         var inv = 1.0 / wSum;
         outW[i * 4] *= inv; outW[i * 4 + 1] *= inv; outW[i * 4 + 2] *= inv; outW[i * 4 + 3] *= inv;
+      }
+    }
+
+    if (!hasValidUvs) {
+      // Deterministic single-tile [0, 1] spherical projection fallback for unmapped procedural meshes
+      var cx = 0.5 * (minX + maxX);
+      var cy = 0.5 * (minY + maxY);
+      var cz = 0.5 * (minZ + maxZ);
+      for (var si = 0; si < n; si++) {
+        var dx = outPos[si * 3] - cx;
+        var dy = outPos[si * 3 + 1] - cy;
+        var dz = outPos[si * 3 + 2] - cz;
+        var rad = Math.hypot(dx, dy, dz);
+        if (rad > 1e-8) {
+          var su = 0.5 + Math.atan2(dx, dz) / (2.0 * Math.PI);
+          var sinLat = Math.max(-1.0, Math.min(1.0, dy / rad));
+          var sv = 0.5 - Math.asin(sinLat) / Math.PI;
+          outUv[si * 2] = 0.02 + 0.96 * Math.max(0.0, Math.min(1.0, su));
+          outUv[si * 2 + 1] = 0.02 + 0.96 * Math.max(0.0, Math.min(1.0, sv));
+        } else {
+          outUv[si * 2] = 0.5;
+          outUv[si * 2 + 1] = 0.5;
+        }
       }
     }
 
@@ -630,6 +673,75 @@
     return nrm;
   }
 
+  function computeTangents(pos, nrm, uvs, idx) {
+    var nV = pos.length / 3;
+    var tan1 = new Float64Array(nV * 3);
+    var tan2 = new Float64Array(nV * 3);
+    for (var t = 0; t < idx.length; t += 3) {
+      var v0 = idx[t], v1 = idx[t + 1], v2 = idx[t + 2];
+      var p0 = v0 * 3, p1 = v1 * 3, p2 = v2 * 3;
+      var e1x = pos[p1] - pos[p0], e1y = pos[p1 + 1] - pos[p0 + 1], e1z = pos[p1 + 2] - pos[p0 + 2];
+      var e2x = pos[p2] - pos[p0], e2y = pos[p2 + 1] - pos[p0 + 1], e2z = pos[p2 + 2] - pos[p0 + 2];
+      var u0 = uvs[v0 * 2], w0 = uvs[v0 * 2 + 1];
+      var du1 = uvs[v1 * 2] - u0, dv1 = uvs[v1 * 2 + 1] - w0;
+      var du2 = uvs[v2 * 2] - u0, dv2 = uvs[v2 * 2 + 1] - w0;
+      var det = du1 * dv2 - du2 * dv1;
+      if (Math.abs(det) <= 1e-12) continue;
+      var invDet = 1.0 / det;
+      var sx = (dv2 * e1x - dv1 * e2x) * invDet;
+      var sy = (dv2 * e1y - dv1 * e2y) * invDet;
+      var sz = (dv2 * e1z - dv1 * e2z) * invDet;
+      var tx = (du1 * e2x - du2 * e1x) * invDet;
+      var ty = (du1 * e2y - du2 * e1y) * invDet;
+      var tz = (du1 * e2z - du2 * e1z) * invDet;
+      tan1[p0] += sx; tan1[p0 + 1] += sy; tan1[p0 + 2] += sz;
+      tan1[p1] += sx; tan1[p1 + 1] += sy; tan1[p1 + 2] += sz;
+      tan1[p2] += sx; tan1[p2 + 1] += sy; tan1[p2 + 2] += sz;
+      tan2[p0] += tx; tan2[p0 + 1] += ty; tan2[p0 + 2] += tz;
+      tan2[p1] += tx; tan2[p1 + 1] += ty; tan2[p1 + 2] += tz;
+      tan2[p2] += tx; tan2[p2 + 1] += ty; tan2[p2 + 2] += tz;
+    }
+    var out = new Float32Array(nV * 4);
+    for (var v = 0; v < nV; v++) {
+      var o3 = v * 3;
+      var nx = nrm[o3], ny = nrm[o3 + 1], nz = nrm[o3 + 2];
+      var nLen = Math.hypot(nx, ny, nz);
+      if (nLen > 1e-12) {
+        nx /= nLen; ny /= nLen; nz /= nLen;
+      } else {
+        nx = 0; ny = 1; nz = 0;
+      }
+      var t1x = tan1[o3], t1y = tan1[o3 + 1], t1z = tan1[o3 + 2];
+      var dotNT = nx * t1x + ny * t1y + nz * t1z;
+      var ox = t1x - nx * dotNT;
+      var oy = t1y - ny * dotNT;
+      var oz = t1z - nz * dotNT;
+      var tLen = Math.hypot(ox, oy, oz);
+      var ux, uy, uz, handed;
+      if (tLen > 1e-8) {
+        ux = ox / tLen; uy = oy / tLen; uz = oz / tLen;
+        var cx = ny * uz - nz * uy;
+        var cy = nz * ux - nx * uz;
+        var cz = nx * uy - ny * ux;
+        var dotCT = cx * tan2[o3] + cy * tan2[o3 + 1] + cz * tan2[o3 + 2];
+        handed = dotCT < 0.0 ? -1.0 : 1.0;
+      } else {
+        var rx = Math.abs(nx) < 0.9 ? 1.0 : 0.0;
+        var ry = 0.0;
+        var rz = Math.abs(nx) < 0.9 ? 0.0 : 1.0;
+        var fx = ny * rz - nz * ry;
+        var fy = nz * rx - nx * rz;
+        var fz = nx * ry - ny * rx;
+        var fLen = Math.max(Math.hypot(fx, fy, fz), 1e-12);
+        ux = fx / fLen; uy = fy / fLen; uz = fz / fLen;
+        handed = 1.0;
+      }
+      var o4 = v * 4;
+      out[o4] = ux; out[o4 + 1] = uy; out[o4 + 2] = uz; out[o4 + 3] = handed;
+    }
+    return out;
+  }
+
   // -------------------------------------------------------------------------
   // 6. GLB / VRM 0.x Binary Compiler
   // -------------------------------------------------------------------------
@@ -796,12 +908,14 @@
     entries.forEach(function (ent) {
       var md = ent.mesh;
       var nrm = computeNormals(md.positions, md.indices);
+      var tan = computeTangents(md.positions, nrm, md.uvs, md.indices);
       var nV = md.positions.length / 3;
       var mm = computeMinMaxVec3(md.positions);
 
       var bvPos = pushTyped(md.positions, 34962);
       var bvNrm = pushTyped(nrm, 34962);
       var bvUv = pushTyped(md.uvs, 34962);
+      var bvTan = pushTyped(tan, 34962);
       var bvCol = pushTyped(md.colors, 34962);
       var bvJ = pushTyped(md.joints, 34962);
       var bvW = pushTyped(md.weights, 34962);
@@ -813,6 +927,8 @@
       accessors.push({ bufferView: bvNrm, componentType: 5126, count: nV, type: 'VEC3' });
       var accUv = accessors.length;
       accessors.push({ bufferView: bvUv, componentType: 5126, count: nV, type: 'VEC2' });
+      var accTan = accessors.length;
+      accessors.push({ bufferView: bvTan, componentType: 5126, count: nV, type: 'VEC4' });
       var accCol = accessors.length;
       accessors.push({ bufferView: bvCol, componentType: 5126, count: nV, type: 'VEC4' });
       var accJ = accessors.length;
@@ -824,7 +940,7 @@
 
       var prim = {
         attributes: {
-          POSITION: accPos, NORMAL: accNrm, TEXCOORD_0: accUv,
+          POSITION: accPos, NORMAL: accNrm, TEXCOORD_0: accUv, TANGENT: accTan,
           COLOR_0: accCol, JOINTS_0: accJ, WEIGHTS_0: accW
         },
         indices: accIdx,
@@ -1019,11 +1135,13 @@
 
     var skinnedMeshes = 0, basicMeshes = 0, totalTris = 0;
     var nonfiniteVerts = 0, droppedSkin = 0, unnormSkin = 0;
+    var missingUvs = 0, nonfiniteUvs = 0, outOfRangeUvs = 0, degenerateUvPrims = 0;
+    var missingTangents = 0, invalidTangents = 0;
     var headMorphs = 0, bodyMorphs = 0, totalMorphs = 0;
 
     function readFloat32(accIdx) {
       var acc = accessors[accIdx], bv = views[acc.bufferView];
-      var dim = acc.type === 'VEC4' ? 4 : (acc.type === 'VEC3' ? 3 : 1);
+      var dim = acc.type === 'VEC4' ? 4 : (acc.type === 'VEC3' ? 3 : (acc.type === 'VEC2' ? 2 : 1));
       var off = binStart + (bv.byteOffset || 0) + (acc.byteOffset || 0);
       return new Float32Array(arrayBuffer, off, acc.count * dim);
     }
@@ -1042,6 +1160,43 @@
           var pArr = readFloat32(attrs.POSITION);
           for (var i = 0; i < pArr.length; i += 3) {
             if (!Number.isFinite(pArr[i]) || !Number.isFinite(pArr[i + 1]) || !Number.isFinite(pArr[i + 2])) nonfiniteVerts++;
+          }
+        }
+        if (attrs.TEXCOORD_0 === undefined) {
+          missingUvs++;
+        } else {
+          var uvArr = readFloat32(attrs.TEXCOORD_0);
+          var minU = Infinity, maxU = -Infinity, minV = Infinity, maxV = -Infinity;
+          var uvAllFinite = true;
+          for (var ui = 0; ui < uvArr.length; ui += 2) {
+            var uu = uvArr[ui], vv = uvArr[ui + 1];
+            if (!Number.isFinite(uu) || !Number.isFinite(vv)) {
+              nonfiniteUvs++;
+              uvAllFinite = false;
+            } else {
+              if (uu < -1e-4 || uu > 1.0001 || vv < -1e-4 || vv > 1.0001) outOfRangeUvs++;
+              if (uu < minU) minU = uu; if (uu > maxU) maxU = uu;
+              if (vv < minV) minV = vv; if (vv > maxV) maxV = vv;
+            }
+          }
+          if (uvAllFinite && uvArr.length >= 6 && (maxU - minU) <= 1e-5 && (maxV - minV) <= 1e-5) {
+            degenerateUvPrims++;
+          }
+        }
+        if (attrs.TANGENT === undefined) {
+          missingTangents++;
+        } else {
+          var tArr = readFloat32(attrs.TANGENT);
+          for (var ti = 0; ti < tArr.length; ti += 4) {
+            var tx = tArr[ti], ty = tArr[ti + 1], tz = tArr[ti + 2], tw = tArr[ti + 3];
+            if (!Number.isFinite(tx) || !Number.isFinite(ty) || !Number.isFinite(tz) || !Number.isFinite(tw)) {
+              invalidTangents++;
+            } else {
+              var tLen = Math.hypot(tx, ty, tz);
+              if (Math.abs(tLen - 1.0) > 0.02 || Math.abs(Math.abs(tw) - 1.0) > 0.02) {
+                invalidTangents++;
+              }
+            }
           }
         }
         if (isSkinned) {
@@ -1102,6 +1257,12 @@
       nonfinite_vertices: nonfiniteVerts,
       dropped_skin_weights: droppedSkin,
       unnormalized_skin_weights: unnormSkin,
+      missing_uv_primitives: missingUvs,
+      nonfinite_uvs: nonfiniteUvs,
+      out_of_range_uvs: outOfRangeUvs,
+      degenerate_uv_primitives: degenerateUvPrims,
+      missing_tangent_primitives: missingTangents,
+      invalid_tangents: invalidTangents,
       vrm_valid: vrmValid,
       vrm_humanoid_bones: vrmHumanoidCount,
       vrm_expression_groups: vrmGroups,
@@ -1111,6 +1272,12 @@
     if (nonfiniteVerts > 0) blocking.push('Contains ' + nonfiniteVerts + ' non-finite vertices');
     if (droppedSkin > 0) blocking.push('Dropped skin weights on ' + droppedSkin + ' vertices');
     if (unnormSkin > 0) blocking.push('Unnormalized skin weights on ' + unnormSkin + ' vertices');
+    if (missingUvs > 0) blocking.push('Missing TEXCOORD_0 on ' + missingUvs + ' primitive(s)');
+    if (nonfiniteUvs > 0) blocking.push('Contains ' + nonfiniteUvs + ' non-finite UV coordinates');
+    if (outOfRangeUvs > 0) blocking.push('Contains ' + outOfRangeUvs + ' out-of-range UV coordinates outside [0, 1]');
+    if (degenerateUvPrims > 0) blocking.push('Degenerate constant UVs on ' + degenerateUvPrims + ' primitive(s)');
+    if (missingTangents > 0) blocking.push('Missing TANGENT on ' + missingTangents + ' primitive(s)');
+    if (invalidTangents > 0) blocking.push('Invalid TANGENT vectors on ' + invalidTangents + ' vertices');
     if (prefixed.length) blocking.push('Joints carry forbidden bone_ prefix: ' + prefixed.slice(0, 4).join(', '));
     if (!includeAdultRig && leakedGenital.length) {
       blocking.push('SFW export contains genital bones: ' + leakedGenital.join(', '));
@@ -1158,6 +1325,7 @@
     resolveCanonicalBoneName: resolveCanonicalBoneName,
     attachLegacyAliases: attachLegacyAliases,
     generateHeadMorphTargets: generateHeadMorphTargets,
+    computeTangents: computeTangents,
     predictVRChatRank: predictVRChatRank,
     compileAvatarBinary: compileAvatarBinary,
     validateExportBinary: validateExportBinary
