@@ -11,6 +11,7 @@
    "tissue"
   ],
   "field_order": [
+   "bone_cage",
    "base",
    "muscle_field",
    "tissue_field",
@@ -21,7 +22,7 @@
   "licence": "build (ours)",
   "method": "authored coupling record (MUSCLE_TISSUE_MODEL.md)"
  },
- "semantics": "Fields compose in a fixed order: base -> muscle field -> tissue field -> gravity/drape acting on the tissue over the MUSCLED shape. Fat drapes over whatever is under it; a power belly hangs from a built core. The vector-layer evaluation mirrors this: authoring (dial fills) -> distribution factors -> muscle (passes through untouched) -> tissue (regional tissue, attenuation, show-through, power-belly terms). Gravity itself is geometry-stage; its parameters (mobility, core share, tilt) are derived at the tissue stage.",
+ "semantics": "Fields compose in a fixed order: bone_cage (Stage 0 parametric skeletal clearance proxy) -> base -> muscle field -> tissue field -> gravity/drape acting on the tissue over the MUSCLED shape, enforcing a hard minimum-tissue clearance floor above the skeletal proxy before fold repair. Fat drapes over whatever is under it; a power belly hangs from a built core. The vector-layer evaluation mirrors this: authoring (dial fills) -> distribution factors -> muscle (passes through untouched) -> tissue (regional tissue, attenuation, show-through, power-belly terms). Gravity itself is geometry-stage; its parameters (mobility, core share, tilt) are derived at the tissue stage.",
  "stage": "meta",
  "version": 1
 }

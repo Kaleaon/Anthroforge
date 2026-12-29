@@ -1,0 +1,33 @@
+{
+  "id": "expr.master.happy",
+  "label": "Happy",
+  "group": "expr/masters",
+  "kind": "vector",
+  "layer": "muscle",
+  "semantics": "Contentment, play, affiliation — cheek-led Duchenne smile with pricked ears.",
+  "range": {
+    "min": 0.0,
+    "max": 100.0,
+    "default": 0.0,
+    "safe_min": 0.0,
+    "safe_max": 100.0,
+    "units": "engagement %",
+    "endpoint_anchor": "100% scales master vector weights before species expression_gains and clamps"
+  },
+  "weights": {
+    "expr.cheek.raise": 0.8,
+    "expr.lip.corner_pull": 0.75,
+    "expr.lid.tighten": 0.25,
+    "expr.ear.forward": 0.45,
+    "expr.muzzle.whisker_pad": 0.35,
+    "expr.jaw.open": 0.15,
+    "expr.brow.inner_raise": 0.1
+  },
+  "symmetry": "bilateral_x",
+  "provenance": {
+    "source": "anthroforge-v2/expression-system.md §3",
+    "licence": "build (pure weight vector over canonical FACS fine sliders)",
+    "method": "vector master"
+  },
+  "instances": {}
+}

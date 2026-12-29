@@ -15,6 +15,7 @@ import test from 'node:test';
 
 const REPO_ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..', '..');
 const V2_LIB = path.join(REPO_ROOT, 'anthroforge-v2', 'lib');
+const MINIAPP_DIR = path.join(REPO_ROOT, 'anthroforge-app', 'telegram-miniapp');
 
 function loadBabylonAndLibs() {
   const ctx = {
@@ -51,7 +52,7 @@ function loadBabylonAndLibs() {
   vm.createContext(ctx);
   vm.runInContext(fs.readFileSync(path.join(V2_LIB, 'babylon.js'), 'utf8'), ctx);
   vm.runInContext(fs.readFileSync(path.join(V2_LIB, 'babylonjs.serializers.min.js'), 'utf8'), ctx);
-  vm.runInContext(fs.readFileSync(path.join(V2_LIB, 'sculpt.js'), 'utf8'), ctx);
+  vm.runInContext(fs.readFileSync(path.join(MINIAPP_DIR, 'sculpt.js'), 'utf8'), ctx);
   vm.runInContext(fs.readFileSync(path.join(V2_LIB, 'print_stl.js'), 'utf8'), ctx);
   return ctx;
 }

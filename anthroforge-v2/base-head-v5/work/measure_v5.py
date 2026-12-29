@@ -5,7 +5,6 @@ and BVH collision verification at 0 deg rest alongside -10/-20/-30 deg jaw open
 for TeethUpper, TeethLower, Tongue, and unfiltered LipCage triangles.
 Modifies no delivered geometry; pass `-- --write` to update proportions.json."""
 import argparse
-from collections import defaultdict
 import json
 import math
 from pathlib import Path
@@ -23,10 +22,12 @@ V4D = V5D.parent / "base-head-v4"
 V2 = V5D.parent
 if str(V2) not in sys.path:
     sys.path.insert(0, str(V2))
-from v2_common.geom import loop_roughness  # noqa: E402
 from v2_common.head_measure import (  # noqa: E402
+    group_set,
     measure,
-    muzzle_surface_true as _v2_muzzle_surface_true,
+    muzzle_surface_true,
+    surface_metrics,
+    tris_of,
 )
 
 argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
@@ -70,80 +71,6 @@ def load_head_scene(directory, stem):
                         if valid:
                             vg.add(valid, 1.0, "REPLACE")
         bpy.context.view_layer.update()
-
-
-def cent(vs):
-    c = Vector((0, 0, 0))
-    for v in vs:
-        c += v
-    return c / len(vs)
-
-
-def key5(c):
-    return (round(float(c[0]), 5), round(float(c[1]), 5), round(float(c[2]), 5))
-
-
-def surface_metrics():
-    T = bpy.data.objects["TissueHead"]
-    J = bpy.data.objects["Jaw"]
-    H = np.array(tuple(J.location))
-    Pv = [tuple(v.co) for v in T.data.vertices] + [tuple(np.array(tuple(v.co)) + H) for v in J.data.vertices]
-    off = len(T.data.vertices)
-    Pf = [tuple(p.vertices) for p in T.data.polygons] + [tuple(i + off for i in p.vertices) for p in J.data.polygons]
-    P = np.array(Pv)
-    tris = []
-    for f in Pf:
-        for t in range(1, len(f) - 1):
-            tris.append((int(f[0]), int(f[t]), int(f[t + 1])))
-    tris = np.array(tris)
-    fn = np.cross(P[tris[:, 1]] - P[tris[:, 0]], P[tris[:, 2]] - P[tris[:, 0]])
-    fn /= np.maximum(np.linalg.norm(fn, axis=1, keepdims=True), 1e-12)
-    cent_t = P[tris].mean(axis=1)
-    ef = defaultdict(list)
-    for fi, t in enumerate(tris):
-        for a, b in ((t[0], t[1]), (t[1], t[2]), (t[2], t[0])):
-            ef[(min(a, b), max(a, b))].append(fi)
-    eye_z = -0.00787
-    dih, nstep = [], []
-    vn = np.zeros_like(P)
-    for fi, t in enumerate(tris):
-        for vi in t:
-            vn[vi] += fn[fi]
-    vn /= np.maximum(np.linalg.norm(vn, axis=1, keepdims=True), 1e-12)
-    for (a, b), fs in ef.items():
-        if len(fs) != 2:
-            continue
-        c = cent_t[fs[0]]
-        if abs(c[1] + 0.02) < 0.17 and c[2] < eye_z + 0.05:
-            dih.append(math.degrees(math.acos(max(-1, min(1, float(fn[fs[0]] @ fn[fs[1]]))))))
-            nstep.append(math.degrees(math.acos(max(-1, min(1, float(vn[a] @ vn[b]))))))
-    A = {key5(tuple(v.co)) for v in T.data.vertices}
-    Bv = [np.array(tuple(v.co)) + H for v in J.data.vertices]
-    pts = [p for p in Bv if key5(p) in A]
-    return {
-        "cheek_facet_deg": round(float(np.mean(dih)), 2),
-        "cheek_vnormal_step_deg": round(float(np.mean(nstep)), 2),
-        "seam_rough": round(loop_roughness(pts), 5),
-        "seam_pts": len(pts),
-    }
-
-
-def tris_of(ob, vset=None):
-    out = []
-    for p in ob.data.polygons:
-        vs = tuple(p.vertices)
-        if vset is not None and not all(v in vset for v in vs):
-            continue
-        for t in range(1, len(vs) - 1):
-            out.append((int(vs[0]), int(vs[t]), int(vs[t + 1])))
-    return out
-
-
-def group_set(ob, name):
-    gi = ob.vertex_groups.find(name)
-    if gi < 0:
-        return set()
-    return {v.index for v in ob.data.vertices if any(g.group == gi for g in v.groups)}
 
 
 def teeth_verify(upper_name, lower_names):
@@ -203,40 +130,12 @@ def teeth_verify(upper_name, lower_names):
     return res
 
 
-def world_verts(ob):
-    return np.array([tuple(ob.matrix_world @ v.co) for v in ob.data.vertices], float)
-
-
-def polys_of(ob):
-    return [tuple(p.vertices) for p in ob.data.polygons]
-
-
-def section(P, F, y):
-    xs, chord = [], 0.0
-    for f in F:
-        pts = P[list(f)]
-        hit = []
-        for i in range(len(pts)):
-            a, b = pts[i], pts[(i + 1) % len(pts)]
-            if (a[1] - y) * (b[1] - y) < 0 and a[1] != b[1]:
-                t = (y - a[1]) / (b[1] - a[1])
-                hit.append(a + t * (b - a))
-        if len(hit) == 2:
-            xs += [hit[0][0], hit[1][0]]
-            chord += float(np.linalg.norm(hit[0] - hit[1]))
-        elif len(hit) > 2:
-            xs += [h[0] for h in hit]
-    if not xs:
-        return None
-    return {"width": round(float(max(xs) - min(xs)), 4), "chord_len": round(chord, 4), "n_pts": len(xs)}
-
-
 # ---------------- v4 (reference)
 load_head_scene(V4D, "neutral_base_head_v4")
 O4 = {o.name: o for o in bpy.data.objects if o.type == "MESH"}
 m4 = measure(O4["TissueHead"], [O4["Ear_L"], O4["Ear_R"]], [O4["Eyeball_L"], O4["Eyeball_R"]], O4["TeethUpper"], O4["Jaw"])
 s4 = surface_metrics()
-mw4 = _v2_muzzle_surface_true(world_verts=world_verts, polys_of=polys_of, cent=cent, section=section)
+mw4 = muzzle_surface_true()
 print("V4 measure", json.dumps(m4))
 print("V4 surface", json.dumps(s4))
 print("V4 muzzleST", json.dumps(mw4))
@@ -246,7 +145,7 @@ load_head_scene(V5D, "neutral_base_head_v5")
 O5 = {o.name: o for o in bpy.data.objects if o.type == "MESH"}
 m5 = measure(O5["TissueHead"], [O5["Ear_L"], O5["Ear_R"]], [O5["Eyeball_L"], O5["Eyeball_R"]], O5["TeethUpper"], O5["Jaw"])
 s5 = surface_metrics()
-mw5 = _v2_muzzle_surface_true(world_verts=world_verts, polys_of=polys_of, cent=cent, section=section)
+mw5 = muzzle_surface_true()
 tv5 = teeth_verify("TeethUpper", ["TeethLower"])
 print("V5 measure", json.dumps(m5))
 print("V5 surface", json.dumps(s5))

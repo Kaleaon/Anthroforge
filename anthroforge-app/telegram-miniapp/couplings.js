@@ -81,8 +81,8 @@
         id: s.id,
         label: s.label || s.id,
         group: s.group || '',
-        min: rng.min !== undefined ? Number(rng.min) : Number(s.range_min !== undefined ? s.range_min : -1.0),
-        max: rng.max !== undefined ? Number(rng.max) : Number(s.range_max !== undefined ? s.range_max : 1.0),
+        min: rng.min !== undefined ? Number(rng.min) : (s.min !== undefined ? Number(s.min) : Number(s.range_min !== undefined ? s.range_min : -1.0)),
+        max: rng.max !== undefined ? Number(rng.max) : (s.max !== undefined ? Number(s.max) : Number(s.range_max !== undefined ? s.range_max : 1.0)),
         default: rng.default !== undefined ? Number(rng.default) : Number(s.default !== undefined ? s.default : 0.0),
         safe_min: rng.safe_min !== undefined && rng.safe_min !== null
           ? Number(rng.safe_min)
@@ -319,6 +319,12 @@
   };
 
   function evaluateEffectiveVector(slidersInput, couplingsList, rawSliders) {
+    if (arguments.length <= 2) {
+      var bundle = couplingsList || global.AFLibraryBundle || global.AF_LIBRARY_BUNDLE || {};
+      rawSliders = slidersInput || {};
+      slidersInput = bundle.sliders || {};
+      couplingsList = bundle.couplings || [];
+    }
     var sliderIndex = normalizeSliderIndex(slidersInput);
     var couplings = Array.isArray(couplingsList) ? couplingsList.slice() : [];
 
@@ -538,15 +544,59 @@
     return flatInfluences;
   }
 
+  function isNonGeometricSlider(sliderId, baseId, bundle) {
+    var b = bundle || global.AFLibraryBundle || global.AF_LIBRARY_BUNDLE || { sliders: {} };
+    var defs = b.sliders || {};
+    var def = Array.isArray(defs)
+      ? defs.find(function (s) { return s && s.id === sliderId; })
+      : defs[sliderId];
+    if (!def) return false;
+    if (def.composite_driver) return false;
+    if (def.vocabulary_only === true) return true;
+    var bases = Array.isArray(def.instanced_bases) ? def.instanced_bases : [];
+    if (!bases.length) return true;
+    if (baseId && bases.indexOf(baseId) === -1) {
+      if (sliderId.indexOf('head.') === 0 && bases.indexOf('base-head-v5') !== -1) {
+        return false;
+      }
+      return true;
+    }
+    return false;
+  }
+
+  function classifySliders(rawSliders, baseId, bundle) {
+    var b = bundle || global.AFLibraryBundle || global.AF_LIBRARY_BUNDLE || { sliders: {} };
+    var sliderIndex = normalizeSliderIndex(b.sliders || {});
+    var active = [];
+    var nonGeometric = [];
+    Object.keys(rawSliders || {}).sort().forEach(function (sid) {
+      var def = sliderIndex[sid];
+      var entry = {
+        id: sid,
+        label: def ? def.label : sid,
+        group: def ? def.group : 'custom',
+        value: Number(rawSliders[sid]),
+        min: def ? def.min : -1,
+        max: def ? def.max : 1,
+        nonGeometric: isNonGeometricSlider(sid, baseId, b)
+      };
+      if (entry.nonGeometric) nonGeometric.push(entry);
+      else active.push(entry);
+    });
+    return { active: active, nonGeometric: nonGeometric };
+  }
+
   var api = {
     PIPELINE_STAGES: PIPELINE_STAGES,
     interp: interp,
     normalizeSliderIndex: normalizeSliderIndex,
     clampSlider: clampSlider,
     evaluateEffectiveVector: evaluateEffectiveVector,
+    computeMorphTargetInfluences: computeMorphTargetInfluences,
+    isNonGeometricSlider: isNonGeometricSlider,
+    classifySliders: classifySliders,
     provenanceTier: provenanceTier,
-    evaluateProvenance: evaluateProvenance,
-    computeMorphTargetInfluences: computeMorphTargetInfluences
+    evaluateProvenance: evaluateProvenance
   };
 
   global.AFCouplings = api;

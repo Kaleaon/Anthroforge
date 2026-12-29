@@ -1,0 +1,65 @@
+{
+  "format": "anthroforge.body-plan",
+  "version": 1,
+  "id": "plan.naga",
+  "label": "Naga (serpent lower body)",
+  "leg_count": 0,
+  "posture": "serpent",
+  "root": {
+    "bone": "Pelvis",
+    "pelvis_role": "serpent-junction",
+    "root_height_policy": "solve-from-coil-stack",
+    "ground_contact": "ventral-distributed"
+  },
+  "axial": {
+    "upright_chain": ["Pelvis", "Spine1", "Chest", "Neck", "Head"],
+    "barrel_chain": null,
+    "serpent_chain": [
+      "Serpent_1", "Serpent_2", "Serpent_3", "Serpent_4",
+      "Serpent_5", "Serpent_6", "Serpent_7", "Serpent_8"
+    ]
+  },
+  "limb_sets": [
+    {
+      "role": "arm",
+      "side": "L/R",
+      "chain": "arm",
+      "length_scale_key": null,
+      "contact": "hand"
+    }
+  ],
+  "tail": {
+    "role": "body",
+    "chain": "serpent",
+    "segments": "8"
+  },
+  "locomotion": {
+    "set": "serpent",
+    "required": ["idle_sway", "slither", "turn", "coil", "swim"],
+    "layered": ["upper-body-gesture", "head-face", "wing"]
+  },
+  "sockets": {
+    "supported": [
+      "ear.L", "ear.R", "eye.L", "eye.R", "brow", "muzzle", "nose", "jaw",
+      "teeth.upper", "teeth.lower", "head.top", "hair", "neck.ruff", "back",
+      "wing.L", "wing.R", "arm.L", "arm.R", "pelvis.genital",
+      "free.1", "free.2", "free.3", "free.4"
+    ],
+    "excluded_slots": [
+      "legL", "legR", "leg.digi.L", "leg.digi.R",
+      "leg.fore.L", "leg.fore.R", "leg.hind.L", "leg.hind.R",
+      "tail", "tail.base"
+    ]
+  },
+  "slider_policy": {
+    "shared": ["head.*"],
+    "per_plan_instance": ["serpent.length", "serpent.girth", "body.*"],
+    "unsupported": ["plan.foreleg.length", "plan.hindleg.length", "body.himbo.legs_size", "body.himbo.legs_thigh", "body.himbo.legs_calf_size"]
+  },
+  "export": {
+    "unity": "generic",
+    "unreal": "generic",
+    "vrchat": "generic",
+    "generic": "generic"
+  }
+}

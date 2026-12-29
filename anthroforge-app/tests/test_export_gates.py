@@ -254,7 +254,7 @@ def test_validate_glb_detects_inverted_normals_against_reference(tmp_path, libra
 
 def test_all_15_presets_fail_clean_mode_and_pass_study_opt_in_with_credits(tmp_path, library):
     preset_files = sorted((LIB / "presets").glob("*.afchar.json"))
-    assert len(preset_files) == 15
+    assert len(preset_files) == 18
 
     for pf in preset_files:
         char = Character.load(pf)

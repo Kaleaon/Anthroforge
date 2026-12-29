@@ -27,7 +27,10 @@ for _p in (str(V2), str(APP)):
 
 from body_machinery import axis_at_3d  # noqa: E402
 from core.geometry import face_normals as fn, write_target  # noqa: E402
-from v2_common.blender_scene import evaluated as _evaluated  # noqa: E402
+from v2_common.blender_scene import (  # noqa: E402
+    evaluated as _evaluated,
+    point_camera,
+)
 
 WORK = HERE / "work"
 RENDERS = HERE / "renders"
@@ -153,12 +156,6 @@ cam = bpy.data.objects.new("Cam", cam_data)
 scene.collection.objects.link(cam)
 scene.camera = cam
 
-def point_cam(loc, target=(0, 0, 0.95)):
-    cam.location = loc
-    d = np.array(target) - np.array(loc)
-    cam.rotation_euler = (math.atan2(d[2], math.hypot(d[0], d[1])) + math.pi / 2,
-                          0, math.atan2(d[1], d[0]) - math.pi / 2)
-
 centre = axis_at(0.95)
 side = np.array([-fdir[1], fdir[0], 0.0])
 # NOTE: the character faces along +fdir; cameras sit at centre + fdir*d.
@@ -173,7 +170,7 @@ target = tuple(centre)
 def render(which, value, loc, tag, tgt=(0, 0, 0.95)):
     set_state(which, value)
     bpy.context.view_layer.update()
-    point_cam(loc, tgt)
+    point_camera(cam, loc, tgt)
     scene.render.filepath = str(RENDERS / f"belly_v4_{tag}.png")
     bpy.ops.render.render(write_still=True)
     print("rendered", tag)

@@ -77,6 +77,7 @@ from body_machinery import (  # noqa: E402
     limb_params,
     load_mpfb_base_obj,
     neck_base,
+    repair_attenuated,
     slope_limit_iter,
     smooth_polyline,
     smoothstep,
@@ -142,36 +143,6 @@ def flips_on(delta, bname):
     nn = face_normals(BASES[bname] + delta, Fb)
     dots = np.einsum("ij,ij->i", n0_all[bname], nn)
     return int((dots < 0).sum()), float(dots.min())
-
-def repair(C_raw, supp_mask, max_rounds=60):
-    """Attenuation repair so D51 + C has 0 flips at +1 on both bases
-    (v5 pattern: bad verts x0.82, ring x0.94, graph-smooth att)."""
-    att = np.ones(len(C_raw))
-    Cv = C_raw.copy()
-    for rnd in range(max_rounds):
-        D = D51 + Cv
-        if flips_on(D, "raw")[0] == 0 and flips_on(D, "macro")[0] == 0:
-            return Cv, att, True, rnd
-        bad = np.zeros(len(Fb), bool)
-        for k in BASES:
-            nn = face_normals(BASES[k] + D, Fb)
-            dots = np.einsum("ij,ij->i", n0_all[k], nn)
-            bad |= dots < 0.01
-        # only faces the increment can influence: v5.1's inherited
-        # macro crease sits at dot ~0.002 permanently, and fighting
-        # it (run 6) dragged att to the 0.10 floor over 17 rounds
-        # without ever touching the actual flip.
-        bad &= supp_mask[Fb].any(axis=1)
-        bad_verts = np.unique(Fb[bad])
-        ring = np.unique(np.concatenate([nbrs[v] for v in bad_verts]))
-        att[bad_verts] *= 0.82
-        att[ring] *= 0.94
-        att = np.where(supp_mask, 0.65 * att + 0.35 * (Lop @ att), att)
-        att = np.clip(att, 0.10, 1.0)
-        Cv = att[:, None] * C_raw
-    D = D51 + Cv
-    ok = flips_on(D, "raw")[0] == 0 and flips_on(D, "macro")[0] == 0
-    return Cv, att, ok, max_rounds
 
 # ------------------------------------------------------------- gap measurement
 def band_gaps(delta, base_pos, step=0.02, smax=0.60, halfwin=0.025,
@@ -387,7 +358,19 @@ print(f"contact support: {supp.sum()} verts, max |C| "
 # (a(s), w_phi, smoothed amounts); the attenuation repair below is
 # the fold enforcer, as designed.
 lim_it = None
-CONTACT, att, converged, rounds = repair(CONTACT, supp)
+CONTACT, att, converged, rounds = repair_attenuated(
+    D51,
+    CONTACT,
+    list(BASES.values()),
+    Fb,
+    nbrs,
+    Lop,
+    supp,
+    max_rounds=60,
+    smooth_passes=1,
+    smooth_blend=0.35,
+    face_support_mask=supp,
+)
 print(f"repair: converged {converged} in {rounds} rounds, att min "
       f"{att.min():.3f}, verts under 0.99: {(att < 0.99).sum()}")
 assert converged, "contact increment failed the fold gate after repair"

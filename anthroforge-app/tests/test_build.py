@@ -187,6 +187,19 @@ def test_every_hm08_instance_holds_the_fold_gate_at_full_value(tmp_path, library
     ]
 
 
+def test_build_refuses_to_silently_drop_selected_parts(tmp_path, library):
+    from core.errors import ValidationError
+
+    char = Character(
+        name="Part assembly guard",
+        parts=[{"slot": "pelvis.genital", "part": "anatomy.example"}],
+    )
+    output = tmp_path / "incomplete.glb"
+    with pytest.raises(ValidationError, match="anatomy.example"):
+        build_character(char, library, out_path=output, run_qa=False)
+    assert not output.exists()
+
+
 def test_unknown_slider_character_refuses_to_build(tmp_path, library):
     char = Character(sliders={"body.nope": 1.0})
     with pytest.raises(Exception):
@@ -269,14 +282,14 @@ def test_build_report_is_not_ok_when_new_faces_collapse():
     assert report.ok is False
 
 
-def test_all_15_presets_export_upright_outward_with_pbr_material(tmp_path, library):
+def test_all_18_presets_export_upright_outward_with_pbr_material(tmp_path, library):
     import sys
 
     sys.path.insert(0, str(APP.parent / "anthroforge-v2" / "qa-gauntlet"))
     import validate_glb as v1
 
     preset_files = sorted((LIB / "presets").glob("*.afchar.json"))
-    assert len(preset_files) == 15
+    assert len(preset_files) == 18
     for pf in preset_files:
         char = Character.load(pf)
         out = tmp_path / f"{pf.stem}.glb"
@@ -284,17 +297,35 @@ def test_all_15_presets_export_upright_outward_with_pbr_material(tmp_path, libra
         assert rep.flips_body == 0
         assert rep.body_volume_m3 is not None and rep.body_volume_m3 > 0.05
         assert rep.qa is not None and rep.qa["blocked"] is False
-        assert rep.qa["up_axis"] == "Y" and rep.qa["upright_y"] is True
         assert rep.qa["negative_volume_components"] == 0
+        if char.body_plan == "plan.biped":
+            assert rep.qa["up_axis"] == "Y" and rep.qa["upright_y"] is True
 
         base = library.bases.load(rep.base_id)
         gltf, binbuf = v1.parse_glb(str(out))
-        nrm = v1.read_accessor(gltf, binbuf, 1)
-        # Staged tissue/power-belly fields curve the abdomen, so navel normal
-        # tilts upward while remaining strongly outward (+Z, never inverted -Z).
-        assert float(nrm[base.navel, 2]) > 0.70
+        if char.body_plan == "plan.biped":
+            nrm = v1.read_accessor(gltf, binbuf, 1)
+            # Remap canonical navel vertex index through rest-pose HM08 neck trim
+            from core.geometry import export_positions
+            from core.rig import trim_body_for_anthro_head
+    
+            base_yup = export_positions(base.positions).astype(np.float64, copy=True)
+            base_yup[:, 1] -= float(base.positions[:, 2].min())
+            used_v, _, _ = trim_body_for_anthro_head(base_yup, base.triangles, base.body_end)
+            navel_idx = int(np.searchsorted(used_v, base.navel))
+            assert used_v[navel_idx] == base.navel
+            # Staged tissue/power-belly fields curve the abdomen, so navel normal
+            # tilts upward while remaining strongly outward (+Z, never inverted -Z).
+            assert float(nrm[navel_idx, 2]) > 0.70
         mats = gltf.get("materials", [])
-        assert len(mats) == 1 and mats[0].get("doubleSided") is False
+        if (char.fur or {}).get("profile"):
+            assert len(mats) >= 6
+            fur_mats = [m for m in mats if m.get("name") == "fur_card"]
+            non_fur_mats = [m for m in mats if m.get("name") != "fur_card"]
+            assert len(fur_mats) == 1 and fur_mats[0].get("doubleSided") is True
+            assert len(non_fur_mats) >= 5 and all(m.get("doubleSided") is False for m in non_fur_mats)
+        else:
+            assert len(mats) >= 5 and all(m.get("doubleSided") is False for m in mats)
 
 
 def test_run_qa_gauntlet_blocks_synthetic_inside_out_core_glb(tmp_path, library, monkeypatch):
@@ -565,15 +596,17 @@ def test_exported_glb_carries_single_body_shell_without_helpers(tmp_path, librar
     prims = gltf["meshes"][0]["primitives"]
     assert len(prims) == 1
     prim = prims[0]
-    assert gltf["accessors"][prim["indices"]]["count"] == 26756 * 3
+    # Multi-mesh anthro head is active by default, so HM08 head vertices above
+    # the neck cut and MakeHuman helper islands are both stripped (18,338 tris, 9,193 verts).
+    assert gltf["accessors"][prim["indices"]]["count"] == 18338 * 3
     pos_acc = gltf["accessors"][prim["attributes"]["POSITION"]]
     bv = gltf["bufferViews"][pos_acc["bufferView"]]
     bin_blob = raw[20 + json_len + 8:]
     off = bv.get("byteOffset", 0) + pos_acc.get("byteOffset", 0)
     pos = np.frombuffer(bin_blob, dtype="<f4", count=pos_acc["count"] * 3, offset=off).reshape(-1, 3)
     # UV seam splitting duplicates seam wedges without reintroducing helper islands
-    assert pos_acc["count"] >= 13380
-    assert len(np.unique(np.round(pos, 5), axis=0)) == 13380
+    assert pos_acc["count"] >= 9193
+    assert len(np.unique(np.round(pos, 5), axis=0)) == 9193
 
 
 def test_build_character_accepts_mpfb_target_with_helper_rows(tmp_path, library, monkeypatch):
@@ -641,6 +674,147 @@ def test_uncapped_neck_over_full_muscle_still_fails_throat_fold_gate(tmp_path, l
     assert rep_ok.flips_body == 0
     assert rep_ok.flips_all == 0
     assert rep_ok.ok is True
+
+
+def test_build_character_deduplicates_safe_and_range_warnings(tmp_path, library):
+    # head.brow.projection=-48.0 emits the same safe-band warning in both
+    # Character.validate() and effective_sliders(); build_character must keep
+    # each warning once in order.
+    char = Character(
+        name="Safe band dedup",
+        sliders={
+            "head.brow.projection": -48.0,
+            "body.belly.protrusion": -0.5,
+        },
+    )
+    rep = build_character(
+        char, library, out_path=tmp_path / "dedup.glb", run_qa=False
+    )
+    safe_warns = [w for w in rep.warnings if "outside the safe range" in w]
+    range_warns = [w for w in rep.warnings if "below range min 0.0; clamped to 0.0" in w]
+    assert len(safe_warns) == 1
+    assert len(range_warns) == 1
+    assert len(rep.warnings) == len(set(rep.warnings))
+
+
+@pytest.mark.parametrize(
+    "base_id,variant,expected_margin",
+    [
+        ("makehuman_hm08", None, 0.00176862),
+        ("makehuman_hm08", "contact", 0.0000311),
+        ("makehuman_hm08_masculine", None, None),
+    ],
+)
+def test_build_character_preserves_bit_exact_float64_belly_margins(
+    tmp_path, library, base_id, variant, expected_margin
+):
+    from core.geometry import load_instance
+
+    base = library.bases.load(base_id)
+    rec = library.sliders.get("body.belly.protrusion")
+    fld = load_instance(
+        rec.id, rec.instances[base.id], base.id, base.n_verts, APP.parent, variant=variant
+    )
+    deformed = base.positions + fld.at(1.0)
+
+    def _ref_normals(pos: np.ndarray, tris: np.ndarray) -> np.ndarray:
+        v0 = pos[tris[:, 0]]
+        cross = np.cross(pos[tris[:, 1]] - v0, pos[tris[:, 2]] - v0)
+        ln = np.sqrt(np.einsum("ij,ij->i", cross, cross))[:, None]
+        return np.divide(cross, ln, out=np.zeros_like(cross), where=ln > 0.0)
+
+    ref_dots = np.einsum("ij,ij->i", _ref_normals(base.positions, base.triangles), _ref_normals(deformed, base.triangles))
+    ref_min_body = float(ref_dots[base.body_face_mask].min())
+    ref_min_all = float(ref_dots.min())
+
+    char = Character(
+        name=f"Margin {base_id} {variant}",
+        base={"body": base_id, "head": "af_head_neutral_v2"},
+        sliders={"body.belly.protrusion": 1.0},
+    )
+    rep = build_character(
+        char,
+        library,
+        out_path=tmp_path / f"margin_{base_id}_{variant}.glb",
+        belly_variant=variant,
+        allow_study_tier=True,
+        run_qa=False,
+    )
+    assert rep.flips_body == 0 and rep.flips_all == 0
+    assert rep.min_body_dot == ref_min_body
+    assert rep.min_all_dot == ref_min_all
+    if expected_margin is not None:
+        assert rep.min_body_dot == pytest.approx(expected_margin, abs=1e-6)
+
+
+def test_build_character_executes_single_fused_normal_pass_and_preserves_count_flips_hook(
+    tmp_path, library, monkeypatch
+):
+    import inspect
+    import core.build as build
+    import core.geometry as geom
+
+    base = library.bases.load("makehuman_hm08")
+    # Warm cached immutable base and neutral head invariants before measuring the build pass count.
+    _ = base.face_normals
+    _ = base.body_face_mask
+
+    char = Character(
+        name="Single pass",
+        base={"body": "makehuman_hm08", "head": "af_head_neutral_v2"},
+        sliders={"body.belly.protrusion": 1.0},
+    )
+    build_character(
+        char,
+        library,
+        out_path=tmp_path / "warmup.glb",
+        allow_study_tier=True,
+        run_qa=False,
+    )
+
+    fused_calls = 0
+    normal_cross_callers: list[str] = []
+    orig_fused = build.face_normals_and_degeneracy
+    orig_cross = geom._cross3
+
+    def _spy_fused(*args, **kwargs):
+        nonlocal fused_calls
+        fused_calls += 1
+        return orig_fused(*args, **kwargs)
+
+    def _spy_cross(*args, **kwargs):
+        caller = inspect.currentframe().f_back.f_code.co_name
+        if caller not in ("signed_volume", "compute_tangents"):
+            normal_cross_callers.append(caller)
+        return orig_cross(*args, **kwargs)
+
+    monkeypatch.setattr(build, "face_normals_and_degeneracy", _spy_fused)
+    monkeypatch.setattr(geom, "_cross3", _spy_cross)
+
+    rep = build_character(
+        char,
+        library,
+        out_path=tmp_path / "single_pass.glb",
+        allow_study_tier=True,
+        run_qa=False,
+    )
+    assert rep.ok is True
+    assert fused_calls == 1
+    assert normal_cross_callers == ["face_normals_and_degeneracy"]
+
+    # Verify the count_flips monkeypatch hook in core.build remains active.
+    monkeypatch.setattr(build, "count_flips", lambda *args, **kwargs: 7)
+    rep_hook = build_character(
+        char,
+        library,
+        out_path=tmp_path / "hook.glb",
+        allow_study_tier=True,
+        allow_broken=True,
+        run_qa=False,
+    )
+    assert rep_hook.flips_body == 7
+    assert rep_hook.flips_all == 7
+    assert rep_hook.ok is False
 
 
 def test_analyze_primitive_components_shells_conflicts_nonmanifold_and_fallbacks(monkeypatch):

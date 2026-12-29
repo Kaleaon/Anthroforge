@@ -12,9 +12,12 @@ import numpy as np
 import bpy
 
 _HERE = str(Path(__file__).resolve().parent)
-if _HERE not in sys.path:
-    sys.path.insert(0, _HERE)
+_V2 = str(Path(__file__).resolve().parents[3])
+for _p in (_HERE, _V2):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 from sen_cards_common import build_cards  # noqa: E402
+from v2_common.blender_scene import point_camera  # noqa: E402
 
 SEN = Path.home() / "workspace/anthroforge-v2/characters/sen"
 bpy.ops.wm.open_mainfile(filepath=str(SEN / "sen_build.blend"))
@@ -153,14 +156,6 @@ scene.camera = cam
 centre = np.array([neck_axis[0], neck_axis[1], 0.0])
 
 
-def point_cam(loc, target):
-    cam.location = loc
-    d = np.array(target) - np.array(loc)
-    cam.rotation_euler = (
-        math.atan2(d[2], math.hypot(d[0], d[1])) + math.pi / 2,
-        0, math.atan2(d[1], d[0]) - math.pi / 2)
-
-
 side = np.array([-fdir[1], fdir[0], 0.0])
 tgt = tuple(centre + np.array([0, 0, 0.92]))
 views = {
@@ -170,14 +165,14 @@ views = {
                           + np.array([0, 0, 1.06])),
 }
 for tag, loc in views.items():
-    point_cam(loc, tgt)
+    point_camera(cam, loc, tgt)
     scene.render.filepath = str(REND / f"sen_{tag}.png")
     bpy.ops.render.render(write_still=True)
     print("rendered", tag)
 # head close-up
 head_c = (np.array([neck_axis[0], neck_axis[1], cut_z]) +
           fdir * 0.10 + np.array([0, 0, 0.13]))
-point_cam(tuple(head_c + fdir * 0.62 + side * 0.18 +
+point_camera(cam, tuple(head_c + fdir * 0.62 + side * 0.18 +
                 np.array([0, 0, 0.10])), tuple(head_c))
 scene.render.filepath = str(REND / "sen_head_closeup.png")
 bpy.ops.render.render(write_still=True)

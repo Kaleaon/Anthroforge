@@ -11,40 +11,29 @@ Writes base-head-v6/work/mouth_open_v6.json and asserts 0 BVH overlaps everywher
 import json
 import math
 from pathlib import Path
+import sys
 
 import bpy
 import numpy as np
-from mathutils import Vector
-from mathutils.bvhtree import BVHTree
 
 HERE = Path(__file__).resolve().parent
 V6D = HERE.parent
+V2 = V6D.parent
+if str(V2) not in sys.path:
+    sys.path.insert(0, str(V2))
+from v2_common.head_measure import tris_of  # noqa: E402
+from v2_common.head_mouth import (  # noqa: E402
+    Rx,
+    bvh,
+    col_and_dist,
+    group_idx,
+    min_clear,
+    rot_x,
+    strip_strain,
+    tri_stats,
+)
+
 OUT = {}
-
-
-def tris_of(obj, vset=None):
-    tris = []
-    for p in obj.data.polygons:
-        vs = tuple(p.vertices)
-        if vset is not None and not all(v in vset for v in vs):
-            continue
-        for t in range(1, len(vs) - 1):
-            tris.append((int(vs[0]), int(vs[t]), int(vs[t + 1])))
-    return tris
-
-
-def bvh(pts, tris):
-    return BVHTree.FromPolygons([Vector(tuple(p)) for p in pts], tris, all_triangles=True)
-
-
-def min_clear(bvh_a, pts_b):
-    d = 1e9
-    for p in pts_b:
-        _, _, _, dist = bvh_a.find_nearest(Vector(tuple(p)))
-        if dist is not None:
-            d = min(d, float(dist))
-    return d
-
 
 bpy.ops.wm.open_mainfile(filepath=str(V6D / "neutral_base_head_v6.blend"))
 O = {o.name: o for o in bpy.data.objects if o.type == "MESH"}
@@ -55,11 +44,6 @@ jaw_w = np.array([tuple(JAW.matrix_world @ v.co) for v in JAW.data.vertices], fl
 tu_w = np.array([tuple(O["TeethUpper"].matrix_world @ v.co) for v in O["TeethUpper"].data.vertices], float)
 tl_w = np.array([tuple(O["TeethLower"].matrix_world @ v.co) for v in O["TeethLower"].data.vertices], float)
 tg_w = np.array([tuple(O["Tongue"].matrix_world @ v.co) for v in O["Tongue"].data.vertices], float)
-
-
-def group_idx(obj, name):
-    gi = obj.vertex_groups[name].index
-    return sorted(v.index for v in obj.data.vertices if any(g.group == gi for g in v.groups))
 
 
 tis_cage = group_idx(TIS, "LipCage")
@@ -100,15 +84,6 @@ bvh_tis_c = bvh(tis_w, tis_ctris)
 bvh_tis_all = bvh(tis_w, tis_all_tris)
 
 
-def Rx(deg):
-    th = math.radians(deg)
-    return np.array([[1, 0, 0], [0, math.cos(th), -math.sin(th)], [0, math.sin(th), math.cos(th)]])
-
-
-def rot(P, deg):
-    return (P - H) @ Rx(deg).T + H
-
-
 comL_t = np.array([tis_w[i] for i in group_idx(TIS, "CommissureL")]).mean(axis=0)
 comR_t = np.array([tis_w[i] for i in group_idx(TIS, "CommissureR")]).mean(axis=0)
 comL_j = np.array([jaw_w[i] for i in group_idx(JAW, "CommissureL")]).mean(axis=0)
@@ -124,11 +99,11 @@ cen_col = int(np.argmin(np.abs(tis_edge[:, 0])))
 front = np.abs(tis_edge[:, 0]) < 0.10
 res = {}
 for deg in (0, -10, -20, -30):
-    je = rot(jaw_edge, deg)
+    je = rot_x(jaw_edge, deg, H)
     gap = np.linalg.norm(tis_edge - je, axis=1)
-    tl_r = rot(tl_w, deg)
-    tg_r = rot(tg_w, deg)
-    jw_r = rot(jaw_w, deg)
+    tl_r = rot_x(tl_w, deg, H)
+    tg_r = rot_x(tg_w, deg, H)
+    jw_r = rot_x(jaw_w, deg, H)
 
     bvh_tl = bvh(tl_r, tl_tris)
     bvh_tg = bvh(tg_r, tg_tris)
@@ -141,8 +116,8 @@ for deg in (0, -10, -20, -30):
         "rim_gap_max": round(float(gap.max()), 4),
         "rim_gap_commissure_L": round(float(gap[0]), 4),
         "rim_gap_commissure_R": round(float(gap[-1]), 4),
-        "commissure_sep_L": round(float(np.linalg.norm(comL_t - rot(comL_j[None, :], deg)[0])), 4),
-        "commissure_sep_R": round(float(np.linalg.norm(comR_t - rot(comR_j[None, :], deg)[0])), 4),
+        "commissure_sep_L": round(float(np.linalg.norm(comL_t - rot_x(comL_j[None, :], deg, H)[0])), 4),
+        "commissure_sep_R": round(float(np.linalg.norm(comR_t - rot_x(comR_j[None, :], deg, H)[0])), 4),
         "overlap_unfiltered_lipcage_vs_lipcage": len(bvh_tis_c.overlap(bvh_jc)),
         "overlap_tissueLipCage_vs_teethLower": len(bvh_tis_c.overlap(bvh_tl)),
         "overlap_tissueLipCage_vs_teethUpper": len(bvh_tis_c.overlap(bvh_tu)),
@@ -165,15 +140,8 @@ for deg in (0, -10, -20, -30):
 OUT["jaw_pose"] = res
 
 
-def tri_stats(P, tris):
-    T = P[np.array(tris)]
-    n = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0])
-    a = np.linalg.norm(n, axis=1) / 2
-    return a, n / np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
-
-
 a0, n0 = tri_stats(jaw_w, jaw_all_tris)
-a1, n1 = tri_stats(rot(jaw_w, -30), jaw_all_tris)
+a1, n1 = tri_stats(rot_x(jaw_w, -30, H), jaw_all_tris)
 n1_back = n1 @ Rx(-30)
 OUT["jaw_rigid_pose_check"] = {
     "min_area_rest": round(float(a0.min()), 6),
@@ -184,15 +152,8 @@ OUT["jaw_rigid_pose_check"] = {
 # Synthetic lip-part field test on full unfiltered cage strips
 cols = np.arange(81)
 fall = np.cos(np.clip((np.abs(cols - cen_col)) / 20.0, 0, 1) * math.pi / 2) ** 2
-trav = rot(jaw_edge, -20) - jaw_edge
+trav = rot_x(jaw_edge, -20, H) - jaw_edge
 trav /= np.maximum(np.linalg.norm(trav, axis=1, keepdims=True), 1e-12)
-
-
-def col_and_dist(P, i, rim_arr):
-    d = np.linalg.norm(rim_arr - P[i], axis=1)
-    k = int(np.argmin(d))
-    return k, float(d[k])
-
 
 tis_w2 = tis_w.copy()
 jaw_w2 = jaw_w.copy()
@@ -205,42 +166,11 @@ for i in jaw_cage:
     w = 1.0 if i in jaw_edge_set else (0.60 if dk < 0.012 else 0.35)
     jaw_w2[i] += trav[k] * 0.01 * fall[k] * w
 
-
-def strip_strain(P0, P1, tris):
-    T0 = P0[np.array(tris)]
-    T1 = P1[np.array(tris)]
-
-    def edges(T):
-        return np.stack(
-            [
-                np.linalg.norm(T[:, 1] - T[:, 0], axis=1),
-                np.linalg.norm(T[:, 2] - T[:, 1], axis=1),
-                np.linalg.norm(T[:, 0] - T[:, 2], axis=1),
-            ],
-            axis=1,
-        )
-
-    e0, e1 = edges(T0), edges(T1)
-    stretch = (e1 / np.maximum(e0, 1e-12)).max()
-    n0_ = np.cross(T0[:, 1] - T0[:, 0], T0[:, 2] - T0[:, 0])
-    n1_ = np.cross(T1[:, 1] - T1[:, 0], T1[:, 2] - T1[:, 0])
-    a0_ = np.linalg.norm(n0_, axis=1)
-    a1_ = np.linalg.norm(n1_, axis=1)
-    flips = int((np.einsum("ij,ij->i", n0_, n1_) < 0).sum())
-    assert flips == 0, f"Flipped faces in lip-part test: {flips}"
-    return {
-        "max_edge_stretch": round(float(stretch), 4),
-        "min_area_ratio": round(float((a1_ / np.maximum(a0_, 1e-12)).min()), 4),
-        "flipped": flips,
-        "tris": len(tris),
-    }
-
-
 part_gap = float(np.linalg.norm(tis_w2[edge_pairs[cen_col][0]] - jaw_w2[edge_pairs[cen_col][1]]))
 OUT["lip_part_field_test"] = {
     "centre_parting_achieved": round(part_gap, 4),
-    "tissue_strip": strip_strain(tis_w, tis_w2, tis_ctris),
-    "jaw_strip": strip_strain(jaw_w, jaw_w2, jaw_ctris),
+    "tissue_strip": strip_strain(tis_w, tis_w2, tis_ctris, assert_no_flips=True),
+    "jaw_strip": strip_strain(jaw_w, jaw_w2, jaw_ctris, assert_no_flips=True),
 }
 
 (V6D / "work" / "mouth_open_v6.json").write_text(json.dumps(OUT, indent=1))

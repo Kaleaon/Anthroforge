@@ -1,0 +1,51 @@
+{
+  "id": "expr.lip.pucker",
+  "label": "Lip Pucker (AU18)",
+  "group": "expr/lips-mouth",
+  "kind": "delta",
+  "layer": "muscle",
+  "channel": "lips",
+  "semantics": "AU18/22 orbicularis oris: lips push forward and funnel inward.",
+  "region": {
+    "landmarks": [
+      "lip_cage",
+      "philtrum"
+    ],
+    "mask_rule": "procedural spatial/geodesic mask from neutral_base_head_v5.groups.json"
+  },
+  "range": {
+    "min": 0.0,
+    "max": 100.0,
+    "default": 0.0,
+    "safe_min": 0.0,
+    "safe_max": 100.0,
+    "units": "engagement %",
+    "endpoint_anchor": "full engagement (+100%) on base-head-v5 (max disp 0.0113 m)"
+  },
+  "symmetry": "bilateral_x",
+  "provenance": {
+    "source": "anthroforge-v2/expression-system.md §2",
+    "licence": "build (procedural FACS authoring on base-head-v5)",
+    "method": "procedural delta (muscle layer)"
+  },
+  "instances": {
+    "base-head-v5": {
+      "layer": "muscle",
+      "unit_scale": 100.0,
+      "arrays": {
+        "pack": "anthroforge-app/library/instances/expr.lip.pucker__base-head-v5.npz",
+        "meshes": [
+          "Jaw",
+          "Muscles",
+          "TissueHead"
+        ]
+      },
+      "qa": {
+        "flips_at_+25": 0,
+        "flips_at_+50": 0,
+        "flips_at_+100": 0,
+        "disp_max_m": 0.011302
+      }
+    }
+  }
+}
