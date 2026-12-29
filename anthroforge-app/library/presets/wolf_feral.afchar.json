@@ -1,0 +1,42 @@
+{
+  "format": "anthroforge.character",
+  "version": 1,
+  "id": "chr_preset_wolf_feral",
+  "name": "Feral Wolf (Quadruped)",
+  "body_plan": "plan.quadruped_feral",
+  "leg_style": "digitigrade",
+  "base": {
+    "body": "af_body_neutral_v1",
+    "head": "af_head_neutral_v2"
+  },
+  "sliders": {
+    "body.muscle": 0.6,
+    "head.brow.projection": -20.0,
+    "plan.foreleg.length": 1.0,
+    "plan.hindleg.length": 1.04
+  },
+  "species_preset": {
+    "preset_id": "wolf_feral",
+    "species": "wolf (feral quadruped)",
+    "head_sliders": {
+      "MuzzleLength": 45,
+      "MuzzleWidth": 15,
+      "MuzzleTaper": 10,
+      "MuzzleDepth": 15,
+      "NoseSize": 10,
+      "CraniumWidth": -25,
+      "EarHeight": 10,
+      "JawDepth": 25,
+      "RuffVolume": 35
+    }
+  },
+  "parts": [],
+  "fur": {
+    "profile": "species.wolf.coat"
+  },
+  "materials": {},
+  "identity": {},
+  "provenance": {
+    "source": "anthroforge-v2/BODY_PLANS.md"
+  }
+}

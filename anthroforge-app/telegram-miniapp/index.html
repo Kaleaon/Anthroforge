@@ -677,8 +677,8 @@
         <button type="button" id="preset-dragon" data-species="dragon" aria-pressed="false" class="species-btn px-2.5 py-1 rounded-md text-xs font-medium bg-slate-800/80 text-slate-300 border border-slate-700 hover:border-amber-400/40 transition">Solar Dragon</button>
         <button type="button" id="preset-gryphon" data-species="gryphon" aria-pressed="false" class="species-btn px-2.5 py-1 rounded-md text-xs font-medium bg-slate-800/80 text-slate-300 border border-slate-700 hover:border-amber-400/40 transition">Avian Gryphon</button>
         <button type="button" id="preset-leopard" data-species="leopard" aria-pressed="false" class="species-btn px-2.5 py-1 rounded-md text-xs font-medium bg-slate-800/80 text-slate-300 border border-slate-700 hover:border-amber-400/40 transition">Snow Leopard</button>
-        <select id="sel-canonical-preset" aria-label="Canonical 15-Preset Catalog" style="background-color:#0f172a;color:#a5f3fc;" class="bg-slate-900 border border-cyan-500/40 rounded-md px-2 py-1 text-xs text-cyan-200 outline-none">
-          <option value="">Canonical Presets (15)…</option>
+        <select id="sel-canonical-preset" aria-label="Canonical 18-Preset Catalog" style="background-color:#0f172a;color:#a5f3fc;" class="bg-slate-900 border border-cyan-500/40 rounded-md px-2 py-1 text-xs text-cyan-200 outline-none">
+          <option value="">Canonical Presets (18)…</option>
         </select>
       </div>
     </div>
@@ -725,7 +725,25 @@
     <!-- LEFT PANEL / DRAWER: Modular Part Library & Anatomical Sockets -->
     <aside id="af-parts-panel" class="af-drawer glass-panel border-b lg:border-b-0 lg:border-r border-slate-800/80">
       <button type="button" class="af-collapse-btn af-mobile-only" data-collapse="af-parts-panel">🧩 Parts &amp; Body <span class="af-chev">▾</span></button>
-      <!-- Base Body Proportions Selector -->
+      <!-- Body Plan & Leg Style Architecture Selector -->
+      <div class="p-2.5 border-b border-slate-800/80 bg-slate-900/70 space-y-2 shrink-0">
+        <div class="flex items-center justify-between">
+          <span class="text-[11px] font-bold uppercase tracking-wider text-amber-400">Body Plan Contract</span>
+          <span id="lbl-rig-contract" class="text-[10px] font-mono-code text-cyan-300">plan.biped • plantigrade</span>
+        </div>
+        <div class="grid grid-cols-4 gap-1" id="body-plan-tabs">
+          <button type="button" data-plan="plan.biped" class="body-plan-btn py-1 px-1.5 rounded text-[11px] font-medium bg-amber-500/20 text-amber-200 border border-amber-400/60 transition" title="Upright bipedal humanoid / anthro rig">🧍 Biped</button>
+          <button type="button" data-plan="plan.quadruped_taur" class="body-plan-btn py-1 px-1.5 rounded text-[11px] font-medium bg-slate-800 text-slate-300 border border-slate-700 hover:border-amber-400/40 transition" title="Upright torso on quadruped barrel &amp; 4 legs">🐎 Centaur</button>
+          <button type="button" data-plan="plan.quadruped_feral" class="body-plan-btn py-1 px-1.5 rounded text-[11px] font-medium bg-slate-800 text-slate-300 border border-slate-700 hover:border-amber-400/40 transition" title="Horizontal quadruped spine &amp; 4 grounded limbs">🐺 Feral</button>
+          <button type="button" data-plan="plan.naga" class="body-plan-btn py-1 px-1.5 rounded text-[11px] font-medium bg-slate-800 text-slate-300 border border-slate-700 hover:border-amber-400/40 transition" title="Upright torso with 8-bone serpent coil">🐍 Naga</button>
+        </div>
+        <div class="grid grid-cols-2 gap-1" id="leg-style-tabs">
+          <button type="button" data-leg-style="plantigrade" class="leg-style-btn py-1 px-1.5 rounded text-[10px] font-medium bg-cyan-500/20 text-cyan-200 border border-cyan-400/60 transition" title="Flat-footed 4-bone leg chain (36 bones)">Plantigrade</button>
+          <button type="button" data-leg-style="digitigrade" class="leg-style-btn py-1 px-1.5 rounded text-[10px] font-medium bg-slate-800 text-slate-300 border border-slate-700 hover:border-cyan-400/40 transition" title="Elevated hock 5-bone leg chain (+Hock_L/R, 38 bones)">Digitigrade (+Hock)</button>
+        </div>
+      </div>
+
+      <!-- Base Body Architecture Selector (RuthAndRoth Max / Bara / Custom GLB) -->
       <div class="p-2.5 border-b border-slate-800/80 bg-slate-900/60 space-y-2 shrink-0">
         <div class="flex items-center justify-between gap-2">
           <div>
@@ -1129,6 +1147,42 @@
           </div>
         </div>
 
+        <!-- Section A1b: Body Plan Proportion Sliders -->
+        <div id="plan-sliders-card" class="bg-slate-900/80 border border-cyan-500/30 rounded-lg p-2.5 space-y-2">
+          <div class="flex items-center justify-between">
+            <h3 class="text-xs font-bold uppercase tracking-wider text-cyan-300">Body Plan Proportions</h3>
+            <span id="lbl-plan-slider-scope" class="text-[10px] font-mono-code text-slate-400">plan.biped</span>
+          </div>
+          <div class="plan-slider-row" data-plan-slider="plan.foreleg.length">
+            <div class="flex justify-between text-xs mb-0.5">
+              <span class="text-slate-300">Foreleg Length (Quadruped)</span>
+              <span id="val-plan-foreleg" class="font-mono-code text-cyan-300">1.00x</span>
+            </div>
+            <input id="rng-plan-foreleg" type="range" min="0.70" max="1.35" step="0.01" value="1.00" class="w-full" />
+          </div>
+          <div class="plan-slider-row" data-plan-slider="plan.hindleg.length">
+            <div class="flex justify-between text-xs mb-0.5">
+              <span class="text-slate-300">Hindleg Length (Quadruped)</span>
+              <span id="val-plan-hindleg" class="font-mono-code text-cyan-300">1.00x</span>
+            </div>
+            <input id="rng-plan-hindleg" type="range" min="0.70" max="1.35" step="0.01" value="1.00" class="w-full" />
+          </div>
+          <div class="plan-slider-row" data-plan-slider="serpent.length">
+            <div class="flex justify-between text-xs mb-0.5">
+              <span class="text-slate-300">Serpent Coil Length (Naga)</span>
+              <span id="val-serpent-length" class="font-mono-code text-cyan-300">1.00x</span>
+            </div>
+            <input id="rng-serpent-length" type="range" min="0.60" max="1.80" step="0.01" value="1.00" class="w-full" />
+          </div>
+          <div class="plan-slider-row" data-plan-slider="serpent.girth">
+            <div class="flex justify-between text-xs mb-0.5">
+              <span class="text-slate-300">Serpent Coil Girth (Naga)</span>
+              <span id="val-serpent-girth" class="font-mono-code text-cyan-300">1.00x</span>
+            </div>
+            <input id="rng-serpent-girth" type="range" min="0.65" max="1.55" step="0.01" value="1.00" class="w-full" />
+          </div>
+        </div>
+
         <!-- Section A2: Anatomical head sculpt controls. These act on separate regions of the head loft. -->
         <div class="bg-slate-900/80 border border-amber-500/30 rounded-lg p-2.5 space-y-2">
           <div class="flex items-center justify-between">
@@ -1259,7 +1313,7 @@
             <span id="canonical-coupling-summary" class="text-[9px] font-mono-code text-cyan-300">Tissue 0% • Core 0%</span>
           </div>
           <div id="canonical-sliders-list" class="space-y-1 max-h-40 overflow-y-auto custom-scroll text-[11px] text-slate-300">
-            <p class="text-[10px] text-slate-400">Load any of the 15 canonical presets or paste an AF1- share code to inspect active &amp; non-geometric sliders.</p>
+            <p class="text-[10px] text-slate-400">Load any of the 18 canonical presets or paste an AF1- share code to inspect active &amp; non-geometric sliders.</p>
           </div>
         </div>
 
@@ -1545,6 +1599,7 @@
   </div>
 
   <script src="sculpt.js"></script>
+  <script src="plan_rigs.js"></script>
   <script src="apply_sliders.js"></script>
   <script src="head_expressions.js"></script>
   <script src="shellfur.js"></script>

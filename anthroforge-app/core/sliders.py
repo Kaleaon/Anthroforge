@@ -61,12 +61,18 @@ class SliderRecord:
     symmetry: str | None = None
     provenance: dict = field(default_factory=dict)
     instances: dict = field(default_factory=dict)
+    plan_instances: dict = field(default_factory=dict)
     kind: str = "slider"
     layer: str | None = None
     drive: str | None = None
     weights: dict[str, float] = field(default_factory=dict)
     variant_of: str | None = None
     raw: dict = field(default_factory=dict, repr=False)
+
+    def plan_instance_for(self, body_plan: str) -> dict | None:
+        """Return the per-plan instance metadata for ``body_plan``, if any."""
+        inst = self.plan_instances.get(body_plan)
+        return dict(inst) if isinstance(inst, dict) else None
 
     # -- construction -----------------------------------------------------
 
@@ -241,6 +247,7 @@ class SliderRecord:
             symmetry=data.get("symmetry"),
             provenance=data.get("provenance", {}) or {},
             instances=data.get("instances", {}) or {},
+            plan_instances=data.get("plan_instances", {}) or {},
             kind=str(data.get("kind", "slider")),
             layer=data.get("layer"),
             drive=data.get("drive"),

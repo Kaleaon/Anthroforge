@@ -1,0 +1,66 @@
+{
+  "format": "anthroforge.body-plan",
+  "version": 1,
+  "id": "plan.biped",
+  "label": "Biped (plantigrade / digitigrade)",
+  "leg_count": 2,
+  "posture": "upright",
+  "root": {
+    "bone": "Pelvis",
+    "pelvis_role": "locomotor-root",
+    "root_height_policy": "solve-from-active-leg-module",
+    "ground_contact": "two-contact"
+  },
+  "axial": {
+    "upright_chain": ["Pelvis", "Spine1", "Chest", "Neck", "Head"],
+    "barrel_chain": null,
+    "serpent_chain": null
+  },
+  "limb_sets": [
+    {
+      "role": "arm",
+      "side": "L/R",
+      "chain": "arm",
+      "length_scale_key": null,
+      "contact": "hand"
+    },
+    {
+      "role": "leg",
+      "side": "L/R",
+      "chain": "leg",
+      "length_scale_key": null,
+      "contact": "foot_or_paw",
+      "leg_styles": ["plantigrade", "digitigrade"]
+    }
+  ],
+  "tail": {
+    "role": "appendage",
+    "chain": "tail",
+    "segments": "3-8"
+  },
+  "locomotion": {
+    "set": "biped",
+    "required": ["stand", "walk", "run", "sit"],
+    "layered": ["upper-body-gesture", "head-face", "wing"]
+  },
+  "sockets": {
+    "supported": [
+      "ear.L", "ear.R", "eye.L", "eye.R", "brow", "muzzle", "nose", "jaw",
+      "teeth.upper", "teeth.lower", "head.top", "hair", "neck.ruff", "back",
+      "wing.L", "wing.R", "arm.L", "arm.R", "leg.digi.L", "leg.digi.R",
+      "tail.base", "pelvis.genital", "free.1", "free.2", "free.3", "free.4"
+    ],
+    "excluded_slots": []
+  },
+  "slider_policy": {
+    "shared": ["head.*"],
+    "per_plan_instance": ["body.*"],
+    "unsupported": ["plan.foreleg.length", "plan.hindleg.length", "serpent.length", "serpent.girth"]
+  },
+  "export": {
+    "unity": "humanoid",
+    "unreal": "humanoid",
+    "vrchat": "humanoid",
+    "generic": "generic"
+  }
+}

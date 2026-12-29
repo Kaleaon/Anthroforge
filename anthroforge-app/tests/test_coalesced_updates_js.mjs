@@ -384,6 +384,7 @@ function createHarness(htmlRelPath) {
   context.AFAvatarPipeline = AFAvatarPipeline;
   vm.createContext(context);
   vm.runInContext(fs.readFileSync(path.join(REPO_ROOT, 'anthroforge-app/telegram-miniapp/record.js'), 'utf8'), context);
+  vm.runInContext(fs.readFileSync(path.join(REPO_ROOT, 'anthroforge-app/telegram-miniapp/plan_rigs.js'), 'utf8'), context);
   vm.runInContext(fs.readFileSync(path.join(REPO_ROOT, 'anthroforge-app/telegram-miniapp/studio-engine.js'), 'utf8'), context);
 
   for (let i = 0; i < scriptMatches.length; i++) {

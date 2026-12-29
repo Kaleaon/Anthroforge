@@ -282,14 +282,14 @@ def test_build_report_is_not_ok_when_new_faces_collapse():
     assert report.ok is False
 
 
-def test_all_15_presets_export_upright_outward_with_pbr_material(tmp_path, library):
+def test_all_18_presets_export_upright_outward_with_pbr_material(tmp_path, library):
     import sys
 
     sys.path.insert(0, str(APP.parent / "anthroforge-v2" / "qa-gauntlet"))
     import validate_glb as v1
 
     preset_files = sorted((LIB / "presets").glob("*.afchar.json"))
-    assert len(preset_files) == 15
+    assert len(preset_files) == 18
     for pf in preset_files:
         char = Character.load(pf)
         out = tmp_path / f"{pf.stem}.glb"
@@ -297,24 +297,26 @@ def test_all_15_presets_export_upright_outward_with_pbr_material(tmp_path, libra
         assert rep.flips_body == 0
         assert rep.body_volume_m3 is not None and rep.body_volume_m3 > 0.05
         assert rep.qa is not None and rep.qa["blocked"] is False
-        assert rep.qa["up_axis"] == "Y" and rep.qa["upright_y"] is True
         assert rep.qa["negative_volume_components"] == 0
+        if char.body_plan == "plan.biped":
+            assert rep.qa["up_axis"] == "Y" and rep.qa["upright_y"] is True
 
         base = library.bases.load(rep.base_id)
         gltf, binbuf = v1.parse_glb(str(out))
-        nrm = v1.read_accessor(gltf, binbuf, 1)
-        # Remap canonical navel vertex index through rest-pose HM08 neck trim
-        from core.geometry import export_positions
-        from core.rig import trim_body_for_anthro_head
-
-        base_yup = export_positions(base.positions).astype(np.float64, copy=True)
-        base_yup[:, 1] -= float(base.positions[:, 2].min())
-        used_v, _, _ = trim_body_for_anthro_head(base_yup, base.triangles, base.body_end)
-        navel_idx = int(np.searchsorted(used_v, base.navel))
-        assert used_v[navel_idx] == base.navel
-        # Staged tissue/power-belly fields curve the abdomen, so navel normal
-        # tilts upward while remaining strongly outward (+Z, never inverted -Z).
-        assert float(nrm[navel_idx, 2]) > 0.70
+        if char.body_plan == "plan.biped":
+            nrm = v1.read_accessor(gltf, binbuf, 1)
+            # Remap canonical navel vertex index through rest-pose HM08 neck trim
+            from core.geometry import export_positions
+            from core.rig import trim_body_for_anthro_head
+    
+            base_yup = export_positions(base.positions).astype(np.float64, copy=True)
+            base_yup[:, 1] -= float(base.positions[:, 2].min())
+            used_v, _, _ = trim_body_for_anthro_head(base_yup, base.triangles, base.body_end)
+            navel_idx = int(np.searchsorted(used_v, base.navel))
+            assert used_v[navel_idx] == base.navel
+            # Staged tissue/power-belly fields curve the abdomen, so navel normal
+            # tilts upward while remaining strongly outward (+Z, never inverted -Z).
+            assert float(nrm[navel_idx, 2]) > 0.70
         mats = gltf.get("materials", [])
         if (char.fur or {}).get("profile"):
             assert len(mats) >= 6

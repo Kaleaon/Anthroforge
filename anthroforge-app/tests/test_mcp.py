@@ -28,6 +28,8 @@ EXPECTED_LIVE_TOOLS = {
     "character_save",
     "undo",
     "redo",
+    "plan_inspect",
+    "plan_switch",
 }
 
 
@@ -70,7 +72,7 @@ def test_tool_discovery_exposes_only_live_tools():
     assert all(t["status"] == "live" for t in described)
 
     full = server.describe_tools(include_stubs=True)
-    assert len(full) == 32
+    assert len(full) == 34  # 32 blueprint rows + plan_inspect & plan_switch
     assert {t["name"] for t in full if t["status"] == "live"} == EXPECTED_LIVE_TOOLS
     assert set(server.MVP_TOOL_NAMES) <= set(server.TOOL_NAMES)
 

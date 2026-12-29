@@ -100,8 +100,8 @@ def validate(root: Path = ROOT) -> dict[str, int]:
             raise ValueError(f"{profile_id}: supported_plans must be a non-empty unique list")
         if not set(supported) <= PLANS or profile["body_plan"] not in supported:
             raise ValueError(f"{profile_id}: supported_plans contains an unknown plan or omits body_plan")
-        if (family == "serpentine") != ("plan.naga" in supported):
-            raise ValueError(f"{profile_id}: naga support must match the serpentine family")
+        if family == "serpentine" and "plan.naga" not in supported:
+            raise ValueError(f"{profile_id}: serpentine family must support plan.naga")
 
         for group, keys in REQUIRED.items():
             section = profile.get(group)

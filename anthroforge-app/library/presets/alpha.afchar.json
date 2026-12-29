@@ -3,6 +3,8 @@
   "version": 1,
   "id": "chr_preset_alpha",
   "name": "Alpha",
+  "body_plan": "plan.biped",
+  "leg_style": "digitigrade",
   "base": {
     "body": "af_body_neutral_v1",
     "head": "af_head_neutral_v2"

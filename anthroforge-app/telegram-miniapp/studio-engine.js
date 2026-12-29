@@ -268,6 +268,11 @@
       // merged into the .afchar.json export; the web sliders above are
       // the only ones this UI edits directly. (Pass 2 vocabulary fix.)
       coreSliders: {},
+      bodyPlan: 'plan.biped',
+      legStyle: 'plantigrade',
+      planParams: { 'plan.foreleg.length': 1.0, 'plan.hindleg.length': 1.0, 'serpent.length': 1.0, 'serpent.girth': 1.0 },
+      planSliders: {},
+      inventory: {},
       lighting: 'daylight',
       animMode: 'idle',
       animSpeed: 1.0,
@@ -2256,6 +2261,7 @@
       if (state.selectedBone && document.getElementById('sel-bone')) {
         selectBoneInUI(state.selectedBone);
       }
+      updateBodyPlanButtons();
       renderCanonicalSlidersPanel();
       if (materials.organicSkin) updateMaterialsFromState();
       if (window.AFStudioLoader) window.AFStudioLoader.syncCanonicalControlsFromState();
@@ -2275,7 +2281,7 @@
       const core = state.coreSliders || {};
       const keys = Object.keys(core);
       if (!keys.length) {
-        listEl.innerHTML = '<p class="text-[10px] text-slate-400">Load any of the 15 canonical presets or paste an AF1- share code to inspect active &amp; non-geometric sliders.</p>';
+        listEl.innerHTML = '<p class="text-[10px] text-slate-400">Load any of the 18 canonical presets or paste an AF1- share code to inspect active &amp; non-geometric sliders.</p>';
         return;
       }
       const cls = (window.AFCouplings && typeof window.AFCouplings.classifySliders === 'function')
@@ -2291,6 +2297,110 @@
           <span class="flex items-center gap-1.5 shrink-0"><span class="font-mono-code text-cyan-300">${Number(item.value).toFixed(2)}</span>${badge}</span>
         </div>`;
       }).join('');
+    }
+
+    function planRigs() {
+      return (typeof window !== 'undefined' && window.AFPlanRigs) || null;
+    }
+
+    function updateBodyPlanButtons() {
+      const rigs = planRigs();
+      document.querySelectorAll('.body-plan-btn').forEach(btn => {
+        const active = btn.dataset.plan === state.bodyPlan;
+        btn.className = active
+          ? 'body-plan-btn py-1 px-1.5 rounded text-[11px] font-medium bg-amber-500/20 text-amber-200 border border-amber-400/60 transition'
+          : 'body-plan-btn py-1 px-1.5 rounded text-[11px] font-medium bg-slate-800 text-slate-300 border border-slate-700 hover:border-amber-400/40 transition';
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+      });
+      const isBiped = state.bodyPlan === 'plan.biped';
+      document.querySelectorAll('.leg-style-btn').forEach(btn => {
+        const active = btn.dataset.legStyle === state.legStyle;
+        btn.disabled = !isBiped;
+        btn.setAttribute('aria-pressed', active && isBiped ? 'true' : 'false');
+        btn.className = (active && isBiped)
+          ? 'leg-style-btn py-1 px-1.5 rounded text-[10px] font-medium bg-cyan-500/20 text-cyan-200 border border-cyan-400/60 transition'
+          : `leg-style-btn py-1 px-1.5 rounded text-[10px] font-medium bg-slate-800 text-slate-300 border border-slate-700 hover:border-cyan-400/40 transition ${isBiped ? '' : 'opacity-40 cursor-not-allowed'}`;
+      });
+      const lbl = document.getElementById('lbl-rig-contract');
+      if (lbl) lbl.textContent = isBiped ? `${state.bodyPlan} \u2022 ${state.legStyle}` : state.bodyPlan;
+      const scopeLbl = document.getElementById('lbl-plan-slider-scope');
+      if (scopeLbl) scopeLbl.textContent = state.bodyPlan;
+      document.querySelectorAll('.plan-slider-row').forEach(row => {
+        const sid = row.dataset.planSlider;
+        const supported = rigs ? rigs.isSliderSupported(sid, state.bodyPlan) : false;
+        row.classList.toggle('opacity-40', !supported);
+        const inp = row.querySelector('input[type="range"]');
+        if (inp) inp.disabled = !supported;
+      });
+      [['plan.foreleg.length', 'plan-foreleg'], ['plan.hindleg.length', 'plan-hindleg'],
+       ['serpent.length', 'serpent-length'], ['serpent.girth', 'serpent-girth']].forEach(([sid, domId]) => {
+        const rng = document.getElementById('rng-' + domId);
+        const val = document.getElementById('val-' + domId);
+        const v = Number((state.planParams || {})[sid] ?? 1.0);
+        if (rng) rng.value = v;
+        if (val) val.textContent = v.toFixed(2) + 'x';
+        setSliderAriaValue('rng-' + domId, v.toFixed(2) + 'x');
+      });
+    }
+
+    function setBodyPlan(newPlan) {
+      const rigs = planRigs();
+      if (!newPlan || newPlan === state.bodyPlan) return;
+      if (!state.planSliders || typeof state.planSliders !== 'object') state.planSliders = {};
+      if (!state.inventory || typeof state.inventory !== 'object') state.inventory = {};
+      state.planSliders[state.bodyPlan] = { ...state.planParams };
+      const defaults = rigs ? rigs.DEFAULT_PLAN_PARAMS : state.planParams;
+      state.planParams = { ...defaults, ...(state.planSliders[newPlan] || {}) };
+      if (rigs) {
+        const prevExcluded = new Set(rigs.getExcludedSlots(state.bodyPlan));
+        const nextExcluded = new Set(rigs.getExcludedSlots(newPlan));
+        nextExcluded.forEach(slotKey => {
+          if (state.equipped[slotKey]) {
+            state.inventory[slotKey] = state.equipped[slotKey];
+            delete state.equipped[slotKey];
+          }
+        });
+        prevExcluded.forEach(slotKey => {
+          if (!nextExcluded.has(slotKey) && !state.equipped[slotKey] && state.inventory[slotKey]) {
+            state.equipped[slotKey] = state.inventory[slotKey];
+            delete state.inventory[slotKey];
+          }
+        });
+      }
+      state.bodyPlan = newPlan;
+      updateBodyPlanButtons();
+      syncControlsFromState();
+      rebuildAvatarGeometry();
+      renderPartsGrid();
+      renderSocketDropzones();
+      const boneCount = rigs ? rigs.getRigHierarchy(state.bodyPlan, state.legStyle).length : 36;
+      const statusEl = document.getElementById('status-text');
+      if (statusEl) statusEl.textContent = `Plan Contract: ${state.bodyPlan} (${boneCount} Bones)`;
+      showToast(`\u{1F9EC} Switched body plan to ${state.bodyPlan}`);
+      if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
+    }
+
+    function setLegStyle(newStyle) {
+      const rigs = planRigs();
+      const style = newStyle === 'digitigrade' ? 'digitigrade' : 'plantigrade';
+      if (style === state.legStyle) return;
+      state.legStyle = style;
+      if (state.bodyPlan === 'plan.biped') {
+        if (style === 'plantigrade') {
+          state.equipped.legL = 'leg_plantigrade';
+          state.equipped.legR = 'leg_plantigrade';
+        } else if (state.equipped.legL === 'leg_plantigrade') {
+          state.equipped.legL = 'leg_digitigrade';
+          state.equipped.legR = 'leg_digitigrade';
+        }
+      }
+      updateBodyPlanButtons();
+      rebuildAvatarGeometry();
+      renderPartsGrid();
+      renderSocketDropzones();
+      const boneCount = rigs ? rigs.getRigHierarchy(state.bodyPlan, state.legStyle).length : 36;
+      showToast(`\u{1F43E} Leg style: ${style} (${boneCount} bones)`);
+      if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
     }
 
     function syncAdultContentUI() {
@@ -2380,6 +2490,28 @@
       }
       document.querySelectorAll('.species-btn').forEach(btn => {
         btn.addEventListener('click', () => applySpeciesPreset(btn.dataset.species));
+      });
+      document.querySelectorAll('.body-plan-btn').forEach(btn => {
+        btn.addEventListener('click', () => setBodyPlan(btn.dataset.plan));
+      });
+      document.querySelectorAll('.leg-style-btn').forEach(btn => {
+        btn.addEventListener('click', () => setLegStyle(btn.dataset.legStyle));
+      });
+      [['plan.foreleg.length', 'plan-foreleg'], ['plan.hindleg.length', 'plan-hindleg'],
+       ['serpent.length', 'serpent-length'], ['serpent.girth', 'serpent-girth']].forEach(([sid, domId]) => {
+        const rng = document.getElementById('rng-' + domId);
+        if (!rng) return;
+        rng.addEventListener('input', (e) => {
+          const v = parseFloat(e.target.value);
+          if (!isFinite(v)) return;
+          if (!state.planParams || typeof state.planParams !== 'object') state.planParams = {};
+          state.planParams[sid] = v;
+          const val = document.getElementById('val-' + domId);
+          if (val) val.textContent = v.toFixed(2) + 'x';
+          setSliderAriaValue('rng-' + domId, v.toFixed(2) + 'x');
+          scheduleAvatarUpdate({ slots: ['legL', 'legR', 'tail'] });
+          if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
+        });
       });
 
       document.querySelectorAll('.base-body-btn').forEach(btn => {
@@ -3365,6 +3497,9 @@
       renderSocketDropzones,
       syncControlsFromState,
       renderCanonicalSlidersPanel,
+      updateBodyPlanButtons,
+      setBodyPlan,
+      setLegStyle,
       rebuildAvatarGeometry,
       rebuildAvatarSlots,
       applySpeciesPreset,
