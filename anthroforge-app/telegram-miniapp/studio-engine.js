@@ -2084,6 +2084,81 @@
       });
     }
 
+
+    // Unclamped sliders + paired numeric inputs + scoped resets +
+    // safe-band fold-risk badges (ported from the per-page inline
+    // handlers when the studio engine was extracted).
+    const DEFAULT_MORPHS = { height: 1.0, torso: 1.0, shoulders: 1.0, muzzle: 1.0, ears: 1.0, limbs: 1.0, tail: 1.0, wings: 1.0 };
+    const DEFAULT_HEAD_SHAPE = { width: 1.0, height: 1.0, muzzleWidth: 1.0, muzzleHeight: 1.0, jawWidth: 1.0, cheek: 1.0, brow: 1.0 };
+    const DEFAULT_BODYSLIDE = { samson: 0, samuel: 0, samael: 0, glutes: 25, traps: 15, meaner: 20 };
+    const DEFAULT_SOS = { length: 1.0, girth: 1.0, knot: 25, lift: 0, curve: 12, scrot: 1.0 };
+    const MORPH_SLIDER_BOUNDS = {
+      height: { min: 0.75, max: 1.30 }, torso: { min: 0.75, max: 1.45 },
+      shoulders: { min: 0.80, max: 1.40 }, muzzle: { min: 0.60, max: 1.60 },
+      ears: { min: 0.50, max: 1.75 }, limbs: { min: 0.75, max: 1.45 },
+      tail: { min: 0.60, max: 1.65 }, wings: { min: 0.60, max: 1.60 }
+    };
+    const HEAD_SLIDER_BOUNDS = {
+      width: { min: 0.70, max: 1.35 }, height: { min: 0.75, max: 1.30 },
+      muzzleWidth: { min: 0.65, max: 1.55 }, muzzleHeight: { min: 0.65, max: 1.55 },
+      jawWidth: { min: 0.65, max: 1.50 }, cheek: { min: 0.50, max: 1.70 },
+      brow: { min: 0.50, max: 1.80 }
+    };
+    const SOS_SLIDER_BOUNDS = {
+      length: { min: 0.50, max: 2.00, fmt: v => Number(v).toFixed(2) + 'x', numFmt: v => Number(v).toFixed(2) },
+      girth: { min: 0.50, max: 2.00, fmt: v => Number(v).toFixed(2) + 'x', numFmt: v => Number(v).toFixed(2) },
+      knot: { min: 0, max: 100, fmt: v => `${Math.round(Number(v))}%`, numFmt: v => String(Math.round(Number(v))) },
+      lift: { min: -45, max: 75, fmt: v => `${Math.round(Number(v))}°`, numFmt: v => String(Math.round(Number(v))) },
+      curve: { min: -35, max: 55, fmt: v => `${Math.round(Number(v))}°`, numFmt: v => String(Math.round(Number(v))) },
+      scrot: { min: 0.40, max: 1.85, fmt: v => Number(v).toFixed(2) + 'x', numFmt: v => Number(v).toFixed(2) }
+    };
+    function formatBsdPercent(v) { return `${Math.round(Number(v) * 100) / 100}%`; }
+    function formatBsdNum(v) { return String(Math.round(Number(v) * 100) / 100); }
+    function getBodyslideBounds(k) {
+      if (window.AFVocabulary && typeof window.AFVocabulary.getSliderBounds === 'function') {
+        const b = window.AFVocabulary.getSliderBounds('bodyslide.' + k);
+        if (b) return b;
+      }
+      if (k === 'samuel') return { min: -100, max: 200, safe_min: 0, safe_max: 200 };
+      if (k === 'samael') return { min: -100, max: 100, safe_min: -100, safe_max: 100 };
+      if (k === 'meaner') return { min: -33.34, max: 100, safe_min: -30, safe_max: 100 };
+      return { min: 0, max: 100, safe_min: 0, safe_max: 100 };
+    }
+    function updateBodyslideWarning(k, value) {
+      const badge = document.getElementById('warn-bsd-' + k);
+      if (!badge || !badge.classList) return;
+      const b = getBodyslideBounds(k);
+      const v = Number(value);
+      const outside = (window.AFVocabulary && typeof window.AFVocabulary.isOutsideSafeBounds === 'function')
+        ? window.AFVocabulary.isOutsideSafeBounds('bodyslide.' + k, v)
+        : (Number.isFinite(v) && (v < b.safe_min || v > b.safe_max));
+      badge.classList.toggle('hidden', !outside);
+      badge.title = `Fold risk: outside safe band [${b.safe_min}%, ${b.safe_max}%]`;
+    }
+    function bindNumericSliderPair(numEl, bounds, onApply, getCurrentFormatted) {
+      if (!numEl || typeof numEl.addEventListener !== 'function') return;
+      numEl.addEventListener('input', (e) => {
+        const raw = String(e.target.value || '').trim();
+        if (raw === '' || raw === '-' || raw === '.' || raw === '-.') return;
+        const parsed = parseFloat(raw);
+        if (!Number.isFinite(parsed)) return;
+        if (parsed < bounds.min || parsed > bounds.max) return;
+        onApply(parsed, false);
+      });
+      const commit = (e) => {
+        const raw = String(e.target.value || '').trim();
+        const parsed = parseFloat(raw);
+        if (raw === '' || !Number.isFinite(parsed)) {
+          e.target.value = getCurrentFormatted();
+          return;
+        }
+        const clamped = Math.min(bounds.max, Math.max(bounds.min, parsed));
+        onApply(clamped, true);
+      };
+      numEl.addEventListener('change', commit);
+      numEl.addEventListener('blur', commit);
+    }
+
     function syncControlsFromState() {
       if (enableCharacterName) {
         const nameInput = document.getElementById('af-char-name');
@@ -2106,9 +2181,11 @@
 
       ['height', 'torso', 'shoulders', 'muzzle', 'ears', 'limbs', 'tail', 'wings'].forEach(m => {
         const rng = document.getElementById('rng-morph-' + m);
+        const num = document.getElementById('num-morph-' + m);
         const val = document.getElementById('val-morph-' + m);
         const text = Number(state.morphs[m]).toFixed(2) + 'x';
         if (rng) rng.value = state.morphs[m];
+        if (num) num.value = Number(state.morphs[m]).toFixed(2);
         if (val) val.textContent = text;
         setSliderAriaValue('rng-morph-' + m, text);
       });
@@ -2116,9 +2193,11 @@
       ['width', 'height', 'muzzleWidth', 'muzzleHeight', 'jawWidth', 'cheek', 'brow'].forEach(k => {
         const domId = k === 'muzzleWidth' ? 'muzzle-width' : k === 'muzzleHeight' ? 'muzzle-height' : k === 'jawWidth' ? 'jaw-width' : k;
         const rng = document.getElementById('rng-head-' + domId);
+        const num = document.getElementById('num-head-' + domId);
         const val = document.getElementById('val-head-' + domId);
         const text = Number(state.headShape[k]).toFixed(2) + 'x';
         if (rng) rng.value = state.headShape[k];
+        if (num) num.value = Number(state.headShape[k]).toFixed(2);
         if (val) val.textContent = text;
         setSliderAriaValue('rng-head-' + domId, text);
       });
@@ -2126,11 +2205,14 @@
       // Sync Torso & Muscle Sculpting Sliders
       ['samson', 'samuel', 'samael', 'glutes', 'traps', 'meaner'].forEach(k => {
         const rng = document.getElementById('rng-bsd-' + k);
+        const num = document.getElementById('num-bsd-' + k);
         const val = document.getElementById('val-bsd-' + k);
-        const text = `${state.bodyslide[k]}%`;
+        const text = formatBsdPercent(state.bodyslide[k]);
         if (rng) rng.value = state.bodyslide[k];
+        if (num) num.value = formatBsdNum(state.bodyslide[k]);
         if (val) val.textContent = text;
         setSliderAriaValue('rng-bsd-' + k, text);
+        updateBodyslideWarning(k, state.bodyslide[k]);
       });
 
       // Sync Procedural Pose Drivers
@@ -2148,24 +2230,17 @@
 
       // Sync Pelvic Sliders
       document.getElementById('sel-pelvis-addon').value = state.equipped.pelvis || 'pelvis_smooth';
-      document.getElementById('rng-sos-length').value = state.sos.length;
-      document.getElementById('val-sos-length').textContent = state.sos.length.toFixed(2) + 'x';
-      setSliderAriaValue('rng-sos-length', state.sos.length.toFixed(2) + 'x');
-      document.getElementById('rng-sos-girth').value = state.sos.girth;
-      document.getElementById('val-sos-girth').textContent = state.sos.girth.toFixed(2) + 'x';
-      setSliderAriaValue('rng-sos-girth', state.sos.girth.toFixed(2) + 'x');
-      document.getElementById('rng-sos-knot').value = state.sos.knot;
-      document.getElementById('val-sos-knot').textContent = `${state.sos.knot}%`;
-      setSliderAriaValue('rng-sos-knot', `${state.sos.knot}%`);
-      document.getElementById('rng-sos-lift').value = state.sos.lift;
-      document.getElementById('val-sos-lift').textContent = `${state.sos.lift}°`;
-      setSliderAriaValue('rng-sos-lift', `${state.sos.lift}°`);
-      document.getElementById('rng-sos-curve').value = state.sos.curve;
-      document.getElementById('val-sos-curve').textContent = `${state.sos.curve}°`;
-      setSliderAriaValue('rng-sos-curve', `${state.sos.curve}°`);
-      document.getElementById('rng-sos-scrot').value = state.sos.scrot;
-      document.getElementById('val-sos-scrot').textContent = state.sos.scrot.toFixed(2) + 'x';
-      setSliderAriaValue('rng-sos-scrot', state.sos.scrot.toFixed(2) + 'x');
+      Object.keys(SOS_SLIDER_BOUNDS).forEach(k => {
+        const cfg = SOS_SLIDER_BOUNDS[k];
+        const rng = document.getElementById('rng-sos-' + k);
+        const num = document.getElementById('num-sos-' + k);
+        const val = document.getElementById('val-sos-' + k);
+        const text = cfg.fmt(state.sos[k]);
+        if (rng) rng.value = state.sos[k];
+        if (num) num.value = cfg.numFmt(state.sos[k]);
+        if (val) val.textContent = text;
+        setSliderAriaValue('rng-sos-' + k, text);
+      });
 
       // Sync Drivers, Weight Falloff & Anim Speed aria-valuetext
       setSliderAriaValue('rng-jaw-open', `${state.drivers.jawOpen}%`);
@@ -2524,27 +2599,40 @@
 
       ['width', 'height', 'muzzle-width', 'muzzle-height', 'jaw-width', 'cheek', 'brow'].forEach(k => {
         const key = k === 'muzzle-width' ? 'muzzleWidth' : k === 'muzzle-height' ? 'muzzleHeight' : k === 'jaw-width' ? 'jawWidth' : k;
-        const el = document.getElementById('rng-head-' + k);
-        el.addEventListener('input', (e) => {
-          if (window.__AFHistory) window.__AFHistory.scheduleGesture(`Head ${key}`);
-          state.headShape[key] = parseFloat(e.target.value);
-          const text = state.headShape[key].toFixed(2) + 'x';
-          document.getElementById('val-head-' + k).textContent = text;
+        const rng = document.getElementById('rng-head-' + k);
+        const num = document.getElementById('num-head-' + k);
+        const resetBtn = document.getElementById('reset-head-' + k);
+        const applyHead = (v, syncNum, isReset = false) => {
+          if (window.__AFHistory) {
+            if (isReset) window.__AFHistory.record(`Reset Head ${key}`);
+            else window.__AFHistory.scheduleGesture(`Head ${key}`);
+          }
+          state.headShape[key] = v;
+          if (rng) rng.value = v;
+          if (syncNum && num) num.value = Number(v).toFixed(2);
+          const text = Number(v).toFixed(2) + 'x';
+          const valEl = document.getElementById('val-head-' + k);
+          if (valEl) valEl.textContent = text;
           setSliderAriaValue('rng-head-' + k, text);
           if (window.AFStudioLoader) window.AFStudioLoader.applyLiveSliders();
           else scheduleAvatarUpdate({ slots: ['head'] });
           if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
-        });
-        el.addEventListener('change', () => {
-          if (window.AFStudioLoader) return;
-          flushPendingAvatarUpdates();
-          if (shellFurDirty) shellFurManager.scheduleSync(rebuildShellFur, 50);
-        });
+        };
+        if (rng) {
+          rng.addEventListener('input', (e) => applyHead(parseFloat(e.target.value), true));
+          rng.addEventListener('change', () => {
+            if (window.AFStudioLoader) return;
+            flushPendingAvatarUpdates();
+            if (shellFurDirty) shellFurManager.scheduleSync(rebuildShellFur, 50);
+          });
+        }
+        bindNumericSliderPair(num, HEAD_SLIDER_BOUNDS[key], applyHead, () => Number(state.headShape[key]).toFixed(2));
+        if (resetBtn) resetBtn.addEventListener('click', () => applyHead(DEFAULT_HEAD_SHAPE[key], true, true));
       });
 
       document.getElementById('btn-reset-head-shape').addEventListener('click', () => {
         if (window.__AFHistory) window.__AFHistory.record('Reset Head Shape');
-        state.headShape = { width: 1.0, height: 1.0, muzzleWidth: 1.0, muzzleHeight: 1.0, jawWidth: 1.0, cheek: 1.0, brow: 1.0 };
+        state.headShape = { ...DEFAULT_HEAD_SHAPE };
         syncControlsFromState();
         if (window.AFStudioLoader) window.AFStudioLoader.applyLiveSliders();
         else {
@@ -2569,22 +2657,41 @@
         wings: { slots: ['wings'] }
       };
       ['height', 'torso', 'shoulders', 'muzzle', 'ears', 'limbs', 'tail', 'wings'].forEach(m => {
-        const el = document.getElementById('rng-morph-' + m);
-        el.addEventListener('input', (e) => {
-          if (window.__AFHistory) window.__AFHistory.scheduleGesture(`Morph ${m}`);
-          state.morphs[m] = parseFloat(e.target.value);
-          const text = state.morphs[m].toFixed(2) + 'x';
-          document.getElementById('val-morph-' + m).textContent = text;
+        const rng = document.getElementById('rng-morph-' + m);
+        const num = document.getElementById('num-morph-' + m);
+        const resetBtn = document.getElementById('reset-morph-' + m);
+        const applyMorph = (v, syncNum, isReset = false) => {
+          if (window.__AFHistory) {
+            if (isReset) window.__AFHistory.record(`Reset Morph ${m}`);
+            else window.__AFHistory.scheduleGesture(`Morph ${m}`);
+          }
+          state.morphs[m] = v;
+          if (rng) rng.value = v;
+          if (syncNum && num) num.value = Number(v).toFixed(2);
+          const text = Number(v).toFixed(2) + 'x';
+          const valEl = document.getElementById('val-morph-' + m);
+          if (valEl) valEl.textContent = text;
           setSliderAriaValue('rng-morph-' + m, text);
           if (window.AFStudioLoader) window.AFStudioLoader.applyLiveSliders();
           else scheduleAvatarUpdate(MORPH_DIRTY_MAP[m]);
           if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
-        });
-        el.addEventListener('change', () => {
-          if (window.AFStudioLoader) return;
-          flushPendingAvatarUpdates();
-          if (shellFurDirty) shellFurManager.scheduleSync(rebuildShellFur, 50);
-        });
+        };
+        if (rng) {
+          rng.addEventListener('input', (e) => applyMorph(parseFloat(e.target.value), true));
+          rng.addEventListener('change', () => {
+            if (window.AFStudioLoader) return;
+            flushPendingAvatarUpdates();
+            if (shellFurDirty) shellFurManager.scheduleSync(rebuildShellFur, 50);
+          });
+        }
+        bindNumericSliderPair(num, MORPH_SLIDER_BOUNDS[m], applyMorph, () => Number(state.morphs[m]).toFixed(2));
+        if (resetBtn) {
+          resetBtn.addEventListener('click', () => {
+            const preset = SPECIES_PRESETS[state.activeSpecies];
+            const defVal = (preset && preset.morphs && typeof preset.morphs[m] === 'number') ? preset.morphs[m] : DEFAULT_MORPHS[m];
+            applyMorph(defVal, true, true);
+          });
+        }
       });
 
       // Torso & Muscle Sculpting Sliders — live coupled morph target influences (zero mesh rebuilds)
@@ -2597,104 +2704,114 @@
         meaner: { slots: ['head'] }
       };
       ['samson', 'samuel', 'samael', 'glutes', 'traps', 'meaner'].forEach(k => {
-        const el = document.getElementById('rng-bsd-' + k);
-        el.addEventListener('input', (e) => {
-          if (window.__AFHistory) window.__AFHistory.scheduleGesture(`BodySlide ${k}`);
-          state.bodyslide[k] = parseFloat(e.target.value);
-          const text = `${state.bodyslide[k]}%`;
-          document.getElementById('val-bsd-' + k).textContent = text;
+        const rng = document.getElementById('rng-bsd-' + k);
+        const num = document.getElementById('num-bsd-' + k);
+        const resetBtn = document.getElementById('reset-bsd-' + k);
+        const bounds = getBodyslideBounds(k);
+        const applyBsd = (v, syncNum, isReset = false) => {
+          if (window.__AFHistory) {
+            if (isReset) window.__AFHistory.record(`Reset BodySlide ${k}`);
+            else window.__AFHistory.scheduleGesture(`BodySlide ${k}`);
+          }
+          state.bodyslide[k] = v;
+          if (rng) rng.value = v;
+          if (syncNum && num) num.value = formatBsdNum(v);
+          const text = formatBsdPercent(v);
+          const valEl = document.getElementById('val-bsd-' + k);
+          if (valEl) valEl.textContent = text;
           setSliderAriaValue('rng-bsd-' + k, text);
+          updateBodyslideWarning(k, v);
           if (window.AFStudioLoader) window.AFStudioLoader.applyLiveSliders();
           else scheduleAvatarUpdate(BODYSLIDE_DIRTY_MAP[k]);
           if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
-        });
-        el.addEventListener('change', () => {
-          if (window.AFStudioLoader) return;
-          flushPendingAvatarUpdates();
-          if (shellFurDirty) shellFurManager.scheduleSync(rebuildShellFur, 50);
-        });
+        };
+        if (rng) {
+          rng.addEventListener('input', (e) => applyBsd(parseFloat(e.target.value), true));
+          rng.addEventListener('change', () => {
+            if (window.AFStudioLoader) return;
+            flushPendingAvatarUpdates();
+            if (shellFurDirty) shellFurManager.scheduleSync(rebuildShellFur, 50);
+          });
+        }
+        bindNumericSliderPair(num, bounds, applyBsd, () => formatBsdNum(state.bodyslide[k]));
+        if (resetBtn) resetBtn.addEventListener('click', () => applyBsd(DEFAULT_BODYSLIDE[k], true, true));
       });
+
+      const btnResetBodyslide = document.getElementById('btn-reset-bodyslide');
+      if (btnResetBodyslide) {
+        btnResetBodyslide.addEventListener('click', () => {
+          if (window.__AFHistory) window.__AFHistory.record('Reset BodySlide');
+          state.bodyslide = { ...DEFAULT_BODYSLIDE };
+          syncControlsFromState();
+          if (window.AFStudioLoader) window.AFStudioLoader.applyLiveSliders();
+          else rebuildAvatarGeometry();
+          if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
+        });
+      }
 
       // Pelvic Anatomy Sliders
       document.getElementById('sel-pelvis-addon').addEventListener('change', (e) => {
         equipPart(e.target.value, 'pelvis');
       });
 
-      document.getElementById('rng-sos-length').addEventListener('input', (e) => {
-        if (window.__AFHistory) window.__AFHistory.scheduleGesture('SoS Length');
-        state.sos.length = parseFloat(e.target.value);
-        const text = state.sos.length.toFixed(2) + 'x';
-        document.getElementById('val-sos-length').textContent = text;
-        setSliderAriaValue('rng-sos-length', text);
-        scheduleAvatarUpdate({ rigPose: true, slots: ['pelvis'] });
-        if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
+      const SOS_DIRTY_MAP = {
+        length: () => ({ rigPose: true, slots: ['pelvis'] }),
+        girth: () => (state.equipped.pelvis && state.equipped.pelvis !== 'pelvis_smooth') ? { slots: ['pelvis'] } : null,
+        knot: () => (state.equipped.pelvis && state.equipped.pelvis !== 'pelvis_smooth') ? { slots: ['pelvis'] } : null,
+        lift: () => null,
+        curve: () => null,
+        scrot: () => ({ rigPose: true, slots: ['pelvis'] })
+      };
+      Object.keys(SOS_SLIDER_BOUNDS).forEach(k => {
+        const cfg = SOS_SLIDER_BOUNDS[k];
+        const rng = document.getElementById('rng-sos-' + k);
+        const num = document.getElementById('num-sos-' + k);
+        const resetBtn = document.getElementById('reset-sos-' + k);
+        const applySos = (v, syncNum, isReset = false) => {
+          if (window.__AFHistory) {
+            if (isReset) window.__AFHistory.record(`Reset SoS ${k}`);
+            else window.__AFHistory.scheduleGesture(`SoS ${k.charAt(0).toUpperCase() + k.slice(1)}`);
+          }
+          state.sos[k] = v;
+          if (rng) rng.value = v;
+          if (syncNum && num) num.value = cfg.numFmt(v);
+          const text = cfg.fmt(v);
+          const valEl = document.getElementById('val-sos-' + k);
+          if (valEl) valEl.textContent = text;
+          setSliderAriaValue('rng-sos-' + k, text);
+          const dirty = SOS_DIRTY_MAP[k] ? SOS_DIRTY_MAP[k]() : null;
+          if (dirty) scheduleAvatarUpdate(dirty);
+          if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
+        };
+        if (rng) rng.addEventListener('input', (e) => applySos(parseFloat(e.target.value), true));
+        bindNumericSliderPair(num, cfg, applySos, () => cfg.numFmt(state.sos[k]));
+        if (resetBtn) resetBtn.addEventListener('click', () => applySos(DEFAULT_SOS[k], true, true));
       });
 
-      document.getElementById('rng-sos-girth').addEventListener('input', (e) => {
-        if (window.__AFHistory) window.__AFHistory.scheduleGesture('SoS Girth');
-        state.sos.girth = parseFloat(e.target.value);
-        const text = state.sos.girth.toFixed(2) + 'x';
-        document.getElementById('val-sos-girth').textContent = text;
-        setSliderAriaValue('rng-sos-girth', text);
-        if (state.equipped.pelvis && state.equipped.pelvis !== 'pelvis_smooth') {
-          scheduleAvatarUpdate({ slots: ['pelvis'] });
-        }
-        if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
-      });
-
-      document.getElementById('rng-sos-knot').addEventListener('input', (e) => {
-        if (window.__AFHistory) window.__AFHistory.scheduleGesture('SoS Knot');
-        state.sos.knot = parseFloat(e.target.value);
-        const text = `${state.sos.knot}%`;
-        document.getElementById('val-sos-knot').textContent = text;
-        setSliderAriaValue('rng-sos-knot', text);
-        if (state.equipped.pelvis && state.equipped.pelvis !== 'pelvis_smooth') {
-          scheduleAvatarUpdate({ slots: ['pelvis'] });
-        }
-        if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
-      });
-
-      document.getElementById('rng-sos-lift').addEventListener('input', (e) => {
-        if (window.__AFHistory) window.__AFHistory.scheduleGesture('SoS Lift');
-        state.sos.lift = parseFloat(e.target.value);
-        const text = `${state.sos.lift}°`;
-        document.getElementById('val-sos-lift').textContent = text;
-        setSliderAriaValue('rng-sos-lift', text);
-        if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
-      });
-
-      document.getElementById('rng-sos-curve').addEventListener('input', (e) => {
-        if (window.__AFHistory) window.__AFHistory.scheduleGesture('SoS Curve');
-        state.sos.curve = parseFloat(e.target.value);
-        const text = `${state.sos.curve}°`;
-        document.getElementById('val-sos-curve').textContent = text;
-        setSliderAriaValue('rng-sos-curve', text);
-        if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
-      });
-
-      document.getElementById('rng-sos-scrot').addEventListener('input', (e) => {
-        if (window.__AFHistory) window.__AFHistory.scheduleGesture('SoS Scrot');
-        state.sos.scrot = parseFloat(e.target.value);
-        const text = state.sos.scrot.toFixed(2) + 'x';
-        document.getElementById('val-sos-scrot').textContent = text;
-        setSliderAriaValue('rng-sos-scrot', text);
-        scheduleAvatarUpdate({ rigPose: true, slots: ['pelvis'] });
-        if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
-      });
+      const btnResetSos = document.getElementById('btn-reset-sos');
+      if (btnResetSos) {
+        btnResetSos.addEventListener('click', () => {
+          if (window.__AFHistory) window.__AFHistory.record('Reset SoS');
+          state.sos = { ...DEFAULT_SOS };
+          syncControlsFromState();
+          rebuildAvatarGeometry();
+          if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
+        });
+      }
 
       document.getElementById('btn-reset-morphs').addEventListener('click', () => {
         if (window.__AFHistory) window.__AFHistory.record('Reset Proportions');
+        const preset = SPECIES_PRESETS[state.activeSpecies];
+        const targetMorphs = (preset && preset.morphs) ? preset.morphs : DEFAULT_MORPHS;
         ['height', 'torso', 'shoulders', 'muzzle', 'ears', 'limbs', 'tail', 'wings'].forEach(m => {
-          state.morphs[m] = 1.0;
+          state.morphs[m] = typeof targetMorphs[m] === 'number' ? targetMorphs[m] : DEFAULT_MORPHS[m];
         });
-        state.bodyslide = { samson: 0, samuel: 0, samael: 0, glutes: 25, traps: 15, meaner: 20 };
-        state.sos = { length: 1.0, girth: 1.0, knot: 25, lift: 0, curve: 12, scrot: 1.0 };
         state.coreSliders = {};
         syncControlsFromState();
         if (window.AFStudioLoader) window.AFStudioLoader.applyLiveSliders();
         else rebuildAvatarGeometry();
         if (window.__AFAutosave) window.__AFAutosave.scheduleSave();
-        showToast('📐 Reset proportions to defaults', {
+        showToast('📐 Reset proportions to species default', {
           actionLabel: 'Undo',
           onAction: () => { if (window.__AFHistory) window.__AFHistory.undo(); }
         });

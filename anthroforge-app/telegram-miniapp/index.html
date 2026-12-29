@@ -27,6 +27,106 @@
     body.af-dragging, body.af-dragging * {
       user-select: none;
     }
+    input, textarea, select {
+      user-select: text;
+      -webkit-user-select: text;
+    }
+    .af-slider-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      margin-bottom: 2px;
+    }
+    .af-slider-label-wrap {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 4px;
+      min-width: 0;
+    }
+    .af-slider-controls {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+    .af-num-input {
+      width: 62px;
+      padding: 1px 4px;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 11px;
+      line-height: 1.3;
+      text-align: right;
+      color: #fde68a;
+      background: rgba(2, 6, 23, 0.9);
+      border: 1px solid rgba(71, 85, 105, 0.7);
+      border-radius: 4px;
+      outline: none;
+    }
+    .af-num-input:focus {
+      border-color: #f59e0b;
+      box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.35);
+    }
+    .af-num-input-cyan {
+      color: #67e8f9;
+    }
+    .af-num-input-cyan:focus {
+      border-color: #06b6d4;
+      box-shadow: 0 0 0 1px rgba(6, 182, 212, 0.35);
+    }
+    .af-slider-reset {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 18px;
+      height: 18px;
+      padding: 0;
+      font-size: 11px;
+      line-height: 1;
+      color: #94a3b8;
+      background: rgba(30, 41, 59, 0.85);
+      border: 1px solid rgba(71, 85, 105, 0.6);
+      border-radius: 4px;
+      cursor: pointer;
+    }
+    .af-slider-reset:hover {
+      color: #fcd34d;
+      border-color: rgba(245, 158, 11, 0.55);
+      background: rgba(51, 65, 85, 0.95);
+    }
+    .af-card-reset {
+      font-size: 11px;
+      padding: 2px 8px;
+      border-radius: 4px;
+      background: #1e293b;
+      color: #fcd34d;
+      border: 1px solid rgba(245, 158, 11, 0.3);
+      cursor: pointer;
+    }
+    .af-card-reset:hover {
+      background: #334155;
+    }
+    .af-card-reset-cyan {
+      color: #67e8f9;
+      border-color: rgba(6, 182, 212, 0.35);
+    }
+    .af-fold-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 1px 5px;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 9px;
+      font-weight: 600;
+      line-height: 1.2;
+      color: #fda4af;
+      background: rgba(244, 63, 94, 0.18);
+      border: 1px solid rgba(244, 63, 94, 0.45);
+      border-radius: 9999px;
+      white-space: nowrap;
+    }
+    .af-fold-badge.hidden {
+      display: none;
     .selectable-text {
       user-select: text;
       -webkit-user-select: text;
@@ -926,69 +1026,101 @@
         <div class="bg-slate-900/80 border border-slate-800 rounded-lg p-2.5 space-y-2">
           <div class="flex items-center justify-between">
             <h3 class="text-xs font-bold uppercase tracking-wider text-amber-400">Body &amp; Appendage Proportions</h3>
-            <button type="button" id="btn-reset-morphs" class="text-[11px] px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-amber-300 border border-amber-500/30">Default Scale</button>
+            <button id="btn-reset-morphs" type="button" class="af-card-reset" title="Reset node scalers to active species preset">Species Default</button>
           </div>
 
           <div>
-            <div class="flex justify-between text-xs mb-0.5">
+            <div class="af-slider-head text-xs">
               <label for="rng-morph-height" class="text-slate-300">Overall Avatar Stature</label>
-              <span id="val-morph-height" class="font-mono-code text-amber-300">1.00x</span>
+              <div class="af-slider-controls">
+                <input id="num-morph-height" type="number" min="0.75" max="1.30" step="0.01" value="1.00" aria-label="Overall Avatar Stature" class="af-num-input" />
+                <span id="val-morph-height" class="font-mono-code text-amber-300">1.00x</span>
+                <button id="reset-morph-height" type="button" class="af-slider-reset" title="Reset to species default">↺</button>
+              </div>
             </div>
             <input id="rng-morph-height" type="range" min="0.75" max="1.30" step="0.01" value="1.00" aria-valuetext="1.00x" class="w-full" />
           </div>
 
           <div>
-            <div class="flex justify-between text-xs mb-0.5">
+            <div class="af-slider-head text-xs">
               <label for="rng-morph-torso" class="text-slate-300">Pectoral &amp; Ribcage Depth</label>
-              <span id="val-morph-torso" class="font-mono-code text-amber-300">1.00x</span>
+              <div class="af-slider-controls">
+                <input id="num-morph-torso" type="number" min="0.75" max="1.45" step="0.01" value="1.00" aria-label="Pectoral and Ribcage Depth" class="af-num-input" />
+                <span id="val-morph-torso" class="font-mono-code text-amber-300">1.00x</span>
+                <button id="reset-morph-torso" type="button" class="af-slider-reset" title="Reset to species default">↺</button>
+              </div>
             </div>
             <input id="rng-morph-torso" type="range" min="0.75" max="1.45" step="0.01" value="1.00" aria-valuetext="1.00x" class="w-full" />
           </div>
 
           <div>
-            <div class="flex justify-between text-xs mb-0.5">
+            <div class="af-slider-head text-xs">
               <label for="rng-morph-shoulders" class="text-slate-300">Clavicle &amp; Lat V-Taper</label>
-              <span id="val-morph-shoulders" class="font-mono-code text-amber-300">1.00x</span>
+              <div class="af-slider-controls">
+                <input id="num-morph-shoulders" type="number" min="0.80" max="1.40" step="0.01" value="1.00" aria-label="Clavicle and Lat V-Taper" class="af-num-input" />
+                <span id="val-morph-shoulders" class="font-mono-code text-amber-300">1.00x</span>
+                <button id="reset-morph-shoulders" type="button" class="af-slider-reset" title="Reset to species default">↺</button>
+              </div>
             </div>
             <input id="rng-morph-shoulders" type="range" min="0.80" max="1.40" step="0.01" value="1.00" aria-valuetext="1.00x" class="w-full" />
           </div>
 
           <div>
-            <div class="flex justify-between text-xs mb-0.5">
+            <div class="af-slider-head text-xs">
               <label for="rng-morph-muzzle" class="text-slate-300">Snout / Maxilla Projection</label>
-              <span id="val-morph-muzzle" class="font-mono-code text-amber-300">1.00x</span>
+              <div class="af-slider-controls">
+                <input id="num-morph-muzzle" type="number" min="0.60" max="1.60" step="0.01" value="1.00" aria-label="Snout Projection" class="af-num-input" />
+                <span id="val-morph-muzzle" class="font-mono-code text-amber-300">1.00x</span>
+                <button id="reset-morph-muzzle" type="button" class="af-slider-reset" title="Reset to species default">↺</button>
+              </div>
             </div>
             <input id="rng-morph-muzzle" type="range" min="0.60" max="1.60" step="0.01" value="1.00" aria-valuetext="1.00x" class="w-full" />
           </div>
 
           <div>
-            <div class="flex justify-between text-xs mb-0.5">
+            <div class="af-slider-head text-xs">
               <label for="rng-morph-ears" class="text-slate-300">Pinna Ear / Horn Span</label>
-              <span id="val-morph-ears" class="font-mono-code text-amber-300">1.00x</span>
+              <div class="af-slider-controls">
+                <input id="num-morph-ears" type="number" min="0.50" max="1.75" step="0.01" value="1.00" aria-label="Pinna Ear or Horn Span" class="af-num-input" />
+                <span id="val-morph-ears" class="font-mono-code text-amber-300">1.00x</span>
+                <button id="reset-morph-ears" type="button" class="af-slider-reset" title="Reset to species default">↺</button>
+              </div>
             </div>
             <input id="rng-morph-ears" type="range" min="0.50" max="1.75" step="0.01" value="1.00" aria-valuetext="1.00x" class="w-full" />
           </div>
 
           <div>
-            <div class="flex justify-between text-xs mb-0.5">
+            <div class="af-slider-head text-xs">
               <label for="rng-morph-limbs" class="text-slate-300">Limb &amp; Gastrocnemius Mass</label>
-              <span id="val-morph-limbs" class="font-mono-code text-amber-300">1.00x</span>
+              <div class="af-slider-controls">
+                <input id="num-morph-limbs" type="number" min="0.75" max="1.45" step="0.01" value="1.00" aria-label="Limb Mass" class="af-num-input" />
+                <span id="val-morph-limbs" class="font-mono-code text-amber-300">1.00x</span>
+                <button id="reset-morph-limbs" type="button" class="af-slider-reset" title="Reset to species default">↺</button>
+              </div>
             </div>
             <input id="rng-morph-limbs" type="range" min="0.75" max="1.45" step="0.01" value="1.00" aria-valuetext="1.00x" class="w-full" />
           </div>
 
           <div>
-            <div class="flex justify-between text-xs mb-0.5">
+            <div class="af-slider-head text-xs">
               <label for="rng-morph-tail" class="text-slate-300">Tail Length &amp; Plume Taper</label>
-              <span id="val-morph-tail" class="font-mono-code text-amber-300">1.00x</span>
+              <div class="af-slider-controls">
+                <input id="num-morph-tail" type="number" min="0.60" max="1.65" step="0.01" value="1.00" aria-label="Tail Length" class="af-num-input" />
+                <span id="val-morph-tail" class="font-mono-code text-amber-300">1.00x</span>
+                <button id="reset-morph-tail" type="button" class="af-slider-reset" title="Reset to species default">↺</button>
+              </div>
             </div>
             <input id="rng-morph-tail" type="range" min="0.60" max="1.65" step="0.01" value="1.00" aria-valuetext="1.00x" class="w-full" />
           </div>
 
           <div>
-            <div class="flex justify-between text-xs mb-0.5">
+            <div class="af-slider-head text-xs">
               <label for="rng-morph-wings" class="text-slate-300">Wingspan &amp; Primary Feathers</label>
-              <span id="val-morph-wings" class="font-mono-code text-amber-300">1.00x</span>
+              <div class="af-slider-controls">
+                <input id="num-morph-wings" type="number" min="0.60" max="1.60" step="0.01" value="1.00" aria-label="Wingspan" class="af-num-input" />
+                <span id="val-morph-wings" class="font-mono-code text-amber-300">1.00x</span>
+                <button id="reset-morph-wings" type="button" class="af-slider-reset" title="Reset to species default">↺</button>
+              </div>
             </div>
             <input id="rng-morph-wings" type="range" min="0.60" max="1.60" step="0.01" value="1.00" aria-valuetext="1.00x" class="w-full" />
           </div>
@@ -998,35 +1130,35 @@
         <div class="bg-slate-900/80 border border-amber-500/30 rounded-lg p-2.5 space-y-2">
           <div class="flex items-center justify-between">
             <h3 class="text-xs font-bold uppercase tracking-wider text-amber-300">Head Sculpt — Anatomy</h3>
-            <button type="button" id="btn-reset-head-shape" class="text-[11px] px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-amber-300 border border-amber-500/30">Reset Head</button>
+            <button id="btn-reset-head-shape" type="button" class="af-card-reset">Reset Head</button>
           </div>
           <p class="text-[11px] text-slate-300">Independent skull, muzzle, jaw and soft-tissue controls. Changes rebuild the head live.</p>
           <div>
-            <div class="flex justify-between text-xs mb-0.5"><label for="rng-head-width" class="text-slate-300">Cranium width</label><span id="val-head-width" class="font-mono-code text-amber-300">1.00x</span></div>
+            <div class="af-slider-head text-xs"><label for="rng-head-width" class="text-slate-300">Cranium width</label><div class="af-slider-controls"><input id="num-head-width" type="number" min="0.70" max="1.35" step="0.01" value="1.00" aria-label="Cranium width" class="af-num-input" /><span id="val-head-width" class="font-mono-code text-amber-300">1.00x</span><button id="reset-head-width" type="button" class="af-slider-reset" title="Reset slider">↺</button></div></div>
             <input id="rng-head-width" type="range" min="0.70" max="1.35" step="0.01" value="1.00" aria-valuetext="1.00x" class="w-full" />
           </div>
           <div>
-            <div class="flex justify-between text-xs mb-0.5"><label for="rng-head-height" class="text-slate-300">Cranium height</label><span id="val-head-height" class="font-mono-code text-amber-300">1.00x</span></div>
+            <div class="af-slider-head text-xs"><label for="rng-head-height" class="text-slate-300">Cranium height</label><div class="af-slider-controls"><input id="num-head-height" type="number" min="0.75" max="1.30" step="0.01" value="1.00" aria-label="Cranium height" class="af-num-input" /><span id="val-head-height" class="font-mono-code text-amber-300">1.00x</span><button id="reset-head-height" type="button" class="af-slider-reset" title="Reset slider">↺</button></div></div>
             <input id="rng-head-height" type="range" min="0.75" max="1.30" step="0.01" value="1.00" aria-valuetext="1.00x" class="w-full" />
           </div>
           <div>
-            <div class="flex justify-between text-xs mb-0.5"><label for="rng-head-muzzle-width" class="text-slate-300">Muzzle breadth</label><span id="val-head-muzzle-width" class="font-mono-code text-amber-300">1.00x</span></div>
+            <div class="af-slider-head text-xs"><label for="rng-head-muzzle-width" class="text-slate-300">Muzzle breadth</label><div class="af-slider-controls"><input id="num-head-muzzle-width" type="number" min="0.65" max="1.55" step="0.01" value="1.00" aria-label="Muzzle breadth" class="af-num-input" /><span id="val-head-muzzle-width" class="font-mono-code text-amber-300">1.00x</span><button id="reset-head-muzzle-width" type="button" class="af-slider-reset" title="Reset slider">↺</button></div></div>
             <input id="rng-head-muzzle-width" type="range" min="0.65" max="1.55" step="0.01" value="1.00" aria-valuetext="1.00x" class="w-full" />
           </div>
           <div>
-            <div class="flex justify-between text-xs mb-0.5"><label for="rng-head-muzzle-height" class="text-slate-300">Muzzle height / vertical volume</label><span id="val-head-muzzle-height" class="font-mono-code text-amber-300">1.00x</span></div>
+            <div class="af-slider-head text-xs"><label for="rng-head-muzzle-height" class="text-slate-300">Muzzle height / vertical volume</label><div class="af-slider-controls"><input id="num-head-muzzle-height" type="number" min="0.65" max="1.55" step="0.01" value="1.00" aria-label="Muzzle height" class="af-num-input" /><span id="val-head-muzzle-height" class="font-mono-code text-amber-300">1.00x</span><button id="reset-head-muzzle-height" type="button" class="af-slider-reset" title="Reset slider">↺</button></div></div>
             <input id="rng-head-muzzle-height" type="range" min="0.65" max="1.55" step="0.01" value="1.00" aria-valuetext="1.00x" class="w-full" />
           </div>
           <div>
-            <div class="flex justify-between text-xs mb-0.5"><label for="rng-head-jaw-width" class="text-slate-300">Jaw breadth</label><span id="val-head-jaw-width" class="font-mono-code text-amber-300">1.00x</span></div>
+            <div class="af-slider-head text-xs"><label for="rng-head-jaw-width" class="text-slate-300">Jaw breadth</label><div class="af-slider-controls"><input id="num-head-jaw-width" type="number" min="0.65" max="1.50" step="0.01" value="1.00" aria-label="Jaw breadth" class="af-num-input" /><span id="val-head-jaw-width" class="font-mono-code text-amber-300">1.00x</span><button id="reset-head-jaw-width" type="button" class="af-slider-reset" title="Reset slider">↺</button></div></div>
             <input id="rng-head-jaw-width" type="range" min="0.65" max="1.50" step="0.01" value="1.00" aria-valuetext="1.00x" class="w-full" />
           </div>
           <div>
-            <div class="flex justify-between text-xs mb-0.5"><label for="rng-head-cheek" class="text-slate-300">Cheek / masseter fullness</label><span id="val-head-cheek" class="font-mono-code text-amber-300">1.00x</span></div>
+            <div class="af-slider-head text-xs"><label for="rng-head-cheek" class="text-slate-300">Cheek / masseter fullness</label><div class="af-slider-controls"><input id="num-head-cheek" type="number" min="0.50" max="1.70" step="0.01" value="1.00" aria-label="Cheek fullness" class="af-num-input" /><span id="val-head-cheek" class="font-mono-code text-amber-300">1.00x</span><button id="reset-head-cheek" type="button" class="af-slider-reset" title="Reset slider">↺</button></div></div>
             <input id="rng-head-cheek" type="range" min="0.50" max="1.70" step="0.01" value="1.00" aria-valuetext="1.00x" class="w-full" />
           </div>
           <div>
-            <div class="flex justify-between text-xs mb-0.5"><label for="rng-head-brow" class="text-slate-300">Brow projection</label><span id="val-head-brow" class="font-mono-code text-amber-300">1.00x</span></div>
+            <div class="af-slider-head text-xs"><label for="rng-head-brow" class="text-slate-300">Brow projection</label><div class="af-slider-controls"><input id="num-head-brow" type="number" min="0.50" max="1.80" step="0.01" value="1.00" aria-label="Brow projection" class="af-num-input" /><span id="val-head-brow" class="font-mono-code text-amber-300">1.00x</span><button id="reset-head-brow" type="button" class="af-slider-reset" title="Reset slider">↺</button></div></div>
             <input id="rng-head-brow" type="range" min="0.50" max="1.80" step="0.01" value="1.00" aria-valuetext="1.00x" class="w-full" />
           </div>
         </div>
@@ -1036,57 +1168,84 @@
 
         <!-- Section B: Torso & Muscle Sculpting Morphs -->
         <div class="bg-slate-900/80 border border-cyan-500/30 rounded-lg p-2.5 space-y-2">
-          <div class="flex items-center justify-between">
-            <h3 class="text-xs font-bold uppercase tracking-wider text-cyan-400">Torso &amp; Muscle Sculpting</h3>
-            <span class="text-[11px] font-mono-code text-slate-300">Shape Morphs</span>
+          <div class="flex items-center justify-between gap-2">
+            <div>
+              <h3 class="text-xs font-bold uppercase tracking-wider text-cyan-400">Torso &amp; Muscle Sculpting</h3>
+              <span class="text-[9px] font-mono-code text-slate-400">Shape Morphs · ΔV Vertex Offsets</span>
+            </div>
+            <button id="btn-reset-bodyslide" type="button" class="af-card-reset af-card-reset-cyan">Reset BodySlide</button>
           </div>
 
           <div>
-            <div class="flex justify-between text-xs mb-0.5">
-              <label for="rng-bsd-samson" class="text-slate-300">Upper Chest &amp; Lat Bulk</label>
-              <span id="val-bsd-samson" class="font-mono-code text-cyan-300">0%</span>
+            <div class="af-slider-head text-xs">
+              <span class="af-slider-label-wrap"><label for="rng-bsd-samson" class="text-slate-300">Upper Chest &amp; Lat Bulk</label><span id="warn-bsd-samson" class="af-fold-badge hidden">⚠ Fold risk</span></span>
+              <div class="af-slider-controls">
+                <input id="num-bsd-samson" type="number" min="0" max="100" step="1" value="0" aria-label="Samson" class="af-num-input af-num-input-cyan" />
+                <span id="val-bsd-samson" class="font-mono-code text-cyan-300">0%</span>
+                <button id="reset-bsd-samson" type="button" class="af-slider-reset" title="Reset slider">↺</button>
+              </div>
             </div>
             <input id="rng-bsd-samson" type="range" min="0" max="100" step="1" value="0" aria-valuetext="0%" class="w-full" />
           </div>
 
           <div>
-            <div class="flex justify-between text-xs mb-0.5">
-              <label for="rng-bsd-samuel" class="text-slate-300">Midsection &amp; Belly Bulk</label>
-              <span id="val-bsd-samuel" class="font-mono-code text-cyan-300">0%</span>
+            <div class="af-slider-head text-xs">
+              <span class="af-slider-label-wrap"><label for="rng-bsd-samuel" class="text-slate-300">Midsection &amp; Belly Bulk</label><span id="warn-bsd-samuel" class="af-fold-badge hidden">⚠ Fold risk</span></span>
+              <div class="af-slider-controls">
+                <input id="num-bsd-samuel" type="number" min="-100" max="200" step="1" value="0" aria-label="Samuel" class="af-num-input af-num-input-cyan" />
+                <span id="val-bsd-samuel" class="font-mono-code text-cyan-300">0%</span>
+                <button id="reset-bsd-samuel" type="button" class="af-slider-reset" title="Reset slider">↺</button>
+              </div>
             </div>
-            <input id="rng-bsd-samuel" type="range" min="0" max="100" step="1" value="0" aria-valuetext="0%" class="w-full" />
+            <input id="rng-bsd-samuel" type="range" min="-100" max="200" step="1" value="0" aria-valuetext="0%" class="w-full" />
           </div>
 
           <div>
-            <div class="flex justify-between text-xs mb-0.5">
-              <label for="rng-bsd-samael" class="text-slate-300">Waist Taper &amp; Definition</label>
-              <span id="val-bsd-samael" class="font-mono-code text-cyan-300">0%</span>
+            <div class="af-slider-head text-xs">
+              <span class="af-slider-label-wrap"><label for="rng-bsd-samael" class="text-slate-300">Waist Taper &amp; Definition</label><span id="warn-bsd-samael" class="af-fold-badge hidden">⚠ Fold risk</span></span>
+              <div class="af-slider-controls">
+                <input id="num-bsd-samael" type="number" min="-100" max="100" step="1" value="0" aria-label="Samael" class="af-num-input af-num-input-cyan" />
+                <span id="val-bsd-samael" class="font-mono-code text-cyan-300">0%</span>
+                <button id="reset-bsd-samael" type="button" class="af-slider-reset" title="Reset slider">↺</button>
+              </div>
             </div>
-            <input id="rng-bsd-samael" type="range" min="0" max="100" step="1" value="0" aria-valuetext="0%" class="w-full" />
+            <input id="rng-bsd-samael" type="range" min="-100" max="100" step="1" value="0" aria-valuetext="0%" class="w-full" />
           </div>
 
           <div>
-            <div class="flex justify-between text-xs mb-0.5">
-              <label for="rng-bsd-glutes" class="text-slate-300">Gluteal Roundness &amp; Shelf</label>
-              <span id="val-bsd-glutes" class="font-mono-code text-cyan-300">25%</span>
+            <div class="af-slider-head text-xs">
+              <span class="af-slider-label-wrap"><label for="rng-bsd-glutes" class="text-slate-300">Gluteal Roundness &amp; Shelf</label><span id="warn-bsd-glutes" class="af-fold-badge hidden">⚠ Fold risk</span></span>
+              <div class="af-slider-controls">
+                <input id="num-bsd-glutes" type="number" min="0" max="100" step="1" value="25" aria-label="Glutes" class="af-num-input af-num-input-cyan" />
+                <span id="val-bsd-glutes" class="font-mono-code text-cyan-300">25%</span>
+                <button id="reset-bsd-glutes" type="button" class="af-slider-reset" title="Reset slider">↺</button>
+              </div>
             </div>
             <input id="rng-bsd-glutes" type="range" min="0" max="100" step="1" value="25" aria-valuetext="25%" class="w-full" />
           </div>
 
           <div>
-            <div class="flex justify-between text-xs mb-0.5">
-              <label for="rng-bsd-traps" class="text-slate-300">Upper Back &amp; Shoulder Mass</label>
-              <span id="val-bsd-traps" class="font-mono-code text-cyan-300">15%</span>
+            <div class="af-slider-head text-xs">
+              <span class="af-slider-label-wrap"><label for="rng-bsd-traps" class="text-slate-300">Upper Back &amp; Shoulder Mass</label><span id="warn-bsd-traps" class="af-fold-badge hidden">⚠ Fold risk</span></span>
+              <div class="af-slider-controls">
+                <input id="num-bsd-traps" type="number" min="0" max="100" step="1" value="15" aria-label="Traps" class="af-num-input af-num-input-cyan" />
+                <span id="val-bsd-traps" class="font-mono-code text-cyan-300">15%</span>
+                <button id="reset-bsd-traps" type="button" class="af-slider-reset" title="Reset slider">↺</button>
+              </div>
             </div>
             <input id="rng-bsd-traps" type="range" min="0" max="100" step="1" value="15" aria-valuetext="15%" class="w-full" />
           </div>
 
           <div>
-            <div class="flex justify-between text-xs mb-0.5">
-              <label for="rng-bsd-meaner" class="text-slate-300">Brow Scowl &amp; Snarl</label>
-              <span id="val-bsd-meaner" class="font-mono-code text-cyan-300">20%</span>
+            <div class="af-slider-head text-xs">
+              <span class="af-slider-label-wrap"><label for="rng-bsd-meaner" class="text-slate-300">Brow Scowl &amp; Snarl</label><span id="warn-bsd-meaner" class="af-fold-badge hidden">⚠ Fold risk</span></span>
+              <div class="af-slider-controls">
+                <input id="num-bsd-meaner" type="number" min="-33.34" max="100" step="0.01" value="20" aria-label="Meaner" class="af-num-input af-num-input-cyan" />
+                <span id="val-bsd-meaner" class="font-mono-code text-cyan-300">20%</span>
+                <button id="reset-bsd-meaner" type="button" class="af-slider-reset" title="Reset slider">↺</button>
+              </div>
             </div>
-            <input id="rng-bsd-meaner" type="range" min="0" max="100" step="1" value="20" aria-valuetext="20%" class="w-full" />
+            <input id="rng-bsd-meaner" type="range" min="-33.34" max="100" step="0.01" value="20" aria-valuetext="20%" class="w-full" />
           </div>
         </div>
 
@@ -1106,9 +1265,12 @@
 
         <!-- Section C: Pelvic Anatomy Sliders -->
         <div id="sos-controls-panel" class="hidden bg-slate-900/80 border border-amber-500/30 rounded-lg p-2.5 space-y-2">
-          <div class="flex items-center justify-between">
-            <h3 class="text-xs font-bold uppercase tracking-wider text-amber-400">Pelvic Anatomy Sliders</h3>
-            <span class="text-[11px] font-mono-code text-amber-300">6-Bone Chain</span>
+          <div class="flex items-center justify-between gap-2">
+            <div>
+              <h3 class="text-xs font-bold uppercase tracking-wider text-amber-400">Pelvic Anatomy Sliders</h3>
+              <span class="text-[9px] font-mono-code text-amber-300">6-Bone Chain · GenBase + Gen01..04</span>
+            </div>
+            <button id="btn-reset-sos" type="button" class="af-card-reset">Reset SoS</button>
           </div>
 
           <div>
@@ -1123,49 +1285,73 @@
           </div>
 
           <div>
-            <div class="flex justify-between text-xs mb-0.5">
+            <div class="af-slider-head text-xs">
               <label for="rng-sos-length" class="text-slate-300">Length Scale</label>
-              <span id="val-sos-length" class="font-mono-code text-amber-300">1.00x</span>
+              <div class="af-slider-controls">
+                <input id="num-sos-length" type="number" min="0.50" max="2.00" step="0.02" value="1.00" aria-label="SoS Length Scale" class="af-num-input" />
+                <span id="val-sos-length" class="font-mono-code text-amber-300">1.00x</span>
+                <button id="reset-sos-length" type="button" class="af-slider-reset" title="Reset slider">↺</button>
+              </div>
             </div>
             <input id="rng-sos-length" type="range" min="0.50" max="2.00" step="0.02" value="1.00" aria-valuetext="1.00x" class="w-full" />
           </div>
 
           <div>
-            <div class="flex justify-between text-xs mb-0.5">
+            <div class="af-slider-head text-xs">
               <label for="rng-sos-girth" class="text-slate-300">Girth / Width</label>
-              <span id="val-sos-girth" class="font-mono-code text-amber-300">1.00x</span>
+              <div class="af-slider-controls">
+                <input id="num-sos-girth" type="number" min="0.50" max="2.00" step="0.02" value="1.00" aria-label="SoS Girth" class="af-num-input" />
+                <span id="val-sos-girth" class="font-mono-code text-amber-300">1.00x</span>
+                <button id="reset-sos-girth" type="button" class="af-slider-reset" title="Reset slider">↺</button>
+              </div>
             </div>
             <input id="rng-sos-girth" type="range" min="0.50" max="2.00" step="0.02" value="1.00" aria-valuetext="1.00x" class="w-full" />
           </div>
 
           <div>
-            <div class="flex justify-between text-xs mb-0.5">
+            <div class="af-slider-head text-xs">
               <label for="rng-sos-knot" class="text-slate-300">Base / Knot Fullness</label>
-              <span id="val-sos-knot" class="font-mono-code text-amber-300">25%</span>
+              <div class="af-slider-controls">
+                <input id="num-sos-knot" type="number" min="0" max="100" step="1" value="25" aria-label="SoS Knot Swell" class="af-num-input" />
+                <span id="val-sos-knot" class="font-mono-code text-amber-300">25%</span>
+                <button id="reset-sos-knot" type="button" class="af-slider-reset" title="Reset slider">↺</button>
+              </div>
             </div>
             <input id="rng-sos-knot" type="range" min="0" max="100" step="1" value="25" aria-valuetext="25%" class="w-full" />
           </div>
 
           <div>
-            <div class="flex justify-between text-xs mb-0.5">
+            <div class="af-slider-head text-xs">
               <label for="rng-sos-lift" class="text-slate-300">Pitch / Lift Angle</label>
-              <span id="val-sos-lift" class="font-mono-code text-amber-300">0°</span>
+              <div class="af-slider-controls">
+                <input id="num-sos-lift" type="number" min="-45" max="75" step="1" value="0" aria-label="SoS Lift Angle" class="af-num-input" />
+                <span id="val-sos-lift" class="font-mono-code text-amber-300">0°</span>
+                <button id="reset-sos-lift" type="button" class="af-slider-reset" title="Reset slider">↺</button>
+              </div>
             </div>
             <input id="rng-sos-lift" type="range" min="-45" max="75" step="1" value="0" aria-valuetext="0°" class="w-full" />
           </div>
 
           <div>
-            <div class="flex justify-between text-xs mb-0.5">
+            <div class="af-slider-head text-xs">
               <label for="rng-sos-curve" class="text-slate-300">Upward Curve</label>
-              <span id="val-sos-curve" class="font-mono-code text-amber-300">12°</span>
+              <div class="af-slider-controls">
+                <input id="num-sos-curve" type="number" min="-35" max="55" step="1" value="12" aria-label="SoS Curve" class="af-num-input" />
+                <span id="val-sos-curve" class="font-mono-code text-amber-300">12°</span>
+                <button id="reset-sos-curve" type="button" class="af-slider-reset" title="Reset slider">↺</button>
+              </div>
             </div>
             <input id="rng-sos-curve" type="range" min="-35" max="55" step="1" value="12" aria-valuetext="12°" class="w-full" />
           </div>
 
           <div>
-            <div class="flex justify-between text-xs mb-0.5">
+            <div class="af-slider-head text-xs">
               <label for="rng-sos-scrot" class="text-slate-300">Base Volume</label>
-              <span id="val-sos-scrot" class="font-mono-code text-amber-300">1.00x</span>
+              <div class="af-slider-controls">
+                <input id="num-sos-scrot" type="number" min="0.40" max="1.85" step="0.02" value="1.00" aria-label="SoS Scrotum Volume" class="af-num-input" />
+                <span id="val-sos-scrot" class="font-mono-code text-amber-300">1.00x</span>
+                <button id="reset-sos-scrot" type="button" class="af-slider-reset" title="Reset slider">↺</button>
+              </div>
             </div>
             <input id="rng-sos-scrot" type="range" min="0.40" max="1.85" step="0.02" value="1.00" aria-valuetext="1.00x" class="w-full" />
           </div>

@@ -253,6 +253,24 @@ class ValidateGlbFoldAndBloatTests(unittest.TestCase):
                 self.assertEqual(rep["welded_non_manifold_edges"], 0)
                 self.assertFalse(rep["vertex_bloat_flag"])
 
+        # Verify a deliberately flipped face on trimmed makehuman_hm08__body still fails geometry
+        ref = validate_glb._get_hm08_trimmed_reference()["makehuman_hm08__body"]
+        self.assertTrue(ref)
+        n_p0, f0_t = ref[0], ref[1]
+        # Read positions from makehuman_hm08_body.glb and mirror Z to invert every face normal
+        gltf, bin_chunk = validate_glb.parse_glb(str(packs_dir / "makehuman_hm08_body.glb"))
+        prim = gltf["meshes"][0]["primitives"][0]
+        pos = validate_glb.read_accessor(gltf, bin_chunk, prim["attributes"]["POSITION"]).astype(np.float64)
+        self.assertEqual(len(pos), n_p0)
+        flipped_pos = pos.copy()
+        flipped_pos[:, 2] *= -1.0
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "flipped_hm08_body.glb"
+            _write_minimal_glb(p, flipped_pos, f0_t.astype(np.uint32), mesh_name="makehuman_hm08__body")
+            rep = validate_glb.validate(str(p), role="avatar")
+            self.assertGreater(rep["welded_exterior_folds"], 0)
+            self.assertEqual(rep["status"]["geometry"], "fail")
+
         # Flip a vertex through its triangle plane on makehuman_hm08__body -> must still fail
         gltf, binbuf = validate_glb.parse_glb(str(packs_dir / "makehuman_hm08_body.glb"))
         prim = gltf["meshes"][0]["primitives"][0]
